@@ -1,0 +1,148 @@
+"""Pass a real GTK file drag into a nonfocused terminal on an SSH-connected Rex server."""
+
+import hashlib
+import json
+from pathlib import Path
+import shlex
+import sys
+import time
+
+
+def drag_source(paths):
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, Gtk
+
+    window = Gtk.Window(title="Rex test file selection")
+    window.set_decorated(False)
+    window.set_default_size(210, 90)
+    window.move(760, 100)
+    row = Gtk.EventBox()
+    row.add(Gtk.Label(label="Drag selected files"))
+    row.drag_source_set(
+        Gdk.ModifierType.BUTTON1_MASK,
+        [
+            Gtk.TargetEntry.new("text/plain", 0, 0),
+            Gtk.TargetEntry.new("text/uri-list", 0, 1),
+        ],
+        Gdk.DragAction.COPY,
+    )
+
+    def supply(widget, context, selection, info, timestamp):
+        if info == 1:
+            selection.set_uris([path.as_uri() for path in paths])
+        else:
+            selection.set_text("\n".join(str(path) for path in paths), -1)
+
+    row.connect("drag-data-get", supply)
+    window.add(row)
+    window.show_all()
+    Gtk.main()
+
+
+def check_ssh_drop(binary, directory, cleanup, env, until, stop, skip):
+    try:
+        import gi
+
+        gi.require_version("Gtk", "3.0")
+    except (ImportError, ValueError):
+        skip("install GTK 3 and its Python GObject bindings")
+    from Xlib import X
+    from Xlib.ext import xtest
+    from ssh_forward import ssh_workspace
+
+    client_files = directory / "desktop-files"
+    client_files.mkdir()
+    sources = [client_files / "naïve 100%.bin", client_files / "second's receipt.txt"]
+    sources[0].write_bytes(bytes(range(256)) * 1025)
+    sources[1].write_text("Only the desktop can see this original.\n")
+    rex, session, window, x, _, start = ssh_workspace(
+        binary, directory, cleanup, env, until, stop, skip, client_files=client_files
+    )
+    state = json.loads(rex("api", "call", "-s", session, "session.view"))
+    target = state["windows"][0]["focused_block_id"]
+    rex("split", "-s", session, "--split=right", "--", "/bin/sh")
+    state = json.loads(rex("api", "call", "-s", session, "session.view"))
+    neighbor = state["windows"][0]["focused_block_id"]
+    assert neighbor != target
+    receipt = directory / "drop-receipt.json"
+    module = Path(__file__).resolve()
+    collector = shlex.join(
+        [sys.executable, str(module), "--receive", str(receipt), str(client_files)]
+    )
+    rex("send", "-s", session, "-b", target, collector + " ")
+
+    source = start("drag-source", sys.executable, "-B", module, "--source", *sources)
+    root = x.screen().root
+    pid_atom = x.intern_atom("_NET_WM_PID")
+
+    def source_window():
+        if source.poll() is not None:
+            raise AssertionError((directory / "drag-source.log").read_text())
+        for candidate in root.query_tree().children:
+            pid = candidate.get_full_property(pid_atom, X.AnyPropertyType)
+            if (
+                pid
+                and pid.value[0] == source.pid
+                and candidate.get_wm_name() == "Rex test file selection"
+                and candidate.get_attributes().map_state == X.IsViewable
+            ):
+                return candidate
+
+    source_window = until("file selection window", source_window)
+    origin = root.translate_coords(source_window, 50, 40)
+    destination = root.translate_coords(window, 220, 240)
+    xtest.fake_input(x, X.MotionNotify, x=origin.x, y=origin.y)
+    xtest.fake_input(x, X.ButtonPress, 1)
+    x.sync()
+    for step in range(1, 25):
+        xtest.fake_input(
+            x,
+            X.MotionNotify,
+            x=round(origin.x + (destination.x - origin.x) * step / 24),
+            y=round(origin.y + (destination.y - origin.y) * step / 24),
+        )
+        x.sync()
+        time.sleep(0.025)
+    xtest.fake_input(x, X.ButtonRelease, 1)
+    x.sync()
+
+    def terminal_text(block):
+        return rex("capture", "-s", session, "-b", block, "--trim", "--unwrap")
+
+    until(
+        "both uploaded paths pasted in the drop target",
+        lambda: "receipt.txt" in terminal_text(target),
+    )
+    assert "receipt.txt" not in terminal_text(neighbor)
+    rex("send", "-s", session, "-b", target, "\n")
+    until("shell processed the dropped paths", receipt.exists)
+    arrived = json.loads(receipt.read_text())
+    assert len(arrived) == len(sources), arrived
+    for local, (remote, digest) in zip(sources, arrived, strict=True):
+        assert Path(remote).is_absolute() and Path(remote).is_relative_to(
+            directory / "state" / "uploads"
+        ), remote
+        assert Path(remote).name == local.name, remote
+        assert digest == hashlib.sha256(local.read_bytes()).hexdigest(), remote
+    print(
+        f"GTK file selection reached SSH pane {target}; verified both filenames and file digests",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--source":
+        drag_source([Path(p) for p in sys.argv[2:]])
+    elif sys.argv[1] == "--receive":
+        receipt, client_files, *uploads = map(Path, sys.argv[2:])
+        assert not list(
+            client_files.iterdir()
+        ), "remote shell can see the desktop originals"
+        result = [
+            (str(path), hashlib.sha256(path.read_bytes()).hexdigest())
+            for path in uploads
+        ]
+        receipt.write_text(json.dumps(result))

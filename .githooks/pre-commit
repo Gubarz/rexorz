@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+git diff --cached --check
+gitleaks git --staged --redact --no-banner --verbose .
+
+git_dir=$(git rev-parse --absolute-git-dir)
+git_index=$(git rev-parse --path-format=absolute --git-path index)
+staged_tree=$(mktemp -d "${TMPDIR:-/tmp}/rexorz-pre-commit.XXXXXXXX")
+trap 'find "$staged_tree" -depth -delete' EXIT
+git checkout-index --all --ignore-skip-worktree-bits --prefix="$staged_tree/"
+printf 'gitdir: %s\n' "$git_dir" > "$staged_tree/.git"
+
+GIT_DIR="$git_dir" GIT_INDEX_FILE="$git_index" GIT_WORK_TREE="$staged_tree" \
+    make --no-print-directory -C "$staged_tree" lint-fast duplicate-check security-static

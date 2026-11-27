@@ -1,0 +1,119 @@
+[package]
+name = "rexorz"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+autobins = false
+
+[lib]
+name = "rex_client"
+
+[[bin]]
+name = "rexorz-headless"
+path = "src/main.rs"
+
+[[bin]]
+name = "rexorz"
+path = "src/bin/desktop/main.rs"
+required-features = ["desktop"]
+
+[features]
+desktop = ["dep:shlex", "dep:image", "dep:x11rb", "dep:raw-window-handle", "dep:html5ever", "dep:ashpd", "dep:plist", "dep:zbus", "dep:gpui", "dep:ring", "dep:ureq", "dep:async-channel", "dep:qrcodegen", "dep:time", "dep:rustls-native-certs", "dep:tokio-rustls", "dep:accesskit", "dep:accesskit_unix", "dep:unicode-segmentation", "dep:httparse", "dep:notify", "tokio/process"]
+
+[dependencies]
+accesskit = { version = "0.25.2", optional = true }
+unicode-segmentation = { version = "1", optional = true }
+shlex = { version = "2", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+html5ever = { version = "0.40.1", optional = true }
+url = "2"
+anyhow = "1"
+async-channel = { version = "2", optional = true }
+base64 = "0.23.1"
+clap = { version = "4", features = ["derive"] }
+futures-util = { version = "0.3", features = ["sink"] }
+ghostty-vt = "=0.9.0"
+httparse = { version = "1", optional = true }
+memchr = "2"
+notify = { version = "9", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+percent-encoding = "2"
+plist = { version = "1.8", optional = true }
+ring = { version = "0.17", optional = true }
+ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
+qrcodegen = { version = "1.8", optional = true }
+rustix = { version = "1", features = ["event", "fs", "net", "process"] }
+rustls-native-certs = { version = "0.8", optional = true }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+tempfile = "3"
+time = { version = "0.3", features = ["parsing"], optional = true }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+uuid = { version = "1", features = ["v4"] }
+vte = { version = "0.15", default-features = false }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+yawc = { version = "=0.5.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["wayland", "x11"], optional = true }
+accesskit_unix = { version = "0.24.1", optional = true }
+x11rb = { version = "0.13", optional = true }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "file_chooser", "open_uri"], optional = true }
+zbus = { version = "6.5", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"], optional = true }
+libc = "0.2"
+socket2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, optional = true }
+socket2 = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading"] }
+
+[dev-dependencies]
+flate2 = "1"
+
+[build-dependencies]
+embed-resource = "3.0"
+serde_json = "1"
+
+[workspace]
+members = ["compat/xim-ctext"]
+
+[lints.clippy]
+await_holding_lock = "warn"
+cloned_instead_of_copied = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+inefficient_to_string = "warn"
+large_futures = "warn"
+needless_collect = "warn"
+needless_pass_by_value = "warn"
+panic = "warn"
+redundant_clone = "warn"
+todo = "warn"
+trivially_copy_pass_by_ref = "warn"
+unnecessary_wraps = "warn"
+unused_async = "warn"
+unwrap_used = "warn"
+
+[patch.crates-io]
+ghostty-vt = { path = "vendor/ghostty-vt" }
+ghostty-vt-sys = { path = "vendor/ghostty-vt-sys" }
+# Backport the early-keyboard-event fix for Wayland seats without a keymap.
+gpui = { path = "vendor/gpui" }
+# GPUI's XIM client requests 0.3, which panics on Latin-1 input from IBus.
+xim-ctext = { path = "compat/xim-ctext" }
+zed-async-tar = { path = "vendor/zed-async-tar" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.dev]
+debug = "line-tables-only"

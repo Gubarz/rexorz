@@ -1,0 +1,43 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Acquire-By-Hash: yes
+Architectures: amd64 arm64
+Codename: preview
+Components: main
+Date: Wed, 25 Nov 2026 23:13:17 +0000
+Description: Rex preview packages
+Label: Rex
+Origin: Superlogical
+Suite: preview
+MD5Sum:
+ df099480612f58e80649d54a883e2397            13771 main/binary-amd64/Packages
+ 71d62836091bb7b4c2f8a919880cce35             4044 main/binary-amd64/Packages.gz
+ a47255025dbea9b036c298fe3a6c884b             3612 main/binary-amd64/Packages.xz
+ 40bbf9303f1ce22d0d63380302c4ad9d            13771 main/binary-arm64/Packages
+ 7302e2c81f3cfd007d3f0c13ae643a30             4039 main/binary-arm64/Packages.gz
+ eefec8aae809f065626e5c13301fae5c             3604 main/binary-arm64/Packages.xz
+SHA256:
+ ba04134781279ac65af9b72ccf30c4ebac63a69a74d2d36e2221ec125b7591f8            13771 main/binary-amd64/Packages
+ 5a1dc6f76c924bb35086c322773f47e19417ad93427cd7f0e615ca809886cfb8             4044 main/binary-amd64/Packages.gz
+ 55004909789a7ee5b6a37666d80e922aa89adaee14c9900b0180a940ff068170             3612 main/binary-amd64/Packages.xz
+ 77bf3c21d0e3bdd0d54241884e72148b6d7fd8f97870638e8539f4fa5830e139            13771 main/binary-arm64/Packages
+ 91ba8a17e3ac5b97b72e656f720461694ebaf70fc53bf514c05f4afe4b7fb828             4039 main/binary-arm64/Packages.gz
+ dfd69def361899717030cd2106a7a14e4a292e5946e7fd9794a5fdb8ff843783             3604 main/binary-arm64/Packages.xz
+
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCAAdFiEE4DK4iuDCebnqm98nwANjZm7im84FAmsHa40ACgkQwANjZm7i
+m84aFw//e7VC2bPr1+1gX6mnIkBGnDNa/QAvC6ZSmNc7lCyiGm1vzNKYFKf6W/68
+9ZU6ovSvE8MsyledSkE7dsD0FifTQHSey7GpGBdC7cyJCiGr/PgdZ3p16qjhFCJU
+wHoZHgbksTTL7OH5oEt1xiCH73HZoIU7G2UW/GQ2ubeoN1NArqjNJtn4LuDaGUgr
+Tz1pP8rE0PMSjRKtYiO/nNbYvjbkqmPwySLZFcwJwXT+L93e0dgVkM61oiRc1ayh
+ocD3GiRaUuK/9iuG9NkWHv71KNj8ulPKvIKuaiqzQzw4N/cV+LyJTL1RXFRhOgYD
+sgBDgj3NfB1ScBje1+Dqsz2IBOA4d2kW0LSFDlCdNr3Z3IHrWkHffSUbp+sF9DXx
+hADgJgu0Tpry95QeRiOq7noz7zhJjmH49DG463Y/o/reatomxvXlieZAkjTnkpyk
+gll6L7XVS9Er8tNPz/Icil6PmnfnIZDOUmFEYJb62S13B7xBvjMqk6M4w9CO3rcw
+EfQcIwqgpNKbbA9Tj9RVHdfpmT4/g2opNXJUdrK4sjE72nXq1NcGg5JBfVgNeOHP
+diDpw6VwcojmWEFspTmKsYoCYC5OcbXp3mJcR9wwnneIVp24zExBWIpFFaY53ekS
+ItPWOFRIQ2ABXasCwe+ktOzwvmcDTfKNDu3EkObE6z/oyNy6K+8=
+=Aysx
+-----END PGP SIGNATURE-----

@@ -1,0 +1,1282 @@
+//! Translate GPUI events into ordered Rex input and local terminal selection.
+use super::{
+    TerminalPane,
+    grid::{GridPoint, MouseSelectionUnit},
+    worker::Command,
+};
+use gpui::{
+    Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
+    Pixels, Point, ScrollDelta, ScrollWheelEvent, UTF16Selection, Window,
+};
+use rex_client::connection::Input;
+use serde_json::{Value, json};
+use std::{collections::HashMap, ops::Range};
+
+const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
+const BASE: &str = "`1234567890-=[]\\;',./";
+
+#[derive(Default)]
+pub(super) struct InputState {
+    pressed_keys: HashMap<String, bool>,
+    mouse_buttons: Vec<MouseButton>,
+    workspace_focus_click: bool,
+    ignored_click_count: usize,
+    drag_anchor: Option<(GridPoint, Option<MouseSelectionUnit>)>,
+    pub(super) wheel_remainder: f32,
+    ime_selection: Range<usize>,
+}
+
+impl InputState {
+    fn selection_click_count(&mut self, click_count: usize) -> usize {
+        if click_count <= self.ignored_click_count {
+            self.ignored_click_count = 0;
+        }
+        click_count - self.ignored_click_count
+    }
+}
+
+fn modifiers(mods: Modifiers, caps: bool) -> String {
+    [
+        (mods.shift, "shift"),
+        (mods.control, "ctrl"),
+        (mods.alt, "alt"),
+        (mods.platform, "super"),
+        (caps, "caps_lock"),
+    ]
+    .into_iter()
+    .filter_map(|(held, name)| held.then_some(name))
+    .collect::<Vec<_>>()
+    .join("+")
+}
+
+fn single_char(s: &str) -> Option<char> {
+    let mut chars = s.chars();
+    let ch = chars.next()?;
+    chars.next().is_none().then_some(ch)
+}
+
+// GPUI exposes the logical key and typed text. Only a standard US layout has a
+// known ASCII-to-physical mapping. Other layouts still supply text for Rex bindings.
+pub(super) fn us_base(ch: char) -> char {
+    SHIFTED
+        .find(ch)
+        .map_or(ch.to_ascii_lowercase(), |i| char::from(BASE.as_bytes()[i]))
+}
+
+pub(super) fn key_code(key: &str, us: bool) -> String {
+    let named = match key {
+        "enter" | "backspace" | "delete" | "tab" | "insert" | "home" | "end" | "escape"
+        | "space" | "pause" | "help" | "copy" | "cut" | "paste" => key,
+        "up" => "arrow_up",
+        "down" => "arrow_down",
+        "left" => "arrow_left",
+        "right" => "arrow_right",
+        "pageup" => "page_up",
+        "pagedown" => "page_down",
+        "back" => "browser_back",
+        "forward" => "browser_forward",
+        "print" => "print_screen",
+        "menu" => "context_menu",
+        "scroll_lock" | "num_lock" => key,
+        "add" => "numpad_add",
+        "subtract" => "numpad_subtract",
+        "multiply" => "numpad_multiply",
+        "divide" => "numpad_divide",
+        "decimal" => "numpad_decimal",
+        "separator" => "numpad_separator",
+        key if key
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=25).contains(&n)) =>
+        {
+            key
+        }
+        _ => {
+            if let Some(ch) = single_char(key).filter(|_| us).map(us_base) {
+                if ch.is_ascii_alphabetic() {
+                    return format!("key_{ch}");
+                }
+                if ch.is_ascii_digit() {
+                    return format!("digit_{ch}");
+                }
+                match ch {
+                    '`' => "backquote",
+                    '\\' => "backslash",
+                    '[' => "bracket_left",
+                    ']' => "bracket_right",
+                    ',' => "comma",
+                    '=' => "equal",
+                    '-' => "minus",
+                    '.' => "period",
+                    '\'' => "quote",
+                    ';' => "semicolon",
+                    '/' => "slash",
+                    _ => "unidentified",
+                }
+            } else {
+                "unidentified"
+            }
+        }
+    };
+    named.into()
+}
+
+fn key_event(stroke: &Keystroke, mods: Modifiers, caps: bool, us: bool, action: &str) -> Value {
+    let code = key_code(&stroke.key, us);
+    // Rex needs the printable base to encode Ctrl+C and its peers when the
+    // physical key is unavailable. GPUI filters control bytes from key_char.
+    let text = match stroke.key_char.as_deref() {
+        Some(s) => s,
+        None if code == "unidentified"
+            && mods.control
+            && single_char(&stroke.key).is_some_and(|ch| ch.is_ascii_graphic()) =>
+        {
+            stroke.key.as_str()
+        }
+        None => "",
+    };
+    let unshifted = match (stroke.key.as_str(), single_char(text)) {
+        ("space", _) => Some(' '),
+        (_, Some(ch)) if !ch.is_ascii() => ch.to_lowercase().next(),
+        (name, _) => single_char(name).map(|ch| {
+            if us {
+                us_base(ch)
+            } else {
+                ch.to_lowercase().next().unwrap_or(ch)
+            }
+        }),
+    };
+    json!({
+        "key": code,
+        "mods": modifiers(mods, caps),
+        "consumed_mods": if mods.shift && stroke.key_char.is_some() { "shift" } else { "" },
+        "text": if action == "release" { "" } else { text },
+        "unshifted_codepoint": unshifted.map_or(0,u32::from),
+        "composing": false,
+        "action": action,
+    })
+}
+
+fn ime_key(text: &str) -> Input {
+    Input::Key(json!({"key":"unidentified", "mods":"", "consumed_mods":"",
+        "text":text, "unshifted_codepoint":0, "composing":false, "action":"press"}))
+}
+
+fn option_key_event(
+    stroke: &Keystroke,
+    mut mods: Modifiers,
+    caps: bool,
+    us: bool,
+    action: &str,
+    sides: [bool; 2],
+    mode: &str,
+) -> Value {
+    if mode == "alt" || (!mods.alt && !sides.contains(&true)) {
+        return key_event(stroke, mods, caps, us, action);
+    }
+    let use_alt = match mode {
+        "leftAlt" => sides[0],
+        "rightAlt" => sides[1],
+        _ => false,
+    };
+    let mut translated = stroke.clone();
+    mods.alt = use_alt;
+    if !use_alt
+        && !mods.control
+        && !mods.platform
+        && us
+        && let Some(ch) = single_char(&stroke.key)
+    {
+        // The US Mac Option layer when the Linux layout has no separate AltGr text.
+        const BASES: &str = "abcdefghijklmnopqrstuvwxyz1234567890-=[]\\;',./`";
+        const OPTION: &str = "å∫ç∂´ƒ©˙ˆ∆˚¬µ˜øπœ®ß†¨√∑≈¥Ω¡™£¢∞§¶•ªº–≠“‘«…æ≤≥÷`";
+        const SHIFT_OPTION: &str = "ÅıÇÎ´Ï˝ÓˆÔÒÂ˜Ø∏Œ‰Íˇ¨◊„˛Á¸⁄€‹›ﬁﬂ‡°·‚—±”’»ÚÆ¯˘¿`";
+        if let Some(index) = BASES.find(us_base(ch))
+            && let Some(symbol) = (if mods.shift { SHIFT_OPTION } else { OPTION })
+                .chars()
+                .nth(index)
+        {
+            translated.key_char = Some(symbol.to_string());
+        }
+    }
+    key_event(&translated, mods, caps, us, action)
+}
+
+/// Translate one Rex binding spelling into the same key payload the terminal
+/// receives from its keyboard. The server encodes it using the live PTY modes.
+pub(super) fn chord_event(chord: &str) -> anyhow::Result<Value> {
+    use crate::workspace_keys::Chord;
+    use anyhow::{Context as _, ensure};
+
+    let Chord {
+        modifiers: mods,
+        key,
+    } = Chord::parse(chord.trim());
+    let (code, base) =
+        if let Some(physical) = key.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            physical_key(physical).context("Unknown physical key code")?
+        } else {
+            let logical = match key.as_str() {
+                "esc" => "escape",
+                "return" => "enter",
+                key => key,
+            };
+            let base = if logical == "space" {
+                Some(' ')
+            } else {
+                single_char(logical)
+            };
+            let code = key_code(logical, true);
+            ensure!(
+                code != "unidentified" || base.is_some_and(|ch| !ch.is_control()),
+                "Expected one key, such as ctrl+l or shift+[ArrowLeft]"
+            );
+            ensure!(
+                base.is_none_or(|ch| !SHIFTED.contains(ch)),
+                "Use shift and the unshifted key"
+            );
+            (code, base)
+        };
+    let text = base.map(|ch| {
+        if mods.shift {
+            if let Some(i) = BASE.find(ch) {
+                char::from(SHIFTED.as_bytes()[i]).to_string()
+            } else {
+                ch.to_uppercase().collect()
+            }
+        } else {
+            ch.to_string()
+        }
+    });
+    Ok(json!({
+        "key": code,
+        "action": "press",
+        "mods": modifiers(mods, false),
+        "consumed_mods": if mods.shift && text.is_some() { "shift" } else { "" },
+        "unshifted_codepoint": base.map_or(0, u32::from),
+        "text": text.unwrap_or_default(),
+        "composing": false,
+    }))
+}
+
+fn physical_key(name: &str) -> Option<(String, Option<char>)> {
+    if let Some(ch) = name
+        .strip_prefix("key")
+        .and_then(single_char)
+        .filter(char::is_ascii_lowercase)
+        .or_else(|| {
+            name.strip_prefix("digit")
+                .and_then(single_char)
+                .filter(char::is_ascii_digit)
+        })
+    {
+        return Some((key_code(&ch.to_string(), true), Some(ch)));
+    }
+    if let Some(digit) = name
+        .strip_prefix("numpad")
+        .and_then(single_char)
+        .filter(char::is_ascii_digit)
+    {
+        return Some((format!("numpad_{digit}"), None));
+    }
+    if name
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=25).contains(&n) && name == format!("f{n}"))
+    {
+        return Some((name.to_owned(), None));
+    }
+    // W3C codes and Rex wire names differ only in casing and underscores.
+    const NAMED: &str = "backquote backslash bracket_left bracket_right comma equal intl_backslash intl_ro intl_yen
+        minus period quote semicolon slash alt_left alt_right backspace caps_lock context_menu control_left control_right
+        enter meta_left meta_right shift_left shift_right space tab convert kana_mode non_convert delete end help home
+        insert page_down page_up arrow_down arrow_left arrow_right arrow_up num_lock numpad_add numpad_backspace
+        numpad_clear numpad_clear_entry numpad_comma numpad_decimal numpad_divide numpad_enter numpad_equal
+        numpad_memory_add numpad_memory_clear numpad_memory_recall numpad_memory_store numpad_memory_subtract
+        numpad_multiply numpad_paren_left numpad_paren_right numpad_subtract numpad_separator numpad_up numpad_down
+        numpad_right numpad_left numpad_begin numpad_home numpad_end numpad_insert numpad_delete numpad_page_up
+        numpad_page_down escape fn fn_lock print_screen scroll_lock pause browser_back browser_favorites browser_forward
+        browser_home browser_refresh browser_search browser_stop eject launch_app_1 launch_app_2 launch_mail
+        media_play_pause media_select media_stop media_track_next media_track_previous power sleep audio_volume_down
+        audio_volume_mute audio_volume_up wake_up copy cut paste";
+    let code = NAMED
+        .split_ascii_whitespace()
+        .find(|candidate| candidate.bytes().filter(|b| *b != b'_').eq(name.bytes()))?;
+    let base = if code == "space" {
+        Some(' ')
+    } else {
+        BASE.chars()
+            .filter(|ch| !ch.is_ascii_digit())
+            .find(|ch| key_code(&ch.to_string(), true) == code)
+    };
+    Some((code.to_owned(), base))
+}
+
+fn button_name(button: MouseButton) -> &'static str {
+    match button {
+        MouseButton::Left => "left",
+        MouseButton::Middle => "middle",
+        MouseButton::Right => "right",
+        MouseButton::Navigate(NavigationDirection::Back) => "four",
+        MouseButton::Navigate(NavigationDirection::Forward) => "five",
+    }
+}
+
+impl TerminalPane {
+    pub(super) fn send_chord(
+        &mut self,
+        chord: &str,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + use<>> {
+        self.acknowledged_input(Input::DirectKey(chord_event(chord)?), cx)
+    }
+
+    pub(super) fn acknowledged_input(
+        &mut self,
+        input: Input,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + use<>> {
+        anyhow::ensure!(
+            !self.read_only
+                && !self.copy_input
+                && (self.frame.is_some() || matches!(input, Input::Paste(_))),
+            "Terminal input is unavailable"
+        );
+        let (reply, accepted) = tokio::sync::oneshot::channel();
+        self.queue_input(input, Some(reply), cx);
+        Ok(async move {
+            accepted
+                .await
+                .map_err(|_| anyhow::anyhow!("Terminal disconnected before accepting input"))?
+        })
+    }
+
+    pub(super) fn on_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // On both Linux backends this also suppresses GPUI's fallback insertion
+        // of key_char through EntityInputHandler. IME-only commits arrive there directly.
+        cx.stop_propagation();
+        let stroke = &event.keystroke;
+        let mods = stroke.modifiers;
+        if stroke.key == "insert" && mods == Modifiers::shift() && self.preedit.is_empty() {
+            if !event.is_held {
+                self.paste_primary(cx);
+            }
+            return;
+        }
+        // The workspace resolves its configurable shortcuts during capture.
+        // Direct --block windows have no workspace keymap.
+        if mods.control
+            && !mods.alt
+            && !mods.platform
+            && window.window_handle().downcast::<Self>().is_some()
+        {
+            match stroke.key.as_str() {
+                "c" if self.has_selection() => {
+                    self.copy_selection(cx);
+                    return;
+                }
+                "c" if mods.shift => {
+                    self.forward_copy(event, window, cx);
+                    return;
+                }
+                "v" => {
+                    if !event.is_held {
+                        self.paste_clipboard(window, cx);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.forward_sequence(event, Vec::new(), window, cx);
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        self.all_selected || self.selection.is_some()
+    }
+
+    pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if self.all_selected {
+            let _ = self.commands.send(crate::worker::Command::CopyAll);
+            return;
+        }
+        if let Some((start, end)) = self.selection
+            && let Some(frame) = &self.frame
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(frame.selected_text(start, end)));
+            self.copied_at = Some(std::time::Instant::now());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || self.copy_input {
+            return;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let mut text = String::new();
+        for entry in item.into_entries() {
+            match entry {
+                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                gpui::ClipboardEntry::Files(paths) => {
+                    self.upload(crate::PaneUpload::Paths(paths), window, cx);
+                    return;
+                }
+                gpui::ClipboardEntry::Image(image) => {
+                    self.upload(crate::PaneUpload::Image(image), window, cx);
+                    return;
+                }
+                gpui::ClipboardEntry::String(value) => text.push_str(value.text()),
+            }
+        }
+        if !text.is_empty() {
+            self.send(Input::Paste(text), cx);
+        }
+    }
+
+    pub(super) fn forward_sequence(
+        &mut self,
+        event: &KeyDownEvent,
+        prefix: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.forward_key(event, Some(prefix), window, cx);
+    }
+
+    pub(super) fn forward_copy(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.forward_key(event, None, window, cx);
+    }
+
+    fn forward_key(
+        &mut self,
+        event: &KeyDownEvent,
+        prefix: Option<Vec<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stroke = &event.keystroke;
+        if self.read_only {
+            return;
+        }
+        if !self.preedit.is_empty() {
+            // No backing editable document exists until the IME commits. Some
+            // backends deliver a completed dead-key sequence as a single KeyDown.
+            if let Some(text) = &stroke.key_char {
+                self.preedit.clear();
+                self.input.ime_selection = 0..0;
+                self.send(ime_key(text), cx);
+                cx.notify();
+            }
+            return;
+        }
+        let us = cx.keyboard_layout().name() == "English (US)";
+        let mut modifiers = stroke.modifiers;
+        modifiers.shift |= window.modifiers().shift;
+        let pressed = self.input.pressed_keys.entry(key_id(stroke, us));
+        let already_pressed = matches!(&pressed, std::collections::hash_map::Entry::Occupied(_));
+        let direct = *pressed.or_insert(prefix.is_none());
+        // X11 suppresses autorepeat release events but leaves is_held false.
+        // Wayland also delivers synthetic text-input presses without releases.
+        let held = event.is_held || (already_pressed && crate::compositor_name() == "X11");
+        let action = if held { "repeat" } else { "press" };
+        let event = option_key_event(
+            stroke,
+            modifiers,
+            window.capslock().on,
+            us,
+            action,
+            window.alt_keys(),
+            cx.global::<crate::Preferences>()
+                .text(crate::options::terminal::OPTION),
+        );
+        let key = match prefix {
+            _ if direct => Input::DirectKey(event),
+            Some(prefix) if !prefix.is_empty() => Input::KeySequence { key: event, prefix },
+            _ => Input::Key(event),
+        };
+        self.send(key, cx);
+    }
+
+    pub(super) fn on_key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let us = cx.keyboard_layout().name() == "English (US)";
+        let stroke = &event.keystroke;
+        // Shortcuts and composing keystrokes consumed locally have no matching
+        // wire press. This also handles a modifier released before the letter.
+        if let Some(direct) = self.input.pressed_keys.remove(&key_id(stroke, us)) {
+            let mut mods = stroke.modifiers;
+            mods.shift |= window.modifiers().shift;
+            let key = option_key_event(
+                stroke,
+                mods,
+                window.capslock().on,
+                us,
+                "release",
+                window.alt_keys(),
+                cx.global::<crate::Preferences>()
+                    .text(crate::options::terminal::OPTION),
+            );
+            self.send(
+                if direct {
+                    Input::DirectKey(key)
+                } else {
+                    Input::Key(key)
+                },
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn on_input_focus(&mut self, focused: bool, cx: &mut Context<Self>) {
+        if !focused {
+            self.input = InputState::default();
+            self.preedit.clear();
+            cx.notify();
+        }
+        if !self.read_only {
+            self.send(Input::Focus(focused), cx);
+        }
+    }
+
+    fn hit_cell(&self, position: Point<Pixels>) -> Option<GridPoint> {
+        let frame = self.frame.as_ref()?;
+        Some(
+            self.metrics
+                .point_at(self.grid_bounds(), position, frame.cols, frame.rows),
+        )
+    }
+
+    fn block_pixel(&self, position: Point<Pixels>, window: &Window) -> Value {
+        let scale = window.scale_factor();
+        let Some(frame) = &self.frame else {
+            return Value::Null;
+        };
+        let axis = |offset: Pixels, cell_size: Pixels, cells: u16| {
+            let extent = (f32::from(cell_size) * scale).round() * f32::from(cells);
+            (f32::from(offset) * scale).clamp(0., (extent - 1.).max(0.)) as u32
+        };
+        json!({
+            "x": axis(position.x - self.bounds.origin.x, self.metrics.width, frame.cols),
+            "y": axis(position.y - self.grid_bounds().origin.y, self.metrics.height, frame.rows),
+        })
+    }
+
+    fn mouse_event(
+        &mut self,
+        position: Point<Pixels>,
+        button: Option<MouseButton>,
+        mods: Modifiers,
+        action: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cell) = self.hit_cell(position) else {
+            return;
+        };
+        let buttons = self
+            .input
+            .mouse_buttons
+            .iter()
+            .map(|b| (button_name(*b).to_owned(), Value::Bool(true)))
+            .collect::<serde_json::Map<_, _>>();
+        let event = json!({"action":action, "button":button.map(button_name).unwrap_or("unknown"),
+            "buttons":buttons, "mods":modifiers(mods,window.capslock().on),
+            "x":cell.col, "y":cell.row, "pixel":self.block_pixel(position,window)});
+        self.send(Input::Mouse(event), cx);
+    }
+
+    pub(super) fn capture_pointer_focus(&mut self, window: &Window) {
+        self.input.workspace_focus_click = !self.focus.is_focused(window);
+    }
+
+    pub(super) fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace_focus_click = std::mem::take(&mut self.input.workspace_focus_click);
+        if !self.bounds.contains(&event.position) || self.copy_input {
+            return;
+        }
+        let focus_only = workspace_focus_click
+            || event.first_mouse
+            || !window.is_window_active()
+            || !self.focus.is_focused(window);
+        self.focus.focus(window);
+        if focus_only {
+            self.input.ignored_click_count = event.click_count;
+            cx.stop_propagation();
+            return;
+        }
+        let click_count = self.input.selection_click_count(event.click_count);
+        self.clear_all_selection(cx);
+        let Some(cell) = self.hit_cell(event.position) else {
+            return;
+        };
+        if event.button == MouseButton::Left
+            && (event.modifiers.platform || event.modifiers.control)
+            && self.open_terminal_link(
+                self.links_at_pointer(event.position),
+                event.modifiers.shift,
+                window,
+                cx,
+            )
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if !self.read_only
+            && !event.modifiers.shift
+            && self.frame.as_ref().is_some_and(|f| f.mouse_reporting)
+        {
+            if !self.input.mouse_buttons.contains(&event.button) {
+                self.input.mouse_buttons.push(event.button);
+            }
+            self.mouse_event(
+                event.position,
+                Some(event.button),
+                event.modifiers,
+                "press",
+                window,
+                cx,
+            );
+        } else if event.button == MouseButton::Left {
+            let unit = self
+                .frame
+                .as_ref()
+                .and_then(|f| f.selectable_unit(cell, click_count));
+            self.input.drag_anchor = Some((cell, unit));
+            if let Some(unit) = unit {
+                self.all_selected = true;
+                self.enqueue(
+                    Command::SelectByMouse {
+                        start: cell,
+                        end: cell,
+                        unit,
+                        finished: false,
+                    },
+                    cx,
+                );
+            }
+            cx.notify();
+        } else if event.button == MouseButton::Middle {
+            self.paste_primary(cx);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn paste_primary(&mut self, cx: &mut Context<Self>) {
+        if !self.read_only
+            && !self.copy_input
+            && let Some(text) = cx.read_from_primary().and_then(|item| item.text())
+        {
+            self.send(Input::Paste(text), cx);
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn paste_primary(&mut self, _: &mut Context<Self>) {}
+
+    pub(super) fn copy_mouse_selection(&mut self, text: String, cx: &mut Context<Self>) {
+        if cx
+            .global::<crate::Preferences>()
+            .flag(crate::options::terminal::COPY_ON_SELECT)
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            self.copied_at = Some(std::time::Instant::now());
+        }
+        #[cfg(target_os = "linux")]
+        cx.write_to_primary(ClipboardItem::new_string(text));
+    }
+
+    pub(super) fn links_at_pointer(&self, position: Point<Pixels>) -> Vec<String> {
+        if self.grid_bounds().contains(&position)
+            && let Some(point) = self.hit_cell(position)
+            && let Some(frame) = self.frame.as_ref()
+        {
+            return frame.links_at(point);
+        }
+        Vec::new()
+    }
+
+    pub(super) fn preview_source(&self, cx: &gpui::App) -> Option<crate::preview::Source> {
+        let local = self.endpoint.remote_forwards.is_none();
+        let host = cx
+            .global::<crate::hosts::RemoteHosts>()
+            .lease(&self.endpoint.socket)
+            .map_or_else(
+                || self.endpoint.socket.to_string_lossy().into_owned(),
+                |host| host.endpoint().to_owned(),
+            );
+        Some(crate::preview::Source {
+            socket: self.endpoint.socket.clone(),
+            session: self.session.clone()?,
+            block: self.endpoint.block.clone(),
+            host,
+            local,
+            read_only: self.read_only,
+        })
+    }
+
+    fn open_terminal_link(
+        &self,
+        mut links: Vec<String>,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(link) = links.first() else {
+            return false;
+        };
+        let file = crate::preview::is_file_link(link);
+        let forwards = self.endpoint.remote_forwards.clone();
+        if !preview && !file {
+            crate::preview::open_workspace_link(
+                link,
+                forwards.as_ref(),
+                self.session.as_deref(),
+                &self.endpoint.block,
+                self.read_only,
+                window,
+                cx,
+            );
+        } else if let Some(source) = self.preview_source(cx) {
+            if preview {
+                let link = links.remove(0);
+                if let Err(error) =
+                    crate::preview::open_with_pointer(source, vec![link], 0, links, forwards, cx)
+                {
+                    crate::preview::show_file_error(&error, window, cx);
+                }
+            } else {
+                crate::preview::open_file_link(source, links, forwards, window, cx);
+            }
+        }
+        true
+    }
+
+    pub(super) fn on_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self
+            .input
+            .mouse_buttons
+            .iter()
+            .position(|b| *b == event.button)
+        {
+            self.input.mouse_buttons.remove(index);
+            self.mouse_event(
+                event.position,
+                Some(event.button),
+                event.modifiers,
+                "release",
+                window,
+                cx,
+            );
+        } else if event.button == MouseButton::Left
+            && let Some((start, unit)) = self.input.drag_anchor.take()
+            && let Some(end) = self.hit_cell(event.position)
+        {
+            if let Some(unit) = unit {
+                self.enqueue(
+                    Command::SelectByMouse {
+                        start,
+                        end,
+                        unit,
+                        finished: true,
+                    },
+                    cx,
+                );
+            } else {
+                self.selection = (start != end).then_some((start, end));
+                if self.selection.is_some()
+                    && let Some(frame) = &self.frame
+                {
+                    self.copy_mouse_selection(frame.selected_text(start, end), cx);
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((start, unit)) = self.input.drag_anchor
+            && event.dragging()
+            && let Some(end) = self.hit_cell(event.position)
+        {
+            if let Some(unit) = unit {
+                self.enqueue(
+                    Command::SelectByMouse {
+                        start,
+                        end,
+                        unit,
+                        finished: false,
+                    },
+                    cx,
+                );
+            } else {
+                self.selection = (start != end).then_some((start, end));
+            }
+            cx.notify();
+        } else if !self.read_only
+            && self.focus.is_focused(window)
+            && window.is_window_active()
+            && self.bounds.contains(&event.position)
+            && event
+                .pressed_button
+                .is_none_or(|button| self.input.mouse_buttons.contains(&button))
+            && self.frame.as_ref().is_some_and(|frame| {
+                if self.input.mouse_buttons.is_empty() {
+                    !event.modifiers.shift && frame.mouse_motion
+                } else {
+                    frame.mouse_drag
+                }
+            })
+        {
+            self.mouse_event(
+                event.position,
+                event.pressed_button,
+                event.modifiers,
+                "motion",
+                window,
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn on_scroll_wheel(
+        &mut self,
+        event: &ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.bounds.contains(&event.position) {
+            return;
+        }
+        let Some(frame) = &self.frame else {
+            return;
+        };
+        if !self.read_only
+            && !event.modifiers.shift
+            && (frame.mouse_reporting || frame.alternate_scroll)
+        {
+            let cell =
+                self.metrics
+                    .point_at(self.grid_bounds(), event.position, frame.cols, frame.rows);
+            let (dx, dy, mode) = match event.delta {
+                ScrollDelta::Pixels(delta) => (
+                    -f32::from(delta.x) * window.scale_factor(),
+                    -f32::from(delta.y) * window.scale_factor(),
+                    "pixel",
+                ),
+                ScrollDelta::Lines(delta) => (-delta.x, -delta.y, "line"),
+            };
+            self.send(
+                Input::Wheel(
+                    json!({"mods":modifiers(event.modifiers,window.capslock().on),
+                "delta_x":dx, "delta_y":dy, "delta_z":0, "delta_mode":mode,
+                "x":cell.col, "y":cell.row, "pixel":self.block_pixel(event.position,window)}),
+                ),
+                cx,
+            );
+        } else {
+            let rows = scroll_delta_rows(
+                event.delta,
+                self.metrics.height,
+                &mut self.input.wheel_remainder,
+            );
+            if rows != 0 {
+                self.selection = None;
+                self.input.drag_anchor = None;
+            }
+            if cx
+                .global::<crate::Preferences>()
+                .flag(crate::options::terminal::SMOOTH_SCROLL)
+            {
+                self.enqueue(
+                    crate::worker::Command::ScrollPixels {
+                        rows,
+                        fraction: self.input.wheel_remainder,
+                    },
+                    cx,
+                );
+            } else if rows != 0 {
+                self.scroll_rows(rows, cx);
+            }
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+}
+
+// XI2 delivers precise scroll valuators in fractional lines. Wayland touchpads
+// deliver pixels. Keep the remaining fraction for the following painted frame.
+fn scroll_delta_rows(delta: ScrollDelta, cell_height: gpui::Pixels, remainder: &mut f32) -> isize {
+    *remainder += match delta {
+        ScrollDelta::Pixels(delta) => -f32::from(delta.y) / f32::from(cell_height),
+        ScrollDelta::Lines(delta) => -delta.y,
+    };
+    let rows = remainder.trunc() as isize;
+    *remainder -= rows as f32;
+    rows
+}
+
+fn key_id(stroke: &Keystroke, us: bool) -> String {
+    let code = key_code(&stroke.key, us);
+    if code == "unidentified" {
+        stroke.key.to_lowercase()
+    } else {
+        code
+    }
+}
+
+// GPUI ranges are UTF-16 offsets. Expand a split surrogate to a complete scalar.
+pub(super) fn utf16_range(text: &str, range: Range<usize>) -> (Range<usize>, Range<usize>) {
+    let mut lower = (text.len(), text.encode_utf16().count());
+    let mut upper = lower;
+    let mut units = 0;
+    for (i, ch) in text.char_indices() {
+        let next = units + ch.len_utf16();
+        if (units..next).contains(&range.start) {
+            lower = (i, units);
+        }
+        if units >= range.end {
+            upper = (i, units);
+            break;
+        }
+        units = next;
+    }
+    (lower.0..upper.0.max(lower.0), lower.1..upper.1.max(lower.1))
+}
+
+pub(super) fn replace_utf16(
+    text: &mut String,
+    range: Range<usize>,
+    replacement: &str,
+    selection: Option<Range<usize>>,
+) -> (Range<usize>, Range<usize>) {
+    let (bytes, units) = utf16_range(text, range);
+    text.replace_range(bytes, replacement);
+    let start = units.start;
+    let len = replacement.encode_utf16().count();
+    let selection = selection.unwrap_or(len..len);
+    let low = selection.start.min(selection.end);
+    let high = selection.start.max(selection.end);
+    let (_, selection) = utf16_range(replacement, low..high);
+    let selected = start + selection.start..start + selection.end;
+    (start..start + len, selected)
+}
+
+impl EntityInputHandler for TerminalPane {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let (bytes, units) = utf16_range(&self.preedit, range);
+        *adjusted_range = Some(units);
+        Some(self.preedit[bytes].into())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        (!self.read_only).then(|| UTF16Selection {
+            range: self.input.ime_selection.clone(),
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        (!self.preedit.is_empty()).then(|| 0..self.preedit.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.preedit.clear();
+        self.input.ime_selection = 0..0;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only {
+            return;
+        }
+        if let Some(range) = range {
+            let (bytes, _) = utf16_range(&self.preedit, range);
+            self.preedit.replace_range(bytes, text);
+        } else {
+            self.preedit = text.to_owned();
+        }
+        let committed = std::mem::take(&mut self.preedit);
+        self.input.ime_selection = 0..0;
+        if !text.is_empty() {
+            self.send(ime_key(&committed), cx);
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only {
+            return;
+        }
+        let start = if let Some(range) = range {
+            let (bytes, units) = utf16_range(&self.preedit, range);
+            self.preedit.replace_range(bytes, text);
+            units.start
+        } else {
+            self.preedit = text.to_owned();
+            0
+        };
+        let count = text.encode_utf16().count();
+        let selected = selected.unwrap_or(count..count);
+        self.input.ime_selection = utf16_range(
+            &self.preedit,
+            start + selected.start.min(count)..start + selected.end.min(count),
+        )
+        .1;
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let cursor = self.frame.as_ref()?.cursor?;
+        let origin = gpui::point(
+            bounds.origin.x,
+            bounds.origin.y + self.grid_bounds().origin.y - self.bounds.origin.y,
+        );
+        Some(
+            self.metrics
+                .cell_bounds(Bounds::new(origin, bounds.size), cursor),
+        )
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_focus_press_does_not_start_a_selection_click_chain() {
+        let mut input = InputState {
+            ignored_click_count: 1,
+            ..InputState::default()
+        };
+        assert_eq!(input.selection_click_count(2), 1);
+        assert_eq!(input.selection_click_count(3), 2);
+
+        assert_eq!(input.selection_click_count(1), 1);
+        assert_eq!(input.selection_click_count(2), 2);
+    }
+
+    #[test]
+    fn pixel_and_fractional_line_events_share_precise_scroll_positions() {
+        use gpui::{point, px};
+        let mut fraction = 0.;
+        assert_eq!(
+            scroll_delta_rows(
+                ScrollDelta::Pixels(point(px(0.), px(6.))),
+                px(24.),
+                &mut fraction
+            ),
+            0
+        );
+        assert_eq!(fraction, -0.25);
+        assert_eq!(
+            scroll_delta_rows(ScrollDelta::Lines(point(0., 0.9)), px(24.), &mut fraction),
+            -1
+        );
+        assert!((fraction + 0.15).abs() < 0.00001);
+    }
+    #[test]
+    fn option_key_modes_preserve_left_right_and_layout_text() {
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        for (mode, sides, mods, text) in [
+            ("alt", [true, false], "alt", "b"),
+            ("leftAlt", [true, false], "alt", "b"),
+            ("leftAlt", [false, true], "", "∫"),
+            ("rightAlt", [true, false], "", "∫"),
+            ("rightAlt", [false, true], "alt", "b"),
+            ("characters", [true, false], "", "∫"),
+        ] {
+            let event = option_key_event(
+                &stroke("b", Some("b"), alt),
+                alt,
+                false,
+                true,
+                "press",
+                sides,
+                mode,
+            );
+            assert_eq!(event["mods"], mods);
+            assert_eq!(event["text"], text);
+        }
+        let local = option_key_event(
+            &stroke("q", Some("@"), alt),
+            alt,
+            false,
+            false,
+            "press",
+            [false, true],
+            "characters",
+        );
+        assert_eq!(local["text"], "@");
+    }
+    #[test]
+    fn synthesizes_a_single_rex_key_using_logical_and_physical_spellings() -> anyhow::Result<()> {
+        for (chord, code, mods, text) in [
+            ("CTRL+L", "key_l", "ctrl", "l"),
+            ("opt+[KeyB]", "key_b", "alt", "b"),
+            ("Command+Shift+=", "equal", "shift+super", "+"),
+            ("[Digit1]", "digit_1", "", "1"),
+            ("Shift+[Slash]", "slash", "shift", "?"),
+            ("[ArrowLeft]", "arrow_left", "", ""),
+            ("[PageDown]", "page_down", "", ""),
+            ("[Numpad1]", "numpad_1", "", ""),
+            ("return", "enter", "", ""),
+            ("f12", "f12", "", ""),
+            ("ä", "unidentified", "", "ä"),
+        ] {
+            let event = chord_event(chord)?;
+            assert_eq!(event["key"], code, "{chord}");
+            assert_eq!(event["mods"], mods, "{chord}");
+            assert_eq!(event["text"], text, "{chord}");
+            assert_eq!(event["action"], "press");
+        }
+        for invalid in [
+            "", "ctrl+", "ctrl++", "hyper+a", "ctrl+b>c", "[Unset]", "key_a", "ctrl+\n",
+        ] {
+            assert!(chord_event(invalid).is_err(), "{invalid}");
+        }
+        Ok(())
+    }
+
+    fn stroke(key: &str, text: Option<&str>, modifiers: Modifiers) -> Keystroke {
+        Keystroke {
+            key: key.into(),
+            key_char: text.map(str::to_owned),
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn reports_layout_text_and_known_physical_keys() {
+        let ctrl = Modifiers::control();
+        let key = key_event(&stroke("c", None, ctrl), ctrl, false, true, "press");
+        assert_eq!(
+            (
+                key["key"].as_str(),
+                key["mods"].as_str(),
+                key["text"].as_str(),
+                key["unshifted_codepoint"].as_u64()
+            ),
+            (Some("key_c"), Some("ctrl"), Some(""), Some(99))
+        );
+        let key = key_event(&stroke("c", None, ctrl), ctrl, false, false, "press");
+        assert_eq!(key["key"], "unidentified");
+        assert_eq!(key["text"], "c");
+        let shift = Modifiers::shift();
+        let key = key_event(
+            &stroke("?", Some("?"), Modifiers::default()),
+            shift,
+            false,
+            true,
+            "press",
+        );
+        assert_eq!(key["key"], "slash");
+        assert_eq!(key["unshifted_codepoint"], u32::from('/'));
+        assert_eq!(key["consumed_mods"], "shift");
+        let key = key_event(
+            &stroke("q", Some("ą"), Modifiers::default()),
+            Modifiers::default(),
+            false,
+            false,
+            "press",
+        );
+        assert_eq!(key["key"], "unidentified");
+        assert_eq!(key["text"], "ą");
+        assert_eq!(key["unshifted_codepoint"], u32::from('ą'));
+    }
+
+    #[test]
+    fn ime_ranges_preserve_unicode_boundaries() {
+        let text = "a🦀本";
+        let (bytes, units) = utf16_range(text, 2..3);
+        assert_eq!(&text[bytes], "🦀");
+        assert_eq!(units, 1..3);
+        assert_eq!(utf16_range(text, 3..4).1, 3..4);
+        assert_eq!(utf16_range(text, 99..99).1, 4..4);
+    }
+
+    #[test]
+    fn marked_replacement_orders_and_snaps_selection_to_utf16_boundaries() {
+        let mut text = "aXb".to_owned();
+        let selection = Range { start: 2, end: 1 };
+        let (marked, selected) = replace_utf16(&mut text, 1..2, "🦀!", Some(selection));
+        assert_eq!(text, "a🦀!b");
+        assert_eq!(marked, 1..4);
+        assert_eq!(selected, 1..3);
+    }
+}

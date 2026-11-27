@@ -1,0 +1,333 @@
+"""Exercise the X11 system and primary clipboards against real Rex terminals."""
+
+import base64
+import io
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import sys
+import termios
+import time
+import tty
+
+from PIL import Image, ImageChops, ImageGrab
+from Xlib import X, XK
+from Xlib.ext import xtest
+
+
+def prepare_copy_override():
+    path = Path.home() / "rexorz" / "shortcuts.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "bindings": [
+                    {"action": "client.tab.new", "keys": ["ctrl+t"]},
+                    {"action": "pane.copy", "keys": ["ctrl+t"]},
+                ],
+                "removals": [],
+            }
+        )
+    )
+
+
+def record_pastes(directory):
+    """Capture bracketed paste verbatim while letting the kernel deliver Ctrl+C."""
+    original = termios.tcgetattr(0)
+    try:
+        tty.setraw(0)
+        mode = termios.tcgetattr(0)
+        mode[3] |= termios.ISIG
+        termios.tcsetattr(0, termios.TCSANOW, mode)
+        signal.signal(signal.SIGINT, lambda *_: (directory / "interrupted").touch())
+        os.write(1, b"\x1b[?2004h")
+        with (directory / "received").open("wb", buffering=0) as dest:
+            while data := os.read(0, 4096):
+                dest.write(data)
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, original)
+
+
+def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
+    def session_view():
+        return json.loads(rex("api", "call", "-s", session, "session.view"))
+
+    def focused():
+        view = session_view()
+        tab = next(
+            w for w in view["windows"] if w["window_id"] == view["active_window_id"]
+        )
+        return tab["focused_block_id"]
+
+    def send(block, text):
+        rex("send", "-s", session, "-b", block, text)
+
+    def click(xpos, ypos, button=1):
+        xtest.fake_input(x, X.MotionNotify, x=xpos, y=ypos)
+        xtest.fake_input(x, X.ButtonPress, button)
+        xtest.fake_input(x, X.ButtonRelease, button)
+        x.sync()
+
+    def key(*names):
+        codes = [x.keysym_to_keycode(XK.string_to_keysym(name)) for name in names]
+        for code in codes:
+            xtest.fake_input(x, X.KeyPress, code)
+        for code in reversed(codes):
+            xtest.fake_input(x, X.KeyRelease, code)
+        x.sync()
+
+    def external_clip(data, target):
+        subprocess.run(
+            ["xclip", "-i", "-selection", "clipboard", "-target", target],
+            input=data,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+
+    def copied(selection, target="UTF8_STRING"):
+        p = subprocess.run(
+            ["xclip", "-o", "-selection", selection, "-target", target],
+            capture_output=True,
+            timeout=2,
+        )
+        return p.stdout.decode() if p.returncode == 0 else None
+
+    def colored_cells(box, color):
+        image = ImageGrab.grab(bbox=box, xdisplay=os.environ["DISPLAY"]).convert("RGB")
+        r, g, b = ImageChops.difference(
+            image, Image.new("RGB", image.size, color)
+        ).split()
+        mask = ImageChops.lighter(r, ImageChops.lighter(g, b)).point(
+            lambda v: 0 if v else 255
+        )
+        return mask.getbbox()
+
+    source = focused()
+    rex("split", "-s", session, "--split=right", "--", "/bin/sh")
+    destination = until(
+        "second shell", lambda: (block if (block := focused()) != source else None)
+    )
+    script = Path(__file__).resolve()
+    recorder = shlex.join([sys.executable, str(script), "--record", str(directory)])
+    send(
+        destination,
+        f"printf '\\033[48;2;71;101;174m     \\033[0m\\n'; exec {recorder}\n",
+    )
+    received = directory / "received"
+    until("terminal input recorder", received.exists)
+    window.set_input_focus(X.RevertToParent, X.CurrentTime)
+    until(
+        "right terminal rendered",
+        lambda: colored_cells((460, 0, 930, 610), (71, 101, 174)),
+    )
+    click(90, 145)
+    until("source pane focus", lambda: focused() == source)
+
+    marker = "REX_SELECTION"
+    color = (45, 143, 130)
+    suffix = " next token " + "wrapped " * 12 + "end"
+    send(
+        source,
+        f"printf '\\033[2J\\033[H\\033[48;2;45;143;130m{marker}\\033[0m{suffix}\\n'\n",
+    )
+    left, top, right, bottom = until(
+        "rendered source text", lambda: colored_cells((0, 0, 460, 610), color)
+    )
+    y = (top + bottom) // 2
+    word_x = (left + right) // 2
+    external_clip(b"before selection", "UTF8_STRING")
+    click(word_x, y)
+    click(word_x, y)
+    until("double click copied the word", lambda: copied("clipboard") == marker)
+    time.sleep(0.6)
+    for _ in range(3):
+        click(word_x, y)
+    until(
+        "triple click copied the soft-wrapped logical line",
+        lambda: copied("clipboard") == marker + suffix,
+    )
+    time.sleep(0.6)
+    cell_width = (right - left) / len(marker)
+    next_word = round(right + 3 * cell_width)
+    click(next_word, y)
+    xtest.fake_input(x, X.ButtonPress, 1)
+    xtest.fake_input(x, X.MotionNotify, x=word_x, y=y)
+    xtest.fake_input(x, X.ButtonRelease, 1)
+    x.sync()
+    until(
+        "backwards word drag retained whole words",
+        lambda: copied("clipboard") == marker + " next",
+    )
+    time.sleep(0.6)
+    print(
+        "PASS double-click word, backwards word drag and triple-click wrapped line via physical mouse",
+        flush=True,
+    )
+    xtest.fake_input(x, X.MotionNotify, x=left + 1, y=y)
+    xtest.fake_input(x, X.ButtonPress, 1)
+    xtest.fake_input(x, X.MotionNotify, x=right - 2, y=y)
+    xtest.fake_input(x, X.ButtonRelease, 1)
+    x.sync()
+    until(
+        "selected text automatically available to external apps",
+        lambda: copied("clipboard") == marker,
+    )
+    until("selected text available on X11 PRIMARY", lambda: copied("primary") == marker)
+    for target in ("text/plain;charset=utf-8", "text/plain;charset=UTF-8"):
+        assert copied("clipboard", target) == marker, target
+    copy_keys = [
+        (("Control_L", "c"), "Ctrl+C"),
+        (("Control_L", "Shift_L", "c"), "Ctrl+Shift+C"),
+    ]
+    if not remote:
+        copy_keys.append((("Control_L", "t"), "remapped Ctrl+T"))
+    for chord, label in copy_keys:
+        external_clip(b"overwritten", "UTF8_STRING")
+        until("external clipboard owner", lambda: copied("clipboard") == "overwritten")
+        key(*chord)
+        until(
+            f"{label} restored the selected text", lambda: copied("clipboard") == marker
+        )
+
+    click(700, 145)
+    until("destination pane focus", lambda: focused() == destination)
+    expected = bytearray()
+
+    def expect_paste(text):
+        expected.extend(b"\x1b[200~" + text.encode() + b"\x1b[201~")
+        until(
+            "exact bracketed paste at destination",
+            lambda: received.read_bytes() == expected,
+        )
+
+    key("Control_L", "Shift_L", "v")
+    expect_paste(marker)
+    external = "external café Ω"
+    external_clip(external.encode(), "UTF8_STRING")
+    until("external UTF-8 clipboard contents", lambda: copied("clipboard") == external)
+    key("Control_L", "v")
+    expect_paste(external)
+    key("Shift_L", "Insert")
+    expect_paste(marker)
+    click(700, 145, button=2)
+    expect_paste(marker)
+    for _ in range(3):
+        click(705, 495)
+    key("Control_L", "c")
+    until(
+        "Ctrl+C interrupted the foreground process", (directory / "interrupted").exists
+    )
+    assert received.read_bytes() == expected
+    print(
+        "PASS selection, external clipboard, cross-pane paste, Shift+Insert, middle-click and SIGINT",
+        flush=True,
+    )
+    if not remote:
+        tabs = [tab["window_id"] for tab in session_view()["windows"]]
+        key("Control_L", "t")
+        expected.extend(b"\x14")
+        until(
+            "remapped Copy reaches an unselected PTY",
+            lambda: received.read_bytes() == expected,
+        )
+        assert [tab["window_id"] for tab in session_view()["windows"]] == tabs
+        print(
+            "PASS remapped Copy reaches the terminal without opening a tab", flush=True
+        )
+
+    def tui_copy(text, stamp):
+        # Remote TUIs such as OpenCode write OSC 52 to their PTY. No text is
+        # selected in the terminal emulator during this test.
+        finished = directory / stamp
+        send(
+            source,
+            shlex.join([sys.executable, str(script), "--osc", text, str(finished)])
+            + "\n",
+        )
+        until("clipboard sequence emitted by TUI", finished.exists)
+
+    tui_copy("background text", "background-copy")
+    time.sleep(0.25)
+    assert focused() == destination and copied("clipboard") == external
+    click(90, 65)
+    until("copying TUI in foreground", lambda: focused() == source)
+    tui_text = "Copied from the TUI: café λ\nsecond line"
+    tui_copy(tui_text, "foreground-copy")
+    until(
+        "foreground TUI wrote the system clipboard",
+        lambda: copied("clipboard") == tui_text,
+    )
+    click(700, 145)
+    until("TUI paste destination", lambda: focused() == destination)
+    key("Control_L", "v")
+    expect_paste(tui_text)
+    print(
+        "PASS split OSC 52 from foreground TUI, background isolation and cross-terminal paste",
+        flush=True,
+    )
+
+    click(90, 118)
+    until("image target shell focused", lambda: focused() == source)
+    source_image = Image.new("RGB", (3, 2), "#3169d2")
+    source_image.putpixel((1, 0), (25, 138, 39))
+    png = io.BytesIO()
+    source_image.save(png, format="PNG")
+    external_clip(png.getvalue(), "image/png")
+    until(
+        "external PNG offered",
+        lambda: x.get_selection_owner(x.intern_atom("CLIPBOARD")),
+    )
+    receipt = directory / "image-path"
+    send(
+        source,
+        shlex.join([sys.executable, str(script), "--image-receipt", str(receipt)])
+        + " ",
+    )
+    key("Control_L", "v")
+    until(
+        "uploaded filename pasted in the intended shell",
+        lambda: "clipboard.png"
+        in rex("capture", "-s", session, "-b", source, "--trim", "--unwrap"),
+    )
+    send(source, "\n")
+    until(
+        "shell opened pasted image", lambda: receipt.exists() and receipt.stat().st_size
+    )
+    path, size, pixels = json.loads(receipt.read_text())
+    pasted = Path(path)
+    assert pasted.is_absolute() and pasted.name == "clipboard.png", pasted
+    if remote:
+        assert pasted.is_relative_to(directory / "state" / "uploads"), pasted
+    assert (
+        tuple(size) == source_image.size
+        and bytes.fromhex(pixels) == source_image.tobytes()
+    )
+    print(
+        "PASS clipboard image pasted as a shell-readable PNG with original pixels",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--record":
+        record_pastes(Path(sys.argv[2]))
+    elif sys.argv[1] == "--image-receipt":
+        receipt, image = map(Path, sys.argv[2:])
+        with Image.open(image) as actual:
+            receipt.write_text(
+                json.dumps(
+                    [str(image), actual.size, actual.convert("RGB").tobytes().hex()]
+                )
+            )
+    elif sys.argv[1] == "--osc":
+        payload = base64.b64encode(sys.argv[2].encode())
+        os.write(1, b"\x1b[?1049h")
+        for part in (b"\x1b]", b"52;c;", payload[:3], payload[3:], b"\x1b", b"\\"):
+            os.write(1, part)
+            time.sleep(0.03)
+        os.write(1, b"\x1b[?1049l")
+        Path(sys.argv[3]).touch()

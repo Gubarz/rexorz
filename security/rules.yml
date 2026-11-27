@@ -1,0 +1,88 @@
+rules:
+  - id: rust-tls-verification-disabled
+    languages: [rust]
+    severity: ERROR
+    message: Keep TLS certificate and hostname verification enabled.
+    pattern-either:
+      - pattern: $CLIENT.danger_accept_invalid_certs(true)
+      - pattern: $CLIENT.danger_accept_invalid_hostnames(true)
+      - pattern: $CLIENT.disable_verification(true)
+
+  - id: rust-ssh-host-verification-disabled
+    languages: [rust]
+    severity: ERROR
+    message: Keep SSH host verification enabled. Use a known_hosts entry or ask the operator to verify the host.
+    pattern-either:
+      - pattern: $COMMAND.arg("StrictHostKeyChecking=no")
+      - pattern: $COMMAND.args([..., "StrictHostKeyChecking=no", ...])
+      - pattern: $COMMAND.arg("StrictHostKeyChecking=off")
+      - pattern: $COMMAND.args([..., "StrictHostKeyChecking=off", ...])
+
+  - id: python-subprocess-shell
+    languages: [python]
+    severity: ERROR
+    message: Pass an argument list and keep shell interpretation disabled.
+    patterns:
+      - pattern: subprocess.$LAUNCH(..., shell=True, ...)
+      - metavariable-regex:
+          metavariable: $LAUNCH
+          regex: ^(Popen|run|call|check_call|check_output)$
+
+  - id: python-unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: Use a data-only format for plugin messages and other input. Pickle can execute code.
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+
+  - id: python-tls-verification-disabled
+    languages: [python]
+    severity: ERROR
+    message: Use a verified TLS context and configure a CA for private certificates.
+    pattern-either:
+      - pattern: ssl._create_unverified_context(...)
+      - pattern: requests.$METHOD(..., verify=False, ...)
+
+  - id: javascript-child-process-shell
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Use execFile or spawn with an argument array and shell interpretation disabled.
+    pattern-either:
+      - pattern: child_process.exec(...)
+      - pattern: child_process.execSync(...)
+      - pattern: require("node:child_process").exec(...)
+      - pattern: require("node:child_process").execSync(...)
+      - patterns:
+          - pattern-inside: |
+              import { ..., $METHOD as $EXEC, ... } from "$MODULE";
+              ...
+          - pattern: $EXEC(...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^exec(Sync)?$
+          - metavariable-regex:
+              metavariable: $MODULE
+              regex: ^(node:)?child_process$
+      - patterns:
+          - pattern-inside: |
+              import { ..., $EXEC, ... } from "$MODULE";
+              ...
+          - pattern: $EXEC(...)
+          - metavariable-regex:
+              metavariable: $EXEC
+              regex: ^exec(Sync)?$
+          - metavariable-regex:
+              metavariable: $MODULE
+              regex: ^(node:)?child_process$
+      - pattern: |
+          ({..., shell: true, ...})
+
+  - id: javascript-tls-verification-disabled
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Keep TLS certificate verification enabled and configure a CA for private certificates.
+    pattern-either:
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+      - pattern: |
+          ({..., rejectUnauthorized: false, ...})

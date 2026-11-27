@@ -1,0 +1,1542 @@
+use crate::copy_mode::CopyMode;
+use crate::grid::{FindMarks, GridFrame, GridPoint, GridRenderer, MouseSelectionUnit};
+use crate::workspace_worker::{MAX_PENDING_INPUTS, WorkspaceCommands};
+use anyhow::{Context, Result};
+use futures_util::{FutureExt, StreamExt, future::Either, stream::FuturesOrdered};
+use ghostty_vt::{
+    Terminal,
+    screen::Screen,
+    search::{Search, Status},
+    selection::Selection,
+    terminal::{CursorStyle, Mode, PointSpace},
+};
+use rex_client::{
+    connection::{
+        Attachment, DataInterruption, Input, PaneControl, RequestRejected, TerminalData,
+        TerminalDataError,
+    },
+    terminal::{TerminalMirror, TerminalProgress},
+};
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    pin::Pin,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    time,
+};
+use tokio_tungstenite::tungstenite::Bytes;
+
+mod frame_schedule;
+mod scrollback;
+use frame_schedule::{FrameDemand, FrameDraw, FrameSchedule, FrameWake};
+use scrollback::ScrollbackCompression;
+
+pub enum Command {
+    Visible(bool),
+    Copy {
+        action: String,
+        args: serde_json::Value,
+        count: u32,
+    },
+    CopyCursorLink(oneshot::Sender<Result<Option<String>>>),
+    SelectAll,
+    SelectByMouse {
+        start: GridPoint,
+        end: GridPoint,
+        unit: MouseSelectionUnit,
+        finished: bool,
+    },
+    ClearSelection,
+    CopyAll,
+    Input {
+        event: Input,
+        reply: Option<oneshot::Sender<Result<()>>>,
+        preview_resize: bool,
+    },
+    CursorDefaults {
+        style: CursorStyle,
+        blink: bool,
+    },
+    Scroll(isize),
+    ScrollPixels {
+        rows: isize,
+        fraction: f32,
+    },
+    JumpPrompt {
+        previous: bool,
+    },
+    Find(Option<String>),
+    FindNext {
+        previous: bool,
+    },
+    Close,
+}
+
+impl Command {
+    fn is_layout_resize(&self) -> bool {
+        matches!(
+            self,
+            Self::Input {
+                event: Input::Resize { .. },
+                reply: None,
+                ..
+            }
+        )
+    }
+}
+
+/// When the worker falls behind a drag, only its latest consecutive grid size
+/// matters. Typing, mouse events and commands with receipts keep their order.
+async fn next_command(
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    buffered: &mut Option<Command>,
+) -> Option<Command> {
+    let mut command = match buffered.take() {
+        Some(command) => command,
+        None => commands.recv().await?,
+    };
+    if command.is_layout_resize() {
+        while let Ok(next) = commands.try_recv() {
+            if !next.is_layout_resize() {
+                *buffered = Some(next);
+                break;
+            }
+            command = next;
+        }
+    }
+    Some(command)
+}
+
+pub enum Update {
+    OwnershipReleased,
+    CopyStopped(Option<String>),
+    Clipboard(String),
+    MouseClipboard(String),
+    ProgramClipboard(std::sync::Arc<rex_client::connection::TerminalClipboardWrite>),
+    Frame(GridFrame),
+    Progress(Option<TerminalProgress>),
+    Session(String),
+    Status(Option<String>),
+}
+
+fn select_by_mouse(
+    term: &Terminal,
+    start: GridPoint,
+    end: GridPoint,
+    unit: MouseSelectionUnit,
+) -> Result<()> {
+    use ghostty_vt::{
+        selection::{SelectLineOptions, SelectWordBetweenOptions},
+        terminal::{Point, PointCoordinate},
+    };
+    let cols = term.cols()?;
+    let rows = term.rows()?;
+    let cell = |p: GridPoint| {
+        term.grid_ref(Point::Viewport(PointCoordinate {
+            x: p.col.min(cols.saturating_sub(1)),
+            y: u32::from(p.row.min(rows.saturating_sub(1))),
+        }))
+    };
+    let select = |p: GridPoint, towards: GridPoint| -> Result<_> {
+        Ok(match unit {
+            MouseSelectionUnit::Word => {
+                term.select_word_between(SelectWordBetweenOptions::new(cell(p)?, cell(towards)?))?
+            }
+            MouseSelectionUnit::Line => term.select_line(SelectLineOptions::new(cell(p)?))?,
+        })
+    };
+    let (start, end) = (start.min(end), start.max(end));
+    let first = select(start, end)?;
+    let range = if start == end {
+        first
+    } else {
+        match (first, select(end, start)?) {
+            (Some(a), Some(b)) => Some(Selection::new(a.start(), b.end(), false)),
+            (a, b) => a.or(b),
+        }
+    };
+    term.set_selection(range.as_ref())?;
+    Ok(())
+}
+
+pub enum PaneTarget {
+    Pinned {
+        socket: PathBuf,
+        session: Option<String>,
+        block: String,
+        startup: Option<rex_client::remote::reconnect::SshStartup>,
+        remote: bool,
+    },
+    Workspace {
+        connection: WorkspaceCommands,
+        session: String,
+        block: String,
+    },
+}
+
+enum PaneConnection {
+    Pinned {
+        control: PaneControl,
+        data: Box<TerminalData>,
+    },
+    Workspace {
+        data: Box<TerminalData>,
+        recovery: DataRecovery,
+        connection: WorkspaceCommands,
+        session: String,
+        block: String,
+    },
+}
+
+enum DataStep {
+    Continue,
+    FreshSnapshot,
+    Closed,
+}
+
+#[derive(Default)]
+struct DataRecovery {
+    accepted: u64,
+}
+
+impl DataRecovery {
+    fn accept(&mut self, bytes: usize) -> Result<()> {
+        self.accepted = self
+            .accepted
+            .checked_add(bytes as u64)
+            .context("terminal stream byte count overflow")?;
+        Ok(())
+    }
+
+    async fn recover<D>(
+        &mut self,
+        data: &mut D,
+        interruption: DataInterruption,
+        closed: impl Future<Output = ()>,
+        resume: impl AsyncFnOnce(&D, u64) -> Result<D>,
+        check_control: impl Future<Output = Result<()>>,
+        replace: impl Future<Output = Result<D>>,
+    ) -> Result<DataStep> {
+        tokio::pin!(closed);
+        if interruption == DataInterruption::Resume {
+            match while_control_open(closed.as_mut(), resume(data, self.accepted)).await {
+                Some(Ok(resumed)) => {
+                    let Some(checked) = while_control_open(closed, check_control).await else {
+                        return Ok(DataStep::Closed);
+                    };
+                    checked?;
+                    *data = resumed;
+                    return Ok(DataStep::Continue);
+                }
+                Some(Err(_)) => (),
+                None => return Ok(DataStep::Closed),
+            }
+        }
+        let Some(replacement) = while_control_open(closed, replace).await else {
+            return Ok(DataStep::Closed);
+        };
+        *data = replacement?;
+        self.accepted = 0;
+        Ok(DataStep::FreshSnapshot)
+    }
+}
+
+async fn while_control_open<T>(
+    mut closed: Pin<&mut impl Future<Output = ()>>,
+    operation: impl Future<Output = T>,
+) -> Option<T> {
+    let result = tokio::select! {
+        biased;
+        _ = &mut closed => return None,
+        result = operation => result,
+    };
+    closed.now_or_never().is_none().then_some(result)
+}
+
+async fn retry_terminal_open<T>(mut open: impl AsyncFnMut() -> Result<T>) -> Result<T> {
+    let mut delay = Duration::from_millis(100);
+    loop {
+        match open().await {
+            Err(error) if TerminalDataError::can_retry(&error) => {
+                time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(1));
+            }
+            result => return result,
+        }
+    }
+}
+
+impl PaneConnection {
+    async fn open(target: PaneTarget) -> Result<Self> {
+        Ok(match target {
+            PaneTarget::Pinned {
+                socket,
+                session,
+                block,
+                startup,
+                remote,
+            } => {
+                if let Some(startup) = startup {
+                    rex_client::remote::reconnect::wait_ssh_start(startup).await?;
+                }
+                let (control, data) = retry_terminal_open(async || {
+                    Attachment::open_interactive_with_compression(
+                        &socket,
+                        session.as_deref(),
+                        Some(&block),
+                        remote,
+                    )
+                    .await
+                })
+                .await
+                .with_context(|| format!("attaching through {}", socket.display()))?
+                .into_pane();
+                Self::Pinned {
+                    control,
+                    data: Box::new(data),
+                }
+            }
+            PaneTarget::Workspace {
+                connection,
+                session,
+                block,
+            } => {
+                let data = retry_terminal_open(async || {
+                    connection
+                        .open_terminal(session.clone(), block.clone())
+                        .await
+                })
+                .await?;
+                Self::Workspace {
+                    data: Box::new(data),
+                    recovery: DataRecovery::default(),
+                    connection,
+                    session,
+                    block,
+                }
+            }
+        })
+    }
+
+    fn channel_nonce(&self) -> u64 {
+        match self {
+            Self::Pinned { data, .. } | Self::Workspace { data, .. } => data.channel_nonce(),
+        }
+    }
+    async fn next_chunk(&mut self) -> Result<Option<Bytes>> {
+        match self {
+            Self::Pinned { control, data } => {
+                tokio::select! {
+                    chunk = data.next_payload() => chunk,
+                    closed = control.wait_for_close() => closed.map(|()| None),
+                }
+            }
+            Self::Workspace {
+                data, connection, ..
+            } => tokio::select! {
+                biased;
+                _ = connection.closed() => Ok(None),
+                chunk = data.next_payload() => chunk,
+            },
+        }
+    }
+
+    async fn accept_chunk(
+        &mut self,
+        chunk: Result<Option<Bytes>>,
+        mirror: &mut TerminalMirror,
+    ) -> Result<DataStep> {
+        match chunk {
+            Ok(Some(bytes)) => {
+                mirror.push(&bytes)?;
+                if let Self::Workspace { recovery, .. } = self {
+                    recovery.accept(bytes.len())?;
+                }
+                Ok(DataStep::Continue)
+            }
+            Ok(None) => Ok(DataStep::Closed),
+            Err(error) => {
+                let Self::Workspace {
+                    data,
+                    recovery,
+                    connection,
+                    session,
+                    block,
+                } = self
+                else {
+                    return Err(error);
+                };
+                let Some(interruption) = error.downcast_ref::<DataInterruption>() else {
+                    return Err(error);
+                };
+                recovery
+                    .recover(
+                        data.as_mut(),
+                        *interruption,
+                        connection.closed(),
+                        TerminalData::resume,
+                        connection.check_control(),
+                        retry_terminal_open(async || {
+                            connection.replace_terminal(session, block).await
+                        }),
+                    )
+                    .await
+            }
+        }
+    }
+
+    async fn read_snapshot(&mut self, mirror: &mut TerminalMirror) -> Result<bool> {
+        time::timeout(Duration::from_secs(30), async {
+            while !mirror.is_ready() {
+                let chunk = self.next_chunk().await;
+                match self.accept_chunk(chunk, mirror).await? {
+                    DataStep::Continue => (),
+                    DataStep::FreshSnapshot => *mirror = TerminalMirror::new(self.channel_nonce()),
+                    DataStep::Closed => return Ok(false),
+                }
+            }
+            Ok(true)
+        })
+        .await
+        .context("timed out waiting for terminal snapshot")?
+    }
+    async fn begin_input(
+        &mut self,
+        event: Input,
+    ) -> Result<impl Future<Output = Result<()>> + use<>> {
+        match self {
+            Self::Pinned { control, .. } => Ok(Either::Left(control.begin_input(event).await?)),
+            Self::Workspace {
+                connection,
+                session,
+                block,
+                ..
+            } => Ok(Either::Right(
+                connection.terminal_input(session, block, event),
+            )),
+        }
+    }
+    #[cfg(test)]
+    async fn input(&mut self, event: Input) -> Result<()> {
+        self.begin_input(event).await?.await
+    }
+    async fn close(&mut self) -> Result<()> {
+        match self {
+            Self::Pinned { control, data } => {
+                let closed = data.close().await;
+                closed.and(control.close().await)
+            }
+            Self::Workspace {
+                data,
+                connection,
+                session,
+                block,
+                ..
+            } => {
+                let closed = data.close().await;
+                let released = connection.release_terminal(session, block).await;
+                closed.and(released)
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct OutputWatch(AtomicU8);
+
+impl OutputWatch {
+    const VISIBLE: u8 = 0;
+    const HIDDEN: u8 = 1;
+    const UNSEEN: u8 = 2;
+
+    pub(super) fn set_visible(&self, visible: bool) {
+        self.0.store(
+            if visible { Self::VISIBLE } else { Self::HIDDEN },
+            Ordering::Relaxed,
+        );
+    }
+
+    fn received_output(&self) {
+        if self.0.load(Ordering::Relaxed) == Self::HIDDEN {
+            let _ = self.0.compare_exchange(
+                Self::HIDDEN,
+                Self::UNSEEN,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    pub(crate) fn is_unseen(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == Self::UNSEEN
+    }
+}
+
+pub(super) struct PaneUpdates {
+    receiver: async_channel::Receiver<Update>,
+    consumed: std::sync::Arc<tokio::sync::Notify>,
+    progress: watch::Receiver<Option<TerminalProgress>>,
+    pub(super) output_watch: Arc<OutputWatch>,
+}
+
+impl PaneUpdates {
+    #[cfg(test)]
+    pub(super) fn is_full(&self) -> bool {
+        self.receiver.is_full()
+    }
+
+    pub(super) async fn recv(&mut self) -> Result<Update, async_channel::RecvError> {
+        let update = tokio::select! {
+            Ok(()) = self.progress.changed() => {
+                return Ok(Update::Progress(*self.progress.borrow_and_update()));
+            }
+            update = self.receiver.recv() => update,
+        };
+        let update = match update {
+            Ok(update) => update,
+            Err(error) => {
+                self.progress.changed().await.map_err(|_| error)?;
+                return Ok(Update::Progress(*self.progress.borrow_and_update()));
+            }
+        };
+        self.consumed.notify_one();
+        Ok(update)
+    }
+}
+
+pub struct Worker {
+    commands: mpsc::UnboundedSender<Command>,
+    stop: Option<oneshot::Sender<()>>,
+    output: async_channel::Receiver<Update>,
+    finished: std::sync::mpsc::Receiver<()>,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct WorkerCompletion(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for WorkerCompletion {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl Worker {
+    pub fn start(
+        target: PaneTarget,
+        read_only: bool,
+    ) -> Result<(Self, mpsc::UnboundedSender<Command>, PaneUpdates)> {
+        let (commands, mut inputs) = mpsc::unbounded_channel();
+        let (updates, output) = async_channel::bounded(1);
+        let (progress, latest_progress) = watch::channel(None);
+        let consumed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let during_follow = consumed.clone();
+        let output_watch = Arc::new(OutputWatch::default());
+        let worker_watch = output_watch.clone();
+        let (stop, mut stopping) = oneshot::channel();
+        let (complete, finished) = std::sync::mpsc::sync_channel(1);
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let completion = WorkerCompletion(done.clone());
+        let workspace = match &target {
+            PaneTarget::Workspace { connection, .. } => Some(connection.clone()),
+            PaneTarget::Pinned { .. } => None,
+        };
+        crate::runtime::on_terminal_thread(Box::new(move || {
+            tokio::task::spawn_local(async move {
+                let _completion = completion;
+                let run = async {
+                    let mut attachment = tokio::select! {
+                        _ = &mut stopping => return Ok(()),
+                        a = PaneConnection::open(target) => a?,
+                    };
+                    let result = {
+                        let mut handling = Box::pin(follow(
+                            &mut attachment,
+                            &mut inputs,
+                            &updates,
+                            &during_follow,
+                            &progress,
+                            &worker_watch,
+                            read_only,
+                        ));
+                        tokio::select! {
+                            // Finish input that was queued immediately before the window closed.
+                            _ = &mut stopping => time::timeout(Duration::from_secs(2), handling)
+                                .await.context("timed out detaching from Rex")?,
+                            result = &mut handling => result,
+                        }
+                    };
+                    progress.send_if_modified(|value| value.take().is_some());
+                    let closed = attachment.close().await;
+                    result.and(closed)
+                }
+                .await;
+                if let Err(error) = run
+                    && !updates.is_closed()
+                    && !workspace.as_ref().is_some_and(WorkspaceCommands::is_closed)
+                {
+                    let message = format!("{error:#}");
+                    eprintln!("rexorz: {message}");
+                    let _ = updates.send(Update::Status(Some(message))).await;
+                }
+                let _ = complete.send(());
+            });
+        }))?;
+        Ok((
+            Self {
+                commands: commands.clone(),
+                stop: Some(stop),
+                output: output.clone(),
+                finished,
+                done,
+            },
+            commands,
+            PaneUpdates {
+                receiver: output,
+                consumed,
+                progress: latest_progress,
+                output_watch,
+            },
+        ))
+    }
+
+    pub fn shutdown(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            self.output.close();
+            let _ = self.commands.send(Command::Close);
+            let _ = stop.send(());
+        }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.done.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn close(mut self) -> Result<()> {
+        self.shutdown();
+        self.finished
+            .recv()
+            .context("terminal worker stopped unexpectedly")
+    }
+}
+
+/// Capture speculative geometry from a private VT. The authoritative VT and
+/// its scrollback still belong to the server which owns this size claim.
+fn resize_preview(
+    live: &Terminal,
+    cols: u16,
+    rows: u16,
+    cell_width: u32,
+    cell_height: u32,
+) -> Result<GridFrame> {
+    let snapshot = ghostty_vt::snapshot::encode(live)?;
+    let mut local = ghostty_vt::snapshot::Decoder::from_slice(&snapshot).decode()?;
+    local.resize(cols, rows, cell_width, cell_height)?;
+    GridRenderer::new()?.capture(&local)
+}
+
+struct FrameCapture {
+    renderer: GridRenderer,
+    schedule: FrameSchedule,
+    completed: Option<Result<GridFrame>>,
+}
+
+impl FrameCapture {
+    fn attach(mirror: &mut TerminalMirror, next_frame: time::Instant) -> Result<Rc<RefCell<Self>>> {
+        let terminal = mirror
+            .terminal()
+            .context("terminal missing after snapshot")?;
+        let capture = Rc::new(RefCell::new(Self {
+            renderer: GridRenderer::new()?,
+            schedule: FrameSchedule::new(
+                next_frame,
+                time::Instant::now(),
+                terminal.mode(Mode::SYNC_OUTPUT)?,
+            ),
+            completed: None,
+        }));
+        let watch = capture.clone();
+        mirror.watch_render_holds(Box::new(move |terminal, held| {
+            let mut capture = watch.borrow_mut();
+            if capture.schedule.hold_changed(held, time::Instant::now()) {
+                // The next redraw can start in this chunk, so capture before its bytes are applied.
+                capture.completed = Some(capture.renderer.capture(terminal));
+            }
+        }))?;
+        Ok(capture)
+    }
+}
+
+async fn read_pane_snapshot(
+    attachment: &mut PaneConnection,
+    mirror: &mut TerminalMirror,
+    output: &async_channel::Sender<Update>,
+    progress: &watch::Sender<Option<TerminalProgress>>,
+) -> Result<bool> {
+    if !attachment.read_snapshot(mirror).await? {
+        let _ = output
+            .send(Update::Status(Some("Terminal closed".into())))
+            .await;
+        return Ok(false);
+    }
+    if let Some(value) = mirror.progress() {
+        progress.send_replace(Some(value));
+    }
+    Ok(true)
+}
+
+async fn follow(
+    attachment: &mut PaneConnection,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    output: &async_channel::Sender<Update>,
+    frame_consumed: &tokio::sync::Notify,
+    progress: &watch::Sender<Option<TerminalProgress>>,
+    output_watch: &OutputWatch,
+    read_only: bool,
+) -> Result<()> {
+    if let PaneConnection::Pinned { control, .. } = &*attachment {
+        output
+            .send(Update::Session(control.session_id.clone()))
+            .await?;
+    }
+    let mut mirror = TerminalMirror::new(attachment.channel_nonce());
+    if !read_pane_snapshot(attachment, &mut mirror, output, progress).await? {
+        return Ok(());
+    }
+
+    static SNAPSHOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    crate::perf_trace::first("t_first_terminal_snapshot", &SNAPSHOT);
+    if let PaneConnection::Workspace { connection, .. } = &*attachment {
+        connection.received_snapshot();
+    }
+    let animation_clock = time::Instant::now();
+    let mut frames = FrameCapture::attach(&mut mirror, animation_clock)?;
+    let mut search: Option<Search> = None;
+    let mut cursor_defaults = None;
+    let mut dirty = true;
+    let mut visible = true;
+    let mut release_at = None;
+    let mut copy: Option<CopyMode> = None;
+    let mut compression = ScrollbackCompression::default();
+
+    let mut rejected = false;
+    let mut scrolled = false;
+    let mut scroll_fraction = 0_f32;
+    let mut pending_preview = None;
+    let mut preview_until: Option<(u16, u16, time::Instant)> = None;
+    let terminal = mirror
+        .terminal()
+        .context("terminal missing after snapshot")?;
+    let mut grid_size = (terminal.cols()?, terminal.rows()?);
+    let mut resize_redraw = None;
+    let mut image_frame_due: Option<time::Instant> = None;
+    let (events, clipboard_session, clipboard_block) = match &*attachment {
+        PaneConnection::Pinned { control, .. } => (
+            control.clipboard_events(),
+            control.session_id.clone(),
+            control.block_id().to_owned(),
+        ),
+        PaneConnection::Workspace {
+            connection,
+            session,
+            block,
+            ..
+        } => (
+            connection.clipboard_events(),
+            session.clone(),
+            block.clone(),
+        ),
+    };
+    let mut writes = (!read_only).then(|| events.subscribe());
+    let mut input_replies = FuturesOrdered::new();
+    let mut closing = false;
+    let mut data_closed = false;
+    let mut buffered_command = None;
+    loop {
+        if closing && input_replies.is_empty() {
+            return Ok(());
+        }
+        let frame_wake = {
+            let frames = frames.borrow();
+            frames.schedule.wake(FrameDemand {
+                visible,
+                slot_available: !output.is_full(),
+                redraw: dirty || preview_until.is_some(),
+                copy_mode: copy.is_some(),
+                completed: frames.completed.is_some(),
+                animation_due: image_frame_due,
+                resize_due: resize_redraw,
+            })
+        };
+        let draw_at = match frame_wake {
+            FrameWake::DrawAt(deadline) => Some(deadline),
+            FrameWake::Idle | FrameWake::WaitForSlot => None,
+        };
+        compression.observe(
+            mirror
+                .terminal()
+                .context("terminal missing after snapshot")?,
+        );
+        let compress_at = compression.deadline();
+        tokio::select! {
+            _ = time::sleep_until(compress_at.unwrap_or(animation_clock)), if !closing && compress_at.is_some() => {
+                compression.step(mirror.terminal_mut().context("terminal missing after snapshot")?);
+            }
+            _ = time::sleep_until(release_at.unwrap_or(animation_clock)), if release_at.is_some() => {
+                release_at = None;
+                if let PaneConnection::Workspace { connection, session, block, .. } = &*attachment {
+                    connection.disown_terminal(session, block)?;
+                    output.send(Update::OwnershipReleased).await?;
+                }
+            }
+            write = async {
+                match &mut writes {
+                    Some(writes) => writes.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if writes.is_some() => {
+                match write {
+                    Ok(write) if visible && write.session == clipboard_session && write.block == clipboard_block => {
+                        output.send(Update::ProgramClipboard(write)).await?;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => writes = None,
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => (),
+                }
+            }
+            _ = frame_consumed.notified(), if frame_wake == FrameWake::WaitForSlot => {}
+            _ = time::sleep_until(draw_at.unwrap_or(animation_clock)), if draw_at.is_some() => {
+                resize_redraw = None;
+                let now = time::Instant::now();
+                let draw = frames.borrow_mut().schedule.begin_draw(now, copy.is_some());
+                if draw == (FrameDraw::Current { expire_hold: true }) {
+                    mirror.expire_synchronized_output()?;
+                }
+                if let Some((cols,rows,until)) = preview_until {
+                    if copy.is_none() && time::Instant::now()<until &&
+                        mirror.terminal().is_some_and(|t|t.cols().ok()!=Some(cols)||t.rows().ok()!=Some(rows)) {
+                        continue;
+                    }
+                    preview_until=None;
+                    dirty=true;
+                }
+                if output.is_closed() {
+                    dirty = false;
+                } else {
+                    if let Some(copy)=copy.as_mut() {
+                        pending_preview = None;
+                        frames.borrow_mut().completed = None;
+                        let live = mirror.terminal_mut().context("terminal missing after snapshot")?;
+                        let frame = copy.capture(live, &mut frames.borrow_mut().renderer)?;
+                        output.send(Update::Frame(frame)).await?;
+                        dirty=false;
+                        continue;
+                    }
+                    let completed = frames.borrow_mut().completed.take();
+                    if draw == FrameDraw::Completed {
+                        if let Some(frame) = completed {
+                            output.send(Update::Frame(frame?)).await?;
+                        }
+                        continue;
+                    }
+                    let elapsed_ms = animation_clock.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+                    image_frame_due = mirror.tick_kitty_animations(elapsed_ms)?
+                        .and_then(|due| animation_clock.checked_add(Duration::from_millis(due)));
+                    let terminal = mirror.terminal().context("terminal missing after snapshot")?;
+                    if let Some((cols, rows, cell_width, cell_height)) = pending_preview.take()
+                        && (cols != terminal.cols()? || rows != terminal.rows()?)
+                        && terminal.active_screen()? != Screen::Alternate
+                        && let Ok(preview) = resize_preview(terminal, cols, rows, cell_width, cell_height)
+                    {
+                        output.send(Update::Frame(preview)).await?;
+                        preview_until = Some((cols, rows, time::Instant::now() + Duration::from_millis(250)));
+                        continue;
+                    }
+                    let (marks, pending) = match search.as_mut() {
+                        Some(search) => advance_find(search, terminal)?,
+                        None => (FindMarks::default(), false),
+                    };
+                    let mut frame = frames.borrow_mut().renderer.capture(terminal)?;
+                    if scroll_fraction != 0. {
+                        let bar = terminal.scrollbar()?;
+                        let direction = if scroll_fraction < 0. { -1 } else { 1 };
+                        if (direction < 0 && bar.offset > 0) || (direction > 0 && bar.offset+bar.len < bar.total) {
+                            mirror.scroll_rows(direction);
+                            let terminal = mirror.terminal().context("terminal missing after scrolling")?;
+                            let row = frames.borrow_mut().renderer.capture_scroll_edge(terminal, direction)?;
+                            mirror.scroll_rows(-direction);
+                            frame.add_scroll_edge(row, scroll_fraction);
+                        }
+                    }
+                    frame.find = marks;
+                    output.send(Update::Frame(frame)).await?;
+                    dirty = pending;
+                }
+            }
+            chunk = attachment.next_chunk(), if !data_closed => {
+                if matches!(&chunk, Ok(Some(bytes)) if !bytes.is_empty()) {
+                    preserve_copy(&mut copy, &mirror, output).await?;
+                }
+                {
+                    let mut frames = frames.borrow_mut();
+                    let completed = frames.completed.is_some();
+                    frames.schedule.before_chunk(
+                        dirty,
+                        visible && copy.is_none() && search.is_none() && scroll_fraction == 0.,
+                        completed,
+                        (!output.is_full()).then(time::Instant::now),
+                    );
+                }
+                let previous = mirror.progress();
+                let output_revision = mirror.output_revision();
+                match attachment.accept_chunk(chunk, &mut mirror).await? {
+                    DataStep::Continue => {
+                        if mirror.output_revision() != output_revision {
+                            output_watch.received_output();
+                        }
+                        if mirror.progress() != previous {
+                            progress.send_replace(mirror.progress());
+                        }
+                        let terminal = mirror.terminal().context("terminal missing after snapshot")?;
+                        let size = (terminal.cols()?, terminal.rows()?);
+                        if size != grid_size && visible && copy.is_none()
+                            && terminal.active_screen()? == Screen::Alternate
+                        {
+                            // Resize metadata can arrive before the program's SIGWINCH
+                            // repaint. Keep the previous frame through that short gap.
+                            resize_redraw.get_or_insert_with(|| time::Instant::now() + Duration::from_millis(18));
+                        } else {
+                            resize_redraw = None;
+                        }
+                        grid_size = size;
+                    },
+                    DataStep::FreshSnapshot => {
+                        if previous.is_some() {
+                            progress.send_replace(None);
+                        }
+                        if copy.take().is_some() || mirror.terminal().is_some_and(|t|t.selection().ok().flatten().is_some()) {
+                            output.send(Update::CopyStopped(None)).await?;
+                        }
+                        search = None;
+                        mirror = TerminalMirror::new(attachment.channel_nonce());
+                        if !read_pane_snapshot(attachment, &mut mirror, output, progress).await? {
+                            return Ok(());
+                        }
+                        if let Some((style, blink)) = cursor_defaults {
+                            mirror.set_cursor_defaults(style, blink)?;
+                        }
+                        let next_frame = frames.borrow().schedule.next_frame();
+                        frames = FrameCapture::attach(&mut mirror, next_frame)?;
+                        compression = ScrollbackCompression::default();
+                        let terminal = mirror.terminal().context("terminal missing after snapshot")?;
+                        grid_size = (terminal.cols()?, terminal.rows()?);
+                        resize_redraw = None;
+                        image_frame_due = None;
+                        scrolled = false;
+                        scroll_fraction = 0.;
+                    }
+                    DataStep::Closed => {
+                        if previous.is_some() {
+                            progress.send_replace(None);
+                        }
+                        // The final bytes can arrive just before a clean close.
+                        if dirty && !output.is_closed() {
+                            let terminal = mirror.terminal().context("terminal missing after snapshot")?;
+                            let frame = frames.borrow_mut().renderer.capture(terminal)?;
+                            output.send(Update::Frame(frame)).await?;
+                        }
+                        let _ = output.send(Update::Status(Some("Terminal closed".into()))).await;
+                        // A key that exits the shell can close the data stream before
+                        // its control receipt arrives. Finish those receipts once.
+                        data_closed = true;
+                        closing = true;
+                        dirty = false;
+                        preview_until = None;
+                        continue;
+                    }
+                }
+                let terminal = mirror.terminal().context("terminal missing after snapshot")?;
+                // Resizing can clear the mode without a VT end marker.
+                frames.borrow_mut().schedule.end_chunk(terminal.mode(Mode::SYNC_OUTPUT)?);
+                dirty |= copy.is_none();
+                if !visible {
+                    tokio::task::yield_now().await;
+                }
+            }
+            Some(result) = input_replies.next(), if !input_replies.is_empty() => {
+                let result: Result<()> = result;
+                match result {
+                    Ok(()) if rejected && !data_closed => {
+                        rejected = false;
+                        let _ = output.send(Update::Status(None)).await;
+                    }
+                    Ok(()) => (),
+                    Err(error) if error.is::<RequestRejected>() => {
+                        rejected = true;
+                        let _ = output.send(Update::Status(Some(error.to_string()))).await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            command = next_command(commands, &mut buffered_command), if !closing && input_replies.len() < MAX_PENDING_INPUTS => match command {
+                Some(Command::Visible(value)) => {
+                    visible = value;
+                    // A quick visit to another tab shouldn't release and immediately reclaim
+                    // size/theme on the remote PTY. Frames stop as soon as it leaves view.
+                    release_at = (!visible && !read_only).then(|| time::Instant::now() + Duration::from_millis(250));
+                }
+                Some(Command::SelectAll) => {
+                    preserve_copy(&mut copy, &mirror, output).await?;
+                    let term=mirror.terminal().context("terminal missing after snapshot")?;
+                    if let Err(error)=crate::copy_mode::select_all(term){
+                        output.send(Update::CopyStopped(Some(error.to_string()))).await?;
+                    }
+                    dirty=true;
+                }
+                Some(Command::SelectByMouse { start, end, unit, finished }) => {
+                    preserve_copy(&mut copy, &mirror, output).await?;
+                    let term = mirror.terminal().context("terminal missing after snapshot")?;
+                    select_by_mouse(term, start, end, unit)?;
+                    if finished && let Some(text) = crate::copy_mode::copy_selected(term)? {
+                        output.send(Update::MouseClipboard(text)).await?;
+                    }
+                    dirty = true;
+                }
+                Some(Command::ClearSelection) => {
+                    preserve_copy(&mut copy, &mirror, output).await?;
+                    if let Some(term)=mirror.terminal() {term.set_selection(None)?;}
+                    dirty=true;
+                }
+                Some(Command::CopyAll)=>{
+                    compression.history_accessed();
+                    let term=mirror.terminal().context("terminal missing after snapshot")?;
+                    match crate::copy_mode::copy_selected(term) {
+                        Ok(Some(text))=>output.send(Update::Clipboard(text)).await?,
+                        Ok(None)=>(),
+                        Err(error)=>output.send(Update::CopyStopped(Some(error.to_string()))).await?,
+                    }
+                }
+                Some(Command::Copy {action,args,count})=>{
+                    compression.history_accessed();
+                    let live=mirror.terminal().context("terminal missing after snapshot")?;
+                    match CopyMode::dispatch(&mut copy,live,&action,&args,count){
+                        Ok(Some(text))=>output.send(Update::Clipboard(text)).await?,
+                        Ok(None)=>(),
+                        Err(error)=>{
+                            copy=None;
+                            output.send(Update::CopyStopped(Some(format!("{error:#}")))).await?;
+                        }
+                    }
+                    dirty=true;
+                }
+                Some(Command::CopyCursorLink(reply)) => {
+                    compression.history_accessed();
+                    let live = mirror.terminal().context("terminal missing after snapshot")?;
+                    let result = copy.as_ref().map_or(Ok(None), |mode| mode.link_at_cursor(live));
+                    let _ = reply.send(result);
+                }
+                Some(Command::Scroll(_) | Command::ScrollPixels { .. } | Command::JumpPrompt { .. }) if copy.is_some()=>(),
+                Some(Command::ScrollPixels {rows, fraction}) => {
+                    if rows != 0 { mirror.scroll_rows(rows); }
+                    scroll_fraction = fraction;
+                    scrolled = true;
+                    dirty = true;
+                }
+                Some(Command::Input { event, reply, preview_resize }) => {
+                    if read_only || (copy.is_some() && matches!(&event,
+                        Input::Key(_) | Input::DirectKey(_) | Input::KeySequence{..} | Input::Mouse(_) | Input::Wheel(_) | Input::Paste(_))) {
+                        if let Some(reply) = reply {
+                            let _ = reply.send(Err(anyhow::anyhow!("Terminal input is unavailable")));
+                        }
+                        continue;
+                    }
+                    if let Input::Resize { cols, rows, cell_width_px, cell_height_px } = &event {
+                        // The PTY request leaves first. Only reflow speculatively if its
+                        // size is still missing when a new frame can actually be shown.
+                        dirty |= preview_until.take().is_some() || preview_resize;
+                        pending_preview = (preview_resize && copy.is_none())
+                            .then_some((*cols, *rows, *cell_width_px, *cell_height_px));
+                    }
+                    let return_to_live = scrolled && (matches!(&event, Input::Paste(_))
+                        || matches!(&event, Input::Key(key) | Input::DirectKey(key) | Input::KeySequence { key, .. } if key["action"] != "release"));
+                    let sent = attachment.begin_input(event).await;
+                    if sent.is_ok() && return_to_live {
+                        mirror.scroll_to_bottom();
+                        scrolled = false;
+                        scroll_fraction = 0.;
+                        dirty = true;
+                    }
+                    input_replies.push_back(async move {
+                        let result = match sent {
+                            Ok(receipt) => receipt.await,
+                            Err(error) => Err(error),
+                        };
+                        if let Some(reply) = reply {
+                            let _ = reply.send(result.as_ref().map(|_| ()).map_err(|error| anyhow::anyhow!("{error:#}")));
+                        }
+                        result
+                    });
+                }
+                Some(Command::CursorDefaults { style, blink }) => {
+                    preserve_copy(&mut copy, &mirror, output).await?;
+                    mirror.set_cursor_defaults(style, blink)?;
+                    cursor_defaults = Some((style, blink));
+                    dirty = true;
+                }
+                Some(Command::Scroll(delta)) => {
+                    scroll_fraction = 0.;
+                    mirror.scroll_rows(delta);
+                    scrolled = true;
+                    dirty = true;
+                }
+                Some(Command::JumpPrompt { previous }) => {
+                    compression.history_accessed();
+                    scroll_fraction = 0.;
+                    if mirror.jump_prompt(previous)? {
+                        scrolled = !mirror.terminal().context("terminal missing after snapshot")?.is_viewport_active()?;
+                        dirty = true;
+                    }
+                }
+                Some(Command::Find(query)) => {
+                    scroll_fraction = 0.;
+                    if let Some(text) = query.filter(|s| !s.is_empty()) {
+                        let terminal = mirror.terminal().context("terminal missing after snapshot")?;
+                        let mut next = Search::new(terminal)?;
+                        next.set_needle(terminal, Some(&text))?;
+                        search = Some(next);
+                        scrolled = true;
+                    } else {
+                        search = None;
+                    }
+                    dirty = true;
+                }
+                Some(Command::FindNext { previous }) => {
+                    if let Some(search) = &mut search {
+                        let terminal = mirror.terminal().context("terminal missing after snapshot")?;
+                        if previous { search.select_prev(terminal)?; } else { search.select_next(terminal)?; }
+                        scrolled = true;
+                        dirty = true;
+                    }
+                }
+                Some(Command::Close) | None => closing = true,
+            }
+        }
+    }
+}
+
+async fn preserve_copy(
+    copy: &mut Option<CopyMode>,
+    mirror: &TerminalMirror,
+    output: &async_channel::Sender<Update>,
+) -> Result<()> {
+    if let Some(mode) = copy
+        && let Err(error) = mode.freeze(
+            mirror
+                .terminal()
+                .context("terminal missing after snapshot")?,
+        )
+    {
+        *copy = None;
+        output
+            .send(Update::CopyStopped(Some(error.to_string())))
+            .await?;
+    }
+    Ok(())
+}
+
+fn advance_find(search: &mut Search, terminal: &Terminal) -> Result<(FindMarks, bool)> {
+    search.feed(terminal)?;
+    let deadline = time::Instant::now() + Duration::from_millis(3);
+    loop {
+        match search.status()? {
+            Status::Complete => break,
+            Status::Running => {
+                search.tick()?;
+            }
+            Status::FeedRequired => search.feed(terminal)?,
+        }
+        if time::Instant::now() >= deadline {
+            break;
+        }
+    }
+    let count = search.total_matches()?;
+    if count > 0 && search.selected_index()?.is_none() {
+        search.select_next(terminal)?;
+        search.feed(terminal)?;
+    }
+    let to_viewport = |selection: Selection<'_>| -> Result<Option<(GridPoint, GridPoint)>> {
+        let Some(start) = terminal.point_from_grid_ref(&selection.start(), PointSpace::Viewport)?
+        else {
+            return Ok(None);
+        };
+        let Some(end) = terminal.point_from_grid_ref(&selection.end(), PointSpace::Viewport)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((
+            GridPoint {
+                row: start.y.try_into()?,
+                col: start.x,
+            },
+            GridPoint {
+                row: end.y.try_into()?,
+                col: end.x,
+            },
+        )))
+    };
+    let mut visible = Vec::new();
+    for selection in search.viewport_matches(terminal)? {
+        if let Some(range) = to_viewport(selection)? {
+            visible.push(range);
+        }
+    }
+    visible.sort_unstable();
+    let selected = search
+        .selected_match(terminal)?
+        .map(to_viewport)
+        .transpose()?
+        .flatten();
+    Ok((
+        FindMarks {
+            count,
+            visible: visible.into(),
+            selected,
+        },
+        search.status()? != Status::Complete,
+    ))
+}
+
+#[cfg(test)]
+#[path = "../../../tests/desktop/data_resume.rs"]
+mod data_resume;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, future::pending};
+
+    #[test]
+    fn captures_ghostty_grid_before_the_next_synchronized_redraw() -> Result<()> {
+        let mut mirror = TerminalMirror::new(42);
+        mirror.push(include_bytes!("../../../tests/fixtures/rex-2506.ghostsnp"))?;
+        mirror.push(b"m\x1b[2J\x1b[H\x1b[?2026hFIRST")?;
+        let now = time::Instant::now();
+        let frames = FrameCapture::attach(&mut mirror, now)?;
+        frames
+            .borrow_mut()
+            .schedule
+            .before_chunk(true, true, false, Some(now));
+
+        mirror.push(b"\x1b[?2026l\x1b[?2026h\x1b[HSECOND")?;
+
+        let completed = frames
+            .borrow_mut()
+            .completed
+            .take()
+            .context("Missing frame")??;
+        let row = completed
+            .accessibility_rows(None)
+            .next()
+            .context("Missing row")?;
+        assert_eq!(row.text.trim_end(), "FIRST");
+        assert!(mirror.viewport()?.starts_with("SECOND"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn data_recovery_resumes_at_the_accepted_offset() -> Result<()> {
+        let mut recovery = DataRecovery::default();
+        recovery.accept(4096)?;
+        recovery.accept(37)?;
+        let mut stream = "original";
+        let step = recovery
+            .recover(
+                &mut stream,
+                DataInterruption::Resume,
+                pending(),
+                async |stream, offset| {
+                    assert_eq!(*stream, "original");
+                    assert_eq!(offset, 4133);
+                    Ok("resumed")
+                },
+                async { Ok(()) },
+                async { panic!("a successful resume needs no replacement") },
+            )
+            .await?;
+        assert!(matches!(step, DataStep::Continue));
+        assert_eq!(stream, "resumed");
+        assert_eq!(recovery.accepted, 4133);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn data_recovery_replaces_once_and_resets_the_offset() -> Result<()> {
+        for interruption in [DataInterruption::Resume, DataInterruption::FreshSnapshot] {
+            let mut recovery = DataRecovery { accepted: 37 };
+            let mut stream = "original";
+            let resumes = Cell::new(0);
+            let replacements = Cell::new(0);
+            let step = recovery
+                .recover(
+                    &mut stream,
+                    interruption,
+                    pending(),
+                    async |_, offset| {
+                        assert_eq!(offset, 37);
+                        resumes.set(resumes.get() + 1);
+                        anyhow::bail!("resume ticket rejected");
+                    },
+                    async { panic!("a failed resume cannot check control") },
+                    async {
+                        replacements.set(replacements.get() + 1);
+                        Ok("fresh")
+                    },
+                )
+                .await?;
+            assert!(matches!(step, DataStep::FreshSnapshot));
+            assert_eq!(
+                resumes.get(),
+                usize::from(interruption == DataInterruption::Resume)
+            );
+            assert_eq!(replacements.get(), 1);
+            assert_eq!(stream, "fresh");
+            assert_eq!(recovery.accepted, 0);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn data_recovery_stops_when_control_closes_during_resume() -> Result<()> {
+        let mut recovery = DataRecovery { accepted: 37 };
+        let mut stream = "original";
+        let (start, started) = oneshot::channel();
+        let (control, disconnected) = oneshot::channel::<()>();
+        let (step, ()) = tokio::join!(
+            recovery.recover(
+                &mut stream,
+                DataInterruption::Resume,
+                async {
+                    let _ = disconnected.await;
+                },
+                async move |_, offset| {
+                    assert_eq!(offset, 37);
+                    start.send(()).unwrap();
+                    pending().await
+                },
+                async { panic!("control closed before the data stream resumed") },
+                async { panic!("a closed control connection cannot replace the stream") },
+            ),
+            async {
+                started.await.unwrap();
+                drop(control);
+            },
+        );
+        assert!(matches!(step?, DataStep::Closed));
+        assert_eq!(stream, "original");
+        assert_eq!(recovery.accepted, 37);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resumed_data_waits_for_a_reply_on_the_control_connection() -> Result<()> {
+        let mut recovery = DataRecovery { accepted: 37 };
+        let mut stream = "original";
+        let (control, disconnected) = oneshot::channel::<()>();
+        {
+            let resume = recovery.recover(
+                &mut stream,
+                DataInterruption::Resume,
+                async {
+                    let _ = disconnected.await;
+                },
+                async |_, _| Ok("resumed"),
+                pending(),
+                async { panic!("a closed control connection cannot replace the stream") },
+            );
+            tokio::pin!(resume);
+            assert!(futures_util::poll!(&mut resume).is_pending());
+            drop(control);
+            assert!(matches!(resume.await?, DataStep::Closed));
+        }
+        assert_eq!(stream, "original");
+        assert_eq!(recovery.accepted, 37);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn data_recovery_discards_results_ready_at_control_close() -> Result<()> {
+        for interruption in [DataInterruption::Resume, DataInterruption::FreshSnapshot] {
+            let mut recovery = DataRecovery { accepted: 37 };
+            let mut stream = "original";
+            let disconnected = Cell::new(false);
+            let closed = std::future::poll_fn(|_| {
+                if disconnected.get() {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            });
+            let step = recovery
+                .recover(
+                    &mut stream,
+                    interruption,
+                    closed,
+                    async |_, _| {
+                        disconnected.set(true);
+                        Ok("resumed")
+                    },
+                    async { panic!("control closed as the data stream resumed") },
+                    async {
+                        assert_eq!(interruption, DataInterruption::FreshSnapshot);
+                        disconnected.set(true);
+                        Ok("fresh")
+                    },
+                )
+                .await?;
+            assert!(matches!(step, DataStep::Closed));
+            assert_eq!(stream, "original");
+            assert_eq!(recovery.accepted, 37);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn final_progress_clear_survives_frame_channel_shutdown() -> Result<()> {
+        let (frames, receiver) = async_channel::bounded(1);
+        let initial = TerminalProgress {
+            state: ghostty_vt::terminal::ProgressState::Indeterminate,
+            percentage: None,
+        };
+        let (progress, latest) = watch::channel(Some(initial));
+        let mut updates = PaneUpdates {
+            receiver,
+            consumed: Default::default(),
+            progress: latest,
+            output_watch: Default::default(),
+        };
+        drop(frames);
+        let clear = async move {
+            tokio::task::yield_now().await;
+            progress.send_replace(None);
+        };
+        let (last, ()) = tokio::join!(updates.recv(), clear);
+        assert!(matches!(last?, Update::Progress(None)));
+        assert!(updates.recv().await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resize_backlog_keeps_final_size_and_input_order() {
+        let (send, mut receive) = mpsc::unbounded_channel();
+        let resize = |cols, reply| Command::Input {
+            event: Input::Resize {
+                cols,
+                rows: 24,
+                cell_width_px: 8,
+                cell_height_px: 18,
+            },
+            reply,
+            preview_resize: true,
+        };
+        let (reply, _receipt) = oneshot::channel();
+        for command in [
+            resize(80, None),
+            resize(81, None),
+            resize(82, Some(reply)),
+            resize(83, None),
+            Command::Input {
+                event: Input::Paste("hello".into()),
+                reply: None,
+                preview_resize: false,
+            },
+            resize(84, None),
+            resize(85, None),
+            Command::Close,
+        ] {
+            send.send(command).unwrap();
+        }
+        drop(send);
+        let mut buffered = None;
+        let mut received = Vec::new();
+        while let Some(command) = next_command(&mut receive, &mut buffered).await {
+            match command {
+                Command::Input {
+                    event: Input::Resize { cols, .. },
+                    reply,
+                    ..
+                } => {
+                    assert_eq!(reply.is_some(), cols == 82);
+                    received.push(cols.to_string());
+                }
+                Command::Input {
+                    event: Input::Paste(text),
+                    ..
+                } => received.push(text),
+                Command::Close => received.push("close".to_string()),
+                _ => panic!("unexpected command"),
+            }
+        }
+        assert_eq!(received, ["81", "82", "83", "hello", "85", "close"]);
+    }
+
+    #[test]
+    fn local_resize_reflows_before_the_server_without_changing_its_terminal() -> Result<()> {
+        let mut terminal = Terminal::new(ghostty_vt::terminal::Options {
+            cols: 12,
+            rows: 3,
+            ..Default::default()
+        })?;
+        terminal.vt_write(b"abcdefghijkl");
+        let frame = resize_preview(&terminal, 6, 4, 8, 18)?;
+        assert_eq!((frame.cols, frame.rows), (6, 4));
+        assert_eq!(
+            frame.selected_text(GridPoint { row: 0, col: 0 }, GridPoint { row: 1, col: 5 }),
+            "abcdefghijkl"
+        );
+        assert_eq!((terminal.cols()?, terminal.rows()?), (12, 3));
+        Ok(())
+    }
+
+    #[test]
+    fn find_navigates_between_scrollback_and_the_live_screen() -> Result<()> {
+        let mut terminal = Terminal::new(ghostty_vt::terminal::Options {
+            cols: 24,
+            rows: 3,
+            ..Default::default()
+        })?;
+        terminal.vt_write("first needle\r\n2\r\n3\r\n4\r\nlast needle".as_bytes());
+        let mut search = Search::new(&terminal)?;
+        search.set_needle(&terminal, Some("needle"))?;
+        let mut renderer = GridRenderer::new()?;
+        let mut results = Vec::new();
+        for _ in 0..2 {
+            let mut search_step = advance_find(&mut search, &terminal)?;
+            while search_step.1 {
+                search_step = advance_find(&mut search, &terminal)?;
+            }
+            let marks = search_step.0;
+            assert_eq!(marks.count, 2);
+            let (start, end) = marks.selected.expect("selected match scrolled into view");
+            assert!(marks.visible.contains(&(start, end)));
+            let frame = renderer.capture(&terminal)?;
+            assert_eq!(frame.selected_text(start, end), "needle");
+            results.push(frame.selected_text(
+                GridPoint {
+                    row: start.row,
+                    col: 0,
+                },
+                end,
+            ));
+            assert!(search.select_next(&terminal)?);
+        }
+        results.sort();
+        assert_eq!(results, ["first needle", "last needle"]);
+        Ok(())
+    }
+}

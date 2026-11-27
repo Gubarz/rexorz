@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Rexorz
+GenericName=Terminal Workspace
+Comment=Open a Rex session on a local or remote server
+Exec=rexorz --open-folders %F
+TryExec=rexorz
+Icon=rexorz
+Terminal=false
+Categories=System;TerminalEmulator;
+MimeType=inode/directory;
+StartupWMClass=io.github.gubarz.Rexorz

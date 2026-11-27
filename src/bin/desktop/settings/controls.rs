@@ -1,0 +1,321 @@
+use super::*;
+use crate::options::{Spec, activity::VOLUME, appearance::BORDER_OPACITY};
+use gpui::{Bounds, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, canvas, point, relative};
+use std::{cell::Cell, rc::Rc};
+
+pub(super) struct SliderDrag {
+    bounds: Bounds<Pixels>,
+    option: &'static str,
+    range: [i64; 2],
+    value: i64,
+}
+
+impl SliderDrag {
+    fn value_at(&self, x: Pixels) -> i64 {
+        let portion = ((x - self.bounds.left()) / self.bounds.size.width.max(px(1.))).clamp(0., 1.);
+        let [min, max] = self.range;
+        min + (portion * (max - min) as f32).round() as i64
+    }
+}
+
+pub(super) fn uses_slider(spec: &Spec) -> bool {
+    matches!(spec.id, BORDER_OPACITY | VOLUME)
+}
+
+impl Settings {
+    pub(super) fn position_preference_row(
+        &self,
+        row_id: impl Into<SharedString>,
+        row: gpui::Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let row_id = row_id.into();
+        let dropdown = self
+            .dialog
+            .as_ref()
+            .filter(|dialog| dialog.edit.dropdown() && dialog.edit.row_id() == row_id);
+        let reveal = self.reveal.as_ref() == Some(&row_id);
+        if !reveal && dropdown.is_none() {
+            return row;
+        }
+        let previous = dropdown.and_then(|dialog| dialog.anchor);
+        let view = cx.weak_entity();
+        row.relative().child(
+            canvas(
+                move |bounds, window, _| {
+                    if !reveal && previous == Some(bounds) {
+                        return;
+                    }
+                    let row_id = row_id.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            if view.reveal.as_ref() == Some(&row_id) {
+                                view.reveal = None;
+                                let area = view.scroll.bounds();
+                                if bounds.top() < area.top() || bounds.bottom() > area.bottom() {
+                                    let y = (view.scroll.offset().y + area.top() + px(12.)
+                                        - bounds.top())
+                                    .clamp(-view.scroll.max_offset().height, px(0.));
+                                    view.scroll.set_offset(point(px(0.), y));
+                                    cx.notify();
+                                    return;
+                                }
+                            }
+                            if let Some(dialog) = &mut view.dialog
+                                && dialog.edit.dropdown()
+                                && dialog.edit.row_id() == row_id
+                            {
+                                dialog.anchor = Some(bounds);
+                            }
+                            cx.notify();
+                        });
+                    });
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
+
+    pub(super) fn stepper(
+        title: &'static str,
+        value: String,
+        available: [bool; 2],
+        c: Colors,
+        cx: &mut Context<Self>,
+        change: impl Fn(bool) -> Change + Clone + 'static,
+    ) -> gpui::Stateful<Div> {
+        let controls =
+            Self::stepper_controls(title, value, available, c, cx, move |view, cx, increase| {
+                view.change(change(increase), cx);
+            });
+        Self::value_row(title, controls).id(title)
+    }
+
+    pub(super) fn stepper_controls(
+        id: &str,
+        value: String,
+        available: [bool; 2],
+        c: Colors,
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut Self, &mut Context<Self>, bool) + Clone + 'static,
+    ) -> Div {
+        let mut controls = div()
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .flex_none()
+            .child(div().min_w(px(36.)).flex().justify_end().child(value));
+        for (index, (mark, increment)) in [("−", false), ("+", true)].into_iter().enumerate() {
+            let id = format!("{id}-{increment}");
+            let change = change.clone();
+            let control = if available[index] {
+                Self::button(id, mark, false, c, cx, move |view, cx| {
+                    change(view, cx, increment);
+                })
+            } else {
+                div()
+                    .id(SharedString::from(id))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(c.hover))
+                    .text_color(rgb(c.muted))
+                    .child(mark)
+            };
+            controls = controls.child(control.w(px(29.)).min_h(px(29.)).px(px(0.)).rounded_full());
+        }
+        controls
+    }
+
+    pub(super) fn padding_stepper(
+        &self,
+        vertical: bool,
+        prefs: &Preferences,
+        c: Colors,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let points = if vertical {
+            prefs.padding_y
+        } else {
+            prefs.padding_x
+        };
+        let title = if vertical { "Padding Y" } else { "Padding X" };
+        let row = Self::stepper(
+            title,
+            format!("{points} pt"),
+            [points > 0, points < MAX_PADDING],
+            c,
+            cx,
+            move |increase| Change::Padding {
+                vertical,
+                points: if increase { points + 1 } else { points - 1 },
+            },
+        );
+        self.position_preference_row(title, row, cx)
+    }
+
+    pub(super) fn integer_slider(
+        &self,
+        spec: &'static Spec,
+        [min, max, default]: [i64; 3],
+        prefs: &Preferences,
+        c: Colors,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let current = prefs
+            .value(spec.id)
+            .as_i64()
+            .unwrap_or(default)
+            .clamp(min, max);
+        let value = self
+            .slider_drag
+            .as_ref()
+            .filter(|drag| drag.option == spec.id)
+            .map_or(current, |drag| drag.value);
+        let portion = (value - min) as f32 / (max - min) as f32;
+        let bounds = Rc::new(Cell::new(None));
+        let measure = bounds.clone();
+        let track = div().relative().flex_1().min_w(px(60.)).h(px(22.)).child(
+            div()
+                .absolute()
+                .left(px(7.))
+                .right(px(7.))
+                .top(px(9.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(rgb(c.line))
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(portion))
+                        .rounded_full()
+                        .bg(rgb(c.accent)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(portion))
+                        .top(px(-5.))
+                        .ml(px(-7.))
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(rgb(c.text)),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _, _| measure.set(Some(bounds)),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
+        );
+        let slider = div()
+            .id(spec.id)
+            .relative()
+            .tab_index(0)
+            .min_w_0()
+            .w(px(220.))
+            .max_w(relative(0.58))
+            .px(px(2.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus(move |s| s.border_color(rgb(c.accent)))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                    if let Some(bounds) = bounds.get() {
+                        let mut drag = SliderDrag {
+                            bounds,
+                            option: spec.id,
+                            range: [min, max],
+                            value,
+                        };
+                        drag.value = drag.value_at(event.position.x);
+                        view.slider_drag = Some(drag);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                let next = match event.keystroke.key.as_str() {
+                    "left" | "down" => (current - 1).max(min),
+                    "right" | "up" => (current + 1).min(max),
+                    "home" => min,
+                    "end" => max,
+                    _ => return,
+                };
+                if next != current {
+                    view.change(Change::Option(spec.id, next.into()), cx);
+                }
+                cx.stop_propagation();
+            }))
+            .child(track)
+            .child(
+                div()
+                    .min_w(px(39.))
+                    .flex()
+                    .justify_end()
+                    .text_color(rgb(c.muted))
+                    .child(format!("{value}%")),
+            );
+        Self::value_row(spec.title, slider).id(spec.title)
+    }
+
+    pub(super) fn slider_drag_tracker(cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let motion = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase.capture() && motion.read(cx).slider_drag.is_some() {
+                        motion.update(cx, |view, cx| view.drag_slider(event, cx));
+                    }
+                });
+                let release = view;
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture()
+                        && event.button == MouseButton::Left
+                        && release.read(cx).slider_drag.is_some()
+                    {
+                        release.update(cx, |view, cx| {
+                            view.finish_slider_drag(Some(event.position.x), cx)
+                        });
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn drag_slider(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.finish_slider_drag(None, cx);
+            return;
+        }
+        if let Some(drag) = &mut self.slider_drag {
+            let next = drag.value_at(event.position.x);
+            if next != drag.value {
+                drag.value = next;
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn finish_slider_drag(&mut self, x: Option<Pixels>, cx: &mut Context<Self>) {
+        if let Some(drag) = self.slider_drag.take() {
+            let value = x.map_or(drag.value, |x| drag.value_at(x));
+            self.change(Change::Option(drag.option, value.into()), cx);
+        }
+    }
+}

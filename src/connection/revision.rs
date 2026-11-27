@@ -1,0 +1,216 @@
+use super::RequestRejected;
+use anyhow::{Context, Result, ensure};
+use serde::de::{MapAccess, SeqAccess, Visitor, value};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Value, json};
+use std::fmt;
+
+pub(crate) const MAX: u64 = 24;
+pub(crate) const KEYMAP: u64 = 1;
+pub(crate) const BLOCK_OWNERSHIP: u64 = 1;
+pub(crate) const LISTENING_PORTS: u64 = 15;
+
+pub(super) fn negotiated(welcome: &Value) -> Result<u64> {
+    let revision = welcome
+        .get("api_revision")
+        .map(|value| value.as_u64().context("invalid Rex control API revision"))
+        .transpose()?
+        .unwrap_or_default();
+    ensure!(
+        revision <= MAX,
+        "server negotiated Rex API revision {revision}, but the client supports 0–{MAX}"
+    );
+    Ok(revision)
+}
+
+pub(crate) fn require(revision: u64, minimum: u64, operation: &str) -> Result<()> {
+    if revision < minimum {
+        let reason = format!(
+            "{operation} requires Rex API revision {minimum} (this connection uses {revision})"
+        );
+        return Err(RequestRejected::local("revision_too_low", &reason).into());
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Result<()> {
+    let minimum = match method {
+        "client.keymap" => KEYMAP,
+        "client.action"
+        | "server.config_reload"
+        | "session.move"
+        | "com.superlogical.terminal.pwd"
+        | "com.superlogical.terminal.program_status" => 1,
+        "session.own_block" | "session.disown_block" => BLOCK_OWNERSHIP,
+        "server.stop" => 4,
+        "session.set_layer_state" => 9,
+        "com.superlogical.terminal.upload_begin" => 11,
+        "com.superlogical.terminal.download_begin" => 13,
+        "com.superlogical.terminal.ports" => LISTENING_PORTS,
+        "focus_history.reverse" => 19,
+        "client.undo_close" => 20,
+        "session.transfer_window" => 22,
+        "com.superlogical.terminal.program_resume_records" => 24,
+        _ => 0,
+    };
+    require(revision, minimum, method)?;
+    if let Some(payload) = payload.as_object_mut() {
+        match method {
+            "session.bootstrap" if revision < 8 => {
+                payload.remove("data_tickets");
+            }
+            "session.new_split" if revision == 0 => {
+                if let Some(anchor) = payload.remove("anchor_id") {
+                    if payload.contains_key("anchor_block_id") {
+                        return Err(RequestRejected::local(
+                            "bad_request",
+                            "Specify one split anchor",
+                        )
+                        .into());
+                    }
+                    if anchor.as_str().is_some_and(|id| id.starts_with("split:")) {
+                        require(revision, 1, "Splitting beside another split")?;
+                    }
+                    payload.insert("anchor_block_id".into(), anchor);
+                }
+            }
+            "session.new_layer" | "session.float_block" | "session.resize_layer"
+                if revision == 0 =>
+            {
+                if let Some(bounds) = payload.get_mut("bounds")
+                    && let Some([x, y, w, h]) = bounds.as_array().map(Vec::as_slice)
+                {
+                    *bounds = json!({"x":x,"y":y,"w":w,"h":h});
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn deserialize_rect<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<[f32; 4], D::Error> {
+    struct Rect;
+    impl<'de> Visitor<'de> for Rect {
+        type Value = [f32; 4];
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("four rectangle coordinates")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            Deserialize::deserialize(value::SeqAccessDeserializer::new(seq))
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            #[derive(Deserialize)]
+            struct Named {
+                x: f32,
+                y: f32,
+                w: f32,
+                h: f32,
+            }
+            let Named { x, y, w, h } = Named::deserialize(value::MapAccessDeserializer::new(map))?;
+            Ok([x, y, w, h])
+        }
+    }
+    deserializer.deserialize_any(Rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::LayoutNode;
+
+    #[test]
+    fn accepts_an_omitted_zero_and_all_explicit_revisions() -> Result<()> {
+        assert_eq!(negotiated(&json!({}))?, 0);
+        for revision in 0..=24 {
+            assert_eq!(negotiated(&json!({"api_revision":revision}))?, revision);
+        }
+        for invalid in [json!(null), json!("0"), json!(-1), json!(1.5), json!(25)] {
+            assert!(negotiated(&json!({"api_revision":invalid})).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_features_below_their_api_revision() -> Result<()> {
+        for (method, minimum) in [
+            ("client.keymap", 1),
+            ("session.own_block", 1),
+            ("session.move", 1),
+            ("server.stop", 4),
+            ("session.set_layer_state", 9),
+            ("com.superlogical.terminal.upload_begin", 11),
+            ("com.superlogical.terminal.download_begin", 13),
+            ("com.superlogical.terminal.ports", 15),
+            ("focus_history.reverse", 19),
+            ("client.undo_close", 20),
+            ("session.transfer_window", 22),
+            ("com.superlogical.terminal.program_resume_records", 24),
+        ] {
+            let mut payload = json!({});
+            let error = prepare(minimum - 1, method, &mut payload).unwrap_err();
+            assert_eq!(
+                error
+                    .downcast_ref::<RequestRejected>()
+                    .and_then(RequestRejected::code),
+                Some("revision_too_low"),
+                "{method}"
+            );
+            prepare(minimum, method, &mut payload)?;
+            prepare(24, method, &mut payload)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sends_wire_fields_supported_by_the_negotiated_revision() -> Result<()> {
+        let mut split = json!({"anchor_id":"block:id","direction":"horizontal"});
+        prepare(0, "session.new_split", &mut split)?;
+        assert_eq!(
+            split,
+            json!({"anchor_block_id":"block:id","direction":"horizontal"})
+        );
+        let mut split = json!({"anchor_id":"split:id","direction":"horizontal"});
+        assert!(prepare(0, "session.new_split", &mut split.clone()).is_err());
+        prepare(24, "session.new_split", &mut split)?;
+        assert_eq!(split["anchor_id"], "split:id");
+        let mut bootstrap = json!({"event_scope":"all","data_tickets":true});
+        prepare(8, "session.bootstrap", &mut bootstrap)?;
+        assert_eq!(bootstrap["data_tickets"], true);
+        prepare(7, "session.bootstrap", &mut bootstrap)?;
+        assert_eq!(bootstrap, json!({"event_scope":"all"}));
+        for method in [
+            "session.new_layer",
+            "session.float_block",
+            "session.resize_layer",
+        ] {
+            let mut payload = json!({"bounds":[0.125,0.25,0.5,0.5]});
+            prepare(24, method, &mut payload)?;
+            assert_eq!(payload["bounds"], json!([0.125, 0.25, 0.5, 0.5]));
+            prepare(0, method, &mut payload)?;
+            assert_eq!(
+                payload["bounds"],
+                json!({"x":0.125,"y":0.25,"w":0.5,"h":0.5})
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn both_wire_rectangles_produce_the_same_layout() -> Result<()> {
+        let named: LayoutNode = serde_json::from_value(json!({
+            "rect":{"x":0.125,"y":0.25,"w":0.5,"h":0.5},
+            "block_id":"block:id","focused":true,
+        }))?;
+        let compact: LayoutNode = serde_json::from_value(json!({
+            "rect":[0.125,0.25,0.5,0.5],"block_id":"block:id",
+        }))?;
+        assert_eq!(named, compact);
+        Ok(())
+    }
+}

@@ -1,0 +1,278 @@
+use crate::preferences::Preferences;
+use gpui::{App, Window};
+use serde::{Deserialize, Serialize};
+pub(super) mod import;
+use serde_json::{Value, json};
+use std::sync::OnceLock;
+
+// Source colors from the Mac build 2061 theme catalog. Entries 16–255 of
+// each wide-gamut palette are converted to sRGB for the Rex control API.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Theme {
+    pub id: String,
+    pub name: String,
+    pub dark: bool,
+    #[serde(with = "color_hex")]
+    pub background: u32,
+    #[serde(with = "color_hex")]
+    foreground: u32,
+    #[serde(with = "color_hex")]
+    cursor: u32,
+    #[serde(with = "color_hex")]
+    cursor_text: u32,
+    #[serde(with = "color_hex")]
+    selection_foreground: u32,
+    #[serde(with = "color_hex")]
+    selection_background: u32,
+    #[serde(with = "palette_hex")]
+    palette: [u32; 256],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ColorSlot {
+    Background,
+    Foreground,
+    Cursor,
+    CursorText,
+    SelectionBackground,
+    SelectionForeground,
+    Indexed(u8),
+}
+
+type BundledTheme = (&'static str, &'static str, bool, [u32; 6], [u32; 256]);
+include!(concat!(env!("OUT_DIR"), "/themes.rs"));
+
+pub(super) fn all() -> &'static [std::sync::Arc<Theme>] {
+    static CATALOG: OnceLock<Vec<std::sync::Arc<Theme>>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        THEMES
+            .iter()
+            .map(|(id, name, dark, colors, palette)| {
+                let [
+                    background,
+                    foreground,
+                    cursor,
+                    cursor_text,
+                    selection_foreground,
+                    selection_background,
+                ] = *colors;
+                std::sync::Arc::new(Theme {
+                    id: (*id).into(),
+                    name: (*name).into(),
+                    dark: *dark,
+                    background,
+                    foreground,
+                    cursor,
+                    cursor_text,
+                    selection_foreground,
+                    selection_background,
+                    palette: *palette,
+                })
+            })
+            .collect()
+    })
+}
+
+pub(super) fn available() -> Vec<std::sync::Arc<Theme>> {
+    import::available()
+}
+
+pub(super) fn current(window: &Window, cx: &App) -> std::sync::Arc<Theme> {
+    let prefs = cx.global::<Preferences>();
+    let dark = prefs.appearance.is_dark(window.appearance());
+    import::selected(prefs.theme(dark), dark)
+}
+
+impl Theme {
+    fn fallback(dark: bool) -> Self {
+        let (id, name, background, foreground) = if dark {
+            ("merino-dark", "Merino Dark", 0x202124, 0xe8eaed)
+        } else {
+            ("merino-light", "Merino Light", 0xf5f5f5, 0x202124)
+        };
+        let palette = ghostty_vt::style::Palette::default()
+            .0
+            .map(|rgb| u32::from_be_bytes([0, rgb.r, rgb.g, rgb.b]));
+        Self {
+            id: id.into(),
+            name: name.into(),
+            dark,
+            background,
+            foreground,
+            cursor: foreground,
+            cursor_text: background,
+            selection_background: foreground,
+            selection_foreground: background,
+            palette,
+        }
+    }
+
+    pub(super) fn color_at(&self, slot: ColorSlot) -> u32 {
+        match slot {
+            ColorSlot::Background => self.background,
+            ColorSlot::Foreground => self.foreground,
+            ColorSlot::Cursor => self.cursor,
+            ColorSlot::CursorText => self.cursor_text,
+            ColorSlot::SelectionBackground => self.selection_background,
+            ColorSlot::SelectionForeground => self.selection_foreground,
+            ColorSlot::Indexed(index) => self.palette[usize::from(index)],
+        }
+    }
+
+    pub(super) fn set_color(&mut self, slot: ColorSlot, rgb: u32) {
+        let field = match slot {
+            ColorSlot::Background => &mut self.background,
+            ColorSlot::Foreground => &mut self.foreground,
+            ColorSlot::Cursor => &mut self.cursor,
+            ColorSlot::CursorText => &mut self.cursor_text,
+            ColorSlot::SelectionBackground => &mut self.selection_background,
+            ColorSlot::SelectionForeground => &mut self.selection_foreground,
+            ColorSlot::Indexed(index) => &mut self.palette[usize::from(index)],
+        };
+        *field = rgb;
+    }
+
+    pub(super) fn preview_colors(&self) -> impl Iterator<Item = u32> + '_ {
+        self.palette[1..6].iter().copied()
+    }
+
+    pub fn wire(&self, extended: bool) -> Value {
+        let standard = ghostty_vt::style::Palette::default();
+        let palette: Vec<_> = self
+            .palette
+            .iter()
+            .enumerate()
+            .map(|(i, color)| {
+                if extended || i < 16 {
+                    format!("{i}=#{color:06x}")
+                } else {
+                    let rgb = standard.0[i];
+                    format!("{i}=#{:02x}{:02x}{:02x}", rgb.r, rgb.g, rgb.b)
+                }
+            })
+            .collect();
+        json!({"foreground":format!("#{:06x}", self.foreground),
+            "background":format!("#{:06x}", self.background),"cursor":format!("#{:06x}", self.cursor),
+            "scheme":if self.dark {"dark"} else {"light"},"palette":palette})
+    }
+
+    pub fn foreground_color(&self) -> u32 {
+        self.foreground
+    }
+    pub fn palette_color(&self, index: usize) -> u32 {
+        self.palette.get(index).copied().unwrap_or(self.foreground)
+    }
+    pub fn background_color(&self) -> u32 {
+        self.background
+    }
+    pub fn selection(&self) -> (u32, u32) {
+        (self.selection_background, self.selection_foreground)
+    }
+    pub fn cursor_text(&self) -> u32 {
+        self.cursor_text
+    }
+}
+
+fn parse_color(hex: &str) -> Option<u32> {
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    (hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| u32::from_str_radix(hex, 16).ok())
+        .flatten()
+}
+
+mod color_hex {
+    use super::parse_color;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Serde supplies a reference to the field"
+    )]
+    pub(super) fn serialize<S: Serializer>(rgb: &u32, out: S) -> Result<S::Ok, S::Error> {
+        out.collect_str(&format_args!("#{rgb:06x}"))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
+        let value = String::deserialize(input)?;
+        parse_color(&value).ok_or_else(|| D::Error::custom("invalid theme color"))
+    }
+}
+
+mod palette_hex {
+    use super::parse_color;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use std::fmt::Write;
+
+    pub(super) fn serialize<S: Serializer>(
+        palette: &[u32; 256],
+        out: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut text = String::with_capacity(256 * 7 - 1);
+        for (index, rgb) in palette.iter().enumerate() {
+            if index != 0 {
+                text.push(' ');
+            }
+            write!(text, "{rgb:06x}").map_err(serde::ser::Error::custom)?;
+        }
+        out.serialize_str(&text)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<[u32; 256], D::Error> {
+        let text = String::deserialize(input)?;
+        let values = text
+            .split_ascii_whitespace()
+            .map(|rgb| parse_color(rgb).ok_or_else(|| D::Error::custom("invalid palette color")))
+            .collect::<Result<Vec<_>, _>>()?;
+        values
+            .try_into()
+            .map_err(|_| D::Error::custom("theme palette must contain 256 colors"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn disabling_extended_colors_preserves_the_base_palette_for_both_appearances() {
+        for id in ["merino-dark", "merino-light"] {
+            let theme = all().iter().find(|t| t.id == id).unwrap();
+            let extended = theme.wire(true);
+            let basic = theme.wire(false);
+            let palette = basic["palette"].as_array().unwrap();
+            assert_eq!(
+                &palette[..16],
+                &extended["palette"].as_array().unwrap()[..16]
+            );
+            for (index, value) in [
+                (16, "000000"),
+                (17, "00005f"),
+                (123, "87ffff"),
+                (231, "ffffff"),
+                (232, "080808"),
+                (255, "eeeeee"),
+            ] {
+                assert_eq!(palette[index], format!("{index}=#{value}"));
+            }
+            assert_ne!(palette[18], extended["palette"][18]);
+            assert_eq!(basic["background"], extended["background"]);
+        }
+    }
+
+    #[test]
+    fn all_mac_palettes_have_unique_ids_and_valid_terminal_colors() {
+        let mut ids = std::collections::HashSet::new();
+        for theme in all() {
+            assert!(ids.insert(&theme.id));
+            let colors = theme.wire(true);
+            let entries = colors["palette"].as_array().unwrap();
+            assert_eq!(entries.len(), 256);
+            for entry in entries {
+                ghostty_vt::style::Palette::parse_palette_entry(entry.as_str().unwrap()).unwrap();
+            }
+            assert_ne!(theme.selection().0, theme.selection().1);
+            theme.cursor_text();
+        }
+        assert_eq!(ids.len(), 41);
+    }
+}
