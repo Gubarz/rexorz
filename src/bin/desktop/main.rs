@@ -477,6 +477,7 @@ impl TerminalPane {
                                     && window.is_window_active();
                             }
                             Update::CopyStopped(message) => {
+                                pane.cancel_mouse_drag(cx);
                                 pane.copy_input = false;
                                 pane.all_selected = false;
                                 if let Some(error) = message {
@@ -640,6 +641,7 @@ impl TerminalPane {
     }
 
     fn clear_all_selection(&mut self, cx: &mut Context<Self>) {
+        self.cancel_mouse_drag(cx);
         if self.selection.take().is_some() {
             cx.notify();
         }
@@ -806,6 +808,18 @@ impl Render for TerminalPane {
                         layout.update(cx, |pane, cx| pane.layout(bounds, window, cx))
                     },
                     move |bounds, (), window, cx| {
+                        let selection = view.clone();
+                        window.on_mouse_event(
+                            move |event: &gpui::MouseMoveEvent,
+                                  phase: gpui::DispatchPhase,
+                                  _,
+                                  cx| {
+                                if phase.capture() && selection.read(cx).is_selecting() {
+                                    selection
+                                        .update(cx, |pane, cx| pane.on_selection_move(event, cx));
+                                }
+                            },
+                        );
                         let pane = view.read(cx);
                         let focus = pane.focus.clone();
                         let handler = ElementInputHandler::new(bounds, view.clone());

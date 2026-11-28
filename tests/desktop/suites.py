@@ -38,6 +38,7 @@ WORKSPACE_MODES = (
     "ssh-drop",
     "local-link",
     "focus-click",
+    "terminal-pointer",
     "pane-drag",
     "sidebar-resize",
     "sidebar-layout",
