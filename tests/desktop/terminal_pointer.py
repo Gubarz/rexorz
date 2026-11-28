@@ -1,4 +1,4 @@
-"""Exercise terminal selection autoscroll on X11."""
+"""Exercise terminal selection autoscroll and pager wheel input on X11."""
 
 import json
 import shlex
@@ -10,7 +10,7 @@ from Xlib import X
 from Xlib.ext import xtest
 
 
-def check_terminal_pointer(directory, rex, workspace, close_window, x, until):
+def check_terminal_pointer(directory, rex, workspace, close_window, x, key, until):
     session = json.loads(
         rex("new", "--json", "terminal-pointer", "--shell=none", "--", "/bin/sh")
     )["session_id"]
@@ -32,6 +32,9 @@ def check_terminal_pointer(directory, rex, workspace, close_window, x, until):
         xtest.fake_input(x, event, detail, x=at[0], y=at[1])
         x.sync()
 
+    def top_line():
+        return next(iter(rex("capture", "-s", session).splitlines()), "")
+
     def locate_marker(rgb):
         screenshot = ImageGrab.grab(bounds, xdisplay=x.get_display_name()).convert(
             "RGB"
@@ -49,6 +52,31 @@ def check_terminal_pointer(directory, rex, workspace, close_window, x, until):
     def marked(text, color):
         red, green, blue = color
         return f"\x1b[48;2;{red};{green};{blue}m{text}\x1b[0m"
+
+    lines = directory / "pager.txt"
+    for option, color in (("", (126, 63, 35)), ("--mouse", (63, 35, 126))):
+        lines.write_text(
+            marked("Pager row 001", color)
+            + "\n"
+            + "".join(f"Pager row {i:03}\n" for i in range(2, 301))
+        )
+        send(f"TERM=xterm-256color LESS= less -R {option} {shlex.quote(str(lines))}")
+        until("first page in less", lambda color=color: locate_marker(color))
+        pointer(X.MotionNotify)
+        pointer(X.ButtonPress, 5)
+        pointer(X.ButtonRelease, 5)
+        until(
+            f"wheel down in less {option}",
+            lambda: (line := top_line()).startswith("Pager row")
+            and line != "Pager row 001",
+        )
+        pointer(X.ButtonPress, 4)
+        pointer(X.ButtonRelease, 4)
+        until(f"wheel up in less {option}", lambda: top_line() == "Pager row 001")
+        key("q")
+        until(
+            "less returned to the shell", lambda: not top_line().startswith("Pager row")
+        )
 
     def primary_selection():
         return subprocess.run(

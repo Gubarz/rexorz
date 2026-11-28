@@ -20,6 +20,7 @@ pub(super) struct InputState {
     ignored_click_count: usize,
     drag_anchor: Option<SelectionDrag>,
     pub(super) wheel_remainder: f32,
+    alternate_wheel_remainder: f32,
     ime_selection: Range<usize>,
 }
 
@@ -936,10 +937,7 @@ impl TerminalPane {
         let Some(frame) = &self.frame else {
             return;
         };
-        if !self.read_only
-            && !event.modifiers.shift
-            && (frame.mouse_reporting || frame.alternate_scroll)
-        {
+        if !self.read_only && !event.modifiers.shift && frame.mouse_reporting {
             let cell =
                 self.metrics
                     .point_at(self.grid_bounds(), event.position, frame.cols, frame.rows);
@@ -959,6 +957,23 @@ impl TerminalPane {
                 ),
                 cx,
             );
+        } else if !self.read_only && !event.modifiers.shift && frame.alternate_scroll {
+            // Rex forwards wheel reports to applications that enable mouse tracking.
+            // In the alternate screen, mode 1007 also allows scrolling via cursor keys.
+            let rows = scroll_delta_rows(
+                event.delta,
+                self.metrics.height,
+                &mut self.input.alternate_wheel_remainder,
+            );
+            if rows != 0 {
+                let key = json!({
+                    "key": if rows < 0 { "arrow_up" } else { "arrow_down" },
+                    "action": "press",
+                });
+                for _ in 0..rows.unsigned_abs() {
+                    self.send(Input::DirectKey(key.clone()), cx);
+                }
+            }
         } else {
             let rows = scroll_delta_rows(
                 event.delta,
