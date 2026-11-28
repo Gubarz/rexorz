@@ -1,9 +1,5 @@
 //! Translate GPUI events into ordered Rex input and local terminal selection.
-use super::{
-    TerminalPane,
-    grid::{GridPoint, MouseSelectionUnit},
-    worker::Command,
-};
+use super::{TerminalPane, grid::GridPoint, worker::Command};
 use gpui::{
     Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke,
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
@@ -22,9 +18,15 @@ pub(super) struct InputState {
     mouse_buttons: Vec<MouseButton>,
     workspace_focus_click: bool,
     ignored_click_count: usize,
-    drag_anchor: Option<(GridPoint, Option<MouseSelectionUnit>)>,
+    drag_anchor: Option<SelectionDrag>,
     pub(super) wheel_remainder: f32,
     ime_selection: Range<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct SelectionDrag {
+    start: GridPoint,
+    worker_selection: bool,
 }
 
 impl InputState {
@@ -324,6 +326,21 @@ fn button_name(button: MouseButton) -> &'static str {
 }
 
 impl TerminalPane {
+    pub(super) fn is_selecting(&self) -> bool {
+        self.input.drag_anchor.is_some()
+    }
+
+    pub(super) fn cancel_mouse_drag(&mut self, cx: &mut Context<Self>) {
+        if self
+            .input
+            .drag_anchor
+            .take()
+            .is_some_and(|drag| drag.worker_selection)
+        {
+            self.enqueue(Command::EndMouseDrag, cx);
+        }
+    }
+
     pub(super) fn send_chord(
         &mut self,
         chord: &str,
@@ -548,6 +565,7 @@ impl TerminalPane {
 
     pub(super) fn on_input_focus(&mut self, focused: bool, cx: &mut Context<Self>) {
         if !focused {
+            self.cancel_mouse_drag(cx);
             self.input = InputState::default();
             self.preedit.clear();
             cx.notify();
@@ -665,18 +683,13 @@ impl TerminalPane {
                 .frame
                 .as_ref()
                 .and_then(|f| f.selectable_unit(cell, click_count));
-            self.input.drag_anchor = Some((cell, unit));
-            if let Some(unit) = unit {
+            self.input.drag_anchor = Some(SelectionDrag {
+                start: cell,
+                worker_selection: unit.is_some(),
+            });
+            if unit.is_some() {
                 self.all_selected = true;
-                self.enqueue(
-                    Command::SelectByMouse {
-                        start: cell,
-                        end: cell,
-                        unit,
-                        finished: false,
-                    },
-                    cx,
-                );
+                self.enqueue(Command::BeginMouseSelection { start: cell, unit }, cx);
             }
             cx.notify();
         } else if event.button == MouseButton::Middle {
@@ -796,30 +809,87 @@ impl TerminalPane {
                 window,
                 cx,
             );
-        } else if event.button == MouseButton::Left
-            && let Some((start, unit)) = self.input.drag_anchor.take()
-            && let Some(end) = self.hit_cell(event.position)
-        {
-            if let Some(unit) = unit {
-                self.enqueue(
-                    Command::SelectByMouse {
-                        start,
-                        end,
-                        unit,
-                        finished: true,
-                    },
-                    cx,
-                );
-            } else {
-                self.selection = (start != end).then_some((start, end));
-                if self.selection.is_some()
-                    && let Some(frame) = &self.frame
-                {
-                    self.copy_mouse_selection(frame.selected_text(start, end), cx);
-                }
-            }
-            cx.notify();
+        } else if event.button == MouseButton::Left {
+            self.update_mouse_selection(event.position, true, cx);
         }
+    }
+
+    pub(super) fn on_selection_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.input.drag_anchor.is_none() {
+            return;
+        }
+        if event.dragging() {
+            self.update_mouse_selection(event.position, false, cx);
+            cx.stop_propagation();
+        } else {
+            self.update_mouse_selection(event.position, true, cx);
+        }
+    }
+
+    fn update_mouse_selection(
+        &mut self,
+        position: Point<Pixels>,
+        finished: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut drag) = self.input.drag_anchor else {
+            return;
+        };
+        if finished {
+            self.input.drag_anchor = None;
+        }
+        let Some(frame) = &self.frame else {
+            return;
+        };
+        let bounds = self.grid_bounds();
+        let end = self
+            .metrics
+            .point_at(bounds, position, frame.cols, frame.rows);
+        let edge = self.metrics.height * 0.5;
+        let top = bounds.origin.y.max(self.bounds.origin.y);
+        let bottom = (bounds.origin.y + self.metrics.height * f32::from(frame.rows))
+            .min(self.bounds.origin.y + self.bounds.size.height);
+        let direction = if finished || frame.alternate_screen || bottom - top <= edge * 2. {
+            0
+        } else if position.y < top + edge {
+            -1
+        } else if position.y >= bottom - edge {
+            1
+        } else {
+            0
+        };
+        if direction != 0 && !drag.worker_selection {
+            drag.worker_selection = true;
+            self.input.drag_anchor = Some(drag);
+            self.selection = None;
+            self.all_selected = true;
+            self.enqueue(
+                Command::BeginMouseSelection {
+                    start: drag.start,
+                    unit: None,
+                },
+                cx,
+            );
+        }
+        if drag.worker_selection {
+            self.enqueue(
+                Command::MoveMouseSelection {
+                    end,
+                    direction,
+                    finished,
+                },
+                cx,
+            );
+        } else {
+            self.selection = (drag.start != end).then_some((drag.start, end));
+            if finished
+                && self.selection.is_some()
+                && let Some(frame) = &self.frame
+            {
+                self.copy_mouse_selection(frame.selected_text(drag.start, end), cx);
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn on_mouse_move(
@@ -828,25 +898,7 @@ impl TerminalPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((start, unit)) = self.input.drag_anchor
-            && event.dragging()
-            && let Some(end) = self.hit_cell(event.position)
-        {
-            if let Some(unit) = unit {
-                self.enqueue(
-                    Command::SelectByMouse {
-                        start,
-                        end,
-                        unit,
-                        finished: false,
-                    },
-                    cx,
-                );
-            } else {
-                self.selection = (start != end).then_some((start, end));
-            }
-            cx.notify();
-        } else if !self.read_only
+        if !self.read_only
             && self.focus.is_focused(window)
             && window.is_window_active()
             && self.bounds.contains(&event.position)
@@ -915,7 +967,7 @@ impl TerminalPane {
             );
             if rows != 0 {
                 self.selection = None;
-                self.input.drag_anchor = None;
+                self.cancel_mouse_drag(cx);
             }
             if cx
                 .global::<crate::Preferences>()

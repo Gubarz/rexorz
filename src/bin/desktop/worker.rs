@@ -5,10 +5,10 @@ use anyhow::{Context, Result};
 use futures_util::{FutureExt, StreamExt, future::Either, stream::FuturesOrdered};
 use ghostty_vt::{
     Terminal,
-    screen::Screen,
+    screen::{GridRef, Screen, TrackedGridRef},
     search::{Search, Status},
-    selection::Selection,
-    terminal::{CursorStyle, Mode, PointSpace},
+    selection::{SelectLineOptions, SelectWordBetweenOptions, Selection},
+    terminal::{CursorStyle, Mode, Point, PointCoordinate, PointSpace},
 };
 use rex_client::{
     connection::{
@@ -48,12 +48,16 @@ pub enum Command {
     },
     CopyCursorLink(oneshot::Sender<Result<Option<String>>>),
     SelectAll,
-    SelectByMouse {
+    BeginMouseSelection {
         start: GridPoint,
+        unit: Option<MouseSelectionUnit>,
+    },
+    MoveMouseSelection {
         end: GridPoint,
-        unit: MouseSelectionUnit,
+        direction: isize,
         finished: bool,
     },
+    EndMouseDrag,
     ClearSelection,
     CopyAll,
     Input {
@@ -127,44 +131,104 @@ pub enum Update {
     Status(Option<String>),
 }
 
-fn select_by_mouse(
-    term: &Terminal,
-    start: GridPoint,
+const SELECTION_SCROLL_INTERVAL: Duration = Duration::from_millis(40);
+
+struct MouseSelection {
+    anchor: TrackedGridRef,
+    screen: Screen,
+    unit: Option<MouseSelectionUnit>,
     end: GridPoint,
-    unit: MouseSelectionUnit,
-) -> Result<()> {
-    use ghostty_vt::{
-        selection::{SelectLineOptions, SelectWordBetweenOptions},
-        terminal::{Point, PointCoordinate},
-    };
-    let cols = term.cols()?;
-    let rows = term.rows()?;
-    let cell = |p: GridPoint| {
-        term.grid_ref(Point::Viewport(PointCoordinate {
-            x: p.col.min(cols.saturating_sub(1)),
-            y: u32::from(p.row.min(rows.saturating_sub(1))),
-        }))
-    };
-    let select = |p: GridPoint, towards: GridPoint| -> Result<_> {
-        Ok(match unit {
-            MouseSelectionUnit::Word => {
-                term.select_word_between(SelectWordBetweenOptions::new(cell(p)?, cell(towards)?))?
-            }
-            MouseSelectionUnit::Line => term.select_line(SelectLineOptions::new(cell(p)?))?,
+    direction: isize,
+    scroll_at: Option<time::Instant>,
+}
+
+impl MouseSelection {
+    fn new(term: &Terminal, start: GridPoint, unit: Option<MouseSelectionUnit>) -> Result<Self> {
+        Ok(Self {
+            anchor: term.track_grid_ref(Self::viewport_point(term, start)?)?,
+            screen: term.active_screen()?,
+            unit,
+            end: start,
+            direction: 0,
+            scroll_at: None,
         })
-    };
-    let (start, end) = (start.min(end), start.max(end));
-    let first = select(start, end)?;
-    let range = if start == end {
-        first
-    } else {
-        match (first, select(end, start)?) {
-            (Some(a), Some(b)) => Some(Selection::new(a.start(), b.end(), false)),
-            (a, b) => a.or(b),
+    }
+
+    fn viewport_point(term: &Terminal, cell: GridPoint) -> Result<Point> {
+        Ok(Point::Viewport(PointCoordinate {
+            x: cell.col.min(term.cols()?.saturating_sub(1)),
+            y: u32::from(cell.row.min(term.rows()?.saturating_sub(1))),
+        }))
+    }
+
+    fn update(&self, term: &Terminal) -> Result<()> {
+        if self.screen != term.active_screen()? {
+            return Ok(());
         }
-    };
-    term.set_selection(range.as_ref())?;
-    Ok(())
+        let Some(anchor) = self.anchor.snapshot(term)? else {
+            return Ok(());
+        };
+        let end = term.grid_ref(Self::viewport_point(term, self.end)?)?;
+        let coordinate = |cell| term.point_from_grid_ref(cell, PointSpace::Screen);
+        let (Some(a), Some(b)) = (coordinate(&anchor)?, coordinate(&end)?) else {
+            return Ok(());
+        };
+        let (a, b) = ((a.y, a.x), (b.y, b.x));
+        let (start, end) = if a <= b { (anchor, end) } else { (end, anchor) };
+        let range = if let Some(unit) = self.unit {
+            let select = |cell: &GridRef<'_>, towards: &GridRef<'_>| match unit {
+                MouseSelectionUnit::Word => term.select_word_between(
+                    SelectWordBetweenOptions::new(cell.clone(), towards.clone()),
+                ),
+                MouseSelectionUnit::Line => term.select_line(SelectLineOptions::new(cell.clone())),
+            };
+            let first = select(&start, &end)?;
+            if a == b {
+                first
+            } else {
+                match (first, select(&end, &start)?) {
+                    (Some(a), Some(b)) => Some(Selection::new(a.start(), b.end(), false)),
+                    (a, b) => a.or(b),
+                }
+            }
+        } else {
+            (a != b).then(|| Selection::new(start, end, false))
+        };
+        term.set_selection(range.as_ref())?;
+        Ok(())
+    }
+
+    fn scroll(&mut self, mirror: &mut TerminalMirror) -> Result<bool> {
+        let term = mirror
+            .terminal()
+            .context("terminal missing after snapshot")?;
+        let bar = term.scrollbar()?;
+        let can_scroll = self.screen == Screen::Primary
+            && term.active_screen()? == self.screen
+            && self.anchor.has_value()
+            && if self.direction < 0 {
+                bar.offset > 0
+            } else {
+                bar.offset + bar.len < bar.total
+            };
+        if !can_scroll {
+            self.scroll_at = None;
+            return Ok(false);
+        }
+        self.end.row = if self.direction < 0 {
+            0
+        } else {
+            term.rows()?.saturating_sub(1)
+        };
+        mirror.scroll_rows(self.direction);
+        self.update(
+            mirror
+                .terminal()
+                .context("terminal missing after scrolling")?,
+        )?;
+        self.scroll_at = Some(time::Instant::now() + SELECTION_SCROLL_INTERVAL);
+        Ok(true)
+    }
 }
 
 pub enum PaneTarget {
@@ -724,6 +788,7 @@ async fn follow(
     let mut visible = true;
     let mut release_at = None;
     let mut copy: Option<CopyMode> = None;
+    let mut mouse_selection: Option<MouseSelection> = None;
     let mut compression = ScrollbackCompression::default();
 
     let mut rejected = false;
@@ -785,6 +850,7 @@ async fn follow(
                 .context("terminal missing after snapshot")?,
         );
         let compress_at = compression.deadline();
+        let selection_scroll_at = mouse_selection.as_ref().and_then(|drag| drag.scroll_at);
         tokio::select! {
             _ = time::sleep_until(compress_at.unwrap_or(animation_clock)), if !closing && compress_at.is_some() => {
                 compression.step(mirror.terminal_mut().context("terminal missing after snapshot")?);
@@ -794,6 +860,16 @@ async fn follow(
                 if let PaneConnection::Workspace { connection, session, block, .. } = &*attachment {
                     connection.disown_terminal(session, block)?;
                     output.send(Update::OwnershipReleased).await?;
+                }
+            }
+            _ = time::sleep_until(selection_scroll_at.unwrap_or(animation_clock)), if !closing && visible && selection_scroll_at.is_some() => {
+                if let Some(drag) = &mut mouse_selection
+                    && drag.scroll(&mut mirror)?
+                {
+                    compression.history_accessed();
+                    scrolled = true;
+                    scroll_fraction = 0.;
+                    dirty = true;
                 }
             }
             write = async {
@@ -924,6 +1000,7 @@ async fn follow(
                             output.send(Update::CopyStopped(None)).await?;
                         }
                         search = None;
+                        mouse_selection = None;
                         mirror = TerminalMirror::new(attachment.channel_nonce());
                         if !read_pane_snapshot(attachment, &mut mirror, output, progress).await? {
                             return Ok(());
@@ -987,11 +1064,13 @@ async fn follow(
             command = next_command(commands, &mut buffered_command), if !closing && input_replies.len() < MAX_PENDING_INPUTS => match command {
                 Some(Command::Visible(value)) => {
                     visible = value;
+                    if !visible { mouse_selection = None; }
                     // A quick visit to another tab shouldn't release and immediately reclaim
                     // size/theme on the remote PTY. Frames stop as soon as it leaves view.
                     release_at = (!visible && !read_only).then(|| time::Instant::now() + Duration::from_millis(250));
                 }
                 Some(Command::SelectAll) => {
+                    mouse_selection = None;
                     preserve_copy(&mut copy, &mirror, output).await?;
                     let term=mirror.terminal().context("terminal missing after snapshot")?;
                     if let Err(error)=crate::copy_mode::select_all(term){
@@ -999,16 +1078,38 @@ async fn follow(
                     }
                     dirty=true;
                 }
-                Some(Command::SelectByMouse { start, end, unit, finished }) => {
+                Some(Command::BeginMouseSelection { start, unit }) => {
                     preserve_copy(&mut copy, &mirror, output).await?;
                     let term = mirror.terminal().context("terminal missing after snapshot")?;
-                    select_by_mouse(term, start, end, unit)?;
-                    if finished && let Some(text) = crate::copy_mode::copy_selected(term)? {
-                        output.send(Update::MouseClipboard(text)).await?;
+                    let drag = MouseSelection::new(term, start, unit)?;
+                    drag.update(term)?;
+                    mouse_selection = Some(drag);
+                    dirty = true;
+                }
+                Some(Command::MoveMouseSelection { end, direction, finished }) => {
+                    let Some(drag) = &mut mouse_selection else { continue; };
+                    let term = mirror.terminal().context("terminal missing after snapshot")?;
+                    if drag.screen != term.active_screen()? || !drag.anchor.has_value() {
+                        mouse_selection = None;
+                        continue;
+                    }
+                    drag.end = end;
+                    drag.direction = direction;
+                    drag.scroll_at = (direction != 0).then(|| {
+                        drag.scroll_at.unwrap_or_else(|| time::Instant::now() + SELECTION_SCROLL_INTERVAL)
+                    });
+                    drag.update(term)?;
+                    if finished {
+                        mouse_selection = None;
+                        if let Some(text) = crate::copy_mode::copy_selected(term)? {
+                            output.send(Update::MouseClipboard(text)).await?;
+                        }
                     }
                     dirty = true;
                 }
+                Some(Command::EndMouseDrag) => mouse_selection = None,
                 Some(Command::ClearSelection) => {
+                    mouse_selection = None;
                     preserve_copy(&mut copy, &mirror, output).await?;
                     if let Some(term)=mirror.terminal() {term.set_selection(None)?;}
                     dirty=true;

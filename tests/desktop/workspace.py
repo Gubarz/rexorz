@@ -935,6 +935,14 @@ def exercise(binary, directory, cleanup, mode=None):
         check_focus_click(directory, rex, workspace, close_window, x, key, until)
         return
 
+    if mode == "--terminal-pointer":
+        from terminal_pointer import check_terminal_pointer
+
+        if not shutil.which("xclip"):
+            skip("install xclip for the terminal pointer test")
+        check_terminal_pointer(directory, rex, workspace, close_window, x, until)
+        return
+
     if mode == "--local-link":
         from terminal_links import browser_binary, check_local_link
 
