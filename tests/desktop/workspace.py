@@ -938,9 +938,10 @@ def exercise(binary, directory, cleanup, mode=None):
     if mode == "--terminal-pointer":
         from terminal_pointer import check_terminal_pointer
 
-        if not shutil.which("xclip"):
-            skip("install xclip for the terminal pointer test")
-        check_terminal_pointer(directory, rex, workspace, close_window, x, until)
+        for executable in ("less", "xclip"):
+            if not shutil.which(executable):
+                skip(f"install {executable} for the terminal pointer test")
+        check_terminal_pointer(directory, rex, workspace, close_window, x, key, until)
         return
 
     if mode == "--local-link":
