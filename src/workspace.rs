@@ -191,14 +191,12 @@ pub async fn create_host_session(
         return session_layout::create_session(&mut session, spec, startup).await;
     }
     let layout = terminal_layout(startup)?;
-    let (_, response) = timeout_at(
+    let mut session = session_layout::RexLayoutSession::setup(socket, revision);
+    let response = timeout_at(
         setup_deadline,
-        request_with_events(
-            &mut socket,
-            "create",
+        session.request(
             "session.create",
             json!({"initial_windows":[{"layout":layout}]}),
-            |_| {},
         ),
     )
     .await

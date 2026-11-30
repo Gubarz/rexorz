@@ -4,7 +4,7 @@ use super::{
 };
 use crate::prompt::{PerformRequest, PromptAnswer, PromptEvent, PromptRequest};
 use anyhow::{Context, Result, bail, ensure};
-use futures_util::{SinkExt, StreamExt, stream::FuturesUnordered};
+use futures_util::{FutureExt, SinkExt, StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -363,22 +363,31 @@ impl WorkspaceControl {
         &mut self,
         id: String,
         method: &'static str,
-        payload: Value,
+        mut payload: Value,
         mut on_event: impl FnMut(&Value),
     ) -> Result<(u64, Value)> {
-        let (result, mut response) = oneshot::channel();
-        if self
-            .send
-            .send(Outgoing::TrackedRequest {
+        // Use the same operation key for the replay, with a distinct wire ID so
+        // a late first reply can still complete the operation.
+        let mut replay = revision::key_creation(self.revision, method, &mut payload)
+            .then(|| (format!("{id}-retry"), payload.clone()));
+        let replay_at = Instant::now() + Duration::from_secs(5);
+        let send = self.send.clone();
+        let queue = |id, payload| {
+            let (result, response) = oneshot::channel();
+            send.send(Outgoing::TrackedRequest {
                 id,
                 method,
                 payload,
                 result: TrackedReply::Snapshot(result),
             })
-            .is_err()
-        {
+            .ok()?;
+            Some(response)
+        };
+        let Some(first_response) = queue(id, payload) else {
             return Err(self.connection_error(&mut on_event).await);
-        }
+        };
+        let mut responses = FuturesUnordered::new();
+        responses.push(first_response);
         // A config action may run for thirty seconds in addition to its human wait.
         let mut remaining = Duration::from_secs(if method == "client.action" { 35 } else { 10 });
         loop {
@@ -387,15 +396,26 @@ impl WorkspaceControl {
             let start = Instant::now();
             let frame = tokio::select! {
                 biased;
-                reply = &mut response => {
-                    let Ok(reply) = reply else {
+                reply = responses.next() => {
+                    let Some(Ok(reply)) = reply else {
                         return Err(self.connection_error(&mut on_event).await);
                     };
+                    // A rejection of one attempt does not settle the other.
+                    if reply.is_err() && !responses.is_empty() {
+                        remaining = remaining.saturating_sub(start.elapsed());
+                        continue;
+                    }
                     // Events read before the reply are already queued in the inbox.
                     self.collect_events(&mut on_event);
                     return reply;
                 }
                 _ = time::sleep(remaining), if !paused => bail!("timed out waiting for {method}"),
+                _ = time::sleep_until(replay_at), if replay.is_some() => {
+                    if let Some((id, payload)) = replay.take() && let Some(response) = queue(id, payload) {
+                        responses.push(response);
+                    }
+                    Ok(None)
+                }
                 frame = self.receive() => frame,
             };
             if !paused {
@@ -405,7 +425,7 @@ impl WorkspaceControl {
                 Ok(Some(frame)) => on_event(&frame),
                 Ok(None) => (),
                 Err(error) => {
-                    if let Ok(reply) = response.try_recv() {
+                    if let Some(Some(Ok(reply))) = responses.next().now_or_never() {
                         self.pending_error = Some(error);
                         return reply;
                     }
@@ -801,6 +821,33 @@ mod tests {
             time::timeout(Duration::from_secs(2), records).await??,
             (3, json!({"records":[]}))
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delayed_creation_replays_once_with_the_same_key() -> Result<()> {
+        let (mut control, mut server) = socket_pair(revision::IDEMPOTENT_CREATION).await?;
+        let create = control.request("create".into(), "session.create", json!({}), |_| {});
+        let peer = async {
+            let first = read_json(&mut server).await?;
+            let retry = read_json(&mut server).await?;
+            assert_ne!(first["id"], retry["id"]);
+            assert_eq!(first["payload"], retry["payload"]);
+            assert!(
+                first["payload"]["idempotency_key"]
+                    .as_str()
+                    .is_some_and(|key| !key.is_empty())
+            );
+            let reply =
+                json!({"type":"response","id":retry["id"],"seq":7,"payload":{"session_id":"new"}});
+            server.send(Message::text(reply.to_string())).await?;
+            anyhow::Ok(())
+        };
+        let ((_, reply), ()) = time::timeout(Duration::from_secs(9), async {
+            tokio::try_join!(create, peer)
+        })
+        .await??;
+        assert_eq!(reply["session_id"], "new");
         Ok(())
     }
 
