@@ -166,6 +166,7 @@ impl ForwardCleanup {
 pub(super) struct Forwards {
     live: Vec<Entry>,
     pending: HashMap<(String, String), Opening>,
+    pub(super) session_forwards: HashMap<uuid::Uuid, (String, Task<()>)>,
     pub(super) endpoint: ForwardEndpoint,
 }
 
@@ -198,12 +199,13 @@ impl Forwards {
         Self {
             live: Vec::new(),
             pending: HashMap::new(),
+            session_forwards: HashMap::new(),
             endpoint,
         }
     }
 
     pub(super) fn active_count(&self) -> usize {
-        self.live.len()
+        self.live.len() + self.session_forwards.len()
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &PortForward> {

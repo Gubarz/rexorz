@@ -1,6 +1,9 @@
 //! Searchable session and command pickers and their native text input.
 use super::*;
-use rex_client::remote::hosts::{SavedHost, saved_hosts};
+use rex_client::remote::{
+    hosts::{SavedHost, saved_hosts},
+    operations::SessionForward,
+};
 mod field;
 mod interface_setting;
 mod listening_ports;
@@ -39,6 +42,7 @@ pub(super) enum Sheet {
     ForwardPort,
     ListeningPorts,
     ForwardTarget,
+    SocketForward { remote: bool },
     RemoveHost,
     Prompt,
     Commands,
@@ -372,6 +376,41 @@ impl WorkspaceUi {
                     action: "client.host.forward_port".into(),
                     args: json!({"new":true}),
                 }];
+                if let Some(state) = &self.state
+                    && state.server.api_revision >= 29
+                {
+                    let windows_server = state
+                        .server
+                        .build
+                        .as_ref()
+                        .is_some_and(|build| build.platform.starts_with("windows"));
+                    if cfg!(unix) && !windows_server {
+                        rows.push(Choice {
+                            title: "Forward SSH agent to this session".into(),
+                            action: String::new(),
+                            args: json!({"agent_forward": true}),
+                        });
+                    }
+                    if cfg!(unix) || !windows_server {
+                        for (title, remote) in [
+                            ("Listen on this machine (port or socket)…", false),
+                            ("Listen on the server (port or socket)…", true),
+                        ] {
+                            rows.push(Choice {
+                                title: title.into(),
+                                action: String::new(),
+                                args: json!({"socket_forward": remote}),
+                            });
+                        }
+                    }
+                }
+                rows.extend(self.port_forwards.read(cx).session_forwards.iter().map(
+                    |(id, (label, _))| Choice {
+                        title: format!("Stop forwarding {label}"),
+                        action: String::new(),
+                        args: json!({"stop_session_forward": id.to_string()}),
+                    },
+                ));
                 if self.listening_ports_available(None) {
                     rows.push(Choice {
                         title: "Show Listening Ports…".into(),
@@ -716,6 +755,9 @@ impl WorkspaceUi {
                 Some(b.block()) != self.active_id()
                     || Some(b.session()) != session.map(|s| s.session_id.as_str())
             }),
+            Sheet::SocketForward { .. } | Sheet::ForwardPort => {
+                p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
+            }
             Sheet::BrowserAddress => {
                 p.target_id.as_deref() != self.active_id()
                     || p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
@@ -829,6 +871,18 @@ impl WorkspaceUi {
                         }
                         cx.notify();
                     }
+                }
+                return;
+            }
+            Sheet::SocketForward { remote } => {
+                if !new_label.is_empty() {
+                    self.close_sheet(window, cx);
+                    let forward = if remote {
+                        SessionForward::Remote(new_label)
+                    } else {
+                        SessionForward::Local(new_label)
+                    };
+                    self.start_session_forward(forward, cx);
                 }
                 return;
             }
@@ -967,6 +1021,30 @@ impl WorkspaceUi {
         ) && self.choose_project_row(&row, window, cx)
         {
             return;
+        }
+        if kind == Some(Sheet::ForwardPort) {
+            // These operations expose a local socket to the session. Start them
+            // only from an explicit picker choice on this machine.
+            if row.args["agent_forward"] == true {
+                self.close_sheet(window, cx);
+                self.start_session_forward(SessionForward::SshAgent(None), cx);
+                return;
+            }
+            if let Some(remote) = row.args["socket_forward"].as_bool() {
+                self.open_sheet(Sheet::SocketForward { remote }, String::new(), window, cx);
+                return;
+            }
+            if let Some(id) = row.args["stop_session_forward"]
+                .as_str()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            {
+                self.close_sheet(window, cx);
+                self.port_forwards.update(cx, |forwards, cx| {
+                    forwards.session_forwards.remove(&id);
+                    cx.notify();
+                });
+                return;
+            }
         }
         if kind == Some(Sheet::ListeningPorts) {
             self.use_listening_port(&row, false, window, cx);
@@ -1417,6 +1495,12 @@ impl WorkspaceUi {
                 crate::options::find(id).map_or("Activity", |spec| spec.title)
             }
             Sheet::ForwardPort => "Forward Port…",
+            Sheet::SocketForward { remote: false } => {
+                "Local listener:server target (e.g. 8080:/run/app.sock)"
+            }
+            Sheet::SocketForward { remote: true } => {
+                "Server listener:local target (e.g. ~/app.sock:localhost:3000)"
+            }
             Sheet::ListeningPorts => "Find a listening port…",
             Sheet::ForwardTarget => "Port or host:port on the server",
             Sheet::SshHost => "SSH destination or Rex HTTP(S) address",

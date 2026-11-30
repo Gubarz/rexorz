@@ -312,6 +312,56 @@ impl WorkspaceUi {
         .detach();
     }
 
+    pub(super) fn start_session_forward(
+        &mut self,
+        mut forward: operations::SessionForward,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.state.as_ref().and_then(|state| state.view.as_ref()) else {
+            return;
+        };
+        if self.read_only || self.commands.is_none() {
+            return;
+        }
+        let session = view.session_id.clone();
+        use operations::SessionForward;
+        let label = match &forward {
+            SessionForward::Remote(spec) => format!("-R {spec}"),
+            SessionForward::Local(spec) => format!("-L {spec}"),
+            SessionForward::SshAgent(_) => "SSH agent".to_owned(),
+        };
+        let label = format!("{label} ({})", super::label(&view.label, &session));
+        let socket = self.socket.clone();
+        let preferences = cx.global::<Preferences>().clone();
+        let run = cx.background_spawn(async move {
+            if let SessionForward::SshAgent(agent) = &mut forward {
+                *agent = ssh_agent(&preferences)?;
+            }
+            operations::run_session_forward(&socket, &session, forward).await
+        });
+        let id = uuid::Uuid::new_v4();
+        let origin = self.connection.id;
+        let watch = cx.spawn(async move |ui, cx| {
+            let result = run.await;
+            let _ = ui.update(cx, |ui, cx| {
+                if let Some(host) = ui.host_connection_mut(origin) {
+                    host.port_forwards.update(cx, |forwards, cx| {
+                        forwards.session_forwards.remove(&id);
+                        cx.notify();
+                    });
+                    if let Err(error) = result {
+                        host.notice = Some(format!("{error:#}"));
+                    }
+                    cx.notify();
+                }
+            });
+        });
+        self.port_forwards.update(cx, |forwards, cx| {
+            forwards.session_forwards.insert(id, (label, watch));
+            cx.notify();
+        });
+    }
+
     fn forward_port(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let request = self.commands.clone().zip(self.external_call.take());
         if let Some(close) = args.get("close") {

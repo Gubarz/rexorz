@@ -357,6 +357,8 @@ fn checked_resume_config(
 
 #[derive(Deserialize)]
 pub struct TunnelInfo {
+    #[serde(default)]
+    pub ssh_agent: bool,
     pub flavor: String,
     pub address: Option<String>,
     pub client_target: Option<String>,
@@ -520,6 +522,59 @@ fn close_helpers(processes: impl Iterator<Item = Arc<HelperProcess>>) {
     for mut child in children {
         super::wait_for_exit(&mut child, deadline);
     }
+}
+
+/// One foreground Rex helper per forward. Dropping the future interrupts the
+/// helper so Rex closes its tunnel block and releases the listening socket.
+pub enum SessionForward {
+    SshAgent(Option<PathBuf>),
+    Local(String),
+    Remote(String),
+}
+
+pub async fn run_session_forward(
+    socket: &Path,
+    session: &str,
+    forward: SessionForward,
+) -> Result<()> {
+    let mut command = rex(socket)?;
+    command.arg("forward");
+    match forward {
+        SessionForward::SshAgent(agent) => {
+            command.arg("ssh-agent");
+            if let Some(path) = agent {
+                command.arg("--agent").arg(path);
+            }
+        }
+        SessionForward::Local(spec) => {
+            command.args(["new", "-L"]).arg(spec);
+        }
+        SessionForward::Remote(spec) => {
+            command.args(["new", "-R"]).arg(spec);
+        }
+    }
+    command.args(["-s", session]);
+    let (process, _stdout, mut stderr) =
+        Helper::spawn(command, Some(socket), super::ChildSignal::INT)?;
+    // Both subcommands are silent on stdout. Drain diagnostics for the full
+    // lifetime, keeping the first error for the workspace if Rex exits.
+    let (finished, completion) = tokio::sync::oneshot::channel();
+    thread::Builder::new()
+        .name("rex-session-forward".into())
+        .spawn(move || {
+            let mut errors = Vec::new();
+            let _ = stderr.by_ref().take(8192).read_to_end(&mut errors);
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+            let _ = finished.send(errors);
+        })?;
+    let errors = completion.await?;
+    let status = process.wait()?;
+    ensure!(
+        status.success(),
+        "Rex forward exited ({status}): {}",
+        String::from_utf8_lossy(&errors).trim()
+    );
+    Ok(())
 }
 
 pub struct PortForward {

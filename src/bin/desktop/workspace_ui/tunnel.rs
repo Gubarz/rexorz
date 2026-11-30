@@ -49,25 +49,33 @@ impl TunnelPane {
     }
 }
 
+fn tunnel_description(info: &TunnelInfo) -> (&'static str, Option<&str>, Option<&str>) {
+    let (source, destination) = match info.flavor.as_str() {
+        "dial" => (info.client_address.as_deref(), info.target.as_deref()),
+        "listen" => (info.address.as_deref(), info.client_target.as_deref()),
+        _ => return ("Tunnel", None, None),
+    };
+    let socket = [source, destination]
+        .into_iter()
+        .flatten()
+        .any(|endpoint| endpoint.contains('/'));
+    let title = match (info.flavor.as_str(), socket) {
+        _ if info.ssh_agent => "SSH Agent Forward",
+        ("dial", true) => "Local Socket Forward",
+        ("dial", false) => "Local TCP Forward",
+        (_, true) => "Remote Socket Forward",
+        (_, false) => "Remote TCP Forward",
+    };
+    (title, source, destination)
+}
+
 impl Render for TunnelPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Chrome::appearance(window, cx);
         let mut rows = div().flex().flex_col().gap_2().min_w_0();
         let title = match self.info.as_ref() {
             Some(Ok(info)) => {
-                let (direction, source, destination) = match info.flavor.as_str() {
-                    "dial" => (
-                        "Local TCP Forward",
-                        info.client_address.as_deref(),
-                        info.target.as_deref(),
-                    ),
-                    "listen" => (
-                        "Remote TCP Forward",
-                        info.address.as_deref(),
-                        info.client_target.as_deref(),
-                    ),
-                    _ => ("TCP Tunnel", None, None),
-                };
+                let (direction, source, destination) = tunnel_description(info);
                 for (label, value) in [("Listening on", source), ("Destination", destination)] {
                     if let Some(value) = value {
                         rows = rows.child(
@@ -94,7 +102,7 @@ impl Render for TunnelPane {
             }
             Some(Err(error)) => {
                 rows = rows.child(div().text_color(rgb(c.muted)).child(error.clone()));
-                "TCP Tunnel"
+                "Tunnel"
             }
             None => {
                 rows = rows.child(
@@ -102,7 +110,7 @@ impl Render for TunnelPane {
                         .text_color(rgb(c.muted))
                         .child("Loading tunnel status…"),
                 );
-                "TCP Tunnel"
+                "Tunnel"
             }
         };
         div()
