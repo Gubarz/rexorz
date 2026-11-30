@@ -147,45 +147,33 @@ pub(super) fn section(kind: Sheet, row: &Choice) -> Section {
 
 const COMMAND_ROW_HEIGHT: f32 = 35.;
 
-#[derive(Clone, Copy)]
-enum CommandItem {
-    Heading(Section),
-    Choice(usize),
+const MAX_LIST_HEIGHT: f32 = 333.;
+
+pub(super) fn needs_virtual_list(choices: usize) -> bool {
+    // Short lists size the menu to their rows and section headings.
+    choices as f32 * COMMAND_ROW_HEIGHT >= MAX_LIST_HEIGHT
 }
 
-fn command_items(rows: &[Choice]) -> impl Iterator<Item = CommandItem> + '_ {
-    let mut previous = None;
-    rows.iter().enumerate().flat_map(move |(i, row)| {
-        let section = section(Sheet::Commands, row);
-        let heading =
-            (previous.replace(section) != Some(section)).then_some(CommandItem::Heading(section));
-        heading
-            .into_iter()
-            .chain(std::iter::once(CommandItem::Choice(i)))
-    })
-}
-
-pub(super) fn scroll_to_command(
-    scroll: &gpui::UniformListScrollHandle,
-    rows: &[Choice],
-    chosen: usize,
-    up: bool,
-) {
-    let slot = if chosen == 0 {
-        0
-    } else {
-        command_items(rows)
-            .position(|item| matches!(item, CommandItem::Choice(i) if i == chosen))
-            .unwrap_or(0)
-    };
-    scroll.scroll_to_item(
-        slot,
-        if up {
-            gpui::ScrollStrategy::Top
-        } else {
-            gpui::ScrollStrategy::Bottom
-        },
-    );
+fn grouped_option(
+    i: usize,
+    heading: Option<gpui::AnyElement>,
+    option: impl IntoElement,
+    c: Chrome,
+) -> gpui::Div {
+    div()
+        .when_some(heading, |group, heading| {
+            group.child(
+                div()
+                    .pt(px(if i == 0 { 5. } else { 12. }))
+                    .pb(px(4.))
+                    .px(px(10.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(c.muted))
+                    .child(heading),
+            )
+        })
+        .child(option)
 }
 
 fn keycap(key: &'static str, c: Chrome) -> gpui::Div {
@@ -347,7 +335,10 @@ impl WorkspaceUi {
                     .child("Updating projects…"),
             );
         }
-        let list = if let Some(scroll) = picker.command_scroll.as_ref().filter(|_| !rows.is_empty())
+        let list = if let Some(scroll) = picker
+            .command_scroll
+            .as_ref()
+            .filter(|_| needs_virtual_list(rows.len()))
         {
             self.command_list(rows, scroll, c, cx)
         } else {
@@ -425,7 +416,7 @@ impl WorkspaceUi {
             .id("choices")
             .track_scroll(&picker.scroll)
             .min_h_0()
-            .max_h(px(333.))
+            .max_h(px(MAX_LIST_HEIGHT))
             .overflow_y_scroll()
             .px(px(8.))
             .pb(px(5.));
@@ -445,8 +436,11 @@ impl WorkspaceUi {
                     .child(message),
             );
         }
-        let shortcuts = matches!(picker.kind, Sheet::SessionMenu | Sheet::Sessions)
-            .then(|| self.keys.command_shortcuts());
+        let shortcuts = matches!(
+            picker.kind,
+            Sheet::Commands | Sheet::SessionMenu | Sheet::Sessions
+        )
+        .then(|| self.keys.command_shortcuts());
         let mut previous = None;
         for (i, row) in rows.iter().enumerate() {
             let section = section(picker.kind, row);
@@ -465,22 +459,7 @@ impl WorkspaceUi {
                 .as_ref()
                 .and_then(|keys| keys.label(&row.action, &row.args));
             let option = self.palette_option(picker, rows, i, c, shortcut, cx);
-            list = list.child(
-                div()
-                    .when_some(heading, |group, heading| {
-                        group.child(
-                            div()
-                                .pt(px(if i == 0 { 5. } else { 12. }))
-                                .pb(px(4.))
-                                .px(px(10.))
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(c.muted))
-                                .child(heading),
-                        )
-                    })
-                    .child(option),
-            );
+            list = list.child(grouped_option(i, heading, option, c));
         }
 
         list.into_any_element()
@@ -489,48 +468,36 @@ impl WorkspaceUi {
     fn command_list(
         &self,
         rows: Vec<Choice>,
-        scroll: &gpui::UniformListScrollHandle,
+        scroll: &gpui::ListState,
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let items: Vec<_> = command_items(&rows).collect();
-        let height = px((items.len() as f32 * COMMAND_ROW_HEIGHT + 5.).min(333.));
-        gpui::uniform_list(
-            "command-choices",
-            items.len(),
-            cx.processor(move |ui, range: Range<usize>, _, cx| {
+        if scroll.item_count() != rows.len() {
+            scroll.reset(rows.len());
+        }
+        let shortcuts = self.keys.command_shortcuts();
+        let labels: Vec<_> = rows
+            .iter()
+            .map(|row| shortcuts.label(&row.action, &row.args))
+            .collect();
+        gpui::list(
+            scroll.clone(),
+            cx.processor(move |ui, i: usize, _, cx| {
                 let Some(picker) = &ui.picker else {
-                    return Vec::new();
+                    return div().into_any_element();
                 };
-                let shortcuts = std::cell::LazyCell::new(|| ui.keys.command_shortcuts());
-                range
-                    .map(|slot| match items[slot] {
-                        CommandItem::Heading(section) => div()
-                            .h(px(COMMAND_ROW_HEIGHT))
-                            .px(px(10.))
-                            .pb(px(4.))
-                            .flex()
-                            .items_end()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(c.muted))
-                            .child(section.label())
-                            .into_any_element(),
-                        CommandItem::Choice(i) => {
-                            let row = &rows[i];
-                            let shortcut = shortcuts.label(&row.action, &row.args);
-                            ui.palette_option(picker, &rows, i, c, shortcut, cx)
-                                .into_any_element()
-                        }
-                    })
-                    .collect()
+                let group = section(Sheet::Commands, &rows[i]);
+                let heading = (i == 0 || section(Sheet::Commands, &rows[i - 1]) != group)
+                    .then(|| div().child(group.label()).into_any_element());
+                let option = ui.palette_option(picker, &rows, i, c, labels[i].clone(), cx);
+                grouped_option(i, heading, option, c)
+                    .px(px(8.))
+                    .into_any_element()
             }),
         )
-        .track_scroll(scroll.clone())
-        .min_h_0()
-        .h(height)
         .w_full()
-        .px(px(8.))
+        .h(px(MAX_LIST_HEIGHT))
+        .min_h_0()
         .pb(px(5.))
         .into_any_element()
     }
@@ -571,6 +538,7 @@ impl WorkspaceUi {
             .to_owned();
         let mut option = div()
             .id(("choice", i))
+            .w_full()
             .h(px(if !command && (project || detail.is_some()) {
                 43.
             } else {

@@ -8,7 +8,40 @@ from PIL import Image, ImageChops, ImageGrab
 from Xlib import X
 from Xlib.ext import xtest
 
-from prior_settings import settings_click, settings_dialog_ok, settings_words
+from prior_settings import settings_click, settings_dialog_ok, settings_words, words
+
+
+def check_palette_row_width(display, key, until):
+    width = display.get_input_focus().focus.get_geometry().width
+    middle = width // 2
+    key("Super_L", "Shift_L", "p")
+
+    def first_rows():
+        labels = {
+            word: int(y) for word, _, y in words((middle - 258, 98, middle - 180, 280))
+        }
+        if {"work", "new", "change"} <= labels.keys():
+            return labels["work"], labels["new"], labels["change"]
+
+    heading, selected, other = until(
+        "Work heading, New Session and Change Session", first_rows
+    )
+    p = ImageGrab.grab((0, 0, width, 280), xdisplay=display.get_display_name()).load()
+    # The heading background runs uninterrupted from the middle to the panel border.
+    right = next(x for x in range(middle, width) if p[x, heading] != p[middle, heading])
+    probe = right - 13  # Between the shortcut and the rounded end of the row.
+    assert p[probe, selected] == p[middle, selected] != p[probe, other], (
+        "New Session selection should fill the row",
+        right,
+    )
+    badge_edges = [
+        next((x for x in range(probe, middle, -1) if p[x, y] != p[probe, y]), middle)
+        for y in (selected, other)
+    ]
+    assert (
+        min(badge_edges) >= right - 28 and abs(badge_edges[0] - badge_edges[1]) <= 2
+    ), ("Shortcut badges should align at the right edge", right, badge_edges)
+    key("Escape")
 
 
 def check_settings_navigation(
@@ -18,6 +51,7 @@ def check_settings_navigation(
     anchor_id = "client.setting.developer.experimental.terminal_anchor"
     socket_id = "client.setting.remote_hosts.ssh.custom_path"
     config = directory / "rexorz" / "preferences.json"
+    check_palette_row_width(display, key, until)
 
     def open_settings(action=None):
         if action is None:
