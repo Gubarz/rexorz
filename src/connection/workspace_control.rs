@@ -611,7 +611,7 @@ async fn run(
                     && frame["type"] != "response"
                     && incoming.send(Ok(Incoming::Frame(frame))).is_err()
                 {
-                    return Ok(());
+                    return close_socket(socket).await;
                 }
             }
             Some((id, route, response)) = calls.next(), if !calls.is_empty() => {
@@ -681,7 +681,7 @@ async fn run(
                 .send(Ok(Incoming::ShowingPrompts(still_showing)))
                 .is_err()
         {
-            return Ok(());
+            return close_socket(socket).await;
         }
     }
 }

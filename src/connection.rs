@@ -594,11 +594,9 @@ impl TerminalData {
 }
 
 pub(crate) async fn close_socket(socket: &mut Socket) -> Result<()> {
-    use tokio_tungstenite::tungstenite::Error;
-    match timeout(Duration::from_secs(2), SinkExt::close(socket)).await? {
-        Ok(()) | Err(Error::AlreadyClosed | Error::ConnectionClosed) => Ok(()),
-        Err(error) => Err(error.into()),
-    }
+    timeout(Duration::from_secs(2), terminal_plain::close_plain(socket))
+        .await
+        .context("timed out closing Rex control connection")?
 }
 
 impl SessionView {
@@ -1096,9 +1094,12 @@ mod tests {
         peer.send(message.clone()).await?;
         assert_eq!(socket.next().await.transpose()?, Some(message.clone()));
 
-        close_socket(&mut socket).await?;
-        let reply = timeout(Duration::from_secs(1), peer.next()).await?;
-        assert_eq!(reply.transpose()?, Some(message));
+        let acknowledge = async move {
+            let reply = timeout(Duration::from_secs(1), peer.next()).await?;
+            assert_eq!(reply.transpose()?, Some(message));
+            anyhow::Ok(())
+        };
+        tokio::try_join!(close_socket(&mut socket), acknowledge)?;
         Ok(())
     }
 
