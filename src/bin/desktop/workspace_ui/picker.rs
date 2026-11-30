@@ -81,7 +81,7 @@ pub(super) struct Picker {
     navigation_filter: palette::NavigationFilter,
     session_menu_anchor: Option<session_menu::Anchor>,
     pub(super) scroll: ScrollHandle,
-    command_scroll: Option<gpui::UniformListScrollHandle>,
+    command_scroll: Option<gpui::ListState>,
     target_session: Option<String>,
     target_id: Option<String>,
     field_layout: Option<field::FieldLayout>,
@@ -657,7 +657,8 @@ impl WorkspaceUi {
             navigation_filter: Default::default(),
             session_menu_anchor: None,
             scroll: ScrollHandle::new(),
-            command_scroll: (kind == Sheet::Commands).then(gpui::UniformListScrollHandle::new),
+            command_scroll: (kind == Sheet::Commands)
+                .then(|| gpui::ListState::new(0, gpui::ListAlignment::Top, px(70.))),
             field_layout: None,
             host_address: None,
             host_lookup: None,
@@ -1286,9 +1287,9 @@ impl WorkspaceUi {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let rows = if matches!(key, "up" | "down") {
-            self.choices(cx)
+            self.choices(cx).len()
         } else {
-            Vec::new()
+            0
         };
         let Some(picker) = &mut self.picker else {
             return;
@@ -1319,10 +1320,24 @@ impl WorkspaceUi {
             "up" | "down" if picker.kind == Sheet::ListeningPorts => {
                 self.move_listening_port_selection(key == "up", cx);
             }
-            "up" | "down" if !rows.is_empty() => {
-                picker.chosen = cycle(picker.chosen, rows.len(), key == "up").unwrap_or_default();
-                if let Some(scroll) = &picker.command_scroll {
-                    palette::scroll_to_command(scroll, &rows, picker.chosen, key == "up");
+            "up" | "down" if rows > 0 => {
+                picker.chosen = cycle(picker.chosen, rows, key == "up").unwrap_or_default();
+                if let Some(scroll) = picker
+                    .command_scroll
+                    .as_ref()
+                    .filter(|_| palette::needs_virtual_list(rows))
+                {
+                    if scroll.item_count() != rows {
+                        scroll.reset(rows);
+                    }
+                    if scroll.bounds_for_item(picker.chosen).is_some() {
+                        scroll.scroll_to_reveal_item(picker.chosen);
+                    } else {
+                        scroll.scroll_to(gpui::ListOffset {
+                            item_ix: picker.chosen,
+                            offset_in_item: px(0.),
+                        });
+                    }
                 } else {
                     picker.scroll.scroll_to_item(picker.chosen);
                 }
@@ -1433,10 +1448,9 @@ impl WorkspaceUi {
         picker.selection = selection;
         picker.chosen = 0;
         if let Some(scroll) = &picker.command_scroll {
-            scroll.scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
-        } else {
-            picker.scroll.scroll_to_item(0);
+            scroll.reset(0);
         }
+        picker.scroll.scroll_to_item(0);
         if picker.kind == Sheet::Find
             && let Some(pane) = self
                 .connection
