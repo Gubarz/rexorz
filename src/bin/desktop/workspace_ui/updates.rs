@@ -15,16 +15,18 @@ const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const LEVELS: [&str; 3] = ["notify", "download", "install"];
 const CHANNELS: [&str; 2] = ["preview", "snapshot"];
 
-pub(crate) fn update_schema(action: &str) -> Option<Value> {
-    let (field, allowed) = match action {
-        "client.update.set_automation" => ("level", LEVELS.as_slice()),
-        "client.update.set_channel" => ("channel", CHANNELS.as_slice()),
-        _ => return None,
-    };
-    Some(
-        json!({"type":"object","properties":{(field):{"type":"string","enum":allowed}},
-        "required":[field],"additionalProperties":false}),
-    )
+pub(crate) const AUTOMATION_SCHEMA: Option<fn() -> Value> =
+    Some(|| option_schema("level", &LEVELS));
+pub(crate) const CHANNEL_SCHEMA: Option<fn() -> Value> =
+    Some(|| option_schema("channel", &CHANNELS));
+
+fn option_schema(field: &str, allowed: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": { (field): { "type": "string", "enum": allowed } },
+        "required": [field],
+        "additionalProperties": false
+    })
 }
 
 pub(crate) struct Updater {

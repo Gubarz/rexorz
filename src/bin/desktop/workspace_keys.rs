@@ -14,306 +14,13 @@ use std::{
 };
 mod commands;
 mod presets;
-type ActionEntry = (&'static str, &'static str, &'static [&'static str]);
-
-fn catalog() -> impl Iterator<Item = ActionEntry> {
-    ACTIONS
-        .iter()
-        .chain(commands::COMMANDS)
-        .copied()
-        .chain(crate::options::all().map(|s| (s.id, s.title, &[][..])))
-}
-
-// Later defaults win when two actions share a key. In particular, closing a pane
-// takes precedence over the contextual tab/window close when a pane can close.
-const ACTIONS: &[(&str, &str, &[&str])] = &[
-    ("client.window.new", "New Window", &["cmd+n"]),
-    ("client.window.close", "Close Window", &["shift+cmd+w"]),
-    (
-        "client.window.fullscreen.toggle",
-        "Toggle Full Screen",
-        &["ctrl+cmd+f"],
-    ),
-    ("client.close", "Close", &["cmd+w"]),
-    ("client.settings", "Settings…", &["cmd+,"]),
-    ("client.diagnostics", "Rexorz Diagnostics", &["shift+cmd+,"]),
-    ("client.version.copy", "Copy Version Info", &[]),
-    ("client.debug.copy", "Copy Debug Info", &[]),
-    ("client.notice.dismiss", "Dismiss Notice", &["shift+cmd+."]),
-    ("client.config.copy_path", "Copy Config File Path", &[]),
-    ("client.config.reload", "Reload Config", &[]),
-    (
-        "client.setting.interface.pane_padding.horizontal",
-        "Padding X",
-        &[],
-    ),
-    (
-        "client.setting.interface.pane_padding.vertical",
-        "Padding Y",
-        &[],
-    ),
-    (
-        "client.setting.interface.splits_focus.focus_follows_mouse",
-        "Focus Follows Mouse",
-        &[],
-    ),
-    (
-        "client.setting.themes.light.extended_palette",
-        "Use Extended Light Theme Palette",
-        &[],
-    ),
-    (
-        "client.setting.themes.dark.extended_palette",
-        "Use Extended Dark Theme Palette",
-        &[],
-    ),
-    (
-        "client.setting.interface.appearance.scheme",
-        "Color Scheme",
-        &[],
-    ),
-    (
-        "client.setting.interface.toolbar.layout",
-        "Toolbar Layout",
-        &[],
-    ),
-    ("client.setting.themes.light.palette", "Light Theme", &[]),
-    ("client.setting.themes.dark.palette", "Dark Theme", &[]),
-    (
-        "client.setting.terminal.typography.font",
-        "Terminal Font",
-        &[],
-    ),
-    (
-        "client.setting.terminal.cursor.blink",
-        "Cursor Blink Speed",
-        &[],
-    ),
-    (
-        "client.setting.terminal.cursor.interval",
-        "Cursor Blink Interval",
-        &[],
-    ),
-    ("client.setting.terminal.cursor.style", "Cursor Style", &[]),
-    (
-        "client.setting.terminal.cursor.force",
-        "Force Cursor Style",
-        &[],
-    ),
-    (
-        "client.setting.terminal.typography.size",
-        "Terminal Font Size",
-        &[],
-    ),
-    (
-        "client.palette.toggle",
-        "Command Palette…",
-        &["shift+cmd+p"],
-    ),
-    ("session.new", "New Session", &["shift+cmd+n"]),
-    ("session.switch", "Change Session…", &["cmd+k"]),
-    ("session.select", "Go to Session", &[]),
-    ("session.next", "Next Session", &[]),
-    ("session.previous", "Previous Session", &[]),
-    ("session.back", "Go Back One Session", &[]),
-    ("session.recent", "Go to Recent Session", &[]),
-    ("session.rename", "Rename Session", &[]),
-    ("session.refresh", "Refresh Sessions", &["cmd+r"]),
-    ("client.host.switch", "Switch Host", &[]),
-    ("client.host.add", "Add Remote Host…", &[]),
-    ("client.host.remove", "Remove Host…", &[]),
-    ("client.tab.new", "New Tab", &["cmd+t"]),
-    ("client.tab.close", "Close Tab", &["alt+cmd+w"]),
-    ("client.tab.rename", "Rename Tab", &[]),
-    ("client.tab.move", "Move Tab", &[]),
-    (
-        "client.tab.move.backward",
-        "Move Tab Backward",
-        &["ctrl+shift+pageup"],
-    ),
-    (
-        "client.tab.move.forward",
-        "Move Tab Forward",
-        &["ctrl+shift+pagedown"],
-    ),
-    ("client.tab.close_others", "Close Other Tabs", &[]),
-    (
-        "client.tab.next",
-        "Show Next Tab",
-        &["ctrl+tab", "shift+cmd+]"],
-    ),
-    (
-        "client.tab.previous",
-        "Show Previous Tab",
-        &["ctrl+shift+tab", "shift+cmd+["],
-    ),
-    ("client.tab.goto", "Go to Tab", &[]),
-    ("client.tab.back", "Go Back One Tab", &[]),
-    (
-        "client.tab.back.in_session",
-        "Go Back One Tab in Session",
-        &[],
-    ),
-    ("client.tab.recent", "Go to Recent Tab", &[]),
-    (
-        "client.tab.recent.in_session",
-        "Go to Recent Tab in Session",
-        &["cmd+'"],
-    ),
-    ("pane.focus_back", "Go Back One Pane", &[]),
-    ("pane.focus_back.in_tab", "Go Back One Pane in Tab", &[]),
-    (
-        "pane.focus_back.in_session",
-        "Go Back One Pane in Session",
-        &[],
-    ),
-    ("pane.focus_recent", "Go to Recent Pane", &[]),
-    (
-        "pane.focus_recent.in_tab",
-        "Go to Recent Pane in Tab",
-        &["cmd+;"],
-    ),
-    ("pane.split", "Split Pane", &[]),
-    ("pane.split.left", "Split Pane Left", &["shift+cmd+left"]),
-    (
-        "pane.split.right",
-        "Split Pane Right",
-        &["cmd+d", "shift+cmd+right"],
-    ),
-    ("pane.split.up", "Split Pane Up", &["shift+cmd+up"]),
-    (
-        "pane.split.down",
-        "Split Pane Down",
-        &["shift+cmd+d", "shift+cmd+down"],
-    ),
-    ("pane.split.auto", "Split Pane Best Fit", &["cmd+enter"]),
-    ("pane.focus", "Focus Pane", &[]),
-    ("pane.focus.left", "Focus Pane Left", &["alt+cmd+left"]),
-    ("pane.focus.right", "Focus Pane Right", &["alt+cmd+right"]),
-    ("pane.focus.up", "Focus Pane Up", &["alt+cmd+up"]),
-    ("pane.focus.down", "Focus Pane Down", &["alt+cmd+down"]),
-    ("pane.focus_next", "Focus Next Pane", &["cmd+]"]),
-    ("pane.focus_previous", "Focus Previous Pane", &["cmd+["]),
-    ("pane.zoom", "Zoom Pane", &["shift+cmd+enter"]),
-    ("pane.float", "Float Pane", &["alt+cmd+enter"]),
-    ("pane.new_floating", "New Floating Pane", &[]),
-    (
-        "pane.minimize_floating",
-        "Minimize Floating Window",
-        &["alt+cmd+m"],
-    ),
-    (
-        "pane.minimize_all_floating",
-        "Minimize Floating Windows",
-        &["alt+shift+cmd+enter"],
-    ),
-    ("pane.move", "Move Pane", &[]),
-    ("pane.move.left", "Move Pane Left", &["alt+shift+cmd+left"]),
-    (
-        "pane.move.right",
-        "Move Pane Right",
-        &["alt+shift+cmd+right"],
-    ),
-    ("pane.move.up", "Move Pane Up", &["alt+shift+cmd+up"]),
-    ("pane.move.down", "Move Pane Down", &["alt+shift+cmd+down"]),
-    ("pane.resize", "Resize Pane", &[]),
-    ("pane.close", "Close Pane", &["cmd+w"]),
-    ("pane.close_others", "Close Other Panes", &[]),
-    ("pane.balance", "Balance Splits", &[]),
-    ("pane.move_to_new_tab", "Move Pane to New Tab", &[]),
-    ("pane.move_to_tab", "Move Pane to Tab…", &[]),
-    ("pane.send_key", "Send Key", &[]),
-    (
-        "client.prompt.previous",
-        "Jump to Previous Prompt",
-        &["cmd+up"],
-    ),
-    ("client.prompt.next", "Jump to Next Prompt", &["cmd+down"]),
-    ("pane.rename", "Rename Pane", &[]),
-    (
-        "pane.copy",
-        "Copy from Pane",
-        &["cmd+c", "ctrl+c", "ctrl+shift+c"],
-    ),
-    ("pane.copy_id", "Copy Block ID", &[]),
-    ("pane.select_all", "Select All in Pane", &[]),
-    ("pane.copy_mode.enter", "Enter Copy Mode", &["shift+cmd+c"]),
-    ("pane.copy_mode.exit", "Exit Copy Mode", &[]),
-    ("pane.copy_mode.move", "Move Copy Mode Cursor", &[]),
-    ("pane.copy_mode.select", "Select in Copy Mode", &[]),
-    (
-        "pane.copy_mode.swap_ends",
-        "Swap Copy Mode Selection Ends",
-        &[],
-    ),
-    ("pane.copy_mode.yank", "Yank Copy Mode Selection", &[]),
-    (
-        "pane.copy_mode.copy_to_line_end",
-        "Yank to End of Line in Copy Mode",
-        &[],
-    ),
-    ("pane.copy_mode.search", "Search in Copy Mode", &[]),
-    (
-        "pane.copy_mode.search_again",
-        "Repeat Copy Mode Search",
-        &[],
-    ),
-    ("pane.copy_mode.find", "Find Character in Copy Mode", &[]),
-    (
-        "pane.copy_mode.find_again",
-        "Repeat Copy Mode Character Find",
-        &[],
-    ),
-    ("pane.copy_mode.count", "Type Copy Mode Count", &[]),
-    (
-        "pane.copy_mode.open_link",
-        "Open Link at Copy Mode Cursor",
-        &[],
-    ),
-    (
-        "pane.copy_mode.preview_link",
-        "Preview Link at Copy Mode Cursor",
-        &[],
-    ),
-    (
-        "pane.paste",
-        "Paste into Pane",
-        &["cmd+v", "ctrl+v", "ctrl+shift+v"],
-    ),
-    ("client.find.open", "Find…", &["cmd+f"]),
-    ("client.find.next", "Find Next", &["cmd+g"]),
-    ("client.find.previous", "Find Previous", &["shift+cmd+g"]),
-    ("client.scroll.page_up", "Scroll Page Up", &[]),
-    ("client.scroll.page_down", "Scroll Page Down", &[]),
-    ("client.sidebar.toggle", "Toggle Sidebar", &["cmd+/"]),
-    (
-        "client.tab_style.toggle",
-        "Toggle Toolbar Layout",
-        &["shift+cmd+s"],
-    ),
-    (
-        "client.font.increase",
-        "Increase Font Size",
-        &["shift+cmd+=", "cmd+="],
-    ),
-    ("client.font.decrease", "Decrease Font Size", &["cmd+-"]),
-    ("client.font.reset", "Reset Font Size", &["cmd+[Digit0]"]),
-    ("client.theme.change", "Change Theme…", &[]),
-    (
-        "client.appearance.switch_mode",
-        "Switch Appearance Mode",
-        &[],
-    ),
-    ("client.mode.enter", "Enter Mode", &[]),
-    ("client.mode.exit", "Exit Mode", &[]),
-    ("client.mode.exit_all", "Exit All Modes", &[]),
-    ("client.key.forward", "Send Key to Server", &[]),
-];
+pub(super) use commands::OPEN_URL;
+use commands::catalog;
 
 pub(super) fn action_title(name: &str) -> Option<&'static str> {
     catalog()
-        .find(|(id, _, _)| *id == name)
-        .map(|(_, title, _)| title)
+        .find(|action| action.id == name)
+        .map(|action| action.title)
 }
 
 pub(super) fn declares_client_action(name: &str) -> bool {
@@ -324,24 +31,9 @@ pub(super) fn declares_client_action(name: &str) -> bool {
 /// binding have separate entry points. All other titles come from the same
 /// catalog Rex advertises, including settings and commands with their own picker.
 pub(super) fn palette_commands() -> impl Iterator<Item = (&'static str, &'static str)> {
-    catalog().filter_map(|(id, title, _)| {
-        let binding_only = matches!(
-            id,
-            "session.select"
-                | crate::custom_actions::ACTION
-                | "client.url.open"
-                | "client.tab.goto"
-                | "client.tab.move"
-                | "pane.split"
-                | "pane.focus"
-                | "pane.move"
-                | "pane.resize"
-                | "client.key.forward"
-                | "client.palette.toggle"
-        ) || id.starts_with("client.mode.")
-            || (id.starts_with("pane.copy_mode.") && id != "pane.copy_mode.enter");
-        (!binding_only).then_some((id, title))
-    })
+    catalog()
+        .filter(|action| action.palette_visible)
+        .map(|action| (action.id, action.title))
 }
 
 pub(super) fn default_keymap_request() -> Value {
@@ -350,9 +42,9 @@ pub(super) fn default_keymap_request() -> Value {
 
 pub(super) fn keymap_defaults(preset: KeybindPreset) -> Value {
     let mut bindings = Vec::new();
-    for (name, _, shortcuts) in catalog() {
-        for key in shortcuts {
-            bindings.push(json!({"keys": [key], "action": name}));
+    for action in catalog() {
+        for key in action.shortcuts {
+            bindings.push(json!({"keys": [key], "action": action.id}));
         }
     }
     for digit in 1..=9 {
@@ -383,124 +75,7 @@ pub(super) fn keymap_defaults(preset: KeybindPreset) -> Value {
 }
 
 pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
-    let mut actions = Vec::new();
-    for (name, title, _) in catalog() {
-        let mut action = json!({"name": name, "kind": "client", "title": title});
-        let schema = match name {
-            crate::custom_actions::ACTION => Some((
-                json!({
-                    "id":{"type":"string"}, "title":{"type":"string"}, "label":{"type":["string","null"]},
-                    "placement":{"type":"object"}, "command":{"type":"array","items":{"type":"string"}},
-                    "shell":{"type":"string"}, "cwd":{}, "capture":{"type":"string"}, "template":{"type":["string","null"]},
-                    "target":{}, "paste_mode":{"type":"string"}, "submit":{"type":"boolean"},
-                    "trim_trailing_newline":{"type":"boolean"}, "on_nonzero_exit":{"type":"string"}
-                }),
-                vec!["id"],
-            )),
-            "client.url.open" => {
-                Some((json!({"url":{"type":"string","minLength":1}}), vec!["url"]))
-            }
-            "pane.send_key" => Some((json!({"key":{"type":"string","minLength":1}}), vec!["key"])),
-            "client.scratchpad.toggle" => {
-                Some((json!({"name":{"type":"string","minLength":1}}), vec![]))
-            }
-            "client.theme.import" => Some((json!({"path":{"type":"string"}}), vec![])),
-            "pane.go_to_directory" | "pane.insert_path" | "pane.download" => {
-                Some((json!({"path":{"type":"string","minLength":1}}), vec![]))
-            }
-            "pane.insert_file" | "pane.insert_photo" => Some((
-                json!({"paths":{"type":"array","minItems":1,"items":{"type":"string"}}}),
-                vec![],
-            )),
-            "session.new" | "session.new.with_layout" => {
-                Some((json!({"layout":{"type":"string","minLength":1}}), vec![]))
-            }
-            "session.layout.save_current" => Some((
-                json!({"name":{"type":"string","minLength":1},"include_cwd":{"type":"boolean"}}),
-                vec![],
-            )),
-            "session.new.on_host" => Some((
-                json!({"host":{"type":"string"},"local":{"type":"boolean"},"layout":{"type":"string","minLength":1}}),
-                vec![],
-            )),
-            "client.host.switch" | "client.host.connect" | "client.host.open_in_new_window" => {
-                Some((
-                    json!({"host":{"type":"string"},"local":{"type":"boolean"},"read_only":{"type":"boolean"}}),
-                    vec![],
-                ))
-            }
-            "client.host.disconnect" => Some((json!({"host":{"type":"string"}}), vec![])),
-            "client.host.forward_port" => Some((
-                json!({"target":{"type":"string"},"local_port":{"type":"integer","minimum":0,"maximum":65535},"close":{"type":"string"}}),
-                vec![],
-            )),
-            "client.tab.move" => Some((
-                json!({"direction":{"type":"string","enum":["backward","forward"]}}),
-                vec!["direction"],
-            )),
-            "client.tab.move_to_session" => Some((
-                json!({"session_id":{"type":"string"},"window_id":{"type":"string"},"to_session_id":{"type":"string"}}),
-                vec![],
-            )),
-            "client.setting.interface.pane_padding.horizontal"
-            | "client.setting.interface.pane_padding.vertical" => Some((
-                json!({"value":{"type":"integer","minimum":0,"maximum":48}}),
-                vec![],
-            )),
-            "client.setting.interface.splits_focus.focus_follows_mouse"
-            | "client.setting.themes.light.extended_palette"
-            | "client.setting.themes.dark.extended_palette" => {
-                Some((json!({"value":{"type":"boolean"}}), vec![]))
-            }
-            "client.tab.goto" => Some((json!({"index":{"type":"integer"}}), vec!["index"])),
-            "pane.move" => Some((
-                json!({"direction":{"type":"string","enum":["left","right","up","down"]},"wrap":{"type":"boolean"}}),
-                vec!["direction"],
-            )),
-            "pane.resize" => Some((
-                json!({"direction":{"type":"string","enum":["left","right","up","down"]},"amount":{"type":"number"}}),
-                vec!["direction"],
-            )),
-            "session.select" => Some((json!({"session_id":{"type":"string"}}), vec!["session_id"])),
-            "pane.focus" | "pane.split" => Some((
-                json!({"direction":{"type":"string","enum":["left","right","up","down"]}}),
-                vec!["direction"],
-            )),
-            "client.mode.enter" => Some((
-                json!({"name":{"type":"string"},"once":{"type":"boolean"},"replace":{"type":"boolean"}}),
-                vec!["name"],
-            )),
-            "pane.copy_mode.move" => Some((
-                json!({"motion":{"type":"string"},"count":{"type":"integer","minimum":1}}),
-                vec!["motion"],
-            )),
-            "pane.copy_mode.select" => Some((
-                json!({"mode":{"type":"string","enum":["char","line","block"]}}),
-                vec!["mode"],
-            )),
-            "pane.copy_mode.search" | "pane.copy_mode.find" => Some((
-                json!({"direction":{"type":"string","enum":["forward","backward"]},"till":{"type":"boolean"}}),
-                vec!["direction"],
-            )),
-            "pane.copy_mode.search_again" | "pane.copy_mode.find_again" => Some((
-                json!({"direction":{"type":"string","enum":["same","opposite"]}}),
-                vec![],
-            )),
-            "pane.copy_mode.count" => Some((
-                json!({"digit":{"type":"integer","minimum":0,"maximum":9}}),
-                vec!["digit"],
-            )),
-            _ => None,
-        };
-        if let Some((properties, required)) = schema {
-            action["args"] = json!({"type":"object","properties":properties,"required":required});
-        } else if let Some(spec) = crate::options::find(name) {
-            action["args"] = spec.schema();
-        } else if let Some(schema) = crate::workspace_ui::updates::update_schema(name) {
-            action["args"] = schema;
-        }
-        actions.push(action);
-    }
+    let actions: Vec<_> = catalog().map(|action| action.registration()).collect();
     json!({"actions": actions, "defaults": keymap_defaults(preset)})
 }
 
@@ -1177,6 +752,28 @@ fn press_id(stroke: &Keystroke) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_arguments_and_palette_visibility_are_independent() {
+        let request = default_keymap_request();
+        let actions = request["actions"].as_array().expect("registered actions");
+        let schema = |id: &str| {
+            let action = actions
+                .iter()
+                .find(|action| action["name"] == id)
+                .unwrap_or_else(|| panic!("missing action {id}"));
+            &action["args"]
+        };
+        let url = schema("client.url.open");
+        assert_eq!(url["type"], "object");
+        assert_eq!(url["required"], json!(["url"]));
+        assert_eq!(url["properties"]["url"]["type"], "string");
+        assert_eq!(url["properties"]["url"]["minLength"], 1);
+        assert_eq!(schema("pane.send_key")["required"], json!(["key"]));
+
+        assert!(!palette_commands().any(|(id, _)| id == "client.url.open"));
+        assert!(palette_commands().any(|(id, _)| id == "pane.send_key"));
+    }
 
     #[test]
     fn command_shortcuts_follow_merged_order_and_match_action_arguments() {

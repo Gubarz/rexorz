@@ -25,9 +25,8 @@ pub(crate) fn keep_alive(_: &App) -> bool {
 pub(super) fn accept_title(_: &App) -> Option<String> {
     None
 }
-pub(crate) fn update_schema(_: &str) -> Option<Value> {
-    None
-}
+pub(crate) const AUTOMATION_SCHEMA: Option<fn() -> Value> = None;
+pub(crate) const CHANNEL_SCHEMA: Option<fn() -> Value> = None;
 
 pub(crate) fn check_status(_: &App) -> CheckStatus {
     CheckStatus {

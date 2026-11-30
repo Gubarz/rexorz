@@ -112,7 +112,7 @@ impl WorkspaceUi {
                 terminal && self.copy_input.is_none()
             }
             "pane.send_key" => editable && terminal && self.copy_input.is_none(),
-            "client.url.open" => editable,
+            crate::workspace_keys::OPEN_URL => editable,
             "client.browser.open" => editable && pane,
             "rexorz.browser.split" => {
                 editable
@@ -207,15 +207,14 @@ impl WorkspaceUi {
         if !self.can(action, args) {
             return;
         }
-        if action == "client.url.open" {
-            self.open_requested_url(args, origin, window, cx);
-            return;
-        }
         if let Some(forward) = super::navigation_history::direction(action) {
             self.navigate_history(forward, window, cx);
             return;
         }
         match action {
+            crate::workspace_keys::OPEN_URL => {
+                return self.open_requested_url(args, origin, window, cx);
+            }
             crate::custom_actions::ACTION => return self.run_custom_action(args, window, cx),
             "rexorz.settings.custom_actions" => {
                 self.open_settings(Some(action), cx);

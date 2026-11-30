@@ -71,7 +71,7 @@ fn external_permission(
     let action = &request.action;
     // URL opens resolve their requested terminal on this host and confirm
     // desktop handoffs from remote principals before dispatch.
-    if action == "client.url.open" {
+    if action == crate::workspace_keys::OPEN_URL {
         return None;
     }
     let local_owner = local_server && same_user_request(request, effective_uid);
