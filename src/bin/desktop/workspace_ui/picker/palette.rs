@@ -145,6 +145,49 @@ pub(super) fn section(kind: Sheet, row: &Choice) -> Section {
     }
 }
 
+const COMMAND_ROW_HEIGHT: f32 = 35.;
+
+#[derive(Clone, Copy)]
+enum CommandItem {
+    Heading(Section),
+    Choice(usize),
+}
+
+fn command_items(rows: &[Choice]) -> impl Iterator<Item = CommandItem> + '_ {
+    let mut previous = None;
+    rows.iter().enumerate().flat_map(move |(i, row)| {
+        let section = section(Sheet::Commands, row);
+        let heading =
+            (previous.replace(section) != Some(section)).then_some(CommandItem::Heading(section));
+        heading
+            .into_iter()
+            .chain(std::iter::once(CommandItem::Choice(i)))
+    })
+}
+
+pub(super) fn scroll_to_command(
+    scroll: &gpui::UniformListScrollHandle,
+    rows: &[Choice],
+    chosen: usize,
+    up: bool,
+) {
+    let slot = if chosen == 0 {
+        0
+    } else {
+        command_items(rows)
+            .position(|item| matches!(item, CommandItem::Choice(i) if i == chosen))
+            .unwrap_or(0)
+    };
+    scroll.scroll_to_item(
+        slot,
+        if up {
+            gpui::ScrollStrategy::Top
+        } else {
+            gpui::ScrollStrategy::Bottom
+        },
+    );
+}
+
 fn keycap(key: &'static str, c: Chrome) -> gpui::Div {
     div()
         .h(px(19.))
@@ -176,7 +219,6 @@ impl WorkspaceUi {
         let command = picker.kind == Sheet::Commands;
         let session_menu = picker.kind == Sheet::SessionMenu;
         let rows = self.choices(cx);
-        let selected = picker.chosen.min(rows.len().saturating_sub(1));
         let selection = blend(c.panel, c.accent, if c.dark { 0.26 } else { 0.20 });
         let hint = match picker.kind {
             Sheet::Commands => "Search commands…",
@@ -305,206 +347,12 @@ impl WorkspaceUi {
                     .child("Updating projects…"),
             );
         }
-        let mut list = div()
-            .id("choices")
-            .track_scroll(&picker.scroll)
-            .min_h_0()
-            .max_h(px(333.))
-            .overflow_y_scroll()
-            .px(px(8.))
-            .pb(px(5.));
-        if rows.is_empty() {
-            let message = if !picker.query.is_empty() {
-                "No matches"
-            } else if picker.navigation_filter == NavigationFilter::Activity {
-                "No recent activity"
-            } else {
-                "Nothing to show"
-            };
-            list = list.child(
-                div()
-                    .px(px(10.))
-                    .py(px(15.))
-                    .text_color(rgb(c.muted))
-                    .child(message),
-            );
-        }
-        let shortcuts = (command || session_menu || picker.kind == Sheet::Sessions)
-            .then(|| self.keys.command_shortcuts());
-        let mut previous = None;
-        for (i, row) in rows.into_iter().enumerate() {
-            let section = section(picker.kind, &row);
-            let host = &row.args["menu_host"];
-            let group = (section, host["id"].as_u64());
-            let new_section = previous != Some(group);
-            previous = Some(group);
-            let heading = new_section.then(|| {
-                if host.is_object() {
-                    self.session_menu_heading(host, c, cx).into_any_element()
-                } else {
-                    div().child(section.label()).into_any_element()
-                }
-            });
-            let mut row_chrome = c;
-            if i == selected {
-                row_chrome.muted = blend(c.muted, c.text, 0.42);
-            }
-            let is_current = row.args["current"] == true
-                || picker.kind == Sheet::Sessions
-                    && row.action == "session.select"
-                    && self
-                        .state
-                        .as_ref()
-                        .and_then(|state| state.view.as_ref())
-                        .is_some_and(|view| row.args["session_id"] == view.session_id);
-            let shortcut = shortcuts
-                .as_ref()
-                .and_then(|keys| keys.label(&row.action, &row.args));
-            let project = row.action == "project.open";
-            let detail = row.args["display"]["detail"].as_str().map(str::to_owned);
-            let status = row.args["display"]["status"].as_str();
-            let title = row.args["display"]["title"]
-                .as_str()
-                .unwrap_or(&row.title)
-                .to_owned();
-            let mut option = div()
-                .id(("choice", i))
-                .h(px(if project || detail.is_some() {
-                    43.
-                } else {
-                    35.
-                }))
-                .rounded(px(7.))
-                .px(px(9.))
-                .flex()
-                .gap(px(8.))
-                .items_center()
-                .cursor_pointer()
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .when(i == selected, |item| {
-                    item.bg(rgb(selection))
-                        .border_color(rgb(blend(c.panel, c.accent, 0.53)))
-                })
-                .when(i != selected, |item| {
-                    item.hover(move |item| item.bg(rgb(c.hover)))
-                })
-                .when(!command, |item| {
-                    let color = status.map_or(c.muted, |state| {
-                        super::super::activity::status_color(state, c)
-                    });
-                    let icon = if is_current {
-                        line_icon(&[&[(2, 8), (6, 12), (14, 3)]])
-                    } else if row.action == "session.new" {
-                        line_icon(&[&[(3, 8), (13, 8)], &[(8, 3), (8, 13)]])
-                    } else {
-                        section.icon()
-                    };
-                    item.child(
-                        div()
-                            .text_color(rgb(if is_current { c.text } else { color }))
-                            .child(icon),
-                    )
-                })
-                .when_some(
-                    row.args["session_id"].as_str().filter(|_| {
-                        picker.kind == Sheet::Sessions
-                            || host["id"].as_u64() == Some(self.connection.id.0)
-                    }),
-                    |item, id| self.draggable_session(item, id, &row.title, picker.origin, cx),
-                )
-                .child(if project {
-                    Self::project_row(&row, row_chrome)
-                } else {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate()
-                                .child(title),
-                        )
-                        .when_some(detail, |text, detail| {
-                            text.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(row_chrome.muted))
-                                    .truncate()
-                                    .child(detail),
-                            )
-                        })
-                        .into_any_element()
-                })
-                .when_some(shortcut, |item, shortcut| {
-                    item.child(
-                        div()
-                            .min_w_0()
-                            .max_w(relative(0.48))
-                            .truncate()
-                            .rounded(px(4.))
-                            .px(px(5.))
-                            .py(px(2.))
-                            .bg(rgb(blend(c.panel, c.text, 0.075)))
-                            .text_color(rgb(c.text))
-                            .text_size(px(11.))
-                            .child(shortcut),
-                    )
-                })
-                .when_some(row.args["display"]["badge"].as_str(), |item, badge| {
-                    let needs_attention = matches!(section, Section::Blocked | Section::Error);
-                    item.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(rgb(if needs_attention {
-                                c.text
-                            } else {
-                                row_chrome.muted
-                            }))
-                            .text_size(px(11.))
-                            .when(needs_attention, |pill| {
-                                let color = super::super::activity::status_color(
-                                    status.unwrap_or_default(),
-                                    c,
-                                );
-                                pill.px(px(5.))
-                                    .py(px(2.))
-                                    .rounded(px(5.))
-                                    .bg(rgb(blend(c.panel, color, 0.21)))
-                            })
-                            .child(badge.to_owned()),
-                    )
-                });
-            if let Some(context) = row.args["context"].as_str().filter(|_| project) {
-                let context = context.to_owned();
-                option = option.tooltip(move |window, cx| {
-                    crate::workspace_ui::hint(context.clone(), window, cx)
-                });
-            }
-            option = option.on_click(cx.listener(move |ui, _, window, cx| {
-                ui.choose_row(row.clone(), window, cx);
-            }));
-            list = list.child(
-                div()
-                    .when_some(heading, |group, heading| {
-                        group.child(
-                            div()
-                                .pt(px(if i == 0 { 5. } else { 12. }))
-                                .pb(px(4.))
-                                .px(px(10.))
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(c.muted))
-                                .child(heading),
-                        )
-                    })
-                    .child(option),
-            );
-        }
-
+        let list = if let Some(scroll) = picker.command_scroll.as_ref().filter(|_| !rows.is_empty())
+        {
+            self.command_list(rows, scroll, c, cx)
+        } else {
+            self.palette_list(picker, &rows, c, cx)
+        };
         let footer = div()
             .border_t_1()
             .border_color(rgb(blend(c.panel, c.line, 0.66)))
@@ -564,5 +412,280 @@ impl WorkspaceUi {
             .items_center()
             .child(menu)
             .into_any_element()
+    }
+
+    fn palette_list(
+        &self,
+        picker: &Picker,
+        rows: &[Choice],
+        c: Chrome,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let mut list = div()
+            .id("choices")
+            .track_scroll(&picker.scroll)
+            .min_h_0()
+            .max_h(px(333.))
+            .overflow_y_scroll()
+            .px(px(8.))
+            .pb(px(5.));
+        if rows.is_empty() {
+            let message = if !picker.query.is_empty() {
+                "No matches"
+            } else if picker.navigation_filter == NavigationFilter::Activity {
+                "No recent activity"
+            } else {
+                "Nothing to show"
+            };
+            list = list.child(
+                div()
+                    .px(px(10.))
+                    .py(px(15.))
+                    .text_color(rgb(c.muted))
+                    .child(message),
+            );
+        }
+        let shortcuts = matches!(picker.kind, Sheet::SessionMenu | Sheet::Sessions)
+            .then(|| self.keys.command_shortcuts());
+        let mut previous = None;
+        for (i, row) in rows.iter().enumerate() {
+            let section = section(picker.kind, row);
+            let host = &row.args["menu_host"];
+            let group = (section, host["id"].as_u64());
+            let new_section = previous != Some(group);
+            previous = Some(group);
+            let heading = new_section.then(|| {
+                if host.is_object() {
+                    self.session_menu_heading(host, c, cx).into_any_element()
+                } else {
+                    div().child(section.label()).into_any_element()
+                }
+            });
+            let shortcut = shortcuts
+                .as_ref()
+                .and_then(|keys| keys.label(&row.action, &row.args));
+            let option = self.palette_option(picker, rows, i, c, shortcut, cx);
+            list = list.child(
+                div()
+                    .when_some(heading, |group, heading| {
+                        group.child(
+                            div()
+                                .pt(px(if i == 0 { 5. } else { 12. }))
+                                .pb(px(4.))
+                                .px(px(10.))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(c.muted))
+                                .child(heading),
+                        )
+                    })
+                    .child(option),
+            );
+        }
+
+        list.into_any_element()
+    }
+
+    fn command_list(
+        &self,
+        rows: Vec<Choice>,
+        scroll: &gpui::UniformListScrollHandle,
+        c: Chrome,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let items: Vec<_> = command_items(&rows).collect();
+        let height = px((items.len() as f32 * COMMAND_ROW_HEIGHT + 5.).min(333.));
+        gpui::uniform_list(
+            "command-choices",
+            items.len(),
+            cx.processor(move |ui, range: Range<usize>, _, cx| {
+                let Some(picker) = &ui.picker else {
+                    return Vec::new();
+                };
+                let shortcuts = std::cell::LazyCell::new(|| ui.keys.command_shortcuts());
+                range
+                    .map(|slot| match items[slot] {
+                        CommandItem::Heading(section) => div()
+                            .h(px(COMMAND_ROW_HEIGHT))
+                            .px(px(10.))
+                            .pb(px(4.))
+                            .flex()
+                            .items_end()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(c.muted))
+                            .child(section.label())
+                            .into_any_element(),
+                        CommandItem::Choice(i) => {
+                            let row = &rows[i];
+                            let shortcut = shortcuts.label(&row.action, &row.args);
+                            ui.palette_option(picker, &rows, i, c, shortcut, cx)
+                                .into_any_element()
+                        }
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(scroll.clone())
+        .min_h_0()
+        .h(height)
+        .w_full()
+        .px(px(8.))
+        .pb(px(5.))
+        .into_any_element()
+    }
+
+    fn palette_option(
+        &self,
+        picker: &Picker,
+        rows: &[Choice],
+        i: usize,
+        c: Chrome,
+        shortcut: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let row = &rows[i];
+        let section = section(picker.kind, row);
+        let host = &row.args["menu_host"];
+        let selected = picker.chosen.min(rows.len() - 1);
+        let selection = blend(c.panel, c.accent, if c.dark { 0.26 } else { 0.20 });
+        let command = picker.kind == Sheet::Commands;
+        let mut row_chrome = c;
+        if i == selected {
+            row_chrome.muted = blend(c.muted, c.text, 0.42);
+        }
+        let is_current = row.args["current"] == true
+            || picker.kind == Sheet::Sessions
+                && row.action == "session.select"
+                && self
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.view.as_ref())
+                    .is_some_and(|view| row.args["session_id"] == view.session_id);
+        let project = row.action == "project.open";
+        let detail = row.args["display"]["detail"].as_str().map(str::to_owned);
+        let status = row.args["display"]["status"].as_str();
+        let title = row.args["display"]["title"]
+            .as_str()
+            .unwrap_or(&row.title)
+            .to_owned();
+        let mut option = div()
+            .id(("choice", i))
+            .h(px(if !command && (project || detail.is_some()) {
+                43.
+            } else {
+                COMMAND_ROW_HEIGHT
+            }))
+            .rounded(px(7.))
+            .px(px(9.))
+            .flex()
+            .gap(px(8.))
+            .items_center()
+            .cursor_pointer()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(i == selected, |item| {
+                item.bg(rgb(selection))
+                    .border_color(rgb(blend(c.panel, c.accent, 0.53)))
+            })
+            .when(i != selected, |item| {
+                item.hover(move |item| item.bg(rgb(c.hover)))
+            })
+            .when(!command, |item| {
+                let color = status.map_or(c.muted, |state| {
+                    super::super::activity::status_color(state, c)
+                });
+                let icon = if is_current {
+                    line_icon(&[&[(2, 8), (6, 12), (14, 3)]])
+                } else if row.action == "session.new" {
+                    line_icon(&[&[(3, 8), (13, 8)], &[(8, 3), (8, 13)]])
+                } else {
+                    section.icon()
+                };
+                item.child(
+                    div()
+                        .text_color(rgb(if is_current { c.text } else { color }))
+                        .child(icon),
+                )
+            })
+            .when_some(
+                row.args["session_id"].as_str().filter(|_| {
+                    picker.kind == Sheet::Sessions
+                        || host["id"].as_u64() == Some(self.connection.id.0)
+                }),
+                |item, id| self.draggable_session(item, id, &row.title, picker.origin, cx),
+            )
+            .child(if project {
+                Self::project_row(row, row_chrome)
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(title),
+                    )
+                    .when_some(detail, |text, detail| {
+                        text.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(row_chrome.muted))
+                                .truncate()
+                                .child(detail),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .when_some(shortcut, |item, shortcut| {
+                item.child(
+                    div()
+                        .min_w_0()
+                        .max_w(relative(0.48))
+                        .truncate()
+                        .rounded(px(4.))
+                        .px(px(5.))
+                        .py(px(2.))
+                        .bg(rgb(blend(c.panel, c.text, 0.075)))
+                        .text_color(rgb(c.text))
+                        .text_size(px(11.))
+                        .child(shortcut),
+                )
+            })
+            .when_some(row.args["display"]["badge"].as_str(), |item, badge| {
+                let needs_attention = matches!(section, Section::Blocked | Section::Error);
+                item.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(rgb(if needs_attention {
+                            c.text
+                        } else {
+                            row_chrome.muted
+                        }))
+                        .text_size(px(11.))
+                        .when(needs_attention, |pill| {
+                            let color =
+                                super::super::activity::status_color(status.unwrap_or_default(), c);
+                            pill.px(px(5.))
+                                .py(px(2.))
+                                .rounded(px(5.))
+                                .bg(rgb(blend(c.panel, color, 0.21)))
+                        })
+                        .child(badge.to_owned()),
+                )
+            });
+        if let Some(context) = row.args["context"].as_str().filter(|_| project) {
+            let context = context.to_owned();
+            option = option
+                .tooltip(move |window, cx| crate::workspace_ui::hint(context.clone(), window, cx));
+        }
+        let choice = row.clone();
+        option.on_click(cx.listener(move |ui, _, window, cx| {
+            ui.choose_row(choice.clone(), window, cx);
+        }))
     }
 }
