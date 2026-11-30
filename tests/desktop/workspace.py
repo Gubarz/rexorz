@@ -850,8 +850,8 @@ def exercise(binary, directory, cleanup, mode=None):
         close_window(process, window)
         return
 
-    if mode == "--files":
-        from file_actions import check_files
+    if mode in ("--files", "--rex-open"):
+        from file_actions import check_files, check_rex_open
 
         launch(
             [
@@ -866,6 +866,15 @@ def exercise(binary, directory, cleanup, mode=None):
         session = json.loads(rex("new", "--json"))["session_id"]
         process, window = workspace("--session", session)
         client = until("file workspace connected", lambda: client_id(process.pid))
+        if mode == "--rex-open":
+            version = json.loads(rex("api", "call", "server.version"))
+            if version.get("api_revision", 0) < 29:
+                skip("rex open requires Rex Server Preview 26")
+            check_rex_open(
+                directory, rex, client, session, view()["focused_block_id"], until
+            )
+            close_window(process, window)
+            return
         with (
             Path(__file__).resolve().parents[2] / "tests/fixtures/mac-parity.tsv"
         ).open() as source:
@@ -892,6 +901,7 @@ def exercise(binary, directory, cleanup, mode=None):
             "rexorz.settings.custom_actions",
             "client.setting.remote_hosts.background_panes.warm",
             "client.host.open_in_new_window",
+            "client.url.open",
         }
         assert advertised == expected, (expected - advertised, advertised - expected)
         check_files(

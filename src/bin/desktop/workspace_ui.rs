@@ -42,6 +42,7 @@ mod floating;
 mod host_actions;
 mod host_connection;
 mod navigation_history;
+mod open_url;
 use host_connection::{HostConnection, HostId};
 pub(super) mod system_appearance;
 pub(crate) use file_actions::run_file_task;

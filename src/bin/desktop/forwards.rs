@@ -83,6 +83,12 @@ impl Entry {
         if self.manual || self.watches.get(&block).is_some_and(Option::is_some) {
             return;
         }
+        // Rex knows default ports for additional schemes. Without a port to
+        // watch, keep the forward until the source block closes.
+        self.watches.entry(block.clone()).or_insert(None);
+        let Some(port) = link.port() else {
+            return;
+        };
         let (Ok(runtime), Ok(target)) = (crate::runtime::shared(), Url::parse(&link.target)) else {
             return;
         };
@@ -91,10 +97,7 @@ impl Entry {
             Some(Host::Ipv6(ip)) => Some(ip.into()),
             _ => None,
         };
-        let listener = port_watch::Listener {
-            address,
-            port: link.port(),
-        };
+        let listener = port_watch::Listener { address, port };
         let socket = tunnel.socket().to_owned();
         let session = self.session.clone();
         let source = block.clone();
@@ -181,7 +184,7 @@ struct Opening {
 struct LinkRequest {
     block: String,
     link: ForwardLink,
-    open: Task<()>,
+    result: tokio::sync::oneshot::Sender<Result<String, String>>,
 }
 
 impl Forwards {
@@ -242,30 +245,56 @@ impl Forwards {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prune();
-        if let Some(entry) = self.listener(&session, &link.target) {
-            entry.watch_source(block, &link, cx);
-            open_browser(&link, &entry.forward.url, window, cx);
-            return;
-        }
-        let opening = self.acquire_listener((session, link.target.clone()), cx);
-        if opening
-            .links
-            .iter()
-            .any(|request| request.block == block && request.link == link)
+        if self
+            .pending
+            .get(&(session.clone(), link.target.clone()))
+            .is_some_and(|opening| {
+                opening
+                    .links
+                    .iter()
+                    .any(|request| request.block == block && request.link == link)
+            })
         {
             return;
         }
-        let task = opening.task.clone();
-        let browser_link = link.clone();
-        let open = cx.spawn_in(window, async move |registry, cx| {
-            let result = task.await;
-            let _ = registry.update_in(cx, |_, window, cx| match result {
-                Ok(url) => open_browser(&browser_link, &url, window, cx),
-                Err(error) => show_error(&anyhow::anyhow!(error), window, cx),
-            });
+        let url = self.link_url(session, block, link, cx);
+        window
+            .spawn(cx, async move |cx| {
+                let result = url.await;
+                let _ = cx.update(|window, cx| match result {
+                    Ok(url) => cx.open_url(&url),
+                    Err(error) => show_error(&error, window, cx),
+                });
+            })
+            .detach();
+    }
+
+    /// Acquire a listener tied to the terminal and preserve the requested path and query.
+    pub(super) fn link_url(
+        &mut self,
+        session: String,
+        block: String,
+        link: ForwardLink,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String>> {
+        self.prune();
+        if let Some(entry) = self.listener(&session, &link.target) {
+            entry.watch_source(block, &link, cx);
+            return Task::ready(link.local_url(&entry.forward.url));
+        }
+        let opening = self.acquire_listener((session, link.target.clone()), cx);
+        let (result, receipt) = tokio::sync::oneshot::channel();
+        opening.links.push(LinkRequest {
+            block,
+            link,
+            result,
         });
-        opening.links.push(LinkRequest { block, link, open });
+        cx.spawn(async move |_, _| {
+            receipt
+                .await
+                .map_err(|_| anyhow::anyhow!("The source terminal closed"))?
+                .map_err(anyhow::Error::msg)
+        })
     }
 
     pub(super) fn reader_listener(
@@ -356,10 +385,17 @@ impl Forwards {
                                     entry.readers = opening.readers;
                                 }
                                 for request in opening.links {
-                                    if let Ok(entry) = &mut result {
-                                        entry.watch_source(request.block, &request.link, cx);
-                                    }
-                                    request.open.detach();
+                                    let url = match &mut result {
+                                        Ok(entry) => {
+                                            entry.watch_source(request.block, &request.link, cx);
+                                            request
+                                                .link
+                                                .local_url(&entry.forward.url)
+                                                .map_err(|error| error.to_string())
+                                        }
+                                        Err(error) => Err(error.clone()),
+                                    };
+                                    let _ = request.result.send(url);
                                 }
                             }
                             let entry = result?;
@@ -402,7 +438,7 @@ fn forward_destination(target: &str) -> Option<Url> {
 }
 
 fn forward_origin(destination: &Url) -> Option<String> {
-    Some(ForwardLink::parse(destination.as_str())?.target)
+    Some(ForwardLink::for_requested_url(destination)?.target)
 }
 
 fn unavailable_local_port(error: &anyhow::Error) -> bool {
@@ -493,13 +529,6 @@ fn reserve_ipv6_loopback(port: u16) -> std::io::Result<LoopbackGuard> {
     let guard = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None)?;
     guard.bind(&SocketAddrV6::new(Ipv6Addr::LOCALHOST, port, 0, 0).into())?;
     Ok(guard)
-}
-
-fn open_browser(link: &ForwardLink, listener: &str, window: &mut Window, cx: &mut App) {
-    match link.local_url(listener) {
-        Ok(url) => cx.open_url(&url),
-        Err(error) => show_error(&error, window, cx),
-    }
 }
 
 fn show_error(error: &anyhow::Error, window: &mut Window, cx: &mut App) {

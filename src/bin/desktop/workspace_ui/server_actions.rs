@@ -69,11 +69,12 @@ fn external_permission(
     effective_uid: u32,
 ) -> Option<(&'static str, &'static str)> {
     let action = &request.action;
-    let principal = &request.requester.principal;
-    let local_owner = local_server
-        && principal["kind"] == "peer"
-        && principal["transport"] == "unix"
-        && principal["uid"].as_u64() == Some(effective_uid.into());
+    // URL opens resolve their requested terminal on this host and confirm
+    // desktop handoffs from remote principals before dispatch.
+    if action == "client.url.open" {
+        return None;
+    }
+    let local_owner = local_server && same_user_request(request, effective_uid);
     let workspace_action = matches!(
         action.as_str(),
         "session.select"
@@ -139,6 +140,13 @@ fn external_permission(
     } else {
         None
     }
+}
+
+pub(super) fn same_user_request(request: &PerformRequest, effective_uid: u32) -> bool {
+    let principal = &request.requester.principal;
+    principal["kind"] == "peer"
+        && principal["transport"] == "unix"
+        && principal["uid"].as_u64() == Some(effective_uid.into())
 }
 
 #[cfg(test)]

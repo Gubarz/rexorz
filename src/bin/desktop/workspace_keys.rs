@@ -329,6 +329,7 @@ pub(super) fn palette_commands() -> impl Iterator<Item = (&'static str, &'static
             id,
             "session.select"
                 | crate::custom_actions::ACTION
+                | "client.url.open"
                 | "client.tab.goto"
                 | "client.tab.move"
                 | "pane.split"
@@ -396,6 +397,9 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
                 }),
                 vec!["id"],
             )),
+            "client.url.open" => {
+                Some((json!({"url":{"type":"string","minLength":1}}), vec!["url"]))
+            }
             "pane.send_key" => Some((json!({"key":{"type":"string","minLength":1}}), vec!["key"])),
             "client.scratchpad.toggle" => {
                 Some((json!({"name":{"type":"string","minLength":1}}), vec![]))
@@ -557,6 +561,7 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
     documented.insert("client.host.discover");
     documented.insert("client.host.listening_ports");
     documented.insert("client.browser.open");
+    documented.insert("client.url.open");
     documented.insert("rexorz.browser.split");
     let request = default_keymap_request();
     let actions = request["actions"].as_array().unwrap();

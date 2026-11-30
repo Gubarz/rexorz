@@ -8,11 +8,11 @@ pub(super) struct ForwardLink {
     /// Origin passed to Rex. Links with different paths share one tunnel.
     pub(super) target: String,
     source: Url,
-    port: u16,
+    port: Option<u16>,
 }
 
 impl ForwardLink {
-    pub(super) fn port(&self) -> u16 {
+    pub(super) fn port(&self) -> Option<u16> {
         self.port
     }
 
@@ -21,10 +21,22 @@ impl ForwardLink {
         if !matches!(source.scheme(), "http" | "https") {
             return None;
         }
+        Self::for_requested_url(&source)
+    }
+
+    pub(super) fn for_requested_url(source: &Url) -> Option<Self> {
+        if source.scheme() == "file" {
+            return None;
+        }
+        // Non-web schemes can parse an IP as an opaque domain. Normalize the
+        // host before checking loopback so custom schemes follow the same route.
+        let host = Host::parse(source.host_str()?).ok()?;
         // Match addresses that denote this host without consulting DNS. An
         // ordinary hostname or LAN IP can name a different machine entirely.
-        let host = match source.host()? {
-            Host::Domain("localhost" | "localhost.") => Host::Domain("localhost"),
+        let host = match host {
+            Host::Domain(name) if matches!(name.as_str(), "localhost" | "localhost.") => {
+                Host::Domain("localhost")
+            }
             Host::Ipv4(ip) if ip.is_unspecified() => Host::Ipv4(Ipv4Addr::LOCALHOST),
             Host::Ipv4(ip) if ip.is_loopback() => Host::Ipv4(ip),
             Host::Ipv6(ip) if ip.is_unspecified() || ip.is_loopback() => {
@@ -37,10 +49,10 @@ impl ForwardLink {
             Some(port) => format!("{}://{host}:{port}", source.scheme()),
             None => format!("{}://{host}", source.scheme()),
         };
-        let port = source.port_or_known_default()?;
+        let port = source.port_or_known_default();
         Some(Self {
             target,
-            source,
+            source: source.clone(),
             port,
         })
     }
@@ -49,8 +61,8 @@ impl ForwardLink {
     /// and fragment belong to the browser request and stay out of the Rex CLI.
     pub(super) fn local_url(&self, listener_url: &str) -> Result<String> {
         let listener = Url::parse(listener_url).context("Invalid Rex port-forward listener URL")?;
-        let loopback = match listener.host() {
-            Some(Host::Domain("localhost" | "localhost.")) => true,
+        let loopback = match listener.host_str().and_then(|host| Host::parse(host).ok()) {
+            Some(Host::Domain(name)) => matches!(name.as_str(), "localhost" | "localhost."),
             Some(Host::Ipv4(ip)) => ip.is_loopback(),
             Some(Host::Ipv6(ip)) => ip.is_loopback(),
             _ => false,
@@ -96,6 +108,21 @@ mod tests {
         ] {
             assert!(ForwardLink::parse(uri).is_none(), "{uri}");
         }
+    }
+
+    #[test]
+    fn routes_requested_tcp_urls_without_treating_custom_scheme_clicks_as_browser_links() {
+        let url = Url::parse("postgres://user@127.0.0.1:5432/mydb").unwrap();
+        assert!(ForwardLink::parse(url.as_str()).is_none());
+        let link = ForwardLink::for_requested_url(&url).unwrap();
+        assert_eq!(link.target, "postgres://127.0.0.1:5432");
+        assert_eq!(
+            link.local_url("postgres://127.0.0.1:8002").unwrap(),
+            "postgres://user@127.0.0.1:8002/mydb"
+        );
+        assert!(
+            ForwardLink::for_requested_url(&Url::parse("file://localhost/p").unwrap()).is_none()
+        );
     }
 
     #[test]

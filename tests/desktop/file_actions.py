@@ -133,6 +133,25 @@ def portal(root):
     GLib.MainLoop().run()
 
 
+def check_rex_open(root, rex, client, session, block, until):
+    url = "https://example.invalid/rex-open?value=1#result"
+    rex("-C", client, "open", url)
+    activated = root / "activated"
+    until("requested URL reached the desktop portal", activated.exists)
+    assert activated.read_text().splitlines() == [url]
+
+    document = root / "report #1:42.txt"
+    document.write_text("fixture\n")
+    marker = root / "open-exit"
+    command = shlex.join(["rex", "open", str(document)])
+    rex("send", "-s", session, "-b", block, f"{command}; echo $? > {marker}\n")
+    until("rex open returned in the originating terminal", marker.exists)
+    assert marker.read_text().strip() == "0"
+    files = root / "activated-files"
+    until("requested file reached the desktop portal", files.exists)
+    assert files.read_text().splitlines() == [str(document)]
+
+
 def check_files(
     root,
     rex,

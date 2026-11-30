@@ -1,4 +1,4 @@
-use super::{Content, PREVIEW_LIMIT, Source, show_file_error, tokens::file_position};
+use super::{Content, PREVIEW_LIMIT, Source, sensitive_name, show_file_error};
 use anyhow::{Context as _, Result, ensure};
 use ashpd::desktop::{ResponseError, open_uri::OpenFileRequest};
 use gpui::{App, AppContext, Entity, PromptLevel, Window};
@@ -16,32 +16,11 @@ use std::{
     process::Command,
 };
 
-pub(crate) fn is_file_link(link: &str) -> bool {
-    super::url(link).is_none_or(|url| url.scheme() == "file")
-}
-
-fn operand(link: &str) -> Result<(String, Option<u32>)> {
-    let (path, line) = if let Some(url) = super::url(link).filter(|url| url.scheme() == "file") {
-        let line = url.fragment().and_then(|value| value.parse().ok());
-        let path = url
-            .to_file_path()
-            .map_err(|_| anyhow::anyhow!("File URL refers to another host"))?;
-        (
-            path.into_os_string()
-                .into_string()
-                .ok()
-                .context("Invalid file path")?,
-            line,
-        )
-    } else {
-        let (path, line) = file_position(link);
-        (path.to_string(), line)
-    };
-    ensure!(
-        !path.is_empty() && !path.chars().any(char::is_control),
-        "Invalid terminal file path"
-    );
-    Ok((path, line))
+fn operands(source: &Source, links: &[String]) -> Result<Vec<(String, Option<u32>)>> {
+    links
+        .iter()
+        .map(|link| super::file_operand(link, source.local))
+        .collect()
 }
 
 fn process_name_is_proxy(name: &str) -> bool {
@@ -142,11 +121,7 @@ struct Resolved {
     line: Option<u32>,
 }
 
-fn resolve(source: &Source, links: &[String]) -> Result<Resolved> {
-    let operands: Vec<_> = links
-        .iter()
-        .map(|link| operand(link))
-        .collect::<Result<_>>()?;
+fn resolve(source: &Source, operands: &[(String, Option<u32>)]) -> Result<Resolved> {
     let paths: Vec<_> = operands.iter().map(|(path, _)| path.as_str()).collect();
     let entry = crate::workspace_ui::run_file_task(files::resolve_terminal_path(
         &source.socket,
@@ -166,7 +141,7 @@ fn resolve(source: &Source, links: &[String]) -> Result<Resolved> {
 }
 
 pub(super) fn read(source: &Source, links: &[String]) -> Result<Content> {
-    let Resolved { entry, line } = resolve(source, links)?;
+    let Resolved { entry, line } = resolve(source, &operands(source, links)?)?;
     if entry.directory {
         let directory = crate::workspace_ui::run_file_task(files::list(
             &source.socket,
@@ -207,48 +182,6 @@ fn open_regular(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn sensitive_name(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "app"
-                    | "appimage"
-                    | "apk"
-                    | "bat"
-                    | "cmd"
-                    | "com"
-                    | "deb"
-                    | "desktop"
-                    | "dll"
-                    | "dmg"
-                    | "exe"
-                    | "flatpak"
-                    | "flatpakref"
-                    | "jar"
-                    | "js"
-                    | "lnk"
-                    | "mobileconfig"
-                    | "msi"
-                    | "msp"
-                    | "pkg"
-                    | "ps1"
-                    | "py"
-                    | "reg"
-                    | "rpm"
-                    | "scr"
-                    | "sh"
-                    | "snap"
-                    | "url"
-                    | "vbs"
-                    | "webloc"
-                    | "xpi"
-                    | "zsh"
-            )
-        })
-}
-
 fn needs_confirmation(path: &Path, file: &mut File) -> Result<bool> {
     if sensitive_name(path) || file.metadata()?.mode() & 0o111 != 0 {
         return Ok(true);
@@ -256,18 +189,7 @@ fn needs_confirmation(path: &Path, file: &mut File) -> Result<bool> {
     let mut header = [0; 8];
     let size = file.read(&mut header)?;
     file.rewind()?;
-    let header = &header[..size];
-    Ok([
-        &b"#!"[..],
-        b"\x7fELF",
-        b"MZ",
-        b"\xca\xfe\xba\xbe",
-        b"\xcf\xfa\xed\xfe",
-        b"\xfe\xed\xfa\xcf",
-        b"\xed\xab\xee\xdb",
-    ]
-    .iter()
-    .any(|magic| header.starts_with(magic)))
+    Ok(super::sensitive_header(&header[..size]))
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -376,8 +298,8 @@ enum Prepared {
     },
 }
 
-fn prepare(source: &Source, links: &[String]) -> Result<Prepared> {
-    let Resolved { entry, .. } = resolve(source, links)?;
+fn prepare(source: &Source, operands: &[(String, Option<u32>)]) -> Result<Prepared> {
+    let Resolved { entry, .. } = resolve(source, operands)?;
     if source.local && entry.directory {
         let path = PathBuf::from(entry.path);
         let file = File::options()
@@ -423,55 +345,70 @@ fn prepare(source: &Source, links: &[String]) -> Result<Prepared> {
 
 pub(crate) fn open(
     source: Source,
-    links: Vec<String>,
+    links: &[String],
     forwards: Option<Entity<crate::forwards::Forwards>>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let prepared = {
-        let source = source.clone();
-        cx.background_spawn(async move { prepare(&source, &links) })
-    };
+    let result = open_operands(operands(&source, links), source, forwards, window, cx);
     window
-        .spawn(cx, async move |cx| match prepared.await {
-            Ok(Prepared::RemoteFolder(path)) => {
-                let _ = cx.update(|window, cx| {
-                    if let Err(error) = super::open(source, vec![path], 0, forwards, cx) {
-                        show_file_error(&error, window, cx);
-                    }
-                });
-            }
-            Ok(Prepared::File {
-                path,
-                file,
-                confirm,
-            }) => {
-                if confirm {
-                    let Ok(answer) = cx.update(|window, cx| {
-                        window.prompt(
-                            PromptLevel::Warning,
-                            "Open executable or installer?",
-                            path.to_str(),
-                            &["Cancel", "Open"],
-                            cx,
-                        )
-                    }) else {
-                        return;
-                    };
-                    if answer.await != Ok(1) {
-                        return;
-                    }
-                }
-                let opened = launch(path, file).await;
-                if let Err(error) = opened {
-                    let _ = cx.update(|window, cx| show_file_error(&error, window, cx));
-                }
-            }
-            Err(error) => {
+        .spawn(cx, async move |cx| {
+            if let Err(error) = result.await
+                && !error.is::<files::DownloadCancelled>()
+            {
                 let _ = cx.update(|window, cx| show_file_error(&error, window, cx));
             }
         })
         .detach();
+}
+
+pub(crate) fn open_requested_file(
+    source: Source,
+    url: &url::Url,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Task<Result<()>> {
+    let operand = super::file_url_operand(url, source.local).map(|path| vec![(path, None)]);
+    open_operands(operand, source, None, window, cx)
+}
+
+fn open_operands(
+    operands: Result<Vec<(String, Option<u32>)>>,
+    source: Source,
+    forwards: Option<Entity<crate::forwards::Forwards>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Task<Result<()>> {
+    let prepared = {
+        let source = source.clone();
+        cx.background_spawn(async move { prepare(&source, &operands?) })
+    };
+    window.spawn(cx, async move |cx| match prepared.await? {
+        Prepared::RemoteFolder(path) => {
+            cx.update(|_, cx| super::open(source, vec![path], 0, forwards, cx))?
+        }
+        Prepared::File {
+            path,
+            file,
+            confirm,
+        } => {
+            if confirm {
+                let answer = cx.update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Warning,
+                        "Open executable or installer?",
+                        path.to_str(),
+                        &["Cancel", "Open"],
+                        cx,
+                    )
+                })?;
+                if answer.await != Ok(1) {
+                    return Err(files::DownloadCancelled.into());
+                }
+            }
+            launch(path, file).await
+        }
+    })
 }
 
 async fn launch(path: PathBuf, file: File) -> Result<()> {
@@ -481,10 +418,15 @@ async fn launch(path: PathBuf, file: File) -> Result<()> {
         .await
     {
         Ok(request) => match request.response() {
-            Ok(()) | Err(ashpd::Error::Response(ResponseError::Cancelled)) => return Ok(()),
+            Ok(()) => return Ok(()),
+            Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
+                return Err(files::DownloadCancelled.into());
+            }
             Err(error) => return Err(error.into()),
         },
-        Err(ashpd::Error::Response(ResponseError::Cancelled)) => return Ok(()),
+        Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
+            return Err(files::DownloadCancelled.into());
+        }
         Err(error @ ashpd::Error::Response(_)) => return Err(error.into()),
         Err(_) => {}
     }

@@ -17,6 +17,7 @@ PRIOR_SECTIONS = (
 WORKSPACE_MODES = (
     "reopen",
     "files",
+    "rex-open",
     "settings-navigation",
     "server-settings",
     "program-resume",

@@ -62,7 +62,107 @@ fn url(text: &str) -> Option<Url> {
     Url::parse(text).ok()
 }
 
-pub(super) use file_link::is_file_link;
+pub(super) fn is_file_link(link: &str) -> bool {
+    Path::new(link).is_absolute() || url(link).is_none_or(|url| url.scheme() == "file")
+}
+
+fn file_url_operand(url: &Url, local: bool) -> Result<String> {
+    ensure!(url.scheme() == "file", "Expected a file URL");
+    let path = if local || url.host().is_some() {
+        url.to_file_path()
+            .map_err(|_| anyhow::anyhow!("File URL refers to another host"))?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("Invalid file path"))?
+    } else {
+        // list_dir understands /C:/... on Windows. The terminal host interprets
+        // the path, even when the desktop uses different filesystem conventions.
+        percent_encoding::percent_decode_str(url.path())
+            .decode_utf8()?
+            .into_owned()
+    };
+    ensure!(
+        !path.is_empty() && !path.chars().any(char::is_control),
+        "Invalid terminal file path"
+    );
+    Ok(path)
+}
+
+fn file_operand(link: &str, local: bool) -> Result<(String, Option<u32>)> {
+    if let Some(url) = url(link).filter(|url| url.scheme() == "file") {
+        let line = url.fragment().and_then(|value| value.parse().ok());
+        return Ok((file_url_operand(&url, local)?, line));
+    }
+    let (path, line) = tokens::file_position(link);
+    ensure!(
+        !path.is_empty() && !path.chars().any(char::is_control),
+        "Invalid terminal file path"
+    );
+    Ok((path.to_owned(), line))
+}
+
+fn sensitive_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "app"
+                    | "appimage"
+                    | "apk"
+                    | "bat"
+                    | "cmd"
+                    | "com"
+                    | "deb"
+                    | "desktop"
+                    | "chm"
+                    | "cpl"
+                    | "dll"
+                    | "dmg"
+                    | "exe"
+                    | "flatpak"
+                    | "flatpakref"
+                    | "hta"
+                    | "jar"
+                    | "js"
+                    | "lnk"
+                    | "mobileconfig"
+                    | "msi"
+                    | "msc"
+                    | "msix"
+                    | "msp"
+                    | "pif"
+                    | "pkg"
+                    | "ps1"
+                    | "py"
+                    | "reg"
+                    | "rpm"
+                    | "scr"
+                    | "sh"
+                    | "snap"
+                    | "url"
+                    | "vbs"
+                    | "webloc"
+                    | "wsf"
+                    | "xpi"
+                    | "zsh"
+            )
+        })
+}
+
+fn sensitive_header(header: &[u8]) -> bool {
+    [
+        &b"#!"[..],
+        b"\x7fELF",
+        b"MZ",
+        b"\xca\xfe\xba\xbe",
+        b"\xcf\xfa\xed\xfe",
+        b"\xfe\xed\xfa\xcf",
+        b"\xed\xab\xee\xdb",
+    ]
+    .iter()
+    .any(|magic| header.starts_with(magic))
+}
 
 pub(super) fn open_link(uri: &str, window: &mut Window, cx: &mut App) {
     let Ok(url) = Url::parse(uri) else { return };
@@ -310,7 +410,7 @@ fn load(source: &Source, items: &[String]) -> Result<Content> {
     file_link::read(source, items)
 }
 
-pub(super) use file_link::open as open_file_link;
+pub(super) use file_link::{open as open_file_link, open_requested_file};
 
 pub(super) fn show_file_error(error: &anyhow::Error, window: &mut Window, cx: &mut App) {
     drop(window.prompt(
@@ -457,7 +557,7 @@ impl Render for Preview {
                         .on_click(cx.listener(|view, _, window, cx| {
                             open_file_link(
                                 (*view.source).clone(),
-                                vec![view.items[view.selected].clone()],
+                                std::slice::from_ref(&view.items[view.selected]),
                                 view.forwards.clone(),
                                 window,
                                 cx,
@@ -553,6 +653,30 @@ impl Render for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_file_urls_send_decoded_paths_to_the_terminal_host() -> Result<()> {
+        for (link, path) in [
+            (
+                "file:///C:/Users/Rex/report%20draft.pdf",
+                "/C:/Users/Rex/report draft.pdf",
+            ),
+            ("file:///home/rex/a%2520b%23c:23", "/home/rex/a%20b#c:23"),
+        ] {
+            assert_eq!(file_url_operand(&Url::parse(link)?, false)?, path);
+            assert_eq!(
+                file_operand(&format!("{link}#42"), false)?,
+                (path.into(), Some(42))
+            );
+        }
+        assert!(file_operand("file:///a%00b", false).is_err());
+        assert!(file_operand("file:///a%FFb", false).is_err());
+        assert_eq!(
+            file_operand("src/main.rs:42", false)?,
+            ("src/main.rs".into(), Some(42))
+        );
+        Ok(())
+    }
+
     #[test]
     fn recognizes_visible_links_and_quoted_paths() {
         for s in [
