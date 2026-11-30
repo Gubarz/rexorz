@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use gpui::Global;
 use rex_client::workflow;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 pub(super) const ACTION: &str = "client.custom_action.run";
 pub(super) const MAX_OUTPUT: usize = 256 * 1024;
@@ -90,6 +90,8 @@ pub(super) struct Spec {
     pub placement: Placement,
     #[serde(default)]
     pub command: Vec<String>,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub env: Map<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lua: Option<String>,
     pub shell: Shell,
@@ -111,6 +113,7 @@ impl Default for Spec {
             label: None,
             placement: Placement::Floating { bounds: CENTERED },
             command: Vec::new(),
+            env: Map::new(),
             lua: None,
             shell: Shell::Default,
             cwd: Cwd::default(),
@@ -242,6 +245,10 @@ impl Spec {
                 self.command.is_empty(),
                 "Set either a command or a Lua workflow"
             );
+            ensure!(
+                self.env.is_empty(),
+                "Environment overrides require a terminal command"
+            );
             return workflow::validate_source(lua);
         }
         ensure!(
@@ -251,6 +258,7 @@ impl Spec {
                 && self.command.iter().all(|part| !part.contains('\0')),
             "Enter a command and its arguments"
         );
+        rex_client::workspace::validate_terminal_env(&self.env)?;
         ensure!(!self.shell.value().contains('\0'), "Invalid shell");
         if let Cwd::Path(path) = &self.cwd {
             ensure!(

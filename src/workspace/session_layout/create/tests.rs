@@ -24,7 +24,7 @@ fn fixture() -> Result<SessionLayoutSpec> {
 fn plans_tiled_and_floating_options_before_creation() -> Result<()> {
     let spec = fixture()?;
     let startup = ["/bin/bash".into()];
-    let plan = SessionPlan::prepare(&spec, Some(&startup), &HashSet::new(), true)?;
+    let plan = SessionPlan::prepare(&spec, Some(&startup), &HashSet::new(), true, true)?;
     let request = json!(plan.request);
     assert_eq!(request["label"], "Workspace");
     assert_eq!(request["initial_windows"][0]["window_label"], "Left");
@@ -60,6 +60,32 @@ fn plans_tiled_and_floating_options_before_creation() -> Result<()> {
 }
 
 #[test]
+fn plans_environment_overrides_only_for_servers_that_advertise_them() -> Result<()> {
+    let mut spec = fixture()?;
+    let env = json!({"TEXT":"value=with spaces", "COUNT":42, "REMOVED":null, "ALSO_REMOVED":false});
+    spec.template.tabs[0].floats[0].root =
+        serde_json::from_value(json!({"type":"pane","env":env}))?;
+    let flavors = HashSet::new();
+    assert!(SessionPlan::prepare(&spec, None, &flavors, false, false).is_err());
+    let plan = SessionPlan::prepare(&spec, None, &flavors, true, false)?;
+    assert_eq!(
+        json!(plan.floats[0].layout)["block"]["options"],
+        json!({"env":env})
+    );
+    for invalid in [
+        json!({"": "bad"}),
+        json!({"A=B":"bad"}),
+        json!({"A":true}),
+        json!({"A":"\u{0}"}),
+    ] {
+        spec.template.tabs[0].floats[0].root =
+            serde_json::from_value(json!({"type":"pane", "env":invalid}))?;
+        assert!(spec.template.validate().is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn rejects_invalid_startup_used_only_by_a_floating_pane() -> Result<()> {
     let mut spec = fixture()?;
     for tab in &mut spec.template.tabs {
@@ -70,9 +96,9 @@ fn rejects_invalid_startup_used_only_by_a_floating_pane() -> Result<()> {
     }
     let startup = [String::new()];
     let flavors = HashSet::new();
-    assert!(SessionPlan::prepare(&spec, Some(&startup), &flavors, false).is_err());
+    assert!(SessionPlan::prepare(&spec, Some(&startup), &flavors, true, false).is_err());
     spec.template.tabs[0].floats.pop();
-    SessionPlan::prepare(&spec, Some(&startup), &flavors, false)?;
+    SessionPlan::prepare(&spec, Some(&startup), &flavors, true, false)?;
     Ok(())
 }
 
@@ -224,7 +250,7 @@ async fn run(
     deadlines: Deadlines,
 ) -> Result<(Result<String>, Vec<Call>)> {
     let spec = fixture()?;
-    let plan = SessionPlan::prepare(&spec, None, &HashSet::new(), previous.is_some())?;
+    let plan = SessionPlan::prepare(&spec, None, &HashSet::new(), true, previous.is_some())?;
     let mut session = FakeSession {
         fault,
         calls: Vec::new(),
@@ -389,7 +415,7 @@ async fn setup_connection_handles_a_late_layer_reply_during_rollback() -> Result
         anyhow::Ok(())
     });
     let spec = fixture()?;
-    let plan = SessionPlan::prepare(&spec, None, &HashSet::new(), false)?;
+    let plan = SessionPlan::prepare(&spec, None, &HashSet::new(), true, false)?;
     let deadlines = Deadlines {
         operation: Duration::from_millis(100),
         cleanup: Duration::from_secs(1),

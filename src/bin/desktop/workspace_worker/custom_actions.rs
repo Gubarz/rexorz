@@ -273,6 +273,13 @@ impl Running {
         let command = output.command(&run.spec.command, &prior_cwd)?;
         let mut options =
             json!({"command":command, "exit":{"on_completion":false,"quick_exit_threshold_ms":0}});
+        if !run.spec.env.is_empty() {
+            ensure!(
+                state.supports_terminal_env,
+                "This Rex server does not support terminal environment overrides"
+            );
+            options["env"] = json!(&run.spec.env);
+        }
         if !run.spec.shell.value().is_empty() {
             options["shell"] = json!(run.spec.shell.value());
         }

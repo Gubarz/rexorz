@@ -36,7 +36,7 @@ mod program_status;
 mod session_layout;
 pub use session_layout::{
     FloatTemplate, LayoutNodeTemplate, PaneTemplate, SHELL_FLAVOR, SessionLayoutSpec,
-    SessionLayoutTemplate, SplitDirection, TabTemplate,
+    SessionLayoutTemplate, SplitDirection, TabTemplate, validate_terminal_env,
 };
 mod scratchpads;
 pub use scratchpads::{Scratchpad, ScratchpadRequest, valid_scratchpad_name};
@@ -49,6 +49,7 @@ pub struct WorkspaceState {
     pub keymap: Value,
     pub server: ServerIdentity,
     pub block_flavors: HashSet<String>,
+    pub supports_terminal_env: bool,
     metadata: HashMap<String, PaneMetadata>,
     program_resumes: HashMap<String, ProgramResumeSummary>,
     other_views: HashMap<String, SessionView>,
@@ -977,7 +978,9 @@ impl Workspace {
                 if version {
                     workspace.state.server.build = serde_json::from_value(value).ok();
                 } else {
-                    workspace.state.block_flavors = session_layout::block_flavors(&value);
+                    workspace.state.block_flavors = session_layout::flavor_names(&value);
+                    workspace.state.supports_terminal_env =
+                        session_layout::supports_terminal_env(&value);
                     workspace.resume_available = workspace.state.server.supports_program_resume()
                         && value["creators"].as_array().is_some_and(|creators| {
                             creators.iter().any(|creator| {
