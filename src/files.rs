@@ -202,6 +202,14 @@ pub struct TerminalPath {
     pub directory: bool,
 }
 
+pub(crate) fn windows_drive_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+}
+
+pub(crate) fn windows_path(path: &str) -> bool {
+    path.starts_with(r"\\") || windows_drive_path(path)
+}
+
 pub async fn resolve_terminal_path(
     socket: &Path,
     session: &str,
@@ -214,7 +222,14 @@ pub async fn resolve_terminal_path(
         .method("com.superlogical.terminal.process", json!({}))
         .await?;
     validate_process(&process)?;
+    // Older Windows servers require a native drive prefix. A POSIX host can
+    // have an actual directory named C:, so use the terminal's own home path.
+    let legacy_windows = files.revision <= 24 && process["home"].as_str().is_some_and(windows_path);
     for (index, &path) in paths.iter().enumerate() {
+        let path = path
+            .strip_prefix('/')
+            .filter(|p| legacy_windows && windows_drive_path(p))
+            .unwrap_or(path);
         let result = files
             .method(
                 "com.superlogical.terminal.list_dir",

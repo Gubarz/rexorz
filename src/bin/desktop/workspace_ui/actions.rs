@@ -112,6 +112,7 @@ impl WorkspaceUi {
                 terminal && self.copy_input.is_none()
             }
             "pane.send_key" => editable && terminal && self.copy_input.is_none(),
+            "client.url.open" => editable,
             "client.browser.open" => editable && pane,
             "rexorz.browser.split" => {
                 editable
@@ -204,6 +205,10 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         if !self.can(action, args) {
+            return;
+        }
+        if action == "client.url.open" {
+            self.open_requested_url(args, origin, window, cx);
             return;
         }
         if let Some(forward) = super::navigation_history::direction(action) {

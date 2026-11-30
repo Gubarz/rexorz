@@ -398,10 +398,7 @@ impl WorkspaceUi {
                 .iter()
                 .flat_map(|l| &l.blocks)
                 .find(|b| Some(b.block_id.as_str()) == active_pane)?;
-            Some(super::chrome::display_cwd(
-                s.pane_cwd(block)?,
-                s.pane_home(block),
-            ))
+            s.pane_cwd_label(block)
         });
         let tabs = self
             .state

@@ -573,3 +573,67 @@ fn shared_home_catalog() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn socket_and_agent_forwards_stop_with_the_workspace_task() -> Result<()> {
+    use rex_client::remote::operations::{SessionForward, run_session_forward, tunnel_info};
+    use serde_json::Value;
+    use std::os::unix::net::UnixListener;
+
+    let server = Server::start()?;
+    let version: Value = serde_json::from_str(&server.rex(&["api", "call", "server.version"])?)?;
+    if version["api_revision"].as_u64().unwrap_or_default() < 29 {
+        return Ok(());
+    }
+    let session: Value = serde_json::from_str(&server.rex(&["new", "--json", "--", "/bin/sh"])?)?;
+    let session = session["session_id"].as_str().context("created session")?;
+    let fixtures = tempfile::tempdir()?;
+    let listener = fixtures.path().join("listen.sock");
+    let target = fixtures.path().join("target.sock");
+    let _dummy_agent = UnixListener::bind(&target)?;
+    let spec = format!("{}:{}", listener.display(), target.display());
+    let list = || -> Result<Vec<Value>> {
+        let report: Value =
+            serde_json::from_str(&server.rex(&["forward", "ls", "--json", "-s", session])?)?;
+        Ok(report["forwards"]
+            .as_array()
+            .context("forward list")?
+            .clone())
+    };
+    for (forward, flavor, agent) in [
+        (SessionForward::Local(spec.clone()), "dial", false),
+        (SessionForward::Remote(spec), "listen", false),
+        (
+            SessionForward::SshAgent(Some(target.clone())),
+            "listen",
+            true,
+        ),
+    ] {
+        let mut task = Box::pin(run_session_forward(&server.socket, session, forward));
+        let block = tokio::select! {
+            result = &mut task => anyhow::bail!("forward stopped at startup: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(id) = list()?.first().and_then(|item| item["block_id"].as_str()) {
+                        break Ok::<_, anyhow::Error>(id.to_owned());
+                    }
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+            }) => result??,
+        };
+        let info = tunnel_info(&server.socket, session, &block)?;
+        assert_eq!(info.flavor, flavor);
+        assert_eq!(info.ssh_agent, agent);
+        assert_eq!(
+            info.target
+                .as_ref()
+                .or(info.client_target.as_ref())
+                .map(Path::new),
+            Some(target.as_path())
+        );
+        drop(task);
+        assert!(list()?.is_empty());
+        assert!(!listener.exists());
+    }
+    Ok(())
+}

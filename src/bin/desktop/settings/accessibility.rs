@@ -322,15 +322,22 @@ impl Settings {
             nodes.extend(
                 self.settings_search_results(prefs, cx)
                     .into_iter()
-                    .enumerate()
-                    .map(|(index, result)| {
+                    .map(|result| {
                         let mut node = Node::new(Role::Button);
                         node.set_label(result.title.as_ref());
                         if result.row.is_some() {
                             node.set_description(result.page.title());
                         }
                         (
-                            node_id("settings-search-match", result.title.as_ref(), index),
+                            node_id(
+                                "settings-search-match",
+                                &format!(
+                                    "{}:{}",
+                                    result.page.title(),
+                                    result.row.as_ref().map_or("", |row| row.as_ref())
+                                ),
+                                0,
+                            ),
                             node,
                             Some(Target::SearchResult(result)),
                         )

@@ -5,10 +5,11 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::fmt;
 
-pub(crate) const MAX: u64 = 24;
+pub(crate) const MAX: u64 = 29;
 pub(crate) const KEYMAP: u64 = 1;
 pub(crate) const BLOCK_OWNERSHIP: u64 = 1;
 pub(crate) const LISTENING_PORTS: u64 = 15;
+pub(crate) const IDEMPOTENT_CREATION: u64 = 26;
 
 pub(super) fn negotiated(welcome: &Value) -> Result<u64> {
     let revision = welcome
@@ -33,6 +34,33 @@ pub(crate) fn require(revision: u64, minimum: u64, operation: &str) -> Result<()
     Ok(())
 }
 
+fn creation_method(method: &str) -> bool {
+    matches!(
+        method,
+        "session.create"
+            | "session.new_window"
+            | "session.new_split"
+            | "session.new_layer"
+            | "session.new_block"
+    )
+}
+
+/// Allocate once per operation. Plugin and workflow callers can supply their own key
+/// when they need to repeat a call across connections.
+pub(super) fn key_creation(revision: u64, method: &str, payload: &mut Value) -> bool {
+    if revision < IDEMPOTENT_CREATION || !creation_method(method) {
+        return false;
+    }
+    let Some(object) = payload.as_object_mut() else {
+        return false;
+    };
+    let key = object
+        .entry("idempotency_key")
+        .or_insert_with(|| json!(uuid::Uuid::new_v4().to_string()));
+    key.as_str()
+        .is_some_and(|s| !s.is_empty() && s.len() <= 128)
+}
+
 pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Result<()> {
     let minimum = match method {
         "client.keymap" => KEYMAP,
@@ -54,6 +82,9 @@ pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Resul
         _ => 0,
     };
     require(revision, minimum, method)?;
+    if creation_method(method) && payload.get("idempotency_key").is_some() {
+        require(revision, IDEMPOTENT_CREATION, "Idempotent creation")?;
+    }
     if let Some(payload) = payload.as_object_mut() {
         match method {
             "session.bootstrap" if revision < 8 => {
@@ -127,10 +158,16 @@ mod tests {
     #[test]
     fn accepts_an_omitted_zero_and_all_explicit_revisions() -> Result<()> {
         assert_eq!(negotiated(&json!({}))?, 0);
-        for revision in 0..=24 {
+        for revision in 0..=MAX {
             assert_eq!(negotiated(&json!({"api_revision":revision}))?, revision);
         }
-        for invalid in [json!(null), json!("0"), json!(-1), json!(1.5), json!(25)] {
+        for invalid in [
+            json!(null),
+            json!("0"),
+            json!(-1),
+            json!(1.5),
+            json!(MAX + 1),
+        ] {
             assert!(negotiated(&json!({"api_revision":invalid})).is_err());
         }
         Ok(())
@@ -162,8 +199,39 @@ mod tests {
                 "{method}"
             );
             prepare(minimum, method, &mut payload)?;
-            prepare(24, method, &mut payload)?;
+            prepare(MAX, method, &mut payload)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn only_supported_creation_methods_get_retry_keys() -> Result<()> {
+        for method in [
+            "session.create",
+            "session.new_window",
+            "session.new_split",
+            "session.new_layer",
+            "session.new_block",
+        ] {
+            let mut payload = json!({});
+            assert!(!key_creation(25, method, &mut payload));
+            assert_eq!(payload, json!({}));
+            assert!(key_creation(26, method, &mut payload));
+            let original = payload.clone();
+            assert!(key_creation(26, method, &mut payload));
+            assert_eq!(payload, original);
+            let mut separate = json!({});
+            key_creation(26, method, &mut separate);
+            assert_ne!(payload["idempotency_key"], separate["idempotency_key"]);
+            let mut caller_key = json!({"idempotency_key":"restore-window"});
+            assert!(prepare(25, method, &mut caller_key).is_err());
+            prepare(26, method, &mut caller_key)?;
+            assert!(key_creation(26, method, &mut caller_key));
+            assert_eq!(caller_key["idempotency_key"], "restore-window");
+        }
+        let mut payload = json!({});
+        assert!(!key_creation(26, "session.destroy", &mut payload));
+        assert_eq!(payload, json!({}));
         Ok(())
     }
 

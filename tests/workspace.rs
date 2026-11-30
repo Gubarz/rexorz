@@ -780,6 +780,56 @@ async fn creates_a_tiled_and_floating_session_in_layout_order() -> Result<()> {
 }
 
 #[tokio::test]
+async fn saved_layout_sets_terminal_environment_or_rejects_before_creating_a_session() -> Result<()>
+{
+    use rex_client::workspace::{SessionLayoutSpec, create_host_session};
+    use serde_json::json;
+
+    let server = Server::start()?;
+    let mut workspace = Workspace::open(&server.socket, None).await?;
+    let marker_dir = tempfile::tempdir()?;
+    let marker = marker_dir.path().join("environment");
+    let spec = SessionLayoutSpec {
+        template: serde_json::from_value(json!({
+            "id":"env-test","name":"Environment",
+            "tabs":[{"root":{"type":"pane","command":["/bin/sh","-c",
+                r#"printf '%s:%s' "$FIXTURE_VALUE" "$FIXTURE_NUMBER" > "$1"; exec sleep 30"#,
+                "fixture", marker],
+                "env":{"FIXTURE_VALUE":"hello world","FIXTURE_NUMBER":42}}}]
+        }))?,
+        inherited_cwd: None,
+    };
+    let result = create_host_session(&server.socket, None, None, Some(&spec)).await;
+    let creators: Value =
+        serde_json::from_str(&server.rex(&["api", "call", "block_creator.list"])?)?;
+    let supported = creators["creators"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|creator| creator["flavors"].as_array().into_iter().flatten())
+        .any(|flavor| {
+            flavor["flavor"] == "com.superlogical.terminal.shell"
+                && flavor["options_schema"]["properties"]["env"].is_object()
+        });
+    assert_eq!(workspace.state().supports_terminal_env, supported);
+    if supported {
+        result?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while std::fs::read_to_string(&marker).ok().as_deref() != Some("hello world:42") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+    } else {
+        assert!(format!("{:#}", result.unwrap_err()).contains("environment overrides"));
+        let sessions: Value =
+            serde_json::from_str(&server.rex(&["api", "call", "session.list"])?)?;
+        assert!(sessions["sessions"].as_array().is_none_or(Vec::is_empty));
+    }
+    workspace.close().await
+}
+
+#[tokio::test]
 async fn custom_pane_spawn_returns_real_ids_and_reports_child_exit() -> Result<()> {
     use rex_client::workspace::{ActionPlacement, SHELL_FLAVOR, SplitDirection};
     use serde_json::json;

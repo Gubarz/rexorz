@@ -36,7 +36,7 @@ mod program_status;
 mod session_layout;
 pub use session_layout::{
     FloatTemplate, LayoutNodeTemplate, PaneTemplate, SHELL_FLAVOR, SessionLayoutSpec,
-    SessionLayoutTemplate, SplitDirection, TabTemplate,
+    SessionLayoutTemplate, SplitDirection, TabTemplate, validate_terminal_env,
 };
 mod scratchpads;
 pub use scratchpads::{Scratchpad, ScratchpadRequest, valid_scratchpad_name};
@@ -49,6 +49,7 @@ pub struct WorkspaceState {
     pub keymap: Value,
     pub server: ServerIdentity,
     pub block_flavors: HashSet<String>,
+    pub supports_terminal_env: bool,
     metadata: HashMap<String, PaneMetadata>,
     program_resumes: HashMap<String, ProgramResumeSummary>,
     other_views: HashMap<String, SessionView>,
@@ -191,14 +192,12 @@ pub async fn create_host_session(
         return session_layout::create_session(&mut session, spec, startup).await;
     }
     let layout = terminal_layout(startup)?;
-    let (_, response) = timeout_at(
+    let mut session = session_layout::RexLayoutSession::setup(socket, revision);
+    let response = timeout_at(
         setup_deadline,
-        request_with_events(
-            &mut socket,
-            "create",
+        session.request(
             "session.create",
             json!({"initial_windows":[{"layout":layout}]}),
-            |_| {},
         ),
     )
     .await
@@ -290,17 +289,8 @@ impl WorkspaceState {
             && !block.has_custom_label()
             && let Some(program) = self.pane_program(block).filter(|p| !p.is_empty())
         {
-            let windows = self.server.build.as_ref().is_some_and(|build| {
-                build.platform.split(['-', '/', '_']).next() == Some("windows")
-            });
-            let windows_path = |path: &str| {
-                path.starts_with(r"\\")
-                    || matches!(
-                        path.as_bytes(),
-                        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()
-                    )
-            };
-            let program = if windows || windows_path(program) {
+            let windows = self.windows_server();
+            let program = if windows || crate::files::windows_path(program) {
                 let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
                 if let Some((stem, extension)) = name.rsplit_once('.')
                     && !stem.is_empty()
@@ -314,7 +304,9 @@ impl WorkspaceState {
                 program
             };
             if let Some(cwd) = self.pane_cwd(block) {
-                let windows = windows || windows_path(cwd);
+                let windows = windows || crate::files::windows_path(cwd);
+                let cwd = cwd_path(cwd, windows);
+                let cwd = cwd.as_ref();
                 if windows
                     && let Some(directory) = self
                         .pane_home(block)
@@ -372,6 +364,22 @@ impl WorkspaceState {
         pane.cwd.as_deref().or(pane.process_cwd.as_deref())
     }
 
+    fn windows_server(&self) -> bool {
+        self.server
+            .build
+            .as_ref()
+            .is_some_and(|build| build.platform.split(['-', '/', '_']).next() == Some("windows"))
+    }
+
+    pub fn pane_cwd_label(&self, block: &WorkspaceBlock) -> Option<String> {
+        let cwd = self.pane_cwd(block)?;
+        Some(display_cwd(
+            cwd,
+            self.pane_home(block),
+            self.windows_server(),
+        ))
+    }
+
     pub fn pane_home(&self, block: &WorkspaceBlock) -> Option<&str> {
         self.metadata.get(&block.block_id)?.home.as_deref()
     }
@@ -383,6 +391,45 @@ impl WorkspaceState {
     pub fn pane_status(&self, block: &WorkspaceBlock) -> Option<&str> {
         self.metadata.get(&block.block_id)?.status.as_deref()
     }
+}
+
+fn cwd_path(value: &str, windows: bool) -> std::borrow::Cow<'_, str> {
+    // OSC 7 names the shell's host in its authority. Only the path is shown.
+    let Some(path) = value
+        .strip_prefix("file://")
+        .and_then(|uri| uri.find('/').map(|i| &uri[i..]))
+    else {
+        return value.into();
+    };
+    let path = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
+    if windows
+        && let Some(drive_path) = path
+            .strip_prefix('/')
+            .filter(|p| crate::files::windows_drive_path(p))
+    {
+        return drive_path.replace('/', "\\").into();
+    }
+    path
+}
+
+fn display_cwd(cwd: &str, home: Option<&str>, windows: bool) -> String {
+    let windows =
+        windows || crate::files::windows_path(cwd) || home.is_some_and(crate::files::windows_path);
+    let path = cwd_path(cwd, windows);
+    if let Some(home) = home.filter(|h| !h.is_empty()) {
+        if windows {
+            if let Some(label) = windows_home_path(&path, home) {
+                return label;
+            }
+        } else if let Ok(relative) = std::path::Path::new(path.as_ref()).strip_prefix(home) {
+            return if relative.as_os_str().is_empty() {
+                "~".into()
+            } else {
+                format!("~/{}", relative.display())
+            };
+        }
+    }
+    path.into_owned()
 }
 
 fn windows_home_path(cwd: &str, home: &str) -> Option<String> {
@@ -979,7 +1026,9 @@ impl Workspace {
                 if version {
                     workspace.state.server.build = serde_json::from_value(value).ok();
                 } else {
-                    workspace.state.block_flavors = session_layout::block_flavors(&value);
+                    workspace.state.block_flavors = session_layout::flavor_names(&value);
+                    workspace.state.supports_terminal_env =
+                        session_layout::supports_terminal_env(&value);
                     workspace.resume_available = workspace.state.server.supports_program_resume()
                         && value["creators"].as_array().is_some_and(|creators| {
                             creators.iter().any(|creator| {
@@ -2391,6 +2440,30 @@ fn sessions(response: &mut Value) -> Result<Vec<SessionInfo>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_labels_use_the_panes_home_and_decode_osc7_only() {
+        assert_eq!(
+            display_cwd("file://build/home/rex/my%20repo", Some("/home/rex"), false),
+            "~/my repo"
+        );
+        assert_eq!(display_cwd("/home/rex", Some("/home/rex"), false), "~");
+        assert_eq!(
+            display_cwd("/home/rex2/%20", Some("/home/rex"), false),
+            "/home/rex2/%20"
+        );
+        assert_eq!(display_cwd("file:///opt/a%20b", None, false), "/opt/a b");
+        assert_eq!(
+            display_cwd(
+                "file:///C:/Users/me/My%20Project",
+                Some(r"c:\Users\Me"),
+                true
+            ),
+            r"~\My Project"
+        );
+        assert_eq!(display_cwd("file:///C:/Docs", None, true), r"C:\Docs");
+        assert_eq!(display_cwd("file:///C:/Docs", None, false), "/C:/Docs");
+    }
 
     #[test]
     fn generated_titles_use_the_server_path_separators() {

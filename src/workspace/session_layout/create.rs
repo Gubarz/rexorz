@@ -1,11 +1,14 @@
-use super::{LayoutNodeTemplate, SHELL_FLAVOR, SessionLayoutSpec, SplitDirection, block_flavors};
+use super::{
+    LayoutNodeTemplate, SHELL_FLAVOR, SessionLayoutSpec, SplitDirection, flavor_names,
+    supports_terminal_env,
+};
 use crate::{
     connection::{RequestRejected, Socket, WorkspaceControl},
     workspace::{FocusTarget, Workspace, terminal_command},
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{collections::HashSet, future::Future, time::Duration};
 use tokio::time::timeout;
 
@@ -64,6 +67,8 @@ struct ShellOptions<'a> {
     cwd: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     initial_input: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    env: Option<&'a Map<String, Value>>,
 }
 
 struct PlannedFloat<'a> {
@@ -92,6 +97,7 @@ impl<'a> PlannedNode<'a> {
         startup: Option<&'a [String]>,
         inherited_cwd: Option<&'a str>,
         flavors: &HashSet<String>,
+        terminal_env: bool,
     ) -> Result<Self> {
         Ok(match node {
             LayoutNodeTemplate::Split {
@@ -102,8 +108,20 @@ impl<'a> PlannedNode<'a> {
             } => Self::Split {
                 direction: *direction,
                 ratio: *ratio,
-                before: Box::new(Self::prepare(before, startup, inherited_cwd, flavors)?),
-                after: Box::new(Self::prepare(after, startup, inherited_cwd, flavors)?),
+                before: Box::new(Self::prepare(
+                    before,
+                    startup,
+                    inherited_cwd,
+                    flavors,
+                    terminal_env,
+                )?),
+                after: Box::new(Self::prepare(
+                    after,
+                    startup,
+                    inherited_cwd,
+                    flavors,
+                    terminal_env,
+                )?),
             },
             LayoutNodeTemplate::Pane(pane) => {
                 let flavor = if flavors.contains(&pane.flavor) {
@@ -111,6 +129,17 @@ impl<'a> PlannedNode<'a> {
                 } else {
                     SHELL_FLAVOR
                 };
+                let env = pane.env.as_deref().filter(|env| !env.is_empty());
+                if env.is_some() {
+                    ensure!(
+                        flavor == SHELL_FLAVOR,
+                        "Environment overrides require a shell pane"
+                    );
+                    ensure!(
+                        terminal_env,
+                        "This Rex server does not support terminal environment overrides"
+                    );
+                }
                 let options = if flavor == SHELL_FLAVOR {
                     let command = terminal_command(
                         pane.command
@@ -130,12 +159,14 @@ impl<'a> PlannedNode<'a> {
                     (shell.is_some()
                         || command.is_some()
                         || cwd.is_some()
-                        || initial_input.is_some())
+                        || initial_input.is_some()
+                        || env.is_some())
                     .then_some(ShellOptions {
                         shell,
                         command,
                         cwd,
                         initial_input,
+                        env,
                     })
                 } else {
                     None
@@ -155,6 +186,7 @@ impl<'a> SessionPlan<'a> {
         spec: &'a SessionLayoutSpec,
         startup: Option<&'a [String]>,
         flavors: &HashSet<String>,
+        terminal_env: bool,
         attached: bool,
     ) -> Result<Self> {
         let template = &spec.template;
@@ -163,8 +195,15 @@ impl<'a> SessionPlan<'a> {
         let mut floats = Vec::new();
         let mut focus = (attached || template.tabs.len() > 1)
             .then(|| PlannedFocus::Window(template.active_tab.unwrap_or_default()));
-        let prepare =
-            |root| PlannedNode::prepare(root, startup, spec.inherited_cwd.as_deref(), flavors);
+        let prepare = |root| {
+            PlannedNode::prepare(
+                root,
+                startup,
+                spec.inherited_cwd.as_deref(),
+                flavors,
+                terminal_env,
+            )
+        };
         for (window, tab) in template.tabs.iter().enumerate() {
             initial_windows.push(PlannedWindow {
                 window_label: tab.label.as_deref(),
@@ -402,9 +441,10 @@ pub(in crate::workspace) async fn create_session(
     spec: &SessionLayoutSpec,
     startup: Option<&[String]>,
 ) -> Result<String> {
-    let (flavors, previous, attached) = match session {
+    let (flavors, terminal_env, previous, attached) = match session {
         RexLayoutSession::Attached(workspace) => (
             workspace.state.block_flavors.clone(),
+            workspace.state.supports_terminal_env,
             workspace
                 .state
                 .view
@@ -414,10 +454,15 @@ pub(in crate::workspace) async fn create_session(
         ),
         RexLayoutSession::Setup { .. } => {
             let creators = session.request("block_creator.list", json!({})).await?;
-            (block_flavors(&creators), None, false)
+            (
+                flavor_names(&creators),
+                supports_terminal_env(&creators),
+                None,
+                false,
+            )
         }
     };
-    let plan = SessionPlan::prepare(spec, startup, &flavors, attached)
+    let plan = SessionPlan::prepare(spec, startup, &flavors, terminal_env, attached)
         .map_err(|error| RequestRejected::local("invalid_layout", &format!("{error:#}")))?;
     plan.execute(session, previous.as_deref(), DEADLINES).await
 }

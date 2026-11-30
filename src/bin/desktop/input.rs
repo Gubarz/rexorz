@@ -783,7 +783,7 @@ impl TerminalPane {
                     crate::preview::show_file_error(&error, window, cx);
                 }
             } else {
-                crate::preview::open_file_link(source, links, forwards, window, cx);
+                crate::preview::open_file_link(source, &links, forwards, window, cx);
             }
         }
         true

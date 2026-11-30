@@ -536,9 +536,7 @@ impl WorkspaceUi {
                 let first = tab.title_block();
                 let name = host.tab_display_title(state, tab, prefer_generated);
                 let cwd = first
-                    .and_then(|block| {
-                        Some(display_cwd(state.pane_cwd(block)?, state.pane_home(block)))
-                    })
+                    .and_then(|block| state.pane_cwd_label(block))
                     .filter(|path| !name.contains(path));
                 let title = if name.trim().is_empty() {
                     format!("Tab {}", i + 1)
@@ -953,10 +951,7 @@ impl WorkspaceUi {
                 })
             })
             .unwrap_or_else(|| label(&block.label, "Terminal"));
-        let cwd = self
-            .state
-            .as_ref()
-            .and_then(|s| Some(display_cwd(s.pane_cwd(block)?, s.pane_home(block))));
+        let cwd = self.state.as_ref().and_then(|s| s.pane_cwd_label(block));
         let status = self.state.as_ref().and_then(|s| s.pane_status(block));
         let mut header = div()
             .h(header_height)
@@ -989,10 +984,7 @@ impl WorkspaceUi {
             .as_ref()
             .and_then(|state| state.pane_resume(&block.block_id))
         {
-            let label = resume.program.as_ref().map_or_else(
-                || resume.status_label().to_owned(),
-                |program| format!("{program} · {}", resume.status_label()),
-            );
+            let label = resume.display_status();
             header = header.child(
                 div()
                     .id(SharedString::from(format!("pane-resume:{id}")))
@@ -1376,41 +1368,6 @@ impl WorkspaceUi {
         }
         self.choose_pane(id.to_owned(), window, cx);
     }
-}
-
-pub(super) fn display_cwd(value: &str, home: Option<&str>) -> String {
-    // OSC 7 reports a file URI even when a shell runs on a different host.
-    // Decode it for the label only. Plain paths can contain literal % signs.
-    let path = value
-        .strip_prefix("file://")
-        .and_then(|uri| uri.find('/').map(|offset| &uri[offset..]))
-        .map(|path| percent_encoding::percent_decode_str(path).decode_utf8_lossy())
-        .unwrap_or_else(|| value.into());
-    if let Some(home) = home.filter(|h| !h.is_empty())
-        && let Ok(relative) = std::path::Path::new(path.as_ref()).strip_prefix(home)
-    {
-        return if relative.as_os_str().is_empty() {
-            "~".into()
-        } else {
-            format!("~/{}", relative.display())
-        };
-    }
-    path.into_owned()
-}
-
-#[cfg(test)]
-#[test]
-fn directory_labels_use_the_panes_home_and_decode_osc7_only() {
-    assert_eq!(
-        display_cwd("file://build/home/rex/my%20repo", Some("/home/rex")),
-        "~/my repo"
-    );
-    assert_eq!(display_cwd("/home/rex", Some("/home/rex")), "~");
-    assert_eq!(
-        display_cwd("/home/rex2/%20", Some("/home/rex")),
-        "/home/rex2/%20"
-    );
-    assert_eq!(display_cwd("file:///opt/a%20b", None), "/opt/a b");
 }
 
 fn chrome_glyph(name: &str, c: Chrome) -> gpui::AnyElement {

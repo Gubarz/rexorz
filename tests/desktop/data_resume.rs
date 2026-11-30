@@ -318,12 +318,12 @@ async fn exercise(
 
 #[tokio::test]
 async fn forced_data_loss_resumes_or_rebuilds_the_workspace_pane() -> Result<()> {
-    recover_workspace_pane(false).await
+    Box::pin(recover_workspace_pane(false)).await
 }
 
 #[tokio::test]
 async fn remote_pane_reopens_after_a_failed_initial_upgrade_then_resumes() -> Result<()> {
-    recover_workspace_pane(true).await
+    Box::pin(recover_workspace_pane(true)).await
 }
 
 async fn recover_workspace_pane(remote: bool) -> Result<()> {

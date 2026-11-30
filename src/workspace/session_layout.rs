@@ -1,7 +1,7 @@
 use super::{LayoutNode, WorkspaceLayer, WorkspaceState};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 mod create;
@@ -79,6 +79,8 @@ pub struct PaneTemplate {
     pub shell: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_input: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<Box<Map<String, Value>>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub focus: bool,
 }
@@ -92,6 +94,7 @@ impl Default for PaneTemplate {
             command: None,
             shell: None,
             initial_input: None,
+            env: None,
             focus: false,
         }
     }
@@ -323,6 +326,22 @@ fn snapshot_layer(
     )
 }
 
+/// Validate environment changes accepted by the Rex shell block creator.
+pub fn validate_terminal_env(environment: &Map<String, Value>) -> Result<()> {
+    for (name, value) in environment {
+        ensure!(
+            !name.is_empty() && !name.contains(['=', '\0']),
+            "Invalid environment variable name"
+        );
+        ensure!(
+            matches!(value, Value::Null | Value::Bool(false) | Value::Number(_))
+                || value.as_str().is_some_and(|text| !text.contains('\0')),
+            "Environment override for {name} must be a string, number, null, or false"
+        );
+    }
+    Ok(())
+}
+
 impl LayoutNodeTemplate {
     fn validate(&self, panes: &mut usize, focused: &mut bool, minimized: bool) -> Result<()> {
         match self {
@@ -367,6 +386,9 @@ impl LayoutNodeTemplate {
                         "Invalid {name}"
                     );
                 }
+                if let Some(environment) = &pane.env {
+                    validate_terminal_env(environment)?;
+                }
                 if let Some(command) = &pane.command {
                     ensure!(
                         command.first().is_some_and(|program| !program.is_empty())
@@ -410,13 +432,24 @@ impl LayoutNodeTemplate {
     }
 }
 
-pub(super) fn block_flavors(value: &Value) -> HashSet<String> {
+fn block_flavors(value: &Value) -> impl Iterator<Item = &Value> {
     value["creators"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|creator| creator["flavors"].as_array())
         .flatten()
+}
+
+pub(super) fn supports_terminal_env(creators: &Value) -> bool {
+    block_flavors(creators).any(|flavor| {
+        flavor["flavor"] == SHELL_FLAVOR
+            && flavor["options_schema"]["properties"]["env"].is_object()
+    })
+}
+
+pub(super) fn flavor_names(creators: &Value) -> HashSet<String> {
+    block_flavors(creators)
         .filter_map(|flavor| flavor["flavor"].as_str().map(str::to_owned))
         .collect()
 }

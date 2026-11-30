@@ -191,11 +191,10 @@ impl Settings {
                                 location.push(&tab_title);
                             }
                             location.push(if title.is_empty() { "Terminal" } else { &title });
-                            let status = resume.program.as_ref().map_or_else(
-                                || resume.status_label().to_owned(),
-                                |program| format!("{program} · {}", resume.status_label()),
-                            );
-                            rows.push(RestoreRow::new(location.join(" · "), status));
+                            rows.push(RestoreRow::new(
+                                location.join(" · "),
+                                resume.display_status(),
+                            ));
                         }
                     }
                 }
@@ -221,31 +220,36 @@ impl Settings {
                                 rule.directories().join(", ")
                             };
                             let (keep, drop) = rule.flags();
-                            let detail = if keep.is_empty() && drop.is_empty() {
-                                None
-                            } else {
-                                Some(format!(
-                                    "Kept flags: {}\nDropped flags: {}",
-                                    if keep.is_empty() {
-                                        "None".to_owned()
-                                    } else {
-                                        keep.join(", ")
-                                    },
-                                    if drop.is_empty() {
-                                        "None".to_owned()
-                                    } else {
-                                        drop.join(", ")
-                                    }
-                                ))
-                            };
+                            let refused = rule.refused_flag_overrides();
+                            let mut value = format!("{source} · {dir}");
+                            if rule.detects_foreground() {
+                                value.push_str(" · Detects foreground program");
+                            }
+                            if rule.has_run_override() {
+                                value.push_str(" · Uses fixed restart command");
+                            }
+                            value.push_str(&format!(
+                                " · {} kept, {} dropped",
+                                keep.len(),
+                                drop.len()
+                            ));
+                            if !refused.is_empty() {
+                                value.push_str(&format!(", {} refused", refused.len()));
+                            }
+                            let detail = [
+                                ("Kept flags", keep),
+                                ("Dropped flags", drop),
+                                ("Refused flags", refused),
+                            ]
+                            .into_iter()
+                            .filter(|(_, flags)| !flags.is_empty())
+                            .map(|(label, flags)| format!("{label} · {}", flags.join(", ")))
+                            .collect::<Vec<_>>()
+                            .join("\n");
                             RestoreRow {
                                 label: rule.name.clone(),
-                                value: format!(
-                                    "{source} · {dir} · {} kept, {} dropped",
-                                    keep.len(),
-                                    drop.len()
-                                ),
-                                detail,
+                                value,
+                                detail: (!detail.is_empty()).then_some(detail),
                             }
                         })
                         .collect();
