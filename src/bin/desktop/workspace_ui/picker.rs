@@ -77,6 +77,7 @@ pub(super) struct Picker {
     navigation_filter: palette::NavigationFilter,
     session_menu_anchor: Option<session_menu::Anchor>,
     pub(super) scroll: ScrollHandle,
+    command_scroll: Option<gpui::UniformListScrollHandle>,
     target_session: Option<String>,
     target_id: Option<String>,
     field_layout: Option<field::FieldLayout>,
@@ -617,6 +618,7 @@ impl WorkspaceUi {
             navigation_filter: Default::default(),
             session_menu_anchor: None,
             scroll: ScrollHandle::new(),
+            command_scroll: (kind == Sheet::Commands).then(gpui::UniformListScrollHandle::new),
             field_layout: None,
             host_address: None,
             host_lookup: None,
@@ -1206,9 +1208,9 @@ impl WorkspaceUi {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let rows = if matches!(key, "up" | "down") {
-            self.choices(cx).len()
+            self.choices(cx)
         } else {
-            0
+            Vec::new()
         };
         let Some(picker) = &mut self.picker else {
             return;
@@ -1239,9 +1241,13 @@ impl WorkspaceUi {
             "up" | "down" if picker.kind == Sheet::ListeningPorts => {
                 self.move_listening_port_selection(key == "up", cx);
             }
-            "up" | "down" if rows > 0 => {
-                picker.chosen = cycle(picker.chosen, rows, key == "up").unwrap_or_default();
-                picker.scroll.scroll_to_item(picker.chosen);
+            "up" | "down" if !rows.is_empty() => {
+                picker.chosen = cycle(picker.chosen, rows.len(), key == "up").unwrap_or_default();
+                if let Some(scroll) = &picker.command_scroll {
+                    palette::scroll_to_command(scroll, &rows, picker.chosen, key == "up");
+                } else {
+                    picker.scroll.scroll_to_item(picker.chosen);
+                }
                 cx.notify();
             }
             "a" if mods.platform || mods.control => {
@@ -1348,7 +1354,11 @@ impl WorkspaceUi {
         picker.reversed = false;
         picker.selection = selection;
         picker.chosen = 0;
-        picker.scroll.scroll_to_item(0);
+        if let Some(scroll) = &picker.command_scroll {
+            scroll.scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+        } else {
+            picker.scroll.scroll_to_item(0);
+        }
         if picker.kind == Sheet::Find
             && let Some(pane) = self
                 .connection
