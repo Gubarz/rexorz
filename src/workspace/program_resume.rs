@@ -11,6 +11,8 @@ enum Rejection {
     Wrapped,
     FlagNotListed,
     FlagValue,
+    WordExcepted,
+    ExtraArgument,
     FlagsDiffer,
     DirNotAllowed,
     LaunchUnreadable,
@@ -24,6 +26,7 @@ enum Rejection {
 #[serde(rename_all = "snake_case")]
 pub enum ProgramResumeEvent {
     Report,
+    Detected,
     Clear,
     Rejected,
     OwnerExited,
@@ -33,9 +36,19 @@ pub enum ProgramResumeEvent {
     Other,
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ResumeSource {
+    Detected,
+    #[serde(other)]
+    Other,
+}
+
 #[derive(Deserialize, Serialize)]
 struct ResumeRecord {
     program: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<ResumeSource>,
     #[serde(default)]
     chosen: bool,
     #[serde(default)]
@@ -60,6 +73,7 @@ pub(crate) struct ResumeChange {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProgramResumeSummary {
     pub program: Option<String>,
+    pub detected: bool,
     pub ready: bool,
     pub trusted: bool,
     pub record_count: usize,
@@ -68,6 +82,17 @@ pub struct ProgramResumeSummary {
 }
 
 impl ProgramResumeSummary {
+    pub fn display_status(&self) -> String {
+        let mut text = self.program.as_ref().map_or_else(
+            || self.status_label().to_owned(),
+            |program| format!("{program} · {}", self.status_label()),
+        );
+        if self.detected {
+            text.push_str(" · Detected in foreground");
+        }
+        text
+    }
+
     pub fn status_label(&self) -> &'static str {
         if self.ready {
             return "Ready to resume";
@@ -81,6 +106,12 @@ impl ProgramResumeSummary {
             Some(Rejection::Wrapped) => "Not eligible: running under a wrapper",
             Some(Rejection::FlagNotListed) => "Not eligible: flag is missing from the trust rule",
             Some(Rejection::FlagValue) => "Not eligible: flag value is outside the trust rule",
+            Some(Rejection::WordExcepted) => {
+                "Not eligible: the trust rule excludes this subcommand"
+            }
+            Some(Rejection::ExtraArgument) => {
+                "Not eligible: unexpected argument in detected command"
+            }
             Some(Rejection::FlagsDiffer) => "Not eligible: launch flags differ",
             Some(Rejection::DirNotAllowed) => "Not eligible: directory is outside the trust rule",
             Some(Rejection::LaunchUnreadable) => "Not eligible: launch command is unavailable",
@@ -111,6 +142,7 @@ impl ResumeRecords {
                     !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
                 })
                 .cloned(),
+            detected: record.is_some_and(|record| record.source == Some(ResumeSource::Detected)),
             ready: record.is_some_and(|record| record.chosen && record.trusted),
             trusted: record.is_some_and(|record| record.trusted),
             record_count,
@@ -140,6 +172,8 @@ mod tests {
             ("wrapped", "running under a wrapper"),
             ("flag_not_listed", "flag is missing from the trust rule"),
             ("flag_value", "flag value is outside the trust rule"),
+            ("word_excepted", "the trust rule excludes this subcommand"),
+            ("extra_argument", "unexpected argument in detected command"),
             ("flags_differ", "launch flags differ"),
             ("dir_not_allowed", "directory is outside the trust rule"),
             ("launch_unreadable", "launch command is unavailable"),
@@ -213,6 +247,28 @@ mod tests {
         assert!(summary.ready);
         assert_eq!(summary.program, None);
         assert_eq!(summary.last_event, Some(ProgramResumeEvent::Other));
+        Ok(())
+    }
+
+    #[test]
+    fn detection_events_show_the_chosen_record_source_and_clear_it_on_exit() -> anyhow::Result<()> {
+        for (source, detected) in [("detected", true), ("future_source", false)] {
+            let change: ResumeChange = serde_json::from_value(json!({
+                "reason":"detected",
+                "records":[{"source":source,"program":"htop","chosen":true,"trusted":true}]
+            }))?;
+            let summary = change.summary().context("foreground program status")?;
+            assert!(summary.ready);
+            assert_eq!(summary.detected, detected);
+            assert_eq!(
+                summary.display_status().contains("Detected in foreground"),
+                detected
+            );
+            assert_eq!(summary.last_event, Some(ProgramResumeEvent::Detected));
+        }
+        let cleared: ResumeChange =
+            serde_json::from_value(json!({"reason":"detected","records":[]}))?;
+        assert!(cleared.summary().is_none());
         Ok(())
     }
 }

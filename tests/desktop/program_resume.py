@@ -42,6 +42,15 @@ def check_program_resume(
     import pyatspi
 
     revision = json.loads(rex("api", "call", "server.version"))["api_revision"]
+    if revision >= 29:
+        with (directory / "init.lua").open("a") as config:
+            config.write(
+                '\nrex.set("resume.trust.fixture_detect", {command={"sleep", "325"}, '
+                f'run={{"printf", "{FIXTURE_ARGUMENT}"}}, detect=true}})\n'
+                'rex.set("resume.trust.fixture_detect.dir", false)\n'
+                'rex.set("resume.trust.claude.flags.--model", "refuse")\n'
+            )
+        rex("config", "reload")
 
     def fixture(name, mode):
         (directory / name).write_text(mode)
@@ -192,6 +201,49 @@ def check_program_resume(
     )
     until("omitted rules shown", lambda: includes("Rules not in force", "codex"))
     assert includes(FIXTURE_ARGUMENT) is None
+    if revision >= 29:
+        until(
+            "detected rule and fixed restart command shown in Settings",
+            lambda: includes(
+                "fixture_detect",
+                "Detects foreground program",
+                "Uses fixed restart command",
+                "Any directory",
+            ),
+            error=missing,
+        )
+        until(
+            "refused flag override identified in the rule details",
+            lambda: find(
+                lambda item: "claude" in item.name
+                and "1 refused" in item.name
+                and "Refused flags · --model" in (item.description or "")
+            ),
+            error=missing,
+        )
+        assert not find(lambda item: FIXTURE_ARGUMENT in (item.description or ""))
+        detected = json.loads(
+            rex(
+                "new",
+                "Foreground fixture",
+                "--json",
+                "--shell=none",
+                "--",
+                "sleep",
+                "325",
+            )
+        )
+        until(
+            "Settings identifies a live foreground detection",
+            lambda: includes(
+                "Foreground fixture",
+                "printf",
+                "Ready to resume",
+                "Detected in foreground",
+            ),
+            error=missing,
+        )
+        rex("session", "kill", detected["session_id"])
 
     second, second_pane = fixture("secondary", "blocked")
     until(

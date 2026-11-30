@@ -984,10 +984,7 @@ impl WorkspaceUi {
             .as_ref()
             .and_then(|state| state.pane_resume(&block.block_id))
         {
-            let label = resume.program.as_ref().map_or_else(
-                || resume.status_label().to_owned(),
-                |program| format!("{program} · {}", resume.status_label()),
-            );
+            let label = resume.display_status();
             header = header.child(
                 div()
                     .id(SharedString::from(format!("pane-resume:{id}")))
