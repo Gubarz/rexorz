@@ -29,6 +29,11 @@ fn catalog() -> impl Iterator<Item = ActionEntry> {
                 .copied()
                 .chain(crate::workspace_ui::config_actions::catalog())
                 .chain(
+                    crate::agent_skills::ACTIONS
+                        .iter()
+                        .map(|(id, title, _)| (*id, *title)),
+                )
+                .chain(
                     crate::workspace_ui::preference_documents::ACTIONS
                         .iter()
                         .copied(),
@@ -624,6 +629,8 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
     documented.insert("client.url.open");
     documented.insert("rexorz.browser.split");
     documented.insert(crate::options::appearance::SIDEBAR_STATE);
+    documented.insert(crate::options::general::AGENT_SKILL_ENABLED);
+    documented.extend(crate::agent_skills::ACTIONS.iter().map(|(id, _, _)| *id));
     documented.extend(crate::preferences::controls::all().map(|setting| setting.spec.id));
     documented.extend(
         crate::workspace_ui::settings_actions::ACTIONS

@@ -14,10 +14,21 @@ pub(crate) fn automation_action(name: &str) -> bool {
         .copied()
         .chain(super::config_actions::catalog())
         .chain(super::preference_documents::ACTIONS.iter().copied())
+        .chain(
+            crate::agent_skills::ACTIONS
+                .iter()
+                .map(|(id, title, _)| (*id, *title)),
+        )
         .any(|(action, _)| action == name)
 }
 
 pub(crate) fn schema(name: &str) -> Option<Value> {
+    if crate::agent_skills::ACTIONS
+        .iter()
+        .any(|(id, _, _)| *id == name)
+    {
+        return Some(json!({"type":"object","additionalProperties":false,"properties":{}}));
+    }
     Some(match name {
         "client.settings.get" => json!({
             "type":"object", "additionalProperties":false,
@@ -73,6 +84,19 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some((_, _, operation)) = crate::agent_skills::ACTIONS
+            .iter()
+            .find(|(id, _, _)| *id == action)
+        {
+            let reply = super::config_actions::ConfigReply::take(self);
+            let task = crate::agent_skills::run_background(*operation, cx);
+            cx.spawn(async move |view, cx| {
+                let result = task.await;
+                let _ = view.update(cx, |view, cx| reply.finish(view, result, cx));
+            })
+            .detach();
+            return true;
+        }
         if action == "client.settings.get" {
             let result = (|| {
                 let names = match args.get("names") {

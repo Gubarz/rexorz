@@ -14,6 +14,7 @@ mod search;
 mod server;
 mod server_releases;
 mod shortcuts;
+mod skills;
 #[cfg_attr(windows, path = "settings/ssh_agent_status_windows.rs")]
 mod ssh_agent_status;
 mod theme_editor;
@@ -282,6 +283,7 @@ fn open_settings(
                 #[cfg(unix)]
                 agent_status: String::new(),
                 agent_check: None,
+                skills: skills::State::default(),
                 server: server::ServerSection::new(target, cx),
                 accessibility: crate::accessibility::Bridge::new(
                     window,
@@ -504,6 +506,7 @@ struct Settings {
     #[cfg(unix)]
     agent_status: String,
     agent_check: Option<gpui::Task<()>>,
+    skills: skills::State,
     server: server::ServerSection,
     accessibility: crate::accessibility::Bridge,
     accessibility_focus: accesskit::NodeId,
@@ -576,6 +579,9 @@ impl Settings {
         if page == Page::Section("remote_hosts") {
             self.refresh_agent_status(cx);
         }
+        if page == Page::Section("general") {
+            self.run_skill_operation(crate::agent_skills::Operation::Status, cx);
+        }
         if page == Page::Section("server") {
             self.refresh_server(cx);
         }
@@ -609,7 +615,11 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> Div {
         let specs: Vec<_> = crate::options::all()
-            .filter(|s| s.group() == group && prefs.shows_option(s))
+            .filter(|s| {
+                s.group() == group
+                    && prefs.shows_option(s)
+                    && s.id != crate::options::general::AGENT_SKILL_ENABLED
+            })
             .collect();
         let section = crate::options::desktop::general_section;
         let mut list = div().flex().flex_col().gap(px(26.));
@@ -1204,6 +1214,7 @@ impl Render for Settings {
             Page::ServerVersions => self.server_release_panel(&prefs, c, cx),
             Page::Section("general") => self
                 .options_list("general", &prefs, c, cx)
+                .child(self.skills_panel(&prefs, c, cx))
                 .child(self.client_update_panel(c, cx)),
             Page::Section("notifications") => self
                 .options_list("notifications", &prefs, c, cx)
@@ -1329,6 +1340,7 @@ mod tests {
         assert_eq!(
             rows,
             [
+                (crate::options::general::AGENT_SKILL_ENABLED, None),
                 (ICON_SELECTION, Some("App Icon")),
                 (ICON_VISIBILITY, Some("App Icon")),
                 (SHOW_WINDOW, Some("Launch"))
