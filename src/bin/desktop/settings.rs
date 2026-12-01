@@ -53,6 +53,9 @@ enum Page {
 
 impl Page {
     fn for_action(action: &str) -> Option<Self> {
+        if interface::appearance_option(action) {
+            return Some(Self::Appearance);
+        }
         if let Some(spec) = crate::options::find(action) {
             return Some(match spec.group() {
                 "interface" => Self::Interface,
@@ -328,6 +331,7 @@ pub(super) fn edit_layout_snapshot(
 #[derive(Clone, Copy)]
 pub(crate) struct Colors {
     pub(crate) background: u32,
+    pub(crate) tint_enabled: bool,
     pub(crate) blur_supported: bool,
     sidebar: u32,
     pub(crate) field: u32,
@@ -436,9 +440,14 @@ pub(crate) fn list_action_button(
 impl Colors {
     pub(crate) fn appearance(window: &Window, cx: &gpui::App) -> Self {
         let theme = theme::current(window, cx);
+        let tint_enabled = theme
+            .interface
+            .as_ref()
+            .is_none_or(|ui| ui.colors.is_none());
         let mut colors = if theme.dark {
             Self {
                 background: 0x222226,
+                tint_enabled,
                 blur_supported: window.supports_background_blur(),
                 sidebar: 0x2c2c30,
                 field: 0x323236,
@@ -452,6 +461,7 @@ impl Colors {
         } else {
             Self {
                 background: 0xf7f7f8,
+                tint_enabled,
                 blur_supported: window.supports_background_blur(),
                 sidebar: 0xebebed,
                 field: 0xffffff,
@@ -632,6 +642,16 @@ impl Settings {
         c: Colors,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        if matches!(spec.kind, crate::options::Kind::Bool(_))
+            && (!controls::material_enabled(spec.id, prefs.text(crate::options::appearance::STYLE))
+                || (spec.id == crate::options::appearance::TINT && !c.tint_enabled)
+                || (spec.id == crate::options::appearance::BLUR && !c.blur_supported))
+        {
+            let row = Self::value_row(spec.title, Self::switch(prefs.flag(spec.id), c))
+                .id(spec.title)
+                .opacity(0.45);
+            return self.position_preference_row(spec.title, row, cx);
+        }
         let row = match spec.kind {
             crate::options::Kind::Bool(_) => {
                 Self::toggle(spec.title, prefs.flag(spec.id), c, cx, move |enabled| {
@@ -974,6 +994,7 @@ impl Settings {
                     )),
             )
             .child(self.theme_palette(dark, prefs, c, cx))
+            .child(self.appearance_options(prefs, c, cx))
     }
 
     fn import_terminal_theme(cx: &mut Context<Self>) {

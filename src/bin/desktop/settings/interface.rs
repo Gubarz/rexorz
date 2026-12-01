@@ -36,8 +36,6 @@ const SECTIONS: &[(&str, &[Row])] = &[
         &[
             Row::Edit(Edit::Padding(false)),
             Row::Edit(Edit::Padding(true)),
-            Row::Option(PADDING_COLOR),
-            Row::Option(PROGRAM_HEADER),
         ],
     ),
     (
@@ -57,27 +55,8 @@ const SECTIONS: &[(&str, &[Row])] = &[
         ],
     ),
     ("Floating Windows", &[Row::Edit(Edit::MinimizedCorner)]),
-    (
-        "Tabs",
-        &[
-            Row::Option(FILL),
-            Row::Option(ICON_COLOR),
-            Row::Option(SHELL_ICON),
-            Row::Option(ICON_COUNT),
-        ],
-    ),
+    ("Tabs", &[Row::Option(FILL), Row::Option(ICON_COUNT)]),
     ("Panes", &[Row::Option(DENSITY), Row::Option(HEADERS)]),
-    (
-        "Pane Highlights",
-        &[
-            Row::Option(BORDER),
-            Row::Option(BORDER_COLOR),
-            Row::Option(BORDER_OPACITY),
-            Row::Option(BORDER_ANIMATION),
-            Row::Option(FADE),
-            Row::Option(INACTIVE_WINDOW),
-        ],
-    ),
     (
         "Sidebar",
         &[
@@ -87,21 +66,48 @@ const SECTIONS: &[(&str, &[Row])] = &[
         ],
     ),
     (
-        "Interface Appearance",
-        &[
-            Row::Option(STYLE),
-            Row::Option(TINT),
-            Row::Option(GLASS),
-            Row::Option(BLUR),
-            Row::Option(WINDOW_OPACITY),
-            Row::Option(PANE_OPACITY),
-        ],
-    ),
-    (
         "Motion & Gestures",
         &[Row::Option(GESTURES), Row::Option(ANIMATION)],
     ),
 ];
+
+const APPEARANCE_SECTIONS: &[(&str, &[&str])] = &[
+    (
+        "Application Appearance",
+        &[STYLE, TINT, GLASS, BLUR, WINDOW_OPACITY, PANE_OPACITY],
+    ),
+    (
+        "Focus Ring",
+        &[BORDER, BORDER_COLOR, BORDER_OPACITY, BORDER_ANIMATION],
+    ),
+    ("Tab Icon Colors", &[ICON_COLOR, SHELL_ICON]),
+    ("Program Colors", &[PADDING_COLOR, PROGRAM_HEADER]),
+    ("Inactive Panes", &[FADE, INACTIVE_WINDOW]),
+];
+
+pub(super) fn appearance_option(id: &str) -> bool {
+    APPEARANCE_SECTIONS
+        .iter()
+        .any(|(_, options)| options.contains(&id))
+}
+
+pub(super) fn appearance_sections(
+    prefs: &Preferences,
+) -> impl Iterator<
+    Item = (
+        &'static str,
+        impl Iterator<Item = &'static options::Spec> + '_,
+    ),
+> {
+    APPEARANCE_SECTIONS.iter().map(move |(title, ids)| {
+        (
+            *title,
+            ids.iter()
+                .filter_map(|id| options::find(id))
+                .filter(|spec| prefs.shows_option(spec)),
+        )
+    })
+}
 
 impl Row {
     fn visible(&self, prefs: &Preferences) -> bool {
@@ -157,6 +163,47 @@ impl Settings {
                 };
             }
             list = list.child(Self::section(title).child(rows));
+        }
+        list
+    }
+
+    pub(super) fn appearance_options(
+        &self,
+        prefs: &Preferences,
+        c: Colors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut list = div().flex().flex_col().gap(px(26.));
+        for (title, section) in appearance_sections(prefs) {
+            let mut rows = Self::list_group(c);
+            for spec in section {
+                rows = rows.child(self.option_row(spec, prefs, c, cx));
+            }
+            let section = Self::section(title)
+                .child(rows)
+                .when(
+                    title == "Application Appearance" && !c.blur_supported,
+                    |section| {
+                        section.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(c.muted))
+                                .child("Background blur is unavailable on this display."),
+                        )
+                    },
+                )
+                .when(
+                    title == "Application Appearance" && prefs.text(STYLE) == "classic",
+                    |section| {
+                        section.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(c.muted))
+                                .child("Choose Glass to adjust transparency and blur."),
+                        )
+                    },
+                );
+            list = list.child(section);
         }
         list
     }
@@ -219,7 +266,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interface_sections_cover_every_registered_interface_option_once() {
+    fn appearance_and_interface_sections_cover_every_interface_option_once() {
         let mut expected: Vec<_> = options::all()
             .filter(|spec| spec.group() == "interface")
             .map(|spec| spec.id)
@@ -234,9 +281,26 @@ mod tests {
                     None
                 }
             })
+            .chain(
+                APPEARANCE_SECTIONS
+                    .iter()
+                    .flat_map(|(_, ids)| ids.iter().copied()),
+            )
             .collect();
         expected.sort_unstable();
         grouped.sort_unstable();
         assert_eq!(grouped, expected);
+    }
+
+    #[test]
+    fn visual_options_open_appearance_and_layout_options_open_interface() {
+        for spec in options::all().filter(|spec| spec.group() == "interface") {
+            let expected = if appearance_option(spec.id) {
+                Page::Appearance
+            } else {
+                Page::Interface
+            };
+            assert_eq!(Page::for_action(spec.id), Some(expected), "{}", spec.id);
+        }
     }
 }

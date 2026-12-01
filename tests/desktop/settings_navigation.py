@@ -369,8 +369,8 @@ def check_settings_navigation(
     window.configure(width=930, height=720)
     display.sync()
     key("Control_L", "f")
-    for letter in "opacity":
-        key(letter)
+    for letter in "highlight opacity":
+        key("space" if letter == " " else letter)
     choose("Opacity", sidebar=True)
     _, opacity_y = word_position("Opacity")
     settings_click(display, 707, opacity_y)

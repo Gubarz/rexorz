@@ -548,10 +548,10 @@ fn theme_import_schema() -> Value {
                 "description":"Application appearance saved with this named theme. Choose a coordinated sidebar, toolbar, tabs, settings and controls palette, plus materials and focus ring.",
                 "properties":{
                     "tint":{"type":"boolean","description":"Use terminal theme colors in the sidebar and toolbar."},
-                    "style":{"type":"string","enum":["glass","classic"]},
-                    "blur":{"type":"boolean","description":"Request native background blur in glass style."},
-                    "window_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Application background opacity in percent. Text and controls keep their opacity."},
-                    "pane_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Opacity of terminal backgrounds and padding, including backgrounds painted by terminal programs. Text, cursor and selection highlights remain opaque."},
+                    "style":{"type":"string","enum":["glass","classic"],"description":"Classic uses flat, opaque backgrounds. Glass uses the selected opacity and optional blur."},
+                    "blur":{"type":"boolean","description":"Request native background blur in Glass style when the display supports it. Strength is controlled by the desktop. The reply reports requested, supported and effective blur."},
+                    "window_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Glass application background opacity in percent. Text and controls keep their opacity."},
+                    "pane_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Glass terminal background and padding opacity, including backgrounds painted by programs. Text, cursor and selection highlights remain opaque."},
                     "colors":{
                         "type":"object","additionalProperties":false,
                         "required":["background","panel","field","text","muted","line","selected","hover","accent"],

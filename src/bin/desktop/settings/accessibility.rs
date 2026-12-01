@@ -69,7 +69,7 @@ impl Settings {
                 }
                 let prefs = cx.global::<Preferences>();
                 let Some((id, _, Some(target))) = self
-                    .accessible_controls(prefs, cx)
+                    .accessible_controls(prefs, window, cx)
                     .into_iter()
                     .find(|(id, _, _)| *id == request.target_node)
                 else {
@@ -220,7 +220,7 @@ impl Settings {
             root.set_modal();
         }
         let mut nodes: Vec<_> = self
-            .accessible_controls(prefs, cx)
+            .accessible_controls(prefs, window, cx)
             .into_iter()
             .map(|(id, mut node, target)| {
                 if target.is_some() {
@@ -242,8 +242,10 @@ impl Settings {
     fn accessible_controls(
         &self,
         prefs: &Preferences,
+        window: &Window,
         cx: &App,
     ) -> Vec<(NodeId, Node, Option<Target>)> {
+        let colors = Colors::appearance(window, cx);
         if let Some(dialog) = &self.custom_delete {
             use custom_actions::ActionControl::{CancelDelete, ConfirmDelete};
             let mut heading = Node::new(Role::Heading);
@@ -368,6 +370,16 @@ impl Settings {
         );
         nodes.push((node_id("settings-heading", "", 0), heading, None));
         match self.page {
+            Page::Appearance => {
+                for (title, section) in interface::appearance_sections(prefs) {
+                    let mut heading = Node::new(Role::Heading);
+                    heading.set_label(title);
+                    nodes.push((node_id("settings-section", title, 0), heading, None));
+                    nodes.extend(
+                        section.map(|spec| Self::accessible_option(prefs, spec, colors, cx)),
+                    );
+                }
+            }
             Page::Interface => {
                 for (title, section) in interface::interface_sections(prefs) {
                     let mut heading = Node::new(Role::Heading);
@@ -377,7 +389,7 @@ impl Settings {
                         match row {
                             Row::Option(id) => nodes.extend(
                                 options::find(id)
-                                    .map(|spec| Self::accessible_option(prefs, spec, cx)),
+                                    .map(|spec| Self::accessible_option(prefs, spec, colors, cx)),
                             ),
                             Row::Edit(edit) => {
                                 nodes.push(Self::accessible_editor(
@@ -476,7 +488,7 @@ impl Settings {
                 nodes.extend(
                     crate::options::all()
                         .filter(|spec| spec.group() == group && prefs.shows_option(spec))
-                        .map(|spec| Self::accessible_option(prefs, spec, cx)),
+                        .map(|spec| Self::accessible_option(prefs, spec, colors, cx)),
                 );
                 if group == "general" {
                     let status = crate::workspace_ui::updates::check_status(cx);
@@ -824,6 +836,7 @@ impl Settings {
     fn accessible_option(
         prefs: &Preferences,
         spec: &'static Spec,
+        colors: Colors,
         cx: &App,
     ) -> (NodeId, Node, Option<Target>) {
         let (id, mut node, target) = match spec.kind {
@@ -860,8 +873,9 @@ impl Settings {
             }
             _ => Self::accessible_editor(prefs, Edit::Option(spec), spec.id, cx),
         };
-        if controls::uses_slider(spec)
-            && !controls::material_enabled(spec.id, prefs.text(crate::options::appearance::STYLE))
+        if !controls::material_enabled(spec.id, prefs.text(crate::options::appearance::STYLE))
+            || (spec.id == crate::options::appearance::TINT && !colors.tint_enabled)
+            || (spec.id == crate::options::appearance::BLUR && !colors.blur_supported)
         {
             node.set_disabled();
             (id, node, None)
