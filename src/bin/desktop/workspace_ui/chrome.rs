@@ -139,6 +139,21 @@ pub(super) fn sidebar_text_size(prefs: &Preferences) -> f32 {
 
 type Strokes = &'static [&'static [(u8, u8)]];
 
+pub(crate) const SEARCH: Strokes = &[
+    &[
+        (2, 6),
+        (3, 3),
+        (6, 2),
+        (9, 3),
+        (10, 6),
+        (9, 9),
+        (6, 10),
+        (3, 9),
+        (2, 6),
+    ],
+    &[(9, 9), (14, 14)],
+];
+
 pub(crate) fn line_icon(strokes: Strokes) -> gpui::AnyElement {
     canvas(
         |_, _, _| (),
@@ -387,6 +402,7 @@ impl WorkspaceUi {
                         | "client.palette.toggle"
                         | "client.tab.new"
                         | "session.new"
+                        | "client.sidebar.filter.focus"
                 ),
                 |button| button.flex_shrink_0(),
             )
@@ -416,11 +432,7 @@ impl WorkspaceUi {
                 }
                 "client.palette.toggle" => menu_icon(),
                 "client.tab.new" | "session.new" => chrome_glyph("ui-plus", c),
-                "client.sidebar.filter.focus" => div()
-                    .text_size(px(20.))
-                    .line_height(px(16.))
-                    .child("⌕")
-                    .into_any_element(),
+                "client.sidebar.filter.focus" => line_icon(SEARCH),
                 _ => div().child(glyph).into_any_element(),
             })
             .on_click(cx.listener(move |ui, _, window, cx| {
