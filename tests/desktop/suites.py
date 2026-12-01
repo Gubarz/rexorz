@@ -20,6 +20,7 @@ WORKSPACE_MODES = (
     "rex-open",
     "settings-navigation",
     "server-settings",
+    "pairing",
     "program-resume",
     "accessibility",
     "milestone-settings",

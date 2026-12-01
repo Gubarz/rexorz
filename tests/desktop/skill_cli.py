@@ -43,6 +43,7 @@ def check_skill_cli(binary, directory):
     env = os.environ | {
         "PATH": f"{tools}:{os.environ['PATH']}",
         "XDG_CONFIG_HOME": str(directory / "config"),
+        "XDG_DATA_HOME": str(directory / "data"),
         "XDG_RUNTIME_DIR": str(directory / "runtime"),
     }
     for name in ("DISPLAY", "WAYLAND_DISPLAY", "REXORZ_UPDATE_HANDOFF"):
@@ -77,6 +78,19 @@ def check_skill_cli(binary, directory):
     assert not companion.exists()
     assert call("status")["skills"][0]["state"] == "disabled"
     assert json.loads(config.read_text())["options"][automatic_update] is False
+
+    store = directory / "data/rexorz/server"
+    store.mkdir(parents=True, mode=0o700)
+    name = "rex-" + "a" * 64
+    managed = store / name
+    managed.write_text(rex.read_text())
+    managed.chmod(0o700)
+    selection = store / "selected"
+    selection.write_text(name)
+    selection.chmod(0o600)
+    rex.write_text("#!/bin/sh\nexit 99\n")
+    assert call("status")["rex_skill_installed"]
+    rex.write_text(managed.read_text())
 
     user_text = "---\nname: rexorz\ndescription: My guidance\n---\nUser notes\n"
     companion.write_text(user_text)

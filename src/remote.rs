@@ -9,6 +9,53 @@ pub mod operations;
 pub mod port_watch;
 #[cfg_attr(windows, path = "remote/reconnect_windows.rs")]
 pub mod reconnect;
+#[cfg(any(unix, feature = "desktop"))]
+mod ssh_output;
+
+#[derive(Clone, Copy)]
+pub enum SshPromptMode {
+    Automatic,
+    Graphical,
+}
+
+#[cfg(feature = "desktop")]
+pub type SshStartup = tokio::sync::watch::Receiver<SshStartupState>;
+
+#[cfg(feature = "desktop")]
+#[derive(Clone, Default)]
+pub struct SshStartupState {
+    pub result: Option<std::result::Result<(), String>>,
+    pub detail: String,
+}
+
+#[cfg(feature = "desktop")]
+pub async fn wait_ssh_start(
+    mut startup: SshStartup,
+    mut progress: impl FnMut(&str),
+) -> anyhow::Result<()> {
+    let mut previous = String::new();
+    loop {
+        let state = startup.borrow_and_update().clone();
+        if state.detail != previous {
+            progress(&state.detail);
+            previous = state.detail;
+        }
+        if let Some(result) = state.result {
+            return result.map_err(anyhow::Error::msg);
+        }
+        startup.changed().await?;
+    }
+}
+
+impl SshPromptMode {
+    pub fn configure(self, command: &mut std::process::Command) {
+        if matches!(self, Self::Graphical) {
+            command.env("SSH_ASKPASS_REQUIRE", "force");
+            #[cfg(unix)]
+            command.env("SSH_ASKPASS", unix_ssh::askpass_program());
+        }
+    }
+}
 
 #[cfg(unix)]
 mod askpass;

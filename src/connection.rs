@@ -737,7 +737,12 @@ pub async fn call_api(
     mut args: Value,
 ) -> Result<Value> {
     ensure!(args.is_object(), "Rex API call requires an object payload");
-    timeout(Duration::from_secs(5), async {
+    let limit = if method == "server.pairing.open" {
+        35
+    } else {
+        5
+    };
+    timeout(Duration::from_secs(limit), async {
         let (mut socket, revision) =
             control_socket_with_revision(path, "cli", "rexorz-plugin").await?;
         if let Some(session_id) = session {

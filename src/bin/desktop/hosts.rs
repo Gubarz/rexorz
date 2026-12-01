@@ -5,6 +5,7 @@ use crate::{
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AppContext, BorrowAppContext, Context, Global, Window};
 use rex_client::remote::{
+    SshPromptMode,
     hosts::{SavedHost, add_desktop_host, desktop_address, is_web_address, remove_saved_host},
     reconnect::WorkspaceTunnel,
 };
@@ -288,6 +289,7 @@ fn establish_host(
     let name = label.clone();
     let preferences = cx.global::<Preferences>().clone();
     let skip_connection = existing.is_some();
+    let progress = connection_progress(None, window, cx);
     let connect = cx.background_spawn(async move {
         if operation == HostOperation::Add {
             add_desktop_host(&name, addresses.first().context("Missing Rex endpoint")?)?;
@@ -298,8 +300,9 @@ fn establish_host(
         let agent = ssh_agent(&preferences);
         let mut error = anyhow!("No supported endpoint is configured for {name}");
         for address in addresses {
-            match connect_workspace_endpoint(&address, &agent) {
+            match connect_workspace_endpoint(&address, &agent, progress.clone()) {
                 Ok(tunnel) => return Ok(Some((tunnel, address))),
+                Err(e) if !is_web_address(&address) => return Err(e),
                 Err(e) => error = e,
             }
         }
@@ -346,16 +349,45 @@ fn establish_host(
     .detach();
 }
 
+pub(super) fn connection_progress(
+    picker: Option<uuid::Uuid>,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceUi>,
+) -> impl Fn(&str) + Clone + Send + Sync + 'static {
+    let (progress, mut details) = tokio::sync::watch::channel(String::new());
+    cx.spawn_in(window, async move |view, cx| {
+        while details.changed().await.is_ok() {
+            if details.has_changed().is_err() {
+                return;
+            }
+            let detail = details.borrow_and_update().clone();
+            if view
+                .update_in(cx, |ui, _, cx| ui.host_progress(picker, detail, cx))
+                .is_err()
+            {
+                return;
+            }
+        }
+    })
+    .detach();
+    move |detail| {
+        progress.send_replace(detail.to_owned());
+    }
+}
+
 pub(super) fn connect_workspace_endpoint(
     address: &str,
     agent: &Result<Option<PathBuf>>,
+    progress: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<WorkspaceTunnel> {
     if is_web_address(address) {
-        WorkspaceTunnel::connect_endpoint(address, None)
+        WorkspaceTunnel::connect_endpoint(address, None, progress)
     } else {
         WorkspaceTunnel::connect_with_agent(
             address,
             agent.as_ref().map_err(|e| anyhow!("{e:#}"))?.as_deref(),
+            SshPromptMode::Graphical,
+            progress,
         )
     }
 }

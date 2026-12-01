@@ -412,7 +412,9 @@ pub fn activate(socket: &Path, running: Option<u64>, candidate: &Path) -> Result
         }
         return restarted;
     }
-    let output = Command::new(candidate)
+    let mut launch = Command::new(candidate);
+    configure_managed_command(&mut launch, candidate)?;
+    let output = launch
         .args(["--timeout", "10s", "-S"])
         .arg(socket)
         .args(["server", "start"])

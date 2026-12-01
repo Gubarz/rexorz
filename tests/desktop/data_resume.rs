@@ -107,13 +107,17 @@ async fn pinned_pane_shows_ordered_output_while_its_input_receipts_are_outstandi
         .as_str()
         .context("terminal")?;
     time::timeout(Duration::from_secs(5), async {
-        let mut pane = PaneConnection::open(PaneTarget::Pinned {
-            socket: server.socket.clone(),
-            session: None,
-            startup: None,
-            remote: false,
-            block: block.into(),
-        })
+        let (updates, _) = async_channel::bounded(1);
+        let mut pane = PaneConnection::open(
+            PaneTarget::Pinned {
+                socket: server.socket.clone(),
+                session: None,
+                startup: None,
+                remote: false,
+                block: block.into(),
+            },
+            &updates,
+        )
         .await?;
         let mut mirror = TerminalMirror::new(pane.channel_nonce());
         until_text(&mut pane, &mut mirror, "ready").await?;
@@ -246,7 +250,8 @@ async fn exercise(
             .context("prefetched data socket")?
             .abort();
     }
-    let mut pane = PaneConnection::open(target()).await?;
+    let (updates, _) = async_channel::bounded(1);
+    let mut pane = PaneConnection::open(target(), &updates).await?;
     let mut mirror = TerminalMirror::new(pane.channel_nonce());
     until_text(&mut pane, &mut mirror, "ready").await?;
     let nonce = pane.channel_nonce();
@@ -287,7 +292,7 @@ async fn exercise(
     // Repeat during startup with only the first four snapshot bytes decoded.
     // Fresh recovery must abandon the partial Ghostty decoder as well.
     while sockets.try_recv().is_ok() {}
-    let mut pane = PaneConnection::open(target()).await?;
+    let mut pane = PaneConnection::open(target(), &updates).await?;
     let mut partial = TerminalMirror::new(pane.channel_nonce());
     let snapshot = pane.next_chunk().await?.context("initial snapshot bytes")?;
     assert!(snapshot.starts_with(b"GHOST"));

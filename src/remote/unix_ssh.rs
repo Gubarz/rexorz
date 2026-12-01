@@ -1,9 +1,13 @@
-use super::{askpass, ssh_address, stop_child};
+use super::{
+    SshPromptMode, askpass, ssh_address,
+    ssh_output::{LoginCapture, LoginOutput},
+    stop_child,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
 use std::{
     env,
-    ffi::OsStr,
+    ffi::OsString,
     fs::{OpenOptions, Permissions},
     io::{BufRead, BufReader, Read, Write},
     os::unix::fs::{FileTypeExt, PermissionsExt},
@@ -26,25 +30,34 @@ pub struct SshTunnel {
     socket: PathBuf,
     pub(super) process: Option<Child>,
     input: Option<ChildStdin>,
+    output: Option<LoginCapture>,
     _runtime: TempDir,
 }
 
 const BEGIN: &str = "rexorz: remote endpoint";
 const READY: &str = "rexorz: session ready";
 const SETUP_CLOSED: &str = "SSH connection closed during setup. Check the host key, authentication, and remote Rex installation.";
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 impl SshTunnel {
     pub fn connect_with_prompt(
         address: &str,
         prompt: impl FnMut(&SshPrompt) -> Result<Option<String>> + Send + 'static,
     ) -> Result<Self> {
-        Self::start(address, None, prompt, || false)
+        Self::start(
+            address,
+            None,
+            prompt,
+            |detail| eprintln!("{detail}"),
+            || false,
+        )
     }
 
     pub(super) fn start(
         address: &str,
         agent: Option<&Path>,
         prompt: impl FnMut(&SshPrompt) -> Result<Option<String>> + Send + 'static,
+        progress: impl Fn(&str) + Send + Sync + 'static,
         cancelled: impl Fn() -> bool,
     ) -> Result<Self> {
         ensure!(!cancelled(), "SSH connection cancelled");
@@ -110,29 +123,51 @@ impl SshTunnel {
         }
         askpass.configure(&mut ssh)?;
         let mut child = ssh
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .context("starting the OpenSSH connection")?;
         let input = child.stdin.take();
         let output = child.stdout.take();
+        let stderr = child.stderr.take().context("piped OpenSSH stderr")?;
         let mut tunnel = Self {
             socket,
             process: Some(child),
             input,
+            output: None,
             _runtime: runtime,
         };
+        let detail = LoginOutput::new(progress);
+        tunnel.output = Some(detail.capture(stderr)?);
+        let until = Instant::now() + LOGIN_TIMEOUT;
         let remote_path = match explicit {
             Some(path) => wait_for_master(
                 &master,
                 tunnel.process.as_mut().context("OpenSSH process")?,
+                until,
                 &cancelled,
             )
             .map(|()| path),
-            None => wait_for_endpoint(output.context("piped OpenSSH stdout")?, &cancelled),
+            None => wait_for_endpoint(
+                output.context("piped OpenSSH stdout")?,
+                detail.clone(),
+                until,
+                &cancelled,
+            ),
         }
         .map_err(|error| askpass.error().map_or(error, anyhow::Error::msg));
         drop(askpass);
-        let remote_path = remote_path?;
+        let remote_path = match remote_path {
+            Ok(path) => path,
+            Err(error) => {
+                tunnel.close();
+                let detail = detail.detail();
+                return Err(if detail.is_empty() {
+                    error
+                } else {
+                    anyhow!("{error:#}\n{detail}")
+                });
+            }
+        };
         let forward = format!("{}:{remote_path}", tunnel.socket.display());
         let output = mux_output(
             mux(&master).args(["-O", "forward", "-L", &forward, "--", target]),
@@ -153,6 +188,7 @@ impl SshTunnel {
             prime_ssh_session(&master, target, &cancelled);
             ensure!(!cancelled(), "SSH connection cancelled");
         }
+        detail.finish();
         Ok(tunnel)
     }
 
@@ -164,10 +200,15 @@ impl SshTunnel {
 fn wait_for_master(
     master: &Path,
     process: &mut Child,
+    until: Instant,
     cancelled: &impl Fn() -> bool,
 ) -> Result<()> {
     loop {
         ensure!(!cancelled(), "SSH connection cancelled");
+        ensure!(
+            Instant::now() < until,
+            "SSH login timed out after 5 minutes"
+        );
         ensure!(process.try_wait()?.is_none(), "{SETUP_CLOSED}");
         match master.symlink_metadata() {
             Ok(metadata) => {
@@ -187,16 +228,22 @@ fn wait_for_master(
 
 fn wait_for_endpoint(
     output: std::process::ChildStdout,
+    detail: LoginOutput,
+    until: Instant,
     cancelled: &impl Fn() -> bool,
 ) -> Result<String> {
     let (ready, receive) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("rex-ssh-ready".into())
         .spawn(move || {
-            let _ = ready.send(read_endpoint(BufReader::new(output)));
+            let _ = ready.send(read_endpoint(BufReader::new(output), &detail));
         })?;
     loop {
         ensure!(!cancelled(), "SSH connection cancelled");
+        ensure!(
+            Instant::now() < until,
+            "SSH login timed out after 5 minutes"
+        );
         match receive.recv_timeout(Duration::from_millis(100)) {
             Ok(result) => return result,
             Err(mpsc::RecvTimeoutError::Timeout) => (),
@@ -278,7 +325,7 @@ fn wait_ssh_command(
     }
 }
 
-fn read_endpoint(mut reader: impl BufRead) -> Result<String> {
+fn read_endpoint(mut reader: impl BufRead, detail: &LoginOutput) -> Result<String> {
     #[derive(Deserialize)]
     struct Endpoint {
         endpoint: String,
@@ -315,7 +362,7 @@ fn read_endpoint(mut reader: impl BufRead) -> Result<String> {
                 );
                 response.push_str(&line);
             }
-            _ => {}
+            _ => detail.record(&line),
         }
     }
     bail!("{SETUP_CLOSED}")
@@ -353,14 +400,52 @@ fn mux(master: &Path) -> Command {
 
 impl Drop for SshTunnel {
     fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl SshTunnel {
+    fn close(&mut self) {
         self.input.take();
         if let Some(mut child) = self.process.take() {
             stop_child(&mut child, rustix::process::Signal::TERM);
         }
+        self.output.take();
     }
 }
 
-pub(super) fn system_prompt(prompt: &SshPrompt) -> Result<Option<String>> {
+pub(super) fn askpass_program() -> OsString {
+    let executable = |path: &Path| {
+        std::fs::metadata(path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    };
+    let custom = env::var_os("SSH_ASKPASS").filter(|program| {
+        let path = Path::new(program);
+        if path.components().count() > 1 {
+            executable(path)
+        } else {
+            env::split_paths(&env::var_os("PATH").unwrap_or_default())
+                .any(|directory| executable(&directory.join(path)))
+        }
+    });
+    custom
+        .or_else(|| {
+            [
+                "/usr/libexec/openssh/ssh-askpass",
+                "/usr/lib/openssh/ssh-askpass",
+                "/usr/bin/ssh-askpass",
+            ]
+            .into_iter()
+            .find(|program| executable(Path::new(program)))
+            .map(OsString::from)
+        })
+        .unwrap_or_else(|| OsString::from("ssh-askpass"))
+}
+
+pub(super) fn system_prompt(
+    prompt: &SshPrompt,
+    prompt_mode: SshPromptMode,
+) -> Result<Option<String>> {
     let mode = env::var("SSH_ASKPASS_REQUIRE").unwrap_or_default();
     let display = env::var_os("DISPLAY").is_some() || env::var_os("WAYLAND_DISPLAY").is_some();
     let tty = OpenOptions::new()
@@ -368,22 +453,11 @@ pub(super) fn system_prompt(prompt: &SshPrompt) -> Result<Option<String>> {
         .write(true)
         .open("/dev/tty")
         .ok();
-    let graphical =
-        mode == "force" || (mode != "never" && display && (tty.is_none() || mode == "prefer"));
+    let graphical = matches!(prompt_mode, SshPromptMode::Graphical)
+        || mode == "force"
+        || (mode != "never" && display && (tty.is_none() || mode == "prefer"));
     if graphical {
-        let custom = env::var_os("SSH_ASKPASS").filter(|p| !p.is_empty());
-        let program = custom.as_deref().unwrap_or_else(|| {
-            [
-                "/usr/libexec/openssh/ssh-askpass",
-                "/usr/lib/openssh/ssh-askpass",
-                "/usr/bin/ssh-askpass",
-            ]
-            .into_iter()
-            .find(|p| Path::new(p).is_file())
-            .map(OsStr::new)
-            .unwrap_or(OsStr::new("ssh-askpass"))
-        });
-        let mut askpass = Command::new(program);
+        let mut askpass = Command::new(askpass_program());
         askpass
             .arg(&prompt.text)
             .stdin(Stdio::null())
@@ -445,6 +519,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stalled_ssh_login_obeys_its_deadline() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut child = Command::new("sleep").arg("30").spawn()?;
+        let start = Instant::now();
+        let result = wait_for_master(
+            &directory.path().join("missing"),
+            &mut child,
+            start + Duration::from_millis(20),
+            &|| false,
+        );
+        stop_child(&mut child, rustix::process::Signal::TERM);
+        assert!(format!("{:#}", result.unwrap_err()).contains("SSH login timed out"));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        Ok(())
+    }
+
+    #[test]
     fn missing_master_does_not_start_a_second_ssh_connection() -> Result<()> {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
@@ -490,7 +581,10 @@ mod tests {
                 "SSH discovery failed: {:?}",
                 out.stderr
             );
-            assert_eq!(read_endpoint(out.stdout.as_slice())?, endpoint);
+            assert_eq!(
+                read_endpoint(out.stdout.as_slice(), &LoginOutput::new(|_| {}))?,
+                endpoint
+            );
         }
         Ok(())
     }

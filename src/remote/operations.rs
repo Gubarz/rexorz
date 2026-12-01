@@ -65,13 +65,13 @@ pub fn new_session(socket: &Path) -> Result<String> {
         .to_owned())
 }
 
-/// Only the HTTPS listener's address belongs in the pairing QR. The sign-in
-/// URL in server.status authenticates the server itself and must never be shared.
-pub fn pairing_address(status: &Value) -> Result<&str> {
+/// The sign-in URL in server.status authenticates the server itself and must
+/// never be shared as a remote address.
+pub fn tailscale_address(status: &Value) -> Result<&str> {
     let tail = &status["tailscale"];
     ensure!(
         tail["state"] == "running",
-        "Enable Tailscale on this Rex server and finish signing in before pairing."
+        "Enable Tailscale on this Rex server and finish signing in to get its remote address."
     );
     ensure!(
         tail["https"]["state"] == "available",
@@ -82,20 +82,16 @@ pub fn pairing_address(status: &Value) -> Result<&str> {
         .context("The Rex server has no HTTPS address yet.")?;
     let authority = url
         .strip_prefix("https://")
-        .context("Invalid Rex pairing address")?
+        .context("Invalid Rex Tailscale address")?
         .trim_end_matches('/');
     ensure!(
         !authority.is_empty()
             && authority
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b".-:[]".contains(&c)),
-        "Invalid Rex pairing address"
+        "Invalid Rex Tailscale address"
     );
     Ok(url)
-}
-
-pub fn pair(socket: &Path) -> Result<String> {
-    Ok(pairing_address(&call(socket, &["api", "call", "server.status"])?)?.to_owned())
 }
 
 pub fn server_status(socket: &Path) -> Result<Value> {
@@ -124,6 +120,8 @@ pub struct ResumeTrustRule {
     pub name: String,
     #[serde(default)]
     pub built_in: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub kept_env: Vec<String>,
     #[serde(default, deserialize_with = "null_default")]
     changes: Vec<ResumeRuleChange>,
     rule: ResumeRuleFields,
@@ -785,6 +783,9 @@ pub fn restart_local(socket: &Path, expected_pid: u64) -> Result<()> {
                     start.env(key, OsStr::from_bytes(&item[i + 1..]));
                 }
             }
+            if crate::server_install::is_managed(path) {
+                crate::server_install::configure_managed_command(&mut start, path)?;
+            }
             Ok(start)
         };
         let start = start_command(&replacement)?;
@@ -841,6 +842,26 @@ pub fn restart_local(socket: &Path, expected_pid: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_rules_expose_kept_environment_names_without_values() -> Result<()> {
+        let parsed: ResumeRules = serde_json::from_value(serde_json::json!({
+            "resume_rules": [
+                {"name":"codex","built_in":true,"kept_env":["CODEX_HOME"],"rule":{}},
+                {"name":"fixture","kept_env":["MYAGENT_HOME","MYAGENT_TOKEN"],"rule":{
+                    "env":{"MYAGENT_HOME":"keep","MYAGENT_TOKEN":"fixture-secret"}
+                }},
+                {"name":"none","kept_env":null,"rule":{}},
+                {"name":"absent","rule":{}}
+            ]
+        }))?;
+        assert_eq!(parsed.rules[0].kept_env, ["CODEX_HOME"]);
+        assert_eq!(parsed.rules[1].kept_env, ["MYAGENT_HOME", "MYAGENT_TOKEN"]);
+        assert!(parsed.rules[2].kept_env.is_empty());
+        assert!(parsed.rules[3].kept_env.is_empty());
+        assert!(!format!("{parsed:?}").contains("fixture-secret"));
+        Ok(())
+    }
 
     #[test]
     fn resume_rules_accept_null_defaults_and_ignore_unknown_flags() -> Result<()> {

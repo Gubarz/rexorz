@@ -37,6 +37,7 @@ mod appearance_motion;
 mod browser;
 mod chrome;
 pub(super) use chrome::hint;
+pub(crate) mod connection_notice;
 mod context_menu;
 mod copy_keys;
 mod custom_actions;
@@ -339,6 +340,7 @@ impl WorkspaceUi {
             }
             WorkspaceUpdate::Perform(req) => self.perform_external(req, window, cx),
             WorkspaceUpdate::Prompt(event) => self.handle_script_prompt(event, window, cx),
+            WorkspaceUpdate::Connecting(message) => self.notice = Some(message),
             WorkspaceUpdate::Error(message) => {
                 self.navigation_history.cancel_step();
                 self.notice = Some(message);
@@ -1510,7 +1512,7 @@ impl Render for WorkspaceUi {
                             .bg(rgb(c.panel))
                             .px_2()
                             .py_1()
-                            .child(notice),
+                            .child(connection_notice::render("workspace-notice", &notice, c)),
                     ),
             );
         }

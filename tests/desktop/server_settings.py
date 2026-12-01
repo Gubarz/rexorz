@@ -32,14 +32,11 @@ def check_server_settings(
     def click(label, side="content"):
         settings_click(display, *until(label, lambda: word(label, side)))
 
-    def scroll(button):
-        for _ in range(10):
-            settings_click(display, 792, 646, button)
-
-    def seek_serving_toggle():
-        if point := word("serve", "content"):
+    def seek(label, button):
+        if point := word(label, "content"):
             return point
-        settings_click(display, 792, 646, 4)
+        for _ in range(3):
+            settings_click(display, 792, 646, button)
         return None
 
     click("server", "sidebar")
@@ -74,8 +71,10 @@ def check_server_settings(
         control.bind(("127.0.0.1", 0))
         control.listen()
         port = control.getsockname()[1]
-        scroll(5)
-        click("control")
+        settings_click(
+            display,
+            *until("Control Server", lambda: seek("control", 5), seconds=20),
+        )
         x, y = until("control server editor", lambda: word("apply", "content"))
         settings_click(display, x + 50, y - 29)
         for char in f"http://127.0.0.1:{port}":
@@ -85,7 +84,9 @@ def check_server_settings(
                 key({"/": "slash", ".": "period"}.get(char, char))
         key("Return")
         until("control server editor applied", lambda: not word("apply", "content"))
-        settings_click(display, *until("Serve over Tailscale", seek_serving_toggle))
+        settings_click(
+            display, *until("Serve over Tailscale", lambda: seek("serve", 4))
+        )
         active = until(
             "Tailscale enabled by Settings",
             lambda: value if (value := tailscale())["state"] != "disabled" else None,

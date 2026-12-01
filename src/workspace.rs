@@ -29,6 +29,7 @@ mod layout;
 mod tiled;
 pub use tiled::TileEdit;
 mod navigation;
+pub mod pairing;
 pub(crate) mod program_resume;
 pub use layout::{LayoutAction, TabOperation, TabPosition};
 pub use program_resume::{ProgramResumeEvent, ProgramResumeSummary};
@@ -69,10 +70,6 @@ pub struct ServerIdentity {
 }
 
 impl ServerIdentity {
-    pub fn supports_server_keymap(&self) -> bool {
-        self.api_revision >= revision::KEYMAP
-    }
-
     pub fn supports_undo_close(&self) -> bool {
         self.api_revision >= 20
     }
@@ -893,6 +890,7 @@ pub struct Workspace {
     catalog_at: u64,
     keymap_at: u64,
     key_defaults: Option<Value>,
+    server_keymap: Option<bool>,
     local_keymap: Option<fn(&Value) -> Value>,
     properties_at: HashMap<String, [Option<u64>; 5]>,
     resume_at: HashMap<String, u64>,
@@ -934,6 +932,7 @@ impl Workspace {
             catalog_at: 0,
             keymap_at: 0,
             key_defaults: None,
+            server_keymap: None,
             local_keymap: None,
             properties_at: HashMap::new(),
             resume_at: HashMap::new(),
@@ -952,24 +951,27 @@ impl Workspace {
         let mut bootstrap = None;
         let keymap = key_defaults
             .as_ref()
-            .filter(|_| api_revision >= revision::KEYMAP)
-            .map(|defaults| (false, "client.keymap", defaults.clone()));
+            .filter(|_| workspace.server_keymap.is_none())
+            .map(|_| (false, "client.keymap", json!({})));
         workspace
             .read_snapshots(
                 std::iter::once((true, "session.bootstrap", args)).chain(keymap),
                 |workspace, is_bootstrap, reply| {
-                    let (seq, value) = reply?;
                     if is_bootstrap {
-                        bootstrap = Some((seq, value));
+                        bootstrap = Some(reply?);
                     } else {
-                        workspace.state.keymap = value;
-                        workspace.keymap_at = seq;
+                        workspace.accept_keymap_probe(reply)?;
                     }
                     Ok(())
                 },
             )
             .await?;
         workspace.key_defaults = key_defaults;
+        if workspace.server_keymap == Some(true)
+            && let Some(defaults) = workspace.key_defaults.clone()
+        {
+            workspace.configure_keys(defaults).await?;
+        }
         let (seq, mut boot) = bootstrap.context("missing Rex bootstrap response")?;
         workspace.state.client_id = boot["client_id"].as_str().map(str::to_owned);
         workspace.state.server = ServerIdentity {
@@ -1287,16 +1289,40 @@ impl Workspace {
     }
 
     pub fn set_local_keymap_resolver(&mut self, resolve: fn(&Value) -> Value) {
-        if !self.state.server.supports_server_keymap() {
-            self.local_keymap = Some(resolve);
+        self.local_keymap = Some(resolve);
+        if self.server_keymap == Some(false) {
             if let Some(defaults) = &self.key_defaults {
                 self.state.keymap = resolve(defaults);
             }
         }
     }
 
+    fn accept_keymap_probe(&mut self, reply: Result<(u64, Value)>) -> Result<()> {
+        let supported = match reply {
+            Ok(_) => true,
+            Err(error)
+                if error
+                    .downcast_ref::<RequestRejected>()
+                    .and_then(RequestRejected::code)
+                    == Some("method_not_found") =>
+            {
+                false
+            }
+            Err(error) => return Err(error),
+        };
+        self.server_keymap = Some(supported);
+        Ok(())
+    }
+
     pub async fn configure_keys(&mut self, defaults: Value) -> Result<()> {
-        if let Some(resolve) = self.local_keymap {
+        if self.server_keymap.is_none() {
+            let probe = self.rpc("client.keymap", json!({})).await;
+            self.accept_keymap_probe(probe)?;
+        }
+        if self.server_keymap == Some(false) {
+            let resolve = self
+                .local_keymap
+                .context("No local keymap resolver is configured")?;
             self.state.keymap = resolve(&defaults);
             self.key_defaults = Some(defaults);
             return Ok(());
@@ -1421,7 +1447,7 @@ impl Workspace {
     }
 
     fn keys_dirty(&self) -> bool {
-        self.state.server.supports_server_keymap()
+        self.server_keymap == Some(true)
             && self.key_defaults.is_some()
             && self.pending.keymap_seq > self.keymap_at
     }

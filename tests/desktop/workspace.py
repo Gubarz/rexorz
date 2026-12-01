@@ -447,6 +447,26 @@ def exercise(binary, directory, cleanup, mode=None):
             directory, env, rex, workspace, x, client_id, key, until, skip
         )
 
+    if mode == "--pairing":
+        from pairing import check_pairing
+
+        if not shutil.which("tesseract"):
+            skip("install tesseract for the device pairing check")
+        return check_pairing(
+            binary,
+            directory,
+            socket,
+            env,
+            launch,
+            rex,
+            workspace,
+            x,
+            key,
+            titled_window,
+            close_window,
+            until,
+        )
+
     if mode == "--server-settings":
         from server_settings import check_server_settings
 

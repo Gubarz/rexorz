@@ -306,6 +306,7 @@ pub enum WorkspaceUpdate {
     ClientActions(Vec<(String, serde_json::Value)>),
     Prompt(PromptEvent),
     Perform(PerformRequest),
+    Connecting(String),
     Error(String),
     Disconnected(String),
 }
@@ -350,7 +351,9 @@ impl WorkspaceWorker {
                 let mut ready = stopping.clone();
                 match tokio::select! {
                     _ = ready.wait_for(|stop| *stop) => return,
-                    connected = rex_client::remote::reconnect::wait_ssh_start(startup) => connected,
+                    connected = rex_client::remote::reconnect::wait_ssh_start(startup, |detail| {
+                        let _ = writer.try_send(WorkspaceUpdate::Connecting(detail.to_owned()));
+                    }) => connected,
                 } {
                     Ok(_) => (),
                     Err(error) => {

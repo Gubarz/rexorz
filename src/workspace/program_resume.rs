@@ -165,6 +165,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn resume_records_discard_environment_values_before_exposing_client_state() -> anyhow::Result<()>
+    {
+        let records: ResumeRecords = serde_json::from_value(json!({
+            "records": [{
+                "program":"codex", "chosen":true, "trusted":true,
+                "command":["codex","resume","fixture-private-session"],
+                "env":["CODEX_HOME=/fixture-private-home","TOKEN=fixture-private-token"]
+            }]
+        }))?;
+        let exposed = serde_json::to_value(&records)?;
+        assert!(exposed["records"][0].get("env").is_none());
+        assert!(exposed["records"][0].get("command").is_none());
+        assert!(!exposed.to_string().contains("fixture-private"));
+        let summary = records.summary(None).context("resume summary")?;
+        assert!(summary.ready);
+        assert_eq!(summary.program.as_deref(), Some("codex"));
+        assert!(!format!("{summary:?}").contains("fixture-private"));
+        Ok(())
+    }
+
+    #[test]
     fn resume_status_explains_each_trust_rule_rejection() -> anyhow::Result<()> {
         for (reason, message) in [
             ("no_rule", "no matching trust rule"),

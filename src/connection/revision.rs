@@ -5,8 +5,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::fmt;
 
-pub(crate) const MAX: u64 = 29;
-pub(crate) const KEYMAP: u64 = 1;
+pub(crate) const MAX: u64 = 31;
 pub(crate) const BLOCK_OWNERSHIP: u64 = 1;
 pub(crate) const LISTENING_PORTS: u64 = 15;
 pub(crate) const IDEMPOTENT_CREATION: u64 = 26;
@@ -63,7 +62,6 @@ pub(super) fn key_creation(revision: u64, method: &str, payload: &mut Value) -> 
 
 pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Result<()> {
     let minimum = match method {
-        "client.keymap" => KEYMAP,
         "client.action"
         | "server.config_reload"
         | "session.move"
@@ -79,6 +77,11 @@ pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Resul
         "client.undo_close" => 20,
         "session.transfer_window" => 22,
         "com.superlogical.terminal.program_resume_records" => 24,
+        "server.pairing.open"
+        | "server.pairing.confirm"
+        | "server.pairing.reject"
+        | "server.pairing.close"
+        | "server.pairing.remove" => 30,
         _ => 0,
     };
     require(revision, minimum, method)?;
@@ -176,7 +179,6 @@ mod tests {
     #[test]
     fn rejects_features_below_their_api_revision() -> Result<()> {
         for (method, minimum) in [
-            ("client.keymap", 1),
             ("session.own_block", 1),
             ("session.move", 1),
             ("server.stop", 4),
@@ -188,6 +190,11 @@ mod tests {
             ("client.undo_close", 20),
             ("session.transfer_window", 22),
             ("com.superlogical.terminal.program_resume_records", 24),
+            ("server.pairing.open", 30),
+            ("server.pairing.confirm", 30),
+            ("server.pairing.reject", 30),
+            ("server.pairing.close", 30),
+            ("server.pairing.remove", 30),
         ] {
             let mut payload = json!({});
             let error = prepare(minimum - 1, method, &mut payload).unwrap_err();

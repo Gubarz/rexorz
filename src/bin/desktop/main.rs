@@ -15,6 +15,7 @@ mod input;
 mod layouts;
 mod notifications;
 mod options;
+mod pairing;
 mod perf_trace;
 mod plugins;
 mod preferences;
@@ -783,7 +784,7 @@ impl TerminalPane {
 }
 
 impl Render for TerminalPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = cx.entity();
         let view = cx.entity();
         div()
@@ -903,7 +904,11 @@ impl Render for TerminalPane {
                             .p_2()
                             .bg(rgb(0x23262b))
                             .text_color(rgb(0xf0f1f3))
-                            .child(message),
+                            .child(workspace_ui::connection_notice::render(
+                                "pane-connection-status",
+                                &message,
+                                workspace_ui::Chrome::appearance(window, cx),
+                            )),
                     )
                 },
             )
@@ -1100,9 +1105,18 @@ fn main() -> Result<()> {
     }
     let (tunnel, ssh_startup) = match (args.endpoint.as_deref(), args.ssh.as_deref()) {
         (Some(address), _) => {
-            let endpoint = rex_client::remote::hosts::discover_desktop_address(address)?;
+            let endpoint =
+                rex_client::remote::hosts::discover_desktop_address(address, |detail| {
+                    eprintln!("{detail}");
+                })?;
             (
-                Some(WorkspaceTunnel::connect_endpoint(&endpoint, None)?),
+                Some(WorkspaceTunnel::connect_endpoint(
+                    &endpoint,
+                    None,
+                    |detail| {
+                        eprintln!("{detail}");
+                    },
+                )?),
                 None,
             )
         }

@@ -9,10 +9,7 @@ import sys
 from pathlib import Path
 
 from PIL import ImageGrab
-from Xlib import X, XK
-from Xlib.ext import xtest
-
-from prior_settings import settings_click, settings_words
+from Xlib import X
 
 
 def check_host_actions(
@@ -52,38 +49,6 @@ def check_host_actions(
         perform(action, value=value)
         assert json.loads(prefs.read_text())["options"][action] == value
     perform(agent_id, value="System")
-    perform("client.pair_device")
-    pair = until(
-        "Pair Device window for disabled Tailscale",
-        lambda: titled_window("Pair Device"),
-    )
-    pair.configure(x=0, y=0, width=420, height=445, stack_mode=X.Above)
-    x.sync()
-
-    def pairing_close_button():
-        words = {
-            word: (px, py)
-            for word, px, py in settings_words(pair, x)
-            if px < 420 and py < 445
-        }
-        if "refresh" in words and "close" in words:
-            return words["close"]
-
-    def escape_pairing():
-        escape = x.keysym_to_keycode(XK.string_to_keysym("Escape"))
-        xtest.fake_input(x, X.KeyPress, escape)
-        xtest.fake_input(x, X.KeyRelease, escape)
-        x.sync()
-
-    if shutil.which("tesseract"):
-        settings_click(
-            x,
-            *until("visible Close button in the pairing dialog", pairing_close_button),
-        )
-    else:
-        pair.set_input_focus(X.RevertToParent, X.CurrentTime)
-        escape_pairing()
-    until("pairing window closed", lambda: not titled_window("Pair Device"))
     original_pid = workspace.get_full_property(pid_atom, X.AnyPropertyType).value[0]
     previous = {w.id for w in owned(original_pid)}
     result = json.loads(perform("session.new.on_host", local=True))
@@ -135,84 +100,6 @@ def check_host_actions(
                 assert client.recv(11) == b"from-server"
         perform("client.host.forward_port", close=info["url"])
         assert not rex("forward", "ls", "-s", session, "--quiet").strip()
-
-    # Reproduce the documented HTTPS-ready response in a second client only.
-    # The transport, native UI, QR encoder and independent decoder all run normally.
-    if not shutil.which("zbarimg"):
-        print("SKIP QR pixel decoding: zbarimg is unavailable", file=sys.stderr)
-        return
-    stubdir = directory / "ready-tailnet"
-    stubdir.mkdir()
-    installed_rex = shutil.which("rex")
-    stub = stubdir / "rex"
-    url = "https://rex.fixture.ts.net"
-    status = {
-        "tailscale": {
-            "state": "running",
-            "https": {"state": "available", "url": url},
-            "auth_url": "https://login.invalid/secret",
-        }
-    }
-    stub.write_text(
-        "#!/usr/bin/python3\nimport os, sys\n"
-        "if sys.argv[-3:] == ['api','call','server.status']:\n"
-        f"    print({json.dumps(status)!r}); sys.exit(0)\n"
-        f"os.execv({installed_rex!r}, [{installed_rex!r}, *sys.argv[1:]])\n"
-    )
-    stub.chmod(0o700)
-    env = {**os.environ, "PATH": str(stubdir) + os.pathsep + os.environ["PATH"]}
-    with (directory / "qr-client.log").open("wb") as output:
-        client = subprocess.Popen(
-            [binary, "--socket", directory / "server.sock", "--session", session],
-            env=env,
-            cwd=directory,
-            stdout=output,
-            stderr=output,
-        )
-    try:
-
-        def selected():
-            clients = json.loads(
-                rex("api", "call", "client.list", '{"kinds":["app"]}')
-            )["clients"]
-            return next(
-                (
-                    c["client_id"]
-                    for c in clients or []
-                    if c["principal"].get("pid") == client.pid
-                ),
-                None,
-            )
-
-        cid = until("second GUI workspace", selected)
-        rex("-C", cid, "do", "-s", session, "client.pair_device")
-        ready = until("ready pairing window", lambda: titled_window("Pair Device"))
-        ready.configure(x=0, y=0, width=420, height=445, stack_mode=X.Above)
-        ready.set_input_focus(X.RevertToParent, X.CurrentTime)
-        x.sync()
-        png = directory / "pair-qr.png"
-
-        def decoded():
-            ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).save(png)
-            out = subprocess.run(
-                ["zbarimg", "--quiet", "--raw", png],
-                capture_output=True,
-                text=True,
-                timeout=3,
-            )
-            return out.stdout.strip() == url
-
-        until("native QR decodes as the exact Rex HTTPS address", decoded)
-        escape_pairing()
-        until(
-            "Escape closes the pairing dialog with a ready QR code",
-            lambda: not titled_window("Pair Device"),
-        )
-    finally:
-        client.terminate()
-        client.wait(timeout=5)
-    workspace.set_input_focus(X.RevertToParent, X.CurrentTime)
-    x.sync()
 
 
 def still_selected(perform):

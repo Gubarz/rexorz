@@ -6,7 +6,6 @@ use rex_client::{
     prompt::PerformRequest,
     remote::{hosts::SavedHost, operations},
 };
-mod pairing;
 
 type Pending = Option<(WorkspaceCommands, PerformRequest)>;
 
@@ -34,7 +33,7 @@ impl WorkspaceUi {
                     && self.local_connection
                     && self.state.as_ref()?.server.pid.is_some()
             }
-            "client.pair_device" => self.commands.is_some(),
+            "client.pair_device" => writable && self.state.as_ref()?.server.api_revision >= 30,
             "client.host.forward_port" => writable && self.state.as_ref()?.view.is_some(),
             "client.host.listening_ports" => self.listening_ports_available(None),
             "client.host.disconnect" => self.host_connections().any(|host| !host.local_connection),
@@ -99,7 +98,7 @@ impl WorkspaceUi {
                 self.open_sheet(Sheet::ForwardPort, String::new(), window, cx)
             }
             "client.pair_device" => {
-                let result = pairing::open(self.socket.clone(), cx);
+                let result = crate::pairing::open(self.socket.clone(), cx);
                 reply(
                     self.commands.clone().zip(self.external_call.take()),
                     &result,
@@ -230,6 +229,7 @@ impl WorkspaceUi {
                 return;
             }
         };
+        let progress = crate::hosts::connection_progress(None, window, cx);
         let task = cx.background_spawn(async move {
             let layouts = crate::layouts::LayoutCatalog::load()?;
             let mut tunnel = None;
@@ -244,10 +244,17 @@ impl WorkspaceUi {
                 let agent = ssh_agent(&preferences);
                 let mut error = anyhow!("No supported endpoint is configured for {label}");
                 for address in candidates {
-                    match crate::hosts::connect_workspace_endpoint(&address, &agent) {
+                    match crate::hosts::connect_workspace_endpoint(
+                        &address,
+                        &agent,
+                        progress.clone(),
+                    ) {
                         Ok(connected) => {
                             tunnel = Some(connected);
                             break;
+                        }
+                        Err(failure) if !rex_client::remote::hosts::is_web_address(&address) => {
+                            return Err(failure);
                         }
                         Err(failure) => error = failure,
                     }

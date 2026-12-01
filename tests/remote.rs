@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use common::Server;
 use rex_client::{
     connection::Input,
-    remote::{SshTunnel, reconnect::WorkspaceTunnel},
+    remote::{SshPromptMode, SshTunnel, reconnect::WorkspaceTunnel},
     terminal::TerminalMirror,
     workspace::{Workspace, WorkspaceAction},
 };
@@ -57,6 +57,8 @@ async fn openssh_workspace_and_pane() -> Result<()> {
             let tunnel = rex_client::remote::reconnect::WorkspaceTunnel::connect_with_agent(
                 uri,
                 Some(Path::new(&socket)),
+                SshPromptMode::Automatic,
+                |detail| eprintln!("{detail}"),
             )?;
             let session = rex_client::remote::operations::new_session(tunnel.socket())?;
             let mut workspace = Workspace::open(tunnel.socket(), Some(&session)).await?;
@@ -96,7 +98,12 @@ async fn openssh_workspace_and_pane() -> Result<()> {
             return Ok(());
         }
         let reconnecting = if trust == "reconnect" {
-            Some(WorkspaceTunnel::connect_with_agent(uri, None)?)
+            Some(WorkspaceTunnel::connect_with_agent(
+                uri,
+                None,
+                SshPromptMode::Automatic,
+                |detail| eprintln!("{detail}"),
+            )?)
         } else {
             None
         };

@@ -87,6 +87,7 @@ pub(super) struct Picker {
     field_layout: Option<field::FieldLayout>,
     host_address: Option<String>,
     host_lookup: Option<gpui::Task<()>>,
+    host_progress: Option<String>,
     catalog: Vec<SavedHost>,
     layouts: Vec<rex_client::workspace::SessionLayoutTemplate>,
     loading_hosts: bool,
@@ -662,6 +663,7 @@ impl WorkspaceUi {
             field_layout: None,
             host_address: None,
             host_lookup: None,
+            host_progress: None,
             catalog: Vec::new(),
             layouts,
             loading_hosts: matches!(
@@ -950,13 +952,7 @@ impl WorkspaceUi {
                 self.copy_query(picker.query.clone(), window, cx);
                 return;
             }
-            Sheet::SshHost => {
-                if !new_label.is_empty() {
-                    self.open_host_label(new_label, window, cx);
-                }
-                return;
-            }
-            Sheet::DiscoverHost => {
+            Sheet::SshHost | Sheet::DiscoverHost => {
                 if !new_label.is_empty() && picker.host_lookup.is_none() {
                     self.discover_host(new_label, window, cx);
                 }
@@ -1188,9 +1184,12 @@ impl WorkspaceUi {
     }
 
     fn discover_host(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = self.picker.as_ref().map(|picker| picker.kind);
         let lookup = input.clone();
+        let origin = self.picker.as_ref().map(|picker| picker.id);
+        let progress = crate::hosts::connection_progress(origin, window, cx);
         let job = cx.background_spawn(async move {
-            rex_client::remote::hosts::discover_desktop_address(&lookup)
+            rex_client::remote::hosts::discover_desktop_address(&lookup, progress)
         });
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = job.await;
@@ -1198,8 +1197,12 @@ impl WorkspaceUi {
                 let Some(picker) = ui.picker.as_mut() else {
                     return;
                 };
+                if Some(picker.kind) != kind {
+                    return;
+                }
                 picker.host_lookup = None;
-                if picker.kind != Sheet::DiscoverHost || picker.query.trim() != input {
+                picker.host_progress = None;
+                if picker.query.trim() != input {
                     cx.notify();
                     return;
                 }
@@ -1214,9 +1217,31 @@ impl WorkspaceUi {
         });
         if let Some(picker) = &mut self.picker {
             picker.key_error = None;
+            picker.host_progress = None;
             picker.host_lookup = Some(task);
         }
         cx.notify();
+    }
+
+    pub(crate) fn host_progress(
+        &mut self,
+        origin: Option<uuid::Uuid>,
+        detail: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(origin) = origin {
+            let Some(picker) = self
+                .picker
+                .as_mut()
+                .filter(|picker| picker.id == origin && picker.host_lookup.is_some())
+            else {
+                return;
+            };
+            picker.host_progress = Some(detail);
+            cx.notify();
+        } else {
+            self.connection_notice(Some(detail), cx);
+        }
     }
 
     pub(super) fn picker_key(
@@ -1532,7 +1557,7 @@ impl WorkspaceUi {
             }
             Sheet::ListeningPorts => "Find a listening port…",
             Sheet::ForwardTarget => "Port or host:port on the server",
-            Sheet::SshHost => "SSH destination or Rex HTTP(S) address",
+            Sheet::SshHost => "Rex host name, ssh://host or HTTP(S) address",
             Sheet::DiscoverHost => "Rex host name or account@host…",
             Sheet::HostLabel => "Name for this host",
             Sheet::RemoveHost => "Remove Host…",
@@ -1589,7 +1614,12 @@ impl WorkspaceUi {
             .on_mouse_down_out(cx.listener(|ui, _, window, cx| ui.close_sheet(window, cx)))
             .child(input);
         if let Some(error) = &picker.key_error {
-            menu = menu.child(div().px_2().py_1().child(error.clone()));
+            let message = if matches!(picker.kind, Sheet::SshHost | Sheet::DiscoverHost) {
+                connection_notice::render("host-discovery-error", error, c)
+            } else {
+                div().child(error.clone()).into_any_element()
+            };
+            menu = menu.child(div().px_2().py_1().child(message));
         }
         if let Some(notice) = self.projects_notice(picker) {
             menu = menu.child(div().px_3().py_2().text_color(rgb(c.muted)).child(notice));
@@ -1604,13 +1634,12 @@ impl WorkspaceUi {
             );
         }
         if picker.host_lookup.is_some() {
-            menu = menu.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_color(rgb(c.muted))
-                    .child("Looking for Rex…"),
-            );
+            menu = menu.child(div().px_2().py_1().text_color(rgb(c.muted)).child(
+                picker.host_progress.as_ref().map_or_else(
+                    || div().child("Looking for Rex…").into_any_element(),
+                    |detail| connection_notice::render("host-discovery", detail, c),
+                ),
+            ));
         }
         if matches!(
             picker.kind,
