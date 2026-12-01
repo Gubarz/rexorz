@@ -1039,8 +1039,10 @@ def exercise(binary, directory, cleanup, mode=None):
                 directory, perform, x, key, titled_window, dismiss_window, until
             )
         else:
+            from appearance_options import check_theme_color
             from settings_effects import check_settings_effects
 
+            check_theme_color(directory, perform, rex, client, session, painted, until)
             check_settings_effects(directory, perform, rex, session, view, key, until)
         close_window(process, window)
         return

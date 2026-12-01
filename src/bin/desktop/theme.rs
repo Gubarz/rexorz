@@ -29,7 +29,17 @@ pub(super) struct Theme {
     palette: [u32; 256],
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) const SET_COLOR: &str = "client.theme.set_color";
+
+#[derive(Deserialize)]
+pub(super) struct ColorEdit {
+    pub(super) slot: ColorSlot,
+    #[serde(with = "color_hex")]
+    pub(super) color: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum ColorSlot {
     Background,
     Foreground,
@@ -37,6 +47,7 @@ pub(super) enum ColorSlot {
     CursorText,
     SelectionBackground,
     SelectionForeground,
+    #[serde(untagged)]
     Indexed(u8),
 }
 
@@ -106,6 +117,15 @@ impl Theme {
             selection_foreground: background,
             palette,
         }
+    }
+
+    pub(super) fn editable_copy(&self) -> Self {
+        let mut draft = self.clone();
+        if !draft.id.starts_with("imported-") {
+            draft.id = format!("imported-{}", uuid::Uuid::new_v4());
+            draft.name.push_str(" Custom");
+        }
+        draft
     }
 
     pub(super) fn color_at(&self, slot: ColorSlot) -> u32 {

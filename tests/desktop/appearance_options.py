@@ -1,12 +1,79 @@
 """Exercise appearance commands against the real terminal and native workspace."""
 
 import json
+import subprocess
 import time
 from pathlib import Path
 
 from PIL import ImageChops, ImageGrab
 from Xlib import X
 from Xlib.ext import xtest
+
+
+def check_theme_color(directory, perform, rex, client, session, painted, until):
+    config = directory / "rexorz"
+    preferences = config / "preferences.json"
+    before = json.loads(preferences.read_text()) if preferences.exists() else {}
+    rex(
+        "send",
+        "-s",
+        session,
+        "printf '\\033[48;2;17;34;51m        \\033[0;7m                    \\033[0m\\n'\n",
+    )
+    until(
+        "terminal foreground test swatch is visible", lambda: painted((17, 34, 51), 0)
+    )
+    action = "client.theme.set_color"
+    advertised = json.loads(rex("-C", client, "actions", "--json"))["actions"]
+    schema = next(a["args"] for a in advertised if a["name"] == action)
+    assert set(schema["required"]) == {"slot", "color"}
+    assert set(schema["properties"]["slot"]["type"]) == {"string", "integer"}
+    assert schema["properties"]["color"]["type"] == "string"
+    reply = json.loads(perform(action, slot="foreground", color="#FF69B4"))
+    theme_id = reply["id"]
+    assert theme_id.startswith("imported-")
+    saved_path = config / "themes" / f"{theme_id}.json"
+    saved = json.loads(saved_path.read_text())
+    mode, other = ("dark", "light") if saved["dark"] else ("light", "dark")
+    catalog = Path(__file__).resolve().parents[2] / "src/bin/desktop/themes.json"
+    original = next(
+        t for t in json.loads(catalog.read_text()) if t["id"] == f"merino-{mode}"
+    )
+    assert (reply["name"], reply["slot"], reply["color"]) == (
+        saved["name"],
+        "foreground",
+        "#FF69B4",
+    )
+    assert saved == original | {
+        "id": theme_id,
+        "name": original["name"] + " Custom",
+        "foreground": "#ff69b4",
+    }
+    until(
+        "open terminal repaints its existing foreground swatch hot pink",
+        lambda: painted((255, 105, 180), 0),
+    )
+    reply = json.loads(
+        rex("-C", client, "do", "-s", session, action, "slot=42", "color=#34bc78")
+    )
+    assert (reply["id"], reply["slot"], reply["color"]) == (theme_id, 42, "#34BC78")
+    palette = saved["palette"].split()
+    palette[42] = "34bc78"
+    edited = saved | {"palette": " ".join(palette)}
+    assert json.loads(saved_path.read_text()) == edited
+    for slot, color in (("missing", "#ffffff"), ("foreground", "hot pink")):
+        try:
+            perform(action, slot=slot, color=color)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise AssertionError(f"accepted invalid theme edit {slot}={color}")
+    assert list(saved_path.parent.glob("*.json")) == [saved_path]
+    assert json.loads(saved_path.read_text()) == edited
+    prefs = json.loads(preferences.read_text())
+    assert before.get("appearance", "auto") == prefs.get("appearance", "auto") == "auto"
+    assert prefs[f"{mode}_theme"] == theme_id
+    assert prefs.get(f"{other}_theme") == before.get(f"{other}_theme")
 
 
 def check_appearance_options(

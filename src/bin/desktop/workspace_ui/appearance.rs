@@ -6,6 +6,35 @@ use gpui::{
 };
 use std::time::{Duration, Instant};
 
+async fn apply_theme_color(
+    args: &Value,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<Value> {
+    use anyhow::Context as _;
+    use serde::Deserialize;
+
+    // Resolve the active theme after the preceding color edit has been published.
+    static EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let edit = crate::theme::ColorEdit::deserialize(args)?;
+    let _guard = EDIT.lock().await;
+    let mut theme = cx.update(|window, cx| crate::theme::current(window, cx).editable_copy())?;
+    theme.set_color(edit.slot, edit.color);
+    let saved = cx
+        .background_spawn(async move { crate::theme::import::save_edited(theme) })
+        .await?;
+    let receipt = cx.update(|_, cx| {
+        cx.global::<Preferences>().set_persisted(Change::Theme {
+            dark: saved.dark,
+            name: saved.id.clone(),
+        })
+    })??;
+    receipt.await.context("preference writer stopped")??;
+    Ok(json!({
+        "id": saved.id, "name": saved.name, "slot": edit.slot,
+        "color": format!("#{:06X}", edit.color)
+    }))
+}
+
 #[derive(Default)]
 pub(super) struct AppearanceState {
     hovered_toolbar: bool,
@@ -599,6 +628,29 @@ impl WorkspaceUi {
             "client.toolbar.reveal" => self.appearance.reveal_toolbar = Some(end),
             "client.pane_header.reveal" => {
                 self.appearance.reveal_header = self.active_id().map(|id| (id.to_owned(), end))
+            }
+            crate::theme::SET_COLOR => {
+                let args = args.clone();
+                let reply = self.external_call.take().zip(self.commands.clone());
+                cx.spawn_in(window, async move |view, cx| {
+                    let result = apply_theme_color(&args, cx)
+                        .await
+                        .map_err(|e| e.to_string());
+                    if let Err(message) = &result {
+                        let _ = view.update_in(cx, |ui, _, cx| {
+                            ui.connection_notice(Some(message.clone()), cx);
+                        });
+                    }
+                    if let Some((request, commands)) = reply {
+                        let outcome = result
+                            .as_ref()
+                            .map_err(|msg| ("failed", msg.as_str()))
+                            .cloned();
+                        let _ = commands.reply_perform(request.call_id, outcome);
+                    }
+                })
+                .detach();
+                return true;
             }
             "client.theme.import" => {
                 self.import_theme(args, window, cx);

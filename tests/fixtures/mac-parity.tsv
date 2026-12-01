@@ -138,6 +138,7 @@ action	view	-	client.toolbar.reveal	-	-	cstring	registered	appearance	tests/desk
 action	view	-	client.pane_header.reveal	-	-	cstring	registered	appearance	tests/desktop/appearance_options.py
 action	view	-	client.theme.change	-	-	cstring	registered	appearance	tests/desktop/prior_settings.py
 action	view	-	client.theme.import	-	-	cstring	registered	appearance	tests/desktop/appearance_options.py
+linux-action	view	-	client.theme.set_color	-	-	-	registered	appearance	tests/desktop/appearance_options.py
 action	view	-	client.appearance.switch_mode	-	-	cstring	registered	appearance	tests/desktop/appearance.py
 action	view	-	client.config.copy_path	-	-	cstring	registered	app-config	tests/desktop/workspace.py
 action	view	-	client.config.reload	-	-	cstring	registered	app-config	tests/desktop/workspace.py

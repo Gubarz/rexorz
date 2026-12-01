@@ -330,6 +330,7 @@ pub(super) fn palette_commands() -> impl Iterator<Item = (&'static str, &'static
             "session.select"
                 | crate::custom_actions::ACTION
                 | "client.url.open"
+                | crate::theme::SET_COLOR
                 | "client.tab.goto"
                 | "client.tab.move"
                 | "pane.split"
@@ -403,6 +404,22 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
             "pane.send_key" => Some((json!({"key":{"type":"string","minLength":1}}), vec!["key"])),
             "client.scratchpad.toggle" => {
                 Some((json!({"name":{"type":"string","minLength":1}}), vec![]))
+            }
+            crate::theme::SET_COLOR => {
+                action["description"] = json!(
+                    "Edit one color of the active terminal theme. Bundled themes are copied. The current appearance mode is preserved."
+                );
+                Some((
+                    json!({
+                        "slot": {
+                            "type": ["string", "integer"],
+                            "description": "foreground, background, cursor, cursor_text, selection_foreground, selection_background, or a palette index (0–255).",
+                            "minimum": 0, "maximum": 255
+                        },
+                        "color": {"type":"string","description":"RGB hex color, for example #FF69B4.","pattern":"^#?[0-9a-fA-F]{6}$"}
+                    }),
+                    vec!["slot", "color"],
+                ))
             }
             "client.theme.import" => Some((json!({"path":{"type":"string"}}), vec![])),
             "pane.go_to_directory" | "pane.insert_path" | "pane.download" => {
