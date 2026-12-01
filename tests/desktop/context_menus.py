@@ -118,6 +118,26 @@ def check_context_menus(
             ),
         )
 
+    empty = json.loads(
+        rex(
+            "api",
+            "call",
+            "session.create",
+            json.dumps({"label": "Vacant", "initial_windows": []}),
+        )
+    )["session_id"]
+    until("empty background session appears", lambda: empty in catalog())
+    menu(sidebar_row("vacant"), "session")
+    key("Up")
+    key("Return")
+    until("empty session closes without confirmation", lambda: empty not in catalog())
+    assert view()["window_id"] == base_tab and view()["focused_block_id"] == right
+
+    print(
+        "PASS: empty session closes without a prompt and preserves active selection",
+        flush=True,
+    )
+
     def rename(point, kind, value):
         settings_click(display, *menu(point, kind))
         until(

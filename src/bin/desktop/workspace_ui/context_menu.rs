@@ -1,7 +1,6 @@
 use super::activity_hosts::SidebarHostAction;
 use super::*;
 use gpui::{Div, MouseDownEvent, Stateful};
-use rex_client::workspace::LayoutAction;
 
 #[derive(Clone)]
 pub(super) enum MenuTarget {
@@ -341,15 +340,7 @@ impl WorkspaceUi {
             Command::Close => match target {
                 MenuTarget::Host(_) => (),
                 MenuTarget::Session(session) => {
-                    self.confirm_bulk_close(
-                        &LayoutAction::CloseSession {
-                            session,
-                            confirmed: None,
-                        },
-                        true,
-                        window,
-                        cx,
-                    );
+                    self.close_session(session, true, window, cx);
                 }
                 MenuTarget::Tab { session, id } => {
                     let windows = self.tab_group(&session, &id);
