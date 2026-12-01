@@ -202,8 +202,9 @@ def check_sidebar_layout(directory, rex, workspace, close_window, display, until
         return len(json.loads(rex("ls", "--json"))["sessions"])
 
     count = session_count()
-    settings_click(display, sidebar_edge - 64, header)
-    until("right-aligned plus adds a session", lambda: session_count() == count + 1)
+    local = until("Local host heading is visible", lambda: positions()[0].get("local"))
+    settings_click(display, sidebar_edge - 18, local)
+    until("host plus adds a session", lambda: session_count() == count + 1)
 
     sessions = json.loads(rex("ls", "--json"))["sessions"]
     rex("kill", *(session["session_id"] for session in sessions))

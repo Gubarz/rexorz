@@ -1136,15 +1136,6 @@ impl WorkspaceUi {
                             .items_center()
                             .flex_shrink_0()
                             .gap(px(2.))
-                            .when(self.can("session.new", &Value::Null), |buttons| {
-                                buttons.child(self.action_button(
-                                    "New Session",
-                                    "",
-                                    "session.new",
-                                    c,
-                                    cx,
-                                ))
-                            })
                             .child(self.action_button(
                                 "Filter Tabs",
                                 "",
@@ -1307,8 +1298,6 @@ impl WorkspaceUi {
                 }
             }
             let saved_hosts = self.saved_host_rows(c, cx);
-            let show_headings =
-                !self.local_connection || !self.hosts.is_empty() || saved_hosts.is_some();
             let centers =
                 std::rc::Rc::new(std::cell::RefCell::new(HashMap::<String, Pixels>::new()));
             let can_reorder = !self.read_only
@@ -1330,10 +1319,8 @@ impl WorkspaceUi {
                     .flex_col()
                     .flex_shrink_0()
                     .gap(px(2.))
-                    .when(show_headings, |group| group.pt(px(4.)))
-                    .when(show_headings, |group| {
-                        group.child(self.host_heading(host, c, cx))
-                    });
+                    .pt(px(4.))
+                    .child(self.host_heading(host, c, cx));
                 if let Some(state) = host.state.as_ref().filter(|_| !host.collapsed) {
                     let new_session = super::activity_hosts::SidebarHostAction::NewSession;
                     if state.sessions.is_empty()
