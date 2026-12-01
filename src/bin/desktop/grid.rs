@@ -224,6 +224,7 @@ struct RowShapes {
 
 #[derive(Clone, Debug)]
 pub(super) struct RenderConfig {
+    background_alpha: u8,
     selection_bg: Option<u32>,
     selection_fg: Option<u32>,
     prefer_palette: bool,
@@ -248,6 +249,9 @@ impl RenderConfig {
         let prefer_palette = prefs.flag(settings::PALETTE);
         let weight = prefs.text(settings::BOLD_ITALIC);
         Self {
+            background_alpha: crate::theme::appearance::alpha(crate::theme::appearance::opacity(
+                prefs, true,
+            )),
             selection_bg: override_color(settings::SELECTION_BG),
             selection_fg: override_color(settings::SELECTION_FG),
             prefer_palette,
@@ -823,7 +827,7 @@ impl GridFrame {
         grid_origin: Point<Pixels>,
         metrics: CellMetrics,
         colors: [u32; 4],
-        background: u32,
+        alpha: u8,
         window: &mut Window,
     ) {
         let [_, right, top, bottom] = colors;
@@ -833,12 +837,15 @@ impl GridFrame {
         let last = grid_origin.y
             + metrics.height
                 * (usize::from(self.rows) + usize::from(overscan && self.scroll_fraction > 0.));
-        let end = grid_origin.x + metrics.width * usize::from(self.cols);
+        let end = (grid_origin.x + metrics.width * usize::from(self.cols)).min(viewport.right());
 
         // Fractional cell space belongs to the same terminal surface as the padding.
         let mut strip = |origin, width: Pixels, height: Pixels, color| {
-            if color != background && width > px(0.) && height > px(0.) {
-                window.paint_quad(fill(Bounds::new(origin, size(width, height)), rgb(color)));
+            if width > px(0.) && height > px(0.) {
+                window.paint_quad(fill(
+                    Bounds::new(origin, size(width, height)),
+                    gpui::rgba((color << 8) | u32::from(alpha)),
+                ));
             }
         };
         strip(
@@ -849,13 +856,13 @@ impl GridFrame {
         );
         strip(
             viewport.origin,
-            viewport.size.width,
+            end - viewport.left(),
             first - viewport.top(),
             top,
         );
         strip(
             point(viewport.left(), last),
-            viewport.size.width,
+            end - viewport.left(),
             viewport.bottom() - last,
             bottom,
         );
@@ -990,16 +997,22 @@ impl GridFrame {
             || !self.find.visible.is_empty()
             || self.find.selected.is_some();
         let background = device(self.background);
+        let background_alpha = overlay.config.background_alpha;
+        let translucent = background_alpha < 255;
         let margins = self.program_edge_colors(padding_color);
         window.paint_clipped_group(viewport, |window| {
-            window.paint_quad(fill(viewport, rgb(background)));
-            if let Some(colors) = margins {
+            if !translucent {
+                window.paint_quad(fill(viewport, rgb(background)));
+            }
+            if translucent || margins.is_some() {
                 self.paint_program_margins(
                     viewport,
                     bounds.origin,
                     metrics,
-                    colors.map(device),
-                    background,
+                    margins
+                        .map(|colors| colors.map(device))
+                        .unwrap_or([background; 4]),
+                    background_alpha,
                     window,
                 );
             }
@@ -1023,6 +1036,7 @@ impl GridFrame {
                 {
                     let y = index as i32 - i32::from(before.is_some());
                     if backgrounds
+                        && !translucent
                         && !has_marks
                         && row.selection.is_none()
                         && !row.has_background
@@ -1033,7 +1047,7 @@ impl GridFrame {
                         continue;
                     }
                     let mut columns = row.cells.len().min(visible_cols);
-                    if !has_marks && row.selection.is_none() {
+                    if (!backgrounds || !translucent) && !has_marks && row.selection.is_none() {
                         let cursor_end = self
                             .cursor
                             .filter(|p| {
@@ -1062,6 +1076,7 @@ impl GridFrame {
                             row: row_number,
                         };
                         let mut style = row.cells[col].style;
+                        let mut cell_alpha = background_alpha;
                         style.bold &= bold;
                         style.italic &= italic;
                         if prefer_palette && style.extended_fg {
@@ -1072,6 +1087,7 @@ impl GridFrame {
                                 colors::contrasting(style.foreground, style.background);
                         }
                         if selected_at(p) {
+                            cell_alpha = 255;
                             style.selected = true;
                             style.background = if let Some(progress) = overlay.copy_flash {
                                 let distance =
@@ -1086,6 +1102,7 @@ impl GridFrame {
                             };
                             style.foreground = selection_fg;
                         } else if let Some(background) = self.find.color_at(p) {
+                            cell_alpha = 255;
                             style.background = background;
                             style.foreground = 0x191919;
                         }
@@ -1093,6 +1110,7 @@ impl GridFrame {
                             && self.cursor == Some(p)
                             && cursor_style == CursorVisualStyle::Block
                         {
+                            cell_alpha = 255;
                             style.foreground = if using_local_theme {
                                 overlay.theme.cursor_text()
                             } else {
@@ -1111,7 +1129,12 @@ impl GridFrame {
                         style.foreground = device(style.foreground);
                         style.background = device(style.background);
                         style.underline_color = style.underline_color.map(device);
-                        style
+                        let cell_background = if translucent && rounded && style.selected {
+                            device(row.cells[col].style.background)
+                        } else {
+                            0
+                        };
+                        (style, cell_alpha, cell_background)
                     };
                     let mut col = 0;
                     let mut next_style = None;
@@ -1126,12 +1149,13 @@ impl GridFrame {
                             col: col as u16,
                         };
                         let mut span = if cell.wide == CellWide::Wide { 2 } else { 1 };
-                        let style = next_style.take().unwrap_or_else(|| style_at(col));
+                        let (style, cell_alpha, cell_background) =
+                            next_style.take().unwrap_or_else(|| style_at(col));
                         let ascii = row.single_ascii(col);
                         if ascii && (metrics.monospaced || ligatures) {
                             while col + span < columns && row.single_ascii(col + span) {
                                 let next = style_at(col + span);
-                                if next != style {
+                                if next != (style, cell_alpha, cell_background) {
                                     next_style = Some(next);
                                     break;
                                 }
@@ -1141,8 +1165,19 @@ impl GridFrame {
                         let mut rect = metrics.cell_bounds(bounds, GridPoint { row: 0, ..p });
                         rect.origin.y += metrics.height * y as f32;
                         rect.size.width = metrics.width * span;
-                        if backgrounds && style.background != background {
-                            let mut quad = fill(rect, rgb(style.background));
+                        if backgrounds && (translucent || style.background != background) {
+                            if translucent && rounded && style.selected {
+                                window.paint_quad(fill(
+                                    rect,
+                                    gpui::rgba(
+                                        (cell_background << 8) | u32::from(background_alpha),
+                                    ),
+                                ));
+                            }
+                            let mut quad = fill(
+                                rect,
+                                gpui::rgba((style.background << 8) | u32::from(cell_alpha)),
+                            );
                             if rounded && style.selected {
                                 let left = if col == 0
                                     || !selected_at(GridPoint {

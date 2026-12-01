@@ -185,7 +185,7 @@ pub(super) fn request_frame(window: &Window, kind: &str) {
     window.request_animation_frame();
 }
 
-fn pane_bounds(workspace: Bounds<Pixels>, [x, y, w, h]: [f32; 4]) -> Bounds<Pixels> {
+pub(super) fn pane_bounds(workspace: Bounds<Pixels>, [x, y, w, h]: [f32; 4]) -> Bounds<Pixels> {
     Bounds::new(
         gpui::point(
             workspace.left() + workspace.size.width * x,
@@ -195,7 +195,10 @@ fn pane_bounds(workspace: Bounds<Pixels>, [x, y, w, h]: [f32; 4]) -> Bounds<Pixe
     )
 }
 
-fn uncovered_bounds(bounds: Bounds<Pixels>, covers: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
+pub(super) fn uncovered_bounds(
+    bounds: Bounds<Pixels>,
+    covers: &[Bounds<Pixels>],
+) -> Vec<Bounds<Pixels>> {
     let mut visible = vec![bounds];
     for cover in covers {
         visible = visible
@@ -291,9 +294,12 @@ impl WorkspaceUi {
 
     pub(super) fn apply_window_appearance(&mut self, window: &mut Window, cx: &Context<Self>) {
         let p = cx.global::<Preferences>();
-        let material = if p.text(opt::STYLE) == "glass" {
+        let material = if p.text(opt::STYLE) == "glass" && p.flag(opt::BLUR) {
             WindowBackgroundAppearance::Blurred
-        } else if super::chrome::window_corner_radius(window) > px(0.) {
+        } else if super::chrome::window_corner_radius(window) > px(0.)
+            || crate::theme::appearance::opacity(p, false) < 100
+            || crate::theme::appearance::opacity(p, true) < 100
+        {
             WindowBackgroundAppearance::Transparent
         } else {
             WindowBackgroundAppearance::Opaque

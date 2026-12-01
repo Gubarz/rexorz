@@ -14,9 +14,11 @@ use rex_client::workspace::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     path::PathBuf,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -64,8 +66,8 @@ mod tunnel;
 pub(crate) mod updates;
 pub(crate) use chrome::Chrome;
 pub(crate) use chrome::{
-    blend, line_icon, menu_icon, sidebar_icon, window_controls, window_corner_radius,
-    window_resize_handles,
+    blend, line_icon, menu_icon, paint_window_surface, sidebar_icon, window_controls,
+    window_corner_radius, window_resize_handles,
 };
 use picker::{Picker, Sheet};
 
@@ -1117,12 +1119,22 @@ impl Render for WorkspaceUi {
         let c = Chrome::appearance(window, cx);
         let layout = cx.global::<Preferences>().toolbar_layout;
         let corner_radius = window_corner_radius(window);
+        let panel_bounds = Rc::new(Cell::new(None));
+        let measure_panels = panel_bounds.clone();
         let mut panels = div()
             .relative()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .overflow_hidden();
+            .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, _, _| measure_panels.set(Some(bounds)),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
         let tab = preview.as_ref().or_else(|| self.tab());
         let zooming = tab
             .and_then(|tab| tab.zoomed_block_id.as_deref())
@@ -1134,6 +1146,21 @@ impl Render for WorkspaceUi {
                 Self::blocks(tab)
             }
         });
+        let covers: Vec<_> = blocks
+            .iter()
+            .map(|(block, rect)| self.appearance.panes.visual(&block.block_id, *rect).rect)
+            .collect();
+        let inset = px(
+            if cx
+                .global::<Preferences>()
+                .text(crate::options::appearance::DENSITY)
+                == "compact"
+            {
+                1.
+            } else {
+                4.
+            },
+        );
         if blocks.is_empty() {
             let connected = self.commands.is_some();
             let (text, action) = if self.state.as_ref().and_then(|s| s.view.as_ref()).is_some() {
@@ -1251,6 +1278,14 @@ impl Render for WorkspaceUi {
             self.navigation_buttons(c, cx).map(|buttons| {
                 div()
                     .h(px(chrome::TOOLBAR_SIZE))
+                    .bg(gpui::rgba(
+                        (c.background << 8) | u32::from(c.background_alpha),
+                    ))
+                    .map(|strip| match (dock_toolbar, layout) {
+                        (true, ToolbarLayout::Left) => strip.rounded_tr(corner_radius),
+                        (true, ToolbarLayout::Right) => strip.rounded_tl(corner_radius),
+                        _ => strip.rounded_t(corner_radius),
+                    })
                     .px(px(6.))
                     .pt(px(3.))
                     .flex()
@@ -1264,7 +1299,12 @@ impl Render for WorkspaceUi {
         let toolbar = if hide_toolbar {
             None
         } else {
-            self.appearance_toolbar(window, c, cx)
+            let mut surface = c;
+            if hover_toolbar {
+                surface.background = c.panel;
+                surface.background_alpha = 255;
+            }
+            self.appearance_toolbar(window, surface, cx)
         };
         let (docked_toolbar, floating_toolbar) = if dock_toolbar {
             (toolbar, None)
@@ -1315,9 +1355,6 @@ impl Render for WorkspaceUi {
             })
             .overflow_hidden()
             .rounded(corner_radius)
-            .bg(gpui::rgba(
-                (c.background << 8) | if c.glass_window { 0xeb } else { 0xff },
-            ))
             .text_color(rgb(c.text))
             .text_size(px(12.))
             .on_drag_move::<pane_drag::PaneDrag>(pane_drag::PaneDrag::track_window)
@@ -1357,10 +1394,58 @@ impl Render for WorkspaceUi {
                                     .min_w_0()
                                     .px(px(4.))
                                     .pb(px(4.))
+                                    .child(
+                                        canvas(
+                                            |_, _, _| (),
+                                            move |bounds, (), window, _| {
+                                                let Some(panels) = panel_bounds.get() else {
+                                                    return;
+                                                };
+                                                let mut covers: Vec<_> = covers
+                                                    .iter()
+                                                    .map(|&rect| {
+                                                        appearance::pane_bounds(panels, rect)
+                                                            .inset(inset)
+                                                    })
+                                                    .collect();
+                                                if sidebar_width > 0. {
+                                                    let left = if sidebar_on_right {
+                                                        panels.right()
+                                                    } else {
+                                                        panels.left() - px(sidebar_width)
+                                                    };
+                                                    covers.push(Bounds::new(
+                                                        gpui::point(left, panels.top()),
+                                                        gpui::size(
+                                                            px(sidebar_width),
+                                                            panels.size.height,
+                                                        ),
+                                                    ));
+                                                }
+                                                for background in
+                                                    appearance::uncovered_bounds(bounds, &covers)
+                                                {
+                                                    chrome::paint_window_surface(
+                                                        background,
+                                                        gpui::rgba(
+                                                            (c.background << 8)
+                                                                | u32::from(c.background_alpha),
+                                                        ),
+                                                        window,
+                                                    );
+                                                }
+                                            },
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
                                     .when(sidebar_width > 0., |s| {
                                         s.child(
                                             div()
                                                 .w(px(sidebar_width))
+                                                .bg(gpui::rgba(
+                                                    (c.panel << 8) | u32::from(c.background_alpha),
+                                                ))
                                                 .flex_shrink_0()
                                                 .overflow_hidden()
                                                 .flex()
@@ -1390,26 +1475,13 @@ impl Render for WorkspaceUi {
                 let overlay = div()
                     .absolute()
                     .occlude()
-                    .bg(rgb(c.panel))
                     .when(corner_radius == px(0.), |overlay| overlay.shadow_md());
                 s.child(
                     match layout {
-                        ToolbarLayout::Top => {
-                            overlay.top_0().left_0().right_0().rounded_t(corner_radius)
-                        }
-                        ToolbarLayout::Bottom => overlay
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .rounded_b(corner_radius),
-                        ToolbarLayout::Left => {
-                            overlay.left_0().top_0().bottom_0().rounded_l(corner_radius)
-                        }
-                        ToolbarLayout::Right => overlay
-                            .right_0()
-                            .top_0()
-                            .bottom_0()
-                            .rounded_r(corner_radius),
+                        ToolbarLayout::Top => overlay.top_0().left_0().right_0(),
+                        ToolbarLayout::Bottom => overlay.bottom_0().left_0().right_0(),
+                        ToolbarLayout::Left => overlay.left_0().top_0().bottom_0(),
+                        ToolbarLayout::Right => overlay.right_0().top_0().bottom_0(),
                     }
                     .child(toolbar),
                 )

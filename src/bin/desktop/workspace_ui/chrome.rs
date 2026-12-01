@@ -13,7 +13,7 @@ pub(super) const TOOLBAR_SIZE: f32 = 42.;
 pub(crate) struct Chrome {
     pub(super) dark: bool,
     active_window: bool,
-    pub(super) glass_window: bool,
+    pub(crate) background_alpha: u8,
     pub(crate) accent: u32,
     progress_error: u32,
     progress_pause: u32,
@@ -34,7 +34,10 @@ impl Chrome {
         let theme = crate::theme::current(window, cx);
         let dark = theme.dark;
         let active_window = window.is_window_active();
-        let glass_window = cx.global::<Preferences>().text(opt::STYLE) == "glass";
+        let background_alpha = crate::theme::appearance::alpha(crate::theme::appearance::opacity(
+            cx.global::<Preferences>(),
+            false,
+        ));
         let accent = theme.palette_color(4);
         let terminal_bg = theme.background_color();
         let terminal_fg = theme.foreground_color();
@@ -42,7 +45,7 @@ impl Chrome {
             Self {
                 dark,
                 active_window,
-                glass_window,
+                background_alpha,
                 accent,
                 progress_error: theme.palette_color(1),
                 progress_pause: theme.palette_color(3),
@@ -61,7 +64,7 @@ impl Chrome {
             Self {
                 dark,
                 active_window,
-                glass_window,
+                background_alpha,
                 accent,
                 progress_error: theme.palette_color(1),
                 progress_pause: theme.palette_color(3),
@@ -252,6 +255,14 @@ pub(crate) fn window_corner_radius(window: &Window) -> Pixels {
     } else {
         px(0.)
     }
+}
+
+pub(crate) fn paint_window_surface(bounds: Bounds<Pixels>, color: gpui::Rgba, window: &mut Window) {
+    let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
+    let quad = gpui::fill(viewport, color).corner_radii(window_corner_radius(window));
+    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        window.paint_quad(quad);
+    });
 }
 
 /// Put these hit areas last on the window root, above the title bar and pane input.
@@ -775,7 +786,17 @@ impl WorkspaceUi {
             self.appearance.last_tab_in_strip = Some(tab.window_id.clone());
         }
         let selector_bounds = self.appearance.session_selector_bounds.clone();
+        let corner_radius = window_corner_radius(window);
         div()
+            .map(|toolbar| match prefs.toolbar_layout {
+                ToolbarLayout::Top => toolbar.rounded_t(corner_radius),
+                ToolbarLayout::Bottom => toolbar.rounded_b(corner_radius),
+                ToolbarLayout::Left => toolbar.rounded_l(corner_radius),
+                ToolbarLayout::Right => toolbar.rounded_r(corner_radius),
+            })
+            .bg(gpui::rgba(
+                (c.background << 8) | u32::from(c.background_alpha),
+            ))
             .when(self.sidebar, |s| {
                 s.flex_col().w(px(TOOLBAR_SIZE)).h_full().py(px(7.))
             })
@@ -909,6 +930,17 @@ impl WorkspaceUi {
         let show_header = self.header_visible(&block.block_id, header_mode);
         let dock_header = header_mode == "always";
         let glass = prefs.text(opt::STYLE) == "glass" && prefs.flag(opt::GLASS);
+        let pane_alpha =
+            crate::theme::appearance::alpha(crate::theme::appearance::opacity(prefs, true));
+        let header_alpha = if glass {
+            if prefs.options.contains_key(opt::PANE_OPACITY) {
+                pane_alpha
+            } else {
+                0xc5
+            }
+        } else {
+            0xff
+        };
         let inactive = !selected || (!c.active_window && prefs.flag(opt::INACTIVE_WINDOW));
         let fade_surface = inactive && matches!(prefs.text(opt::FADE), "both" | "surface");
         let fade_content = inactive && matches!(prefs.text(opt::FADE), "both" | "content");
@@ -1047,6 +1079,7 @@ impl WorkspaceUi {
             header = header.child(controls);
         }
         let header = header
+            .bg(gpui::rgba((header_color << 8) | u32::from(header_alpha)))
             .when(fade_surface, |header| header.opacity(0.7))
             .when_some(progress.filter(|_| dock_header), |header, progress| {
                 header
@@ -1066,7 +1099,6 @@ impl WorkspaceUi {
                         .left_0()
                         .right_0()
                         .occlude()
-                        .bg(rgb(header_color))
                         .capture_any_mouse_down(cx.listener(move |ui, event, window, cx| {
                             ui.pane_pointer_down(&id, true, event, window, cx);
                         }))
@@ -1085,9 +1117,6 @@ impl WorkspaceUi {
             .overflow_hidden()
             .border_1()
             .border_color(rgb(c.line))
-            .bg(gpui::rgba(
-                (header_color << 8) | if glass { 0xc5 } else { 0xff },
-            ))
             .children(docked);
         let mut body = div()
             .relative()
@@ -1096,7 +1125,10 @@ impl WorkspaceUi {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .overflow_hidden();
+            .overflow_hidden()
+            .when(!self.panes.contains_key(&id), |body| {
+                body.bg(gpui::rgba((header_color << 8) | u32::from(header_alpha)))
+            });
         if block.creator_name == "com.superlogical.onboarding" {
             body = body.child(self.onboarding_pane(block, c, cx));
         } else if block.creator_name == "com.superlogical.tunnel"
@@ -1134,7 +1166,12 @@ impl WorkspaceUi {
                     .flex()
                     .flex_col()
                     .when(!dock_header, |s| {
-                        s.child(div().h(px(padding_y)).bg(rgb(edges[2])).flex_shrink_0())
+                        s.child(
+                            div()
+                                .h(px(padding_y))
+                                .bg(gpui::rgba((edges[2] << 8) | u32::from(pane_alpha)))
+                                .flex_shrink_0(),
+                        )
                     })
                     .child(
                         div()
@@ -1145,7 +1182,7 @@ impl WorkspaceUi {
                                 div()
                                     .w(px(padding_x))
                                     .h_full()
-                                    .bg(rgb(edges[0]))
+                                    .bg(gpui::rgba((edges[0] << 8) | u32::from(pane_alpha)))
                                     .flex_shrink_0(),
                             )
                             .child(
@@ -1172,11 +1209,16 @@ impl WorkspaceUi {
                                 div()
                                     .w(px(padding_x))
                                     .h_full()
-                                    .bg(rgb(edges[1]))
+                                    .bg(gpui::rgba((edges[1] << 8) | u32::from(pane_alpha)))
                                     .flex_shrink_0(),
                             ),
                     )
-                    .child(div().h(px(padding_y)).bg(rgb(edges[3])).flex_shrink_0())
+                    .child(
+                        div()
+                            .h(px(padding_y))
+                            .bg(gpui::rgba((edges[3] << 8) | u32::from(pane_alpha)))
+                            .flex_shrink_0(),
+                    )
                     .rounded_b(px(if compact { 2. } else { 9. }))
                     .overflow_hidden(),
             );
