@@ -26,7 +26,9 @@ fn catalog() -> impl Iterator<Item = ActionEntry> {
         .chain(
             crate::workspace_ui::settings_actions::ACTIONS
                 .iter()
-                .map(|(name, title)| (*name, *title, &[][..])),
+                .copied()
+                .chain(crate::workspace_ui::config_actions::catalog())
+                .map(|(name, title)| (name, title, &[][..])),
         )
 }
 
@@ -466,7 +468,9 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
             action["description"] = json!(
                 "Set value directly and receive the saved value. Omit value to open Settings. Read current values with client.settings.get."
             );
-        } else if let Some(schema) = crate::workspace_ui::settings_actions::schema(name) {
+        } else if let Some(schema) = crate::workspace_ui::settings_actions::schema(name)
+            .or_else(|| crate::workspace_ui::config_actions::config_action_schema(name))
+        {
             action["args"] = schema;
         } else if let Some(schema) = crate::workspace_ui::updates::update_schema(name) {
             action["args"] = schema;
@@ -620,6 +624,7 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
             .iter()
             .map(|(id, _)| *id),
     );
+    documented.extend(crate::workspace_ui::config_actions::catalog().map(|(id, _)| id));
     let request = default_keymap_request();
     let actions = request["actions"].as_array().unwrap();
     let advertised: HashSet<_> = actions

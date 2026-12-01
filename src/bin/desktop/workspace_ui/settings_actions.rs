@@ -9,7 +9,11 @@ pub(crate) const ACTIONS: &[(&str, &str)] = &[
 ];
 
 pub(crate) fn automation_action(name: &str) -> bool {
-    ACTIONS.iter().copied().any(|(action, _)| action == name)
+    ACTIONS
+        .iter()
+        .copied()
+        .chain(super::config_actions::catalog())
+        .any(|(action, _)| action == name)
 }
 
 pub(crate) fn schema(name: &str) -> Option<Value> {

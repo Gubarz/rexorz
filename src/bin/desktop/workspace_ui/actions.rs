@@ -213,7 +213,9 @@ impl WorkspaceUi {
         if !self.can(action, args) {
             return;
         }
-        if self.perform_settings_action(action, args, window, cx) {
+        if self.perform_settings_action(action, args, window, cx)
+            || self.perform_config_action(action, args, window, cx)
+        {
             return;
         }
         if action == "client.url.open" {

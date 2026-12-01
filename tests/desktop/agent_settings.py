@@ -6,6 +6,10 @@ import subprocess
 REQUIRED_ACTIONS = {
     "client.settings.get",
     "client.settings.set",
+    "client.shortcuts.get",
+    "client.shortcuts.set",
+    "client.shortcuts.remove",
+    "client.shortcuts.reset",
 }
 
 
@@ -80,7 +84,24 @@ def check_agent_settings(directory, perform, advertised):
         persisted["options"]["client.setting.interface.window.sidebar_state"]
         == "alwaysClosed"
     )
+    check_shortcuts(call)
     print(
         "PASS: agent settings controls",
         flush=True,
+    )
+
+
+def check_shortcuts(call):
+    action = "client.settings"
+    original = call("client.shortcuts.get", action=action)
+    keys = ["ctrl+alt+shift+f11"]
+    assert call("client.shortcuts.set", action=action, keys=keys)["saved"]
+    changed = call("client.shortcuts.get", action=action)
+    assert any(binding["keys"] == keys for binding in changed["bindings"])
+    assert call("client.shortcuts.remove", action=action, keys=keys)["saved"]
+    removed = call("client.shortcuts.get", action=action)
+    assert not any(binding["keys"] == keys for binding in removed["bindings"])
+    assert call("client.shortcuts.reset", action=action)["saved"]
+    assert (
+        call("client.shortcuts.get", action=action)["bindings"] == original["bindings"]
     )

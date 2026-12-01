@@ -7,7 +7,11 @@ use anyhow::{Result, ensure};
 use gpui::{App, EntityId, KeyDownEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 #[derive(Default)]
 pub(crate) struct Changed(pub Value, Vec<CopyOverride>);
@@ -82,6 +86,18 @@ pub(super) fn resolve_local_keymap(request: &Value) -> Value {
 
 pub(super) fn items(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
+}
+
+pub(super) fn action_declarations(keymap: &Value) -> BTreeMap<&str, &Value> {
+    static BUILTIN: OnceLock<Value> = OnceLock::new();
+    let builtin = BUILTIN.get_or_init(workspace_keys::default_keymap_request);
+    let mut declarations = BTreeMap::new();
+    for action in items(&builtin["actions"]).chain(items(&keymap["actions"])) {
+        if let Some(id) = action["name"].as_str() {
+            declarations.entry(id).or_insert(action);
+        }
+    }
+    declarations
 }
 
 pub(super) fn chord_strings(value: &Value) -> Vec<String> {
@@ -392,6 +408,82 @@ pub(crate) enum Edit {
     ResetAll,
 }
 
+pub(super) enum BindingChange {
+    Assign {
+        keys: Vec<String>,
+        previous: Option<Vec<String>>,
+    },
+    Remove(Vec<String>),
+    Reset,
+}
+
+fn validate_keys(keys: &[String]) -> Result<()> {
+    ensure!(!keys.is_empty(), "Record at least one key.");
+    for key in keys {
+        ensure!(
+            !key.trim().is_empty() && !key.contains('\0') && !Chord::parse(key).key.is_empty(),
+            "Provide nonempty key chords"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_edit(
+    action: &str,
+    arguments: &Value,
+    original: Option<CopyBinding>,
+    change: BindingChange,
+    keymap: &Value,
+    cx: &App,
+) -> Result<Edit> {
+    ensure!(
+        arguments.is_null() || arguments.is_object(),
+        "args must be an object"
+    );
+    if let BindingChange::Assign { keys, previous } = &change {
+        ensure!(
+            action_declarations(keymap).contains_key(action),
+            "No available action named {action}"
+        );
+        validate_keys(keys)?;
+        if let Some(previous) = previous {
+            validate_keys(previous)?;
+        }
+    }
+    if let Some(original) = original {
+        let keys = match change {
+            BindingChange::Assign { keys, .. } => Some(keys),
+            BindingChange::Remove(_) => Some(Vec::new()),
+            BindingChange::Reset => None,
+        };
+        let displaced = copy_conflicts(
+            &original,
+            keys.as_deref().unwrap_or(&original.keys),
+            keymap,
+            cx,
+        );
+        return Ok(Edit::CopyMode {
+            original,
+            keys,
+            displaced,
+        });
+    }
+    Ok(match change {
+        BindingChange::Assign { keys, previous } => Edit::Rebind {
+            displaced: conflicts(keymap, &keys, &json!(action), arguments)
+                .cloned()
+                .collect(),
+            keys,
+            previous,
+        },
+        BindingChange::Remove(keys) => {
+            validate_keys(&keys)?;
+            Edit::Remove(keys)
+        }
+        BindingChange::Reset => Edit::Reset,
+    })
+}
+
 struct SaveJob {
     action: String,
     args: Value,
@@ -578,6 +670,17 @@ impl Layer {
 mod tests {
     use super::*;
     use gpui::{Keystroke, Modifiers};
+
+    #[test]
+    fn declarations_keep_client_actions_when_the_server_omits_them() {
+        let keymap = json!({"actions":[
+            {"name":"server.custom","title":"Server Custom"},
+            {"name":"client.settings","title":"Server Replacement"}
+        ]});
+        let declarations = action_declarations(&keymap);
+        assert_eq!(declarations["client.settings"]["title"], "Settings…");
+        assert_eq!(declarations["server.custom"]["title"], "Server Custom");
+    }
 
     fn save_at(path: &Path, action: &str, args: &Value, edit: Edit) -> Result<Value> {
         super::save_at(path, action, args, edit).map(|layer| wire(&layer))
