@@ -2,8 +2,9 @@ use super::super::*;
 use super::ConfigReply;
 use crate::plugins::{
     Plugins, config,
-    manifest::{PluginManifest, SettingKind, config_dir},
+    manifest::{BarsConfig, PluginManifest, SettingKind, config_dir},
 };
+use crate::settings::BarPreset;
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -13,6 +14,8 @@ pub(super) const ACTIONS: &[(&str, &str)] = &[
     ("client.plugins.configure", "Configure Plugin"),
     ("client.plugins.enable", "Enable or Disable Plugin"),
     ("client.plugins.install", "Install Plugin"),
+    ("client.bars.get", "Read Toolbar and Status Bars"),
+    ("client.bars.set", "Set Toolbar and Status Bars"),
 ];
 
 pub(super) fn schema(action: &str) -> Option<Value> {
@@ -31,6 +34,17 @@ pub(super) fn schema(action: &str) -> Option<Value> {
             json!({"path":{"type":"string","minLength":1,"description":"Plugin directory on the client machine."},"replace":{"type":"boolean","default":false}}),
             vec!["path"],
         ),
+        "client.bars.get" => (json!({}), vec![]),
+        "client.bars.set" => {
+            return Some(json!({
+                "type":"object","additionalProperties":false,
+                "properties":{
+                    "preset":{"type":"string","enum":["default","status","compact"]},
+                    "config":{"type":"object","description":"Bars configuration returned by client.bars.get, including top_bar, bottom_bar and hide_default_toolbar."}
+                },
+                "oneOf":[{"required":["preset"]},{"required":["config"]}]
+            }));
+        }
         _ => return None,
     };
     Some(
@@ -52,7 +66,7 @@ impl WorkspaceUi {
         let request = ConfigReply::take(self);
         let action = action.to_owned();
         let args = args.clone();
-        let changed = action != "client.plugins.list";
+        let changed = !matches!(action.as_str(), "client.plugins.list" | "client.bars.get");
         let job = cx.background_spawn(async move {
             let directory = config_dir().context("Set XDG_CONFIG_HOME or HOME")?;
             perform(&directory, &action, &args)
@@ -113,6 +127,20 @@ fn perform(directory: &Path, action: &str, args: &Value) -> Result<Value> {
             let id = config::install(directory, Path::new(path), replace)?;
             Ok(plugin_info(&config::installed_manifest(directory, &id)?))
         }
+        "client.bars.get" => bars_info(directory),
+        "client.bars.set" => {
+            ensure!(
+                args.get("preset").is_some() != args.get("config").is_some(),
+                "Provide either preset or config"
+            );
+            let bars = if let Some(preset) = args.get("preset") {
+                serde_json::from_value::<BarPreset>(preset.clone())?.config()
+            } else {
+                BarsConfig::parse(&serde_json::to_string(&args["config"])?)?
+            };
+            config::write_bars(directory, &bars)?;
+            bars_info(directory)
+        }
         _ => anyhow::bail!("Unknown plugin configuration action"),
     }
 }
@@ -160,6 +188,18 @@ fn plugin_info(manifest: &PluginManifest) -> Value {
         "settings":settings,"config":values,"defaults":defaults,
         "config_error":overrides.err().map(|error| format!("{error:#}"))
     })
+}
+
+fn bars_info(directory: &Path) -> Result<Value> {
+    let current = config::read_bars(directory)?;
+    let presets: Vec<_> = BarPreset::ALL
+        .into_iter()
+        .map(|preset| json!({"id":preset,"title":preset.title(),"config":preset.config()}))
+        .collect();
+    let preset = BarPreset::ALL
+        .into_iter()
+        .find(|preset| preset.config() == current);
+    Ok(json!({"config":current,"preset":preset,"presets":presets}))
 }
 
 #[cfg(test)]

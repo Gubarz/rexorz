@@ -35,17 +35,18 @@ impl PluginEdit {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BarPreset {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BarPreset {
     Default,
     Status,
     Compact,
 }
 
 impl BarPreset {
-    pub(super) const ALL: [Self; 3] = [Self::Default, Self::Status, Self::Compact];
+    pub(crate) const ALL: [Self; 3] = [Self::Default, Self::Status, Self::Compact];
 
-    pub(super) fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Default => "Default",
             Self::Status => "Status Bar (Bottom)",
@@ -68,7 +69,7 @@ impl BarPreset {
             .find(|preset| preset.config() == *config)
     }
 
-    fn config(self) -> BarsConfig {
+    pub(crate) fn config(self) -> BarsConfig {
         if self == Self::Default {
             return BarsConfig::default();
         }

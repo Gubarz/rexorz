@@ -14,6 +14,8 @@ REQUIRED_ACTIONS = {
     "client.plugins.configure",
     "client.plugins.enable",
     "client.plugins.install",
+    "client.bars.get",
+    "client.bars.set",
 }
 
 
@@ -113,6 +115,10 @@ def check_shortcuts(call):
 
 
 def check_plugin_configuration(directory, call):
+    bars = call("client.bars.get")
+    compact = next(preset for preset in bars["presets"] if preset["id"] == "compact")
+    assert call("client.bars.set", preset="compact")["config"] == compact["config"]
+    assert call("client.bars.set", config=bars["config"])["config"] == bars["config"]
     assert isinstance(call("client.plugins.list")["plugins"], list)
     source = directory / "agent-settings-plugin"
     source.mkdir()
