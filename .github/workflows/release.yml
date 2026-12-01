@@ -2,18 +2,7 @@ name: Tagged release
 
 on:
   push:
-    branches: [main]
     tags: ['v[0-9]*']
-    paths:
-      - .github/workflows/release.yml
-      - Cargo.toml
-      - Cargo.lock
-      - packaging/share*.sh
-      - packaging/share_macos.py
-      - packaging/macos-toolchain.sh
-      - compat/**
-      - vendor/**
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,7 +14,6 @@ concurrency:
 jobs:
   linux:
     name: Linux x86-64
-    if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -53,7 +41,6 @@ jobs:
           restore-keys: rexorz-ubuntu24-x64-rust1.99.0-zig0.17.0-v1-
 
       - name: Install build dependencies
-        if: startsWith(github.ref, 'refs/tags/') || steps.linux-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
@@ -62,7 +49,6 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
       - name: Install Zig
-        if: startsWith(github.ref, 'refs/tags/') || steps.linux-cache.outputs.cache-hit != 'true'
         run: |
           zig_home="$HOME/.cache/rexorz/zig-0.17.0"
           if [[ ! -x "$zig_home/zig" ]]; then
@@ -78,32 +64,28 @@ jobs:
           printf 'ZIG=%s/zig\n' "$zig_home" >> "$GITHUB_ENV"
 
       - name: Build Linux desktop
-        if: startsWith(github.ref, 'refs/tags/') || steps.linux-cache.outputs.cache-hit != 'true'
         run: cargo build --release --locked --features desktop --bin rexorz
 
-      - name: Save Linux build cache on main
-        if: github.ref == 'refs/heads/main' && steps.linux-cache.outputs.cache-hit != 'true'
+      - name: Save Linux build cache
+        if: steps.linux-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.LINUX_CACHE_PATHS }}
           key: ${{ steps.linux-cache.outputs.cache-primary-key }}
 
       - name: Verify tagged Linux desktop
-        if: startsWith(github.ref, 'refs/tags/')
         run: |
           actual=$(target/release/rexorz --version)
           printf '%s\n' "$actual"
           test "$actual" = "rexorz $GITHUB_REF_NAME"
 
       - name: Package Linux release
-        if: startsWith(github.ref, 'refs/tags/')
         run: |
           bash packaging/share.sh
           cd target/share
           sha256sum rexorz-linux-x86_64.tar.xz > rexorz-linux-x86_64.tar.xz.sha256
 
       - name: Upload Linux release files
-        if: startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-linux-x86_64
@@ -115,7 +97,6 @@ jobs:
 
   windows:
     name: Windows x86-64 (cross-compile on Linux)
-    if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -146,7 +127,6 @@ jobs:
           restore-keys: rexorz-ubuntu24-windows-gnu-x64-rust1.99.0-v1-
 
       - name: Install cross-compiler
-        if: startsWith(github.ref, 'refs/tags/') || steps.windows-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
@@ -154,22 +134,19 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$WINDOWS_TARGET"
 
       - name: Cross-compile Windows desktop
-        if: startsWith(github.ref, 'refs/tags/') || steps.windows-cache.outputs.cache-hit != 'true'
         run: cargo build --locked --release --target "$WINDOWS_TARGET" --features desktop --bin rexorz
 
-      - name: Save Windows build cache on main
-        if: github.ref == 'refs/heads/main' && steps.windows-cache.outputs.cache-hit != 'true'
+      - name: Save Windows build cache
+        if: steps.windows-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.WINDOWS_CACHE_PATHS }}
           key: ${{ steps.windows-cache.outputs.cache-primary-key }}
 
       - name: Package Windows release
-        if: startsWith(github.ref, 'refs/tags/')
         run: bash packaging/share-windows.sh "target/$WINDOWS_TARGET/release" target/share "$GITHUB_REF_NAME"
 
       - name: Upload Windows release files
-        if: startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-windows-x86_64
@@ -181,7 +158,6 @@ jobs:
 
   macos:
     name: macOS Apple Silicon (cross-compile on Linux)
-    if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -212,7 +188,6 @@ jobs:
           restore-keys: rexorz-ubuntu24-macos-arm64-rust1.99.0-sdk15.5-v1-
 
       - name: Install cross-compiler and SDK
-        if: startsWith(github.ref, 'refs/tags/') || steps.macos-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang libclang-dev llvm xz-utils bzip2
@@ -220,26 +195,23 @@ jobs:
           bash packaging/macos-toolchain.sh "$RUNNER_TEMP/macos-cross"
 
       - name: Cross-compile macOS desktop
-        if: startsWith(github.ref, 'refs/tags/') || steps.macos-cache.outputs.cache-hit != 'true'
         run: |
           source "$RUNNER_TEMP/macos-cross/rexorz-env.sh"
           cargo build --locked --release --target "$MACOS_TARGET" --features desktop --bin rexorz
 
-      - name: Save macOS build cache on main
-        if: github.ref == 'refs/heads/main' && steps.macos-cache.outputs.cache-hit != 'true'
+      - name: Save macOS build cache
+        if: steps.macos-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.MACOS_CACHE_PATHS }}
           key: ${{ steps.macos-cache.outputs.cache-primary-key }}
 
       - name: Package macOS release
-        if: startsWith(github.ref, 'refs/tags/')
         run: |
           source "$RUNNER_TEMP/macos-cross/rexorz-env.sh"
           python3 packaging/share_macos.py "$GITHUB_REF_NAME"
 
       - name: Upload macOS release files
-        if: startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-macos-arm64
@@ -251,7 +223,6 @@ jobs:
 
   publish:
     name: Publish tagged release
-    if: startsWith(github.ref, 'refs/tags/')
     needs: [linux, windows, macos]
     runs-on: ubuntu-24.04
     permissions:
