@@ -219,7 +219,7 @@ impl Settings {
                         .gap(px(12.))
                         .when(compact, |row| row.justify_center())
                         .when(!compact, |row| row.px(px(12.)))
-                        .bg(rgb(if selected { c.selected } else { c.sidebar }))
+                        .when(selected, |row| row.bg(rgb(c.selected)))
                         .hover(move |row| row.bg(rgb(if selected { c.selected } else { c.hover })))
                         .focus(move |row| row.border_color(rgb(c.accent)))
                         .cursor_pointer()

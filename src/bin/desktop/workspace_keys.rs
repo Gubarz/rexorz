@@ -512,7 +512,7 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
             action["args"] = json!({"type":"object","properties":properties,"required":required});
         } else if name == "client.theme.import" {
             action["description"] = json!(
-                "Create a named Rexorz terminal theme from inline colors or a Ghostty or iTerm file. See args.examples for a complete palette."
+                "Create and apply a complete named Rexorz theme in one call. The saved theme includes terminal colors, application colors, focus ring, glass and background opacity. Use args.examples for a complete appearance. The result confirms saved colors, appearance and settings."
             );
             action["args"] = theme_import_schema();
         } else if let Some(spec) = crate::options::find(name) {
@@ -527,17 +527,46 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
 
 fn theme_import_schema() -> Value {
     let rgb = json!({"type":"string","pattern":"^#?[0-9a-fA-F]{6}$"});
+    let border = crate::options::find(crate::options::appearance::BORDER_COLOR)
+        .expect("pane border color setting")
+        .schema()["properties"]["value"]
+        .clone();
     json!({
         "type": "object",
-        "description": "Adapt examples[0] and pass the JSON to rex -C <client> do client.theme.import --args '<JSON>'. The client selects the dark or light slot from the background and foreground brightness. Inline and file imports preserve Auto. The Tint With Theme setting controls whether the palette also colors the interface.",
+        "description": "Adapt examples[0] and pass the JSON to rex -C <client> do client.theme.import --args '<JSON>'. For a whole-app theme, include the interface palette and materials as well as terminal colors. Named themes retain this appearance when selected again. The result confirms saved colors, application palette, resolved focus-ring color, opacity, appearance mode and active status. The client selects the dark or light slot from background/foreground brightness and preserves Auto.",
         "additionalProperties": false,
         "oneOf": [
-            {"maxProperties": 0}, {"required": ["path"], "maxProperties": 1},
-            {"required": ["name", "colors"], "maxProperties": 2}
+            {"maxProperties": 0},
+            {"required": ["path"], "not":{"anyOf":[{"required":["name"]},{"required":["colors"]}]}},
+            {"required": ["name", "colors"], "not":{"required":["path"]}}
         ],
         "properties": {
             "path": {"type":"string","minLength":1,"description":"Path on the Rexorz client machine. An empty argument object opens its file picker."},
             "name": {"type":"string","pattern":"\\S","description":"Display name in Settings > Themes."},
+            "interface": {
+                "type":"object","additionalProperties":false,
+                "description":"Application appearance saved with this named theme. Choose a coordinated sidebar, toolbar, tabs, settings and controls palette, plus materials and focus ring.",
+                "properties":{
+                    "tint":{"type":"boolean","description":"Use terminal theme colors in the sidebar and toolbar."},
+                    "style":{"type":"string","enum":["glass","classic"]},
+                    "blur":{"type":"boolean","description":"Request native background blur in glass style."},
+                    "window_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Application background opacity in percent. Text and controls keep their opacity."},
+                    "pane_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Opacity of terminal backgrounds and padding, including backgrounds painted by terminal programs. Text, cursor and selection highlights remain opaque."},
+                    "colors":{
+                        "type":"object","additionalProperties":false,
+                        "required":["background","panel","field","text","muted","line","selected","hover","accent"],
+                        "properties":{
+                            "background":rgb,"panel":rgb,"field":rgb,"text":rgb,"muted":rgb,
+                            "line":rgb,"selected":rgb,"hover":rgb,"accent":rgb
+                        },
+                        "description":"Shared UI colors for the workspace and Settings. panel colors the sidebar and toolbar, field colors tabs and inputs, and accent colors controls and the accent focus ring."
+                    },
+                    "active_pane_border":{
+                        "description":"Use accent to follow the application's accent color. A palette name selects that ANSI entry. off disables the ring.",
+                        "anyOf":[border,{"const":"off"}]
+                    }
+                }
+            },
             "colors": {
                 "type":"object","required":["background","foreground"],"additionalProperties":false,
                 "description":"Choose readable foreground/background, cursor/text and selection/text pairs. Omitted cursor and selection colors use the foreground and background.",
@@ -552,14 +581,23 @@ fn theme_import_schema() -> Value {
             }
         },
         "examples": [{
-            "name":"HTB Night",
+            "name":"Rose Glass",
             "colors":{
-                "background":"#111927","foreground":"#A4B1CD","cursor":"#9FEF00","cursor_text":"#111927",
-                "selection_background":"#30445C","selection_foreground":"#FFFFFF",
+                "background":"#1B0C17","foreground":"#FFE6F2","cursor":"#F26BB9","cursor_text":"#1B0C17",
+                "selection_background":"#68304F","selection_foreground":"#FFF7FC",
                 "palette":[
-                    "#111927","#FF3E3E","#9FEF00","#FFAF00","#4A9EFF","#9F00FF","#2EE7B6","#A4B1CD",
-                    "#53647D","#FF7878","#C5FF52","#FFD166","#82B9FF","#C983FF","#71F5D6","#FFFFFF"
+                    "#24101C","#E0218A","#8BCF8B","#F4C95D","#69B7FF","#F26BB9","#64D8D2","#F8D8E8",
+                    "#75435E","#FF5C9D","#B3E6A3","#FFE08A","#9CD3FF","#FF9DCE","#9BF0E7","#FFF7FC"
                 ]
+            },
+            "interface":{
+                "tint":true,"active_pane_border":"accent","style":"glass","blur":true,
+                "window_opacity":90,"pane_opacity":85,
+                "colors":{
+                    "background":"#1B0C17","panel":"#2B1324","field":"#371A30",
+                    "text":"#FFE6F2","muted":"#C9A3BC","line":"#68304F",
+                    "selected":"#68304F","hover":"#46223D","accent":"#F26BB9"
+                }
             }
         }]
     })

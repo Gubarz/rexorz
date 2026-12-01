@@ -6,11 +6,23 @@ import time
 from pathlib import Path
 
 from PIL import ImageChops, ImageGrab
-from Xlib import X
+from Xlib import X, display
 from Xlib.ext import xtest
 
 
-def check_theme_color(directory, perform, rex, client, session, painted, until):
+def check_theme_color(
+    directory,
+    perform,
+    rex,
+    client,
+    session,
+    painted,
+    until,
+    key,
+    titled_window,
+    dismiss_window,
+    window,
+):
     config = directory / "rexorz"
     preferences = config / "preferences.json"
     before = json.loads(preferences.read_text()) if preferences.exists() else {}
@@ -75,6 +87,19 @@ def check_theme_color(directory, perform, rex, client, session, painted, until):
     assert prefs[f"{mode}_theme"] == theme_id
     assert prefs.get(f"{other}_theme") == before.get(f"{other}_theme")
     check_inline_theme(perform, advertised, saved_path, preferences)
+    check_app_theme(
+        perform,
+        advertised,
+        preferences,
+        saved["dark"],
+        painted,
+        until,
+        key,
+        titled_window,
+        dismiss_window,
+        window,
+    )
+    check_program_background_opacity(perform, rex, session, painted, until, window)
 
 
 def check_inline_theme(perform, advertised, previous_theme, preferences):
@@ -110,16 +135,33 @@ def check_inline_theme(perform, advertised, previous_theme, preferences):
     assert after["dark_theme"] == result["id"]
     assert after.get("appearance", "auto") == before.get("appearance", "auto") == "auto"
     assert after.get("light_theme") == before.get("light_theme")
+    check_theme_receipt(result, saved, after)
+    assert result["previous_theme"]["id"] == (before.get("dark_theme") or "merino-dark")
+    assert result["previous_theme"]["name"]
+    assert result["active"] is json.loads(previous)["dark"]
+    if not result["active"] and saved.get("interface", {}).get("colors"):
+        actual_ui = {
+            name: color.lower() for name, color in result["interface"]["colors"].items()
+        }
+        assert actual_ui != saved["interface"]["colors"]
 
     files = {p: p.read_bytes() for p in path.parent.glob("*.json")}
-    try:
-        perform(action["name"], name="Broken", colors=colors | {"palette": ["oops"]})
-    except subprocess.CalledProcessError:
-        pass
-    else:
-        raise AssertionError("invalid inline palette was accepted")
-    assert files == {p: p.read_bytes() for p in path.parent.glob("*.json")}
-    assert json.loads(preferences.read_text()) == after
+    for invalid in (
+        {"colors": colors | {"palette": ["oops"]}},
+        {"interface": {"tint": "yes"}},
+        {"interface": {"active_pane_border": "lime"}},
+        {"interface": {"window_opacity": 101}},
+        {"interface": {"pane_opacity": -1}},
+        {"interface": {"style": "unknown"}},
+    ):
+        try:
+            perform(action["name"], **(example | {"name": "Broken"} | invalid))
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise AssertionError(f"invalid inline theme was accepted: {invalid}")
+        assert files == {p: p.read_bytes() for p in path.parent.glob("*.json")}
+        assert json.loads(preferences.read_text()) == after
 
     if not json.loads(previous)["dark"]:
         example = example | {
@@ -133,6 +175,7 @@ def check_inline_theme(perform, advertised, previous_theme, preferences):
         result = json.loads(perform(action["name"], **example))
         path = path.with_name(f"{result['id']}.json")
         saved = json.loads(path.read_text())
+    result = json.loads(perform(action["name"], **example))
     edit = json.loads(perform("client.theme.set_color", slot="cursor", color="#123456"))
     assert edit["id"] == result["id"]
     replay = json.loads(perform(action["name"], **example))
@@ -140,7 +183,339 @@ def check_inline_theme(perform, advertised, previous_theme, preferences):
     assert json.loads(path.read_text()) == saved | {"cursor": "#123456"}
     copy = path.with_name(f"{replay['id']}.json")
     assert json.loads(copy.read_text()) == saved | {"id": replay["id"]}
-    assert json.loads(perform(action["name"], **example)) == replay
+    repeated = json.loads(perform(action["name"], **example))
+    assert repeated["id"] == replay["id"]
+    assert repeated["colors"] == replay["colors"]
+    check_theme_receipt(
+        repeated, json.loads(copy.read_text()), json.loads(preferences.read_text())
+    )
+
+
+def check_theme_receipt(result, saved, preferences):
+    assert result["saved"] is True
+    assert result["theme_interface"] == saved.get("interface")
+    assert result["appearance"] == preferences.get("appearance", "auto")
+    for source, field in (
+        ("background", "background"),
+        ("foreground", "foreground"),
+        ("cursor", "cursor"),
+        ("cursor_text", "cursorText"),
+        ("selection_background", "selectionBackground"),
+        ("selection_foreground", "selectionForeground"),
+    ):
+        assert result["colors"][source].lower() == saved[field]
+    assert [c.lstrip("#").lower() for c in result["colors"]["palette"]] == saved[
+        "palette"
+    ].split()
+    options = preferences.get("options", {})
+    prefix = "client.setting.interface."
+    interface = result["interface"]
+    assert interface["tint"] == options.get(prefix + "appearance.tint", True)
+    assert interface["style"] == options.get(prefix + "appearance.style", "glass")
+    assert interface["blur"] is (
+        interface["style"] == "glass" and options.get(prefix + "appearance.blur", True)
+    )
+    if interface["style"] == "classic":
+        assert interface["window_opacity"] == interface["pane_opacity"] == 100
+    else:
+        assert interface["window_opacity"] == options.get(
+            prefix + "appearance.window_opacity", 92
+        )
+        assert interface["pane_opacity"] == options.get(
+            prefix + "appearance.pane_opacity", 100
+        )
+    border = interface["active_pane_border"]
+    assert border["enabled"] == options.get(
+        prefix + "active_panes.active_border", False
+    )
+    assert border["color"] == options.get(
+        prefix + "active_panes.active_border_color", "accent"
+    )
+    if result["active"] and saved.get("interface", {}).get("colors"):
+        assert {k: v.lower() for k, v in interface["colors"].items()} == saved[
+            "interface"
+        ]["colors"]
+        if border["color"] == "accent":
+            assert (
+                border["resolved_color"].lower()
+                == saved["interface"]["colors"]["accent"]
+            )
+
+
+def check_app_theme(
+    perform,
+    advertised,
+    preferences,
+    dark,
+    painted,
+    until,
+    key,
+    titled_window,
+    dismiss_window,
+    window,
+):
+    example = next(
+        action["args"]["examples"][0]
+        for action in advertised
+        if action["name"] == "client.theme.import"
+    )
+    background, foreground = ("#1B0C17", "#FFE6F2") if dark else ("#FFF1F7", "#42152E")
+    ui = {
+        "background": background,
+        "panel": "#3C1831",
+        "field": "#4E203F",
+        "text": foreground,
+        "muted": "#C792AF",
+        "line": "#75435E",
+        "selected": "#68304F",
+        "hover": "#592849",
+        "accent": "#E0218A",
+    }
+    interface = {
+        "tint": True,
+        "active_pane_border": "accent",
+        "style": "glass",
+        "blur": False,
+        "window_opacity": 100,
+        "pane_opacity": 100,
+        "colors": ui,
+    }
+    request = example | {
+        "name": "Barbie application theme",
+        "colors": example["colors"]
+        | {"background": background, "foreground": foreground},
+        "interface": interface,
+    }
+    result = json.loads(perform("client.theme.import", **request))
+    path = preferences.parent / "themes" / f"{result['id']}.json"
+    saved = json.loads(path.read_text())
+    assert saved["interface"] == interface | {
+        "colors": {name: color.lower() for name, color in ui.items()}
+    }
+    check_theme_receipt(result, saved, json.loads(preferences.read_text()))
+    assert result["active"] is True
+    perform("client.setting.interface.active_panes.active_border_opacity", value=100)
+    check_app_theme_paint(
+        ui, painted, until, key, titled_window, dismiss_window, window
+    )
+    check_app_theme_restore(perform, request, result["id"], path, preferences, until)
+    check_theme_opacity(perform, request, preferences, painted, until, window)
+
+
+def check_app_theme_paint(
+    ui, painted, until, key, titled_window, dismiss_window, window
+):
+    until("workspace uses the app panel color", lambda: painted((60, 24, 49), 0))
+    until(
+        "terminal foreground follows the app theme",
+        lambda: painted(tuple(bytes.fromhex(ui["text"].lstrip("#"))), 0),
+    )
+    x = display.Display()
+    try:
+        app_window = x.create_resource_object("window", window.id)
+        origin = x.screen().root.translate_coords(app_window, 0, 0)
+        size = app_window.get_geometry()
+        area = (
+            origin.x + size.width - 30,
+            origin.y + 65,
+            origin.x + size.width,
+            origin.y + size.height - 30,
+        )
+
+        def pink_ring():
+            pixels = ImageGrab.grab(area).convert("RGB")
+            return (
+                sum(
+                    count
+                    for count, rgb in pixels.getcolors(pixels.width * pixels.height)
+                    if rgb == (224, 33, 138)
+                )
+                > 200
+            )
+
+        until("active-pane focus ring uses the saved pink accent", pink_ring)
+        key("Super_L", "comma")
+        settings = until(
+            "themed Settings window", lambda: titled_window("Rexorz Settings")
+        )
+        until(
+            "Settings uses the shared app field color", lambda: painted((78, 32, 63), 0)
+        )
+        dismiss_window(settings)
+        until(
+            "Settings window closed", lambda: titled_window("Rexorz Settings") is None
+        )
+        app_window.set_input_focus(X.RevertToParent, X.CurrentTime)
+        x.sync()
+    finally:
+        x.close()
+
+
+def check_app_theme_restore(perform, request, theme_id, path, preferences, until):
+    perform("client.theme.change", theme="merino-dark")
+    for name, value in (
+        ("appearance.tint", False),
+        ("active_panes.active_border_color", "green"),
+        ("appearance.window_opacity", 45),
+        ("appearance.pane_opacity", 35),
+        ("appearance.blur", True),
+    ):
+        perform("client.setting.interface." + name, value=value)
+    perform("client.theme.change", theme=theme_id)
+
+    def restored():
+        prefs = json.loads(preferences.read_text())
+        options = prefs.get("options", {})
+        expected = {
+            "appearance.tint": True,
+            "active_panes.active_border_color": "accent",
+            "appearance.window_opacity": 100,
+            "appearance.pane_opacity": 100,
+            "appearance.blur": False,
+        }
+        return all(
+            options.get("client.setting.interface." + k) == v
+            for k, v in expected.items()
+        )
+
+    until("switching back restores the saved theme's interface settings", restored)
+    assert json.loads(path.read_text())["interface"]["colors"] == {
+        name: color.lower() for name, color in request["interface"]["colors"].items()
+    }
+
+
+def check_theme_opacity(perform, request, preferences, painted, until, window):
+    x = display.Display()
+    try:
+        app_window = x.create_resource_object("window", window.id)
+        origin = x.screen().root.translate_coords(app_window, 0, 0)
+        size = app_window.get_geometry()
+        area = (
+            origin.x + size.width - 155,
+            origin.y + size.height - 80,
+            origin.x + size.width - 55,
+            origin.y + size.height - 45,
+        )
+        for opacity in (80, 60):
+            changed = request | {
+                "name": f"Barbie opacity {opacity}",
+                "interface": request["interface"]
+                | {"window_opacity": opacity, "pane_opacity": opacity},
+            }
+            result = json.loads(perform("client.theme.import", **changed))
+            path = preferences.parent / "themes" / f"{result['id']}.json"
+            check_theme_receipt(
+                result,
+                json.loads(path.read_text()),
+                json.loads(preferences.read_text()),
+            )
+            if opacity == 80:
+                time.sleep(0.1)
+                first = ImageGrab.grab(area).convert("RGB")
+            else:
+                until(
+                    "numeric opacity changes the painted terminal background",
+                    lambda first=first: ImageChops.difference(
+                        first, ImageGrab.grab(area).convert("RGB")
+                    ).getbbox(),
+                )
+        for setting in ("window_opacity", "pane_opacity"):
+            perform("client.setting.interface.appearance." + setting, value=40)
+        until(
+            "manual opacity settings persist",
+            lambda: all(
+                json.loads(preferences.read_text())["options"].get(
+                    "client.setting.interface.appearance." + setting
+                )
+                == 40
+                for setting in ("window_opacity", "pane_opacity")
+            ),
+        )
+        before = json.loads(preferences.read_text())["options"]
+        saved = json.loads(path.read_text())
+        edit = json.loads(
+            perform("client.theme.set_color", slot="foreground", color="#FFDDEE")
+        )
+        assert edit["id"] == result["id"]
+        assert json.loads(preferences.read_text())["options"] == before
+        assert json.loads(path.read_text())["interface"] == saved["interface"]
+    finally:
+        x.close()
+
+
+def check_program_background_opacity(perform, rex, session, painted, until, window):
+    x = display.Display()
+    try:
+        app_window = x.create_resource_object("window", window.id)
+        origin = x.screen().root.translate_coords(app_window, 0, 0)
+        size = app_window.get_geometry()
+        point = (origin.x + size.width // 2, origin.y + size.height // 2)
+        assert size.depth == 32, "transparency test requires a window with alpha"
+        byte_order = (
+            "little" if x.display.info.image_byte_order == X.LSBFirst else "big"
+        )
+
+        def alpha():
+            pixel = app_window.get_image(
+                size.width // 2, size.height // 2, 1, 1, X.ZPixmap, 0xFFFFFFFF
+            )
+            return int.from_bytes(pixel.data[:4], byte_order) >> 24
+
+        def background():
+            area = (point[0], point[1], point[0] + 1, point[1] + 1)
+            return ImageGrab.grab(area).convert("RGB").getpixel((0, 0))
+
+        perform("client.setting.interface.appearance.blur", value=False)
+        perform("client.setting.interface.appearance.window_opacity", value=0)
+        perform("client.setting.interface.appearance.pane_opacity", value=100)
+        rex(
+            "send",
+            "-s",
+            session,
+            r"printf '\033[?1049h\033[48;2;40;80;120m\033[2J\033[H"
+            r"\033[38;2;240;200;160m████████████████\n'"
+            "\n",
+        )
+        until(
+            "program fills the alternate screen with an RGB background",
+            lambda: background() == (40, 80, 120),
+        )
+        assert alpha() == 255
+        perform("client.setting.interface.appearance.pane_opacity", value=0)
+        until(
+            "fully transparent program background exposes the surface behind it",
+            lambda: alpha() == 0,
+        )
+        time.sleep(0.1)
+        beneath = background()
+        assert painted((240, 200, 160), 0), "pane opacity faded program text"
+        half = tuple(
+            (front + back) / 2
+            for front, back in zip((40, 80, 120), beneath, strict=True)
+        )
+        for opacity, expected in ((50, half), (0, beneath)):
+            perform("client.setting.interface.appearance.pane_opacity", value=opacity)
+            expected_alpha = round(opacity * 255 / 100)
+            try:
+                until(
+                    f"program background is painted once at {opacity}% opacity",
+                    lambda expected=expected, expected_alpha=expected_alpha: abs(
+                        alpha() - expected_alpha
+                    )
+                    <= 1
+                    and all(
+                        abs(actual - target) <= 3
+                        for actual, target in zip(background(), expected, strict=True)
+                    ),
+                )
+            except AssertionError as error:
+                raise AssertionError(
+                    f"{error}. Expected {expected}, observed {background()}, alpha {alpha()}"
+                ) from error
+            assert painted((240, 200, 160), 0), "pane opacity faded program text"
+    finally:
+        rex("send", "-s", session, r"printf '\033[0m\033[?1049l'" "\n")
+        x.close()
 
 
 def check_appearance_options(

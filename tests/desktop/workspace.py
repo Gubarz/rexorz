@@ -1042,7 +1042,19 @@ def exercise(binary, directory, cleanup, mode=None):
             from appearance_options import check_theme_color
             from settings_effects import check_settings_effects
 
-            check_theme_color(directory, perform, rex, client, session, painted, until)
+            check_theme_color(
+                directory,
+                perform,
+                rex,
+                client,
+                session,
+                painted,
+                until,
+                key,
+                titled_window,
+                dismiss_window,
+                window,
+            )
             check_settings_effects(directory, perform, rex, session, view, key, until)
         close_window(process, window)
         return

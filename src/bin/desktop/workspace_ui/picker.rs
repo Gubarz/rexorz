@@ -1474,13 +1474,18 @@ impl WorkspaceUi {
         cx.notify();
     }
 
-    pub(super) fn picker_view(&self, c: Chrome, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn picker_view(
+        &self,
+        c: Chrome,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let Some(picker) = &self.picker else {
             return div().into_any_element();
         };
         match picker.kind {
             Sheet::Prompt => return self.script_prompt_view(c, cx),
-            Sheet::ConfirmClose => return self.close_confirmation_view(c.dark, cx),
+            Sheet::ConfirmClose => return self.close_confirmation_view(window, cx),
             kind if palette::is_palette(kind) => return self.palette_view(picker, c, cx),
             _ => (),
         }

@@ -95,6 +95,17 @@ impl Chrome {
             colors.background = if dark { 0x272729 } else { 0xf0f0f1 };
             colors.tab_well = blend(colors.panel, colors.text, 0.09);
         }
+        if let Some(saved) = theme.interface.as_ref().and_then(|ui| ui.colors) {
+            colors.background = saved.background;
+            colors.panel = saved.panel;
+            colors.tab_well = saved.field;
+            colors.text = saved.text;
+            colors.muted = saved.muted;
+            colors.line = saved.line;
+            colors.selected = saved.selected;
+            colors.hover = saved.hover;
+            colors.accent = saved.accent;
+        }
         colors
     }
 }

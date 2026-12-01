@@ -274,7 +274,7 @@ impl WorkspaceUi {
 
     pub(super) fn close_confirmation_view(
         &self,
-        dark: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         use crate::settings::{Colors, list_action_button, modal_backdrop, modal_panel};
@@ -282,7 +282,7 @@ impl WorkspaceUi {
         let Some((confirm, chosen)) = self.close_confirmation() else {
             return div().into_any_element();
         };
-        let c = Colors::new(dark);
+        let c = Colors::appearance(window, cx);
         let footer = div().flex().flex_wrap().justify_end().gap(px(8.)).children(
             confirm
                 .buttons()

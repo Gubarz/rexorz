@@ -1611,7 +1611,7 @@ impl Render for WorkspaceUi {
         workspace = workspace.children(plugin_overlays);
         if self.picker.is_some() {
             self.context_menu = None;
-            workspace = workspace.child(self.picker_view(c, cx));
+            workspace = workspace.child(self.picker_view(c, window, cx));
         } else if let Some(menu) = self.context_menu_view(c, window, cx) {
             workspace = workspace.child(menu);
         }

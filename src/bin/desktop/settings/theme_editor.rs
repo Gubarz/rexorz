@@ -22,11 +22,7 @@ struct ColorTip {
 
 impl Render for ColorTip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = Colors::new(
-            cx.global::<Preferences>()
-                .appearance
-                .is_dark(window.appearance()),
-        );
+        let c = Colors::appearance(window, cx);
         div()
             .flex()
             .items_center()
