@@ -74,6 +74,73 @@ def check_theme_color(directory, perform, rex, client, session, painted, until):
     assert before.get("appearance", "auto") == prefs.get("appearance", "auto") == "auto"
     assert prefs[f"{mode}_theme"] == theme_id
     assert prefs.get(f"{other}_theme") == before.get(f"{other}_theme")
+    check_inline_theme(perform, advertised, saved_path, preferences)
+
+
+def check_inline_theme(perform, advertised, previous_theme, preferences):
+    action = next(a for a in advertised if a["name"] == "client.theme.import")
+    example = action["args"]["examples"][0]
+    colors = example["colors"]
+    assert len(colors["palette"]) >= 16
+    previous = previous_theme.read_bytes()
+    before = json.loads(preferences.read_text())
+
+    result = json.loads(perform(action["name"], **example))
+    path = previous_theme.parent / f"{result['id']}.json"
+    saved = json.loads(path.read_text())
+    assert path != previous_theme
+    assert previous_theme.read_bytes() == previous
+    assert saved["name"] == result["name"] == example["name"]
+    assert saved["dark"] is result["dark"] is True
+    for source, field in (
+        ("background", "background"),
+        ("foreground", "foreground"),
+        ("cursor", "cursor"),
+        ("cursor_text", "cursorText"),
+        ("selection_background", "selectionBackground"),
+        ("selection_foreground", "selectionForeground"),
+    ):
+        assert saved[field] == "#" + colors[source].lstrip("#").lower()
+    palette = saved["palette"].split()
+    assert len(palette) == 256
+    assert palette[: len(colors["palette"])] == [
+        c.lstrip("#").lower() for c in colors["palette"]
+    ]
+    after = json.loads(preferences.read_text())
+    assert after["dark_theme"] == result["id"]
+    assert after.get("appearance", "auto") == before.get("appearance", "auto") == "auto"
+    assert after.get("light_theme") == before.get("light_theme")
+
+    files = {p: p.read_bytes() for p in path.parent.glob("*.json")}
+    try:
+        perform(action["name"], name="Broken", colors=colors | {"palette": ["oops"]})
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError("invalid inline palette was accepted")
+    assert files == {p: p.read_bytes() for p in path.parent.glob("*.json")}
+    assert json.loads(preferences.read_text()) == after
+
+    if not json.loads(previous)["dark"]:
+        example = example | {
+            "name": "Light replay",
+            "colors": colors
+            | {
+                "background": colors["foreground"],
+                "foreground": colors["background"],
+            },
+        }
+        result = json.loads(perform(action["name"], **example))
+        path = path.with_name(f"{result['id']}.json")
+        saved = json.loads(path.read_text())
+    edit = json.loads(perform("client.theme.set_color", slot="cursor", color="#123456"))
+    assert edit["id"] == result["id"]
+    replay = json.loads(perform(action["name"], **example))
+    assert replay["id"] != edit["id"]
+    assert json.loads(path.read_text()) == saved | {"cursor": "#123456"}
+    copy = path.with_name(f"{replay['id']}.json")
+    assert json.loads(copy.read_text()) == saved | {"id": replay["id"]}
+    assert json.loads(perform(action["name"], **example)) == replay
 
 
 def check_appearance_options(
@@ -228,9 +295,8 @@ def check_appearance_options(
     set_value("active_panes.active_border_opacity", 100)
 
     source = Path(directory) / "Imported Paper"
-    source.write_text(
-        "background = #fafafa\nforeground = #171717\npalette = 18=#db4a84\n"
-    )
+    bg, fg = ("171717", "fafafa") if initial == "dark" else ("fafafa", "171717")
+    source.write_text(f"background = #{bg}\nforeground = #{fg}\npalette = 18=#db4a84\n")
     perform("client.theme.import", path=str(source))
     until(
         "import selects the Ghostty theme and recolors existing cells",
@@ -256,17 +322,14 @@ def check_appearance_options(
         (10, 110, 11, 111), xdisplay=display.get_display_name()
     ).convert("RGB")
     assert padding.getpixel((0, 0)) == shell_colors[2]
-    perform("client.theme.change", theme="merino-light")
-    until("built-in light theme reselected", lambda: painted(swatches["light"], 0))
+    perform("client.theme.change", theme=f"merino-{initial}")
+    until("original built-in theme reselected", lambda: painted(swatches[initial], 0))
     assert shell_colors_visible()
     rex("send", *target, "printf '\\033]104;4\\007\\033]110\\007\\033]111\\007'\n")
     until(
         "shell color resets restore theme defaults",
         lambda: all(not painted(color, 0) for color in shell_colors),
     )
-    if initial == "dark":
-        perform("client.appearance.switch_mode")
-        until("original dark appearance restored", lambda: painted(swatches["dark"], 0))
 
 
 def check_sidebar_width_and_motion(perform, terminal_size, block, window, until):

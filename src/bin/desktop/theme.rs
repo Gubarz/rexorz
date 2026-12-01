@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 // Source colors from the Mac build 2061 theme catalog. Entries 16–255 of
 // each wide-gamut palette are converted to sRGB for the Rex control API.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Theme {
     pub id: String,

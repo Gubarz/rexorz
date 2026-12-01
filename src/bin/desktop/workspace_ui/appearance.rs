@@ -35,6 +35,54 @@ async fn apply_theme_color(
     }))
 }
 
+async fn import_theme(args: Value, cx: &mut gpui::AsyncWindowContext) -> anyhow::Result<Value> {
+    use crate::theme::import;
+    use anyhow::{Context as _, ensure};
+
+    let picker = args.is_null() || args.as_object().is_some_and(|object| object.is_empty());
+    let path = if picker {
+        let choice = cx.update(|_, cx| cx.prompt_for_paths(import::picker_options()))?;
+        let Some(path) = choice.await??.and_then(|mut paths| paths.pop()) else {
+            return Ok(Value::Null);
+        };
+        Some(path)
+    } else if let Some(path) = args.get("path") {
+        ensure!(
+            args.as_object().is_some_and(|object| object.len() == 1),
+            "pass either path or name and colors"
+        );
+        Some(PathBuf::from(
+            path.as_str()
+                .filter(|p| !p.is_empty())
+                .context("path must be a non-empty string")?,
+        ))
+    } else {
+        None
+    };
+    let saved = cx
+        .background_spawn(async move {
+            match path {
+                Some(path) => import::from_path(&path),
+                None => import::from_inline(args),
+            }
+        })
+        .await?;
+    let change = if picker {
+        Change::ImportedTheme {
+            dark: saved.dark,
+            name: saved.id.clone(),
+        }
+    } else {
+        Change::Theme {
+            dark: saved.dark,
+            name: saved.id.clone(),
+        }
+    };
+    let receipt = cx.update(|_, cx| cx.global::<Preferences>().set_persisted(change))??;
+    receipt.await.context("preference writer stopped")??;
+    Ok(json!({"id":saved.id,"name":saved.name,"dark":saved.dark}))
+}
+
 #[derive(Default)]
 pub(super) struct AppearanceState {
     hovered_toolbar: bool,
@@ -629,13 +677,17 @@ impl WorkspaceUi {
             "client.pane_header.reveal" => {
                 self.appearance.reveal_header = self.active_id().map(|id| (id.to_owned(), end))
             }
-            crate::theme::SET_COLOR => {
+            crate::theme::SET_COLOR | "client.theme.import" => {
+                let import = action == "client.theme.import";
                 let args = args.clone();
                 let reply = self.external_call.take().zip(self.commands.clone());
                 cx.spawn_in(window, async move |view, cx| {
-                    let result = apply_theme_color(&args, cx)
-                        .await
-                        .map_err(|e| e.to_string());
+                    let result = if import {
+                        import_theme(args, cx).await
+                    } else {
+                        apply_theme_color(&args, cx).await
+                    }
+                    .map_err(|e| e.to_string());
                     if let Err(message) = &result {
                         let _ = view.update_in(cx, |ui, _, cx| {
                             ui.connection_notice(Some(message.clone()), cx);
@@ -652,10 +704,6 @@ impl WorkspaceUi {
                 .detach();
                 return true;
             }
-            "client.theme.import" => {
-                self.import_theme(args, window, cx);
-                return true;
-            }
             _ => return false,
         }
         let timer = cx
@@ -668,68 +716,6 @@ impl WorkspaceUi {
         .detach();
         cx.notify();
         true
-    }
-
-    fn import_theme(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        use anyhow::{Context as _, Result, anyhow};
-        let path = args.get("path").map(|v| {
-            v.as_str()
-                .filter(|p| !p.is_empty())
-                .map(PathBuf::from)
-                .ok_or_else(|| anyhow!("path must be a non-empty path"))
-        });
-        let picker = path
-            .is_none()
-            .then(|| cx.prompt_for_paths(crate::theme::import::picker_options()));
-        let request = self.external_call.take();
-        let commands = self.commands.clone();
-        cx.spawn_in(window, async move |view, cx| {
-            let selected = async {
-                if let Some(path) = path {
-                    return path.map(Some);
-                }
-                Ok(picker
-                    .context("theme file picker was not opened")?
-                    .await??
-                    .and_then(|mut paths| paths.pop()))
-            }
-            .await;
-            let outcome: Result<_> = match selected {
-                Ok(Some(path)) => cx
-                    .background_spawn(async move { crate::theme::import::from_path(&path) })
-                    .await
-                    .map(Some),
-                Ok(None) => Ok(None),
-                Err(e) => Err(e),
-            };
-            let result = view.update_in(cx, |ui, _, cx| {
-                let result = outcome.and_then(|theme| {
-                    if let Some(theme) = theme {
-                        cx.global::<Preferences>().set(Change::ImportedTheme {
-                            dark: theme.dark,
-                            name: theme.id.clone(),
-                        })?;
-                    }
-                    Ok(())
-                });
-                if let Err(e) = &result {
-                    ui.connection_notice(Some(format!("Couldn’t import theme — {e:#}")), cx);
-                }
-                result
-            });
-            if let (Some(request), Some(commands)) = (request, commands) {
-                let outcome = result.and_then(|v| v);
-                let message = outcome.as_ref().err().map(|e| format!("{e:#}"));
-                let _ = commands.reply_perform(
-                    request.call_id,
-                    match message.as_deref() {
-                        Some(e) => Err(("failed", e)),
-                        None => Ok(Value::Null),
-                    },
-                );
-            }
-        })
-        .detach();
     }
 
     pub(super) fn appearance_input(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

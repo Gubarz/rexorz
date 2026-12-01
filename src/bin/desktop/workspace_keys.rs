@@ -407,7 +407,7 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
             }
             crate::theme::SET_COLOR => {
                 action["description"] = json!(
-                    "Edit one color of the active terminal theme. Bundled themes are copied. The current appearance mode is preserved."
+                    "Edit one color of the active terminal theme. Bundled themes are copied. The current appearance mode is preserved. To create a named theme with a complete palette, use client.theme.import."
                 );
                 Some((
                     json!({
@@ -421,7 +421,6 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
                     vec!["slot", "color"],
                 ))
             }
-            "client.theme.import" => Some((json!({"path":{"type":"string"}}), vec![])),
             "pane.go_to_directory" | "pane.insert_path" | "pane.download" => {
                 Some((json!({"path":{"type":"string","minLength":1}}), vec![]))
             }
@@ -511,6 +510,11 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
         };
         if let Some((properties, required)) = schema {
             action["args"] = json!({"type":"object","properties":properties,"required":required});
+        } else if name == "client.theme.import" {
+            action["description"] = json!(
+                "Create a named Rexorz terminal theme from inline colors or a Ghostty or iTerm file. See args.examples for a complete palette."
+            );
+            action["args"] = theme_import_schema();
         } else if let Some(spec) = crate::options::find(name) {
             action["args"] = spec.schema();
         } else if let Some(schema) = crate::workspace_ui::updates::update_schema(name) {
@@ -519,6 +523,46 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
         actions.push(action);
     }
     json!({"actions": actions, "defaults": keymap_defaults(preset)})
+}
+
+fn theme_import_schema() -> Value {
+    let rgb = json!({"type":"string","pattern":"^#?[0-9a-fA-F]{6}$"});
+    json!({
+        "type": "object",
+        "description": "Adapt examples[0] and pass the JSON to rex -C <client> do client.theme.import --args '<JSON>'. The client selects the dark or light slot from the background and foreground brightness. Inline and file imports preserve Auto. The Tint With Theme setting controls whether the palette also colors the interface.",
+        "additionalProperties": false,
+        "oneOf": [
+            {"maxProperties": 0}, {"required": ["path"], "maxProperties": 1},
+            {"required": ["name", "colors"], "maxProperties": 2}
+        ],
+        "properties": {
+            "path": {"type":"string","minLength":1,"description":"Path on the Rexorz client machine. An empty argument object opens its file picker."},
+            "name": {"type":"string","pattern":"\\S","description":"Display name in Settings > Themes."},
+            "colors": {
+                "type":"object","required":["background","foreground"],"additionalProperties":false,
+                "description":"Choose readable foreground/background, cursor/text and selection/text pairs. Omitted cursor and selection colors use the foreground and background.",
+                "properties": {
+                    "background":rgb, "foreground":rgb, "cursor":rgb, "cursor_text":rgb,
+                    "selection_background":rgb, "selection_foreground":rgb,
+                    "palette":{
+                        "type":"array","maxItems":256,"items":rgb,
+                        "description":"Supply ANSI black, red, green, yellow, blue, magenta, cyan and white, then their bright variants. Entries 16–255 are optional and use the extended-palette setting. Omitted entries use terminal defaults."
+                    }
+                }
+            }
+        },
+        "examples": [{
+            "name":"HTB Night",
+            "colors":{
+                "background":"#111927","foreground":"#A4B1CD","cursor":"#9FEF00","cursor_text":"#111927",
+                "selection_background":"#30445C","selection_foreground":"#FFFFFF",
+                "palette":[
+                    "#111927","#FF3E3E","#9FEF00","#FFAF00","#4A9EFF","#9F00FF","#2EE7B6","#A4B1CD",
+                    "#53647D","#FF7878","#C5FF52","#FFD166","#82B9FF","#C983FF","#71F5D6","#FFFFFF"
+                ]
+            }
+        }]
+    })
 }
 
 pub(super) const COPY_MODE: &str = "copy_mode";

@@ -243,6 +243,10 @@ fn parse(path: &Path, data: &[u8]) -> Result<Theme> {
         || data.starts_with(b"bplist")
         || data.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'<');
     let values = if plist { iterm(data)? } else { ghostty(data)? };
+    theme_from_fields(name, &values)
+}
+
+fn theme_from_fields(name: &str, values: &BTreeMap<String, String>) -> Result<Theme> {
     let bg = values
         .get("background")
         .map(String::as_str)
@@ -304,11 +308,59 @@ pub(crate) fn from_path(path: &Path) -> Result<Arc<Theme>> {
     persist(parse(path, &read_file(path)?)?, false)
 }
 
+pub(crate) fn from_inline(args: serde_json::Value) -> Result<Arc<Theme>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct InlineTheme {
+        name: String,
+        colors: BTreeMap<String, serde_json::Value>,
+    }
+
+    let InlineTheme { name, colors } = serde_json::from_value(args)?;
+    let name = name.trim();
+    ensure!(!name.is_empty(), "theme name must contain text");
+    ensure!(
+        colors.contains_key("background") && colors.contains_key("foreground"),
+        "colors must include background and foreground"
+    );
+    let mut fields = BTreeMap::new();
+    let mut insert = |key: String, value: &serde_json::Value| -> Result<()> {
+        let rgb = value
+            .as_str()
+            .and_then(parse_color)
+            .with_context(|| format!("expected a six-digit RGB hex color for {key}"))?;
+        fields.insert(key, format!("{rgb:06x}"));
+        Ok(())
+    };
+    for (key, value) in colors {
+        if key == "palette" {
+            let entries = value
+                .as_array()
+                .context("palette must be an array of colors")?;
+            ensure!(entries.len() <= 256, "palette allows at most 256 colors");
+            for (index, color) in entries.iter().enumerate() {
+                insert(format!("palette-{index}"), color)?;
+            }
+        } else {
+            let field = match key.as_str() {
+                "background" | "foreground" => key.as_str(),
+                "cursor" => "cursor-color",
+                "cursor_text" => "cursor-text",
+                "selection_background" => "selection-background",
+                "selection_foreground" => "selection-foreground",
+                _ => anyhow::bail!("unknown theme color field {key}"),
+            };
+            insert(field.to_owned(), &value)?;
+        }
+    }
+    persist(theme_from_fields(name, &fields)?, false)
+}
+
 pub(crate) fn save_edited(theme: Theme) -> Result<Arc<Theme>> {
     persist(theme, true)
 }
 
-fn persist(theme: Theme, replace: bool) -> Result<Arc<Theme>> {
+fn persist(mut theme: Theme, replace: bool) -> Result<Arc<Theme>> {
     ensure!(
         theme.id.strip_prefix("imported-").is_some_and(|id| {
             !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
@@ -316,20 +368,39 @@ fn persist(theme: Theme, replace: bool) -> Result<Arc<Theme>> {
         "invalid custom theme identifier"
     );
     let mut themes = catalog().write().unwrap_or_else(|e| e.into_inner());
-    let existing = themes.iter().position(|entry| entry.id == theme.id);
-    if !replace && let Some(index) = existing {
-        return Ok(themes[index].clone());
-    }
     let out = directory()?;
     fs::create_dir_all(&out)?;
-    let mut staged = tempfile::NamedTempFile::new_in(&out)?;
-    serde_json::to_writer(staged.as_file_mut(), &theme)?;
-    staged.flush()?;
-    staged.as_file().sync_all()?;
-    staged.persist(out.join(format!("{}.json", theme.id)))?;
+    let base = theme.id.clone();
+    let mut copy = 0usize;
+    loop {
+        let path = out.join(format!("{}.json", theme.id));
+        if !replace && path.try_exists()? {
+            let saved: Theme = serde_json::from_slice(&read_file(&path)?)?;
+            if theme == saved {
+                break;
+            }
+            // Editing a custom theme keeps its ID. Preserve that edit on reimport.
+            copy += 1;
+            theme.id = format!("{base}-{copy:x}");
+            continue;
+        }
+        let mut staged = tempfile::NamedTempFile::new_in(&out)?;
+        serde_json::to_writer(staged.as_file_mut(), &theme)?;
+        staged.flush()?;
+        staged.as_file().sync_all()?;
+        if replace {
+            staged.persist(path)?;
+        } else if let Err(e) = staged.persist_noclobber(path) {
+            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(e.into());
+        }
+        break;
+    }
     let theme = Arc::new(theme);
-    if let Some(index) = existing {
-        themes[index] = theme.clone();
+    if let Some(entry) = themes.iter_mut().find(|entry| entry.id == theme.id) {
+        *entry = theme.clone();
     } else {
         themes.push(theme.clone());
     }
