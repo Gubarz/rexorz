@@ -297,9 +297,9 @@ def exercise(binary, directory, cleanup, mode=None):
     def order():
         return [w["window_id"] for w in state()["windows"]]
 
-    def perform(action, **args):
+    def perform(action_name, **args):
         return rex(
-            "-C", client, "do", "-s", session, action, "--args", json.dumps(args)
+            "-C", client, "do", "-s", session, action_name, "--args", json.dumps(args)
         )
 
     def terminal_size(block):
@@ -850,6 +850,32 @@ def exercise(binary, directory, cleanup, mode=None):
         close_window(process, window)
         return
 
+    if mode == "--window-surfaces":
+        from window_surfaces import check_window_surfaces, prepare_client_decorations
+
+        prepare_client_decorations(x, cleanup)
+        session = json.loads(rex("new", "--json"))["session_id"]
+        process, window = workspace("--session", session)
+        client = until(
+            "window surface workspace registration", lambda: client_id(process.pid)
+        )
+        check_window_surfaces(perform, window, x, titled_window, dismiss_window, until)
+        close_window(process, window)
+        return
+
+    if mode == "--agent-settings":
+        from agent_settings import check_agent_settings
+
+        session = json.loads(rex("new", "--json"))["session_id"]
+        process, window = workspace("--session", session)
+        client = until(
+            "settings API workspace registration", lambda: client_id(process.pid)
+        )
+        advertised = json.loads(rex("-C", client, "actions", "--json"))["actions"]
+        check_agent_settings(directory, perform, advertised)
+        close_window(process, window)
+        return
+
     if mode in ("--files", "--rex-open"):
         from file_actions import check_files, check_rex_open
 
@@ -889,20 +915,27 @@ def exercise(binary, directory, cleanup, mode=None):
             for a in json.loads(rex("-C", client, "actions", "--json"))["actions"]
             if a["kind"] == "client"
         }
-        expected = documented | {
-            "pane.download",
-            "client.scratchpad.toggle",
-            "client.host.discover",
-            "client.browser.open",
-            "rexorz.browser.split",
-            "session.new.with_layout",
-            "session.layout.save_current",
-            "client.custom_action.run",
-            "rexorz.settings.custom_actions",
-            "client.setting.remote_hosts.background_panes.warm",
-            "client.host.open_in_new_window",
-            "client.url.open",
-        }
+        from agent_settings import REQUIRED_ACTIONS
+
+        expected = (
+            documented
+            | REQUIRED_ACTIONS
+            | {
+                "pane.download",
+                "client.scratchpad.toggle",
+                "client.host.discover",
+                "client.browser.open",
+                "rexorz.browser.split",
+                "session.new.with_layout",
+                "session.layout.save_current",
+                "client.custom_action.run",
+                "rexorz.settings.custom_actions",
+                "client.setting.remote_hosts.background_panes.warm",
+                "client.host.open_in_new_window",
+                "client.url.open",
+            }
+        )
+        expected.update(json.loads(perform("client.settings.get"))["values"])
         assert advertised == expected, (expected - advertised, advertised - expected)
         check_files(
             directory,
@@ -1455,6 +1488,8 @@ if __name__ == "__main__":
     modes = sys.argv[4:] if private else sys.argv[2:]
     modes_available = (
         *WORKSPACE_MODES,
+        "agent-settings",
+        "window-surfaces",
         "terminal-browser",
         "login-host",
         "benchmark-local",

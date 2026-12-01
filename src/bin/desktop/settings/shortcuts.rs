@@ -4,7 +4,7 @@ use crate::{
     workspace_keys::Chord,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, rc::Rc, sync::OnceLock};
+use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Clone)]
 pub(super) struct ShortcutAction {
@@ -106,17 +106,11 @@ fn key_label(keys: &[String]) -> String {
 pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> Vec<ShortcutAction> {
     let keymap = KeymapSnapshot::current(owner, prefs.keybind_preset, cx);
     let overrides = bindings::overrides(cx);
-    static BUILTIN: OnceLock<Value> = OnceLock::new();
-    let builtin = BUILTIN.get_or_init(crate::workspace_keys::default_keymap_request);
-    let mut declarations = BTreeMap::new();
-    for action in bindings::items(&builtin["actions"]).chain(bindings::items(&keymap["actions"])) {
-        if let Some(id) = action["name"].as_str() {
-            declarations.entry(id).or_insert(action);
-        }
-    }
+    let declarations = bindings::action_declarations(&keymap);
     let mut rows = BTreeMap::new();
     for (id, action) in &declarations {
-        if *id != crate::custom_actions::ACTION
+        if !crate::workspace_ui::settings_actions::automation_action(id)
+            && *id != crate::custom_actions::ACTION
             && (!id.starts_with("pane.copy_mode.") || *id == "pane.copy_mode.enter")
             && bindings::items(&action["args"]["required"])
                 .next()
@@ -461,7 +455,11 @@ impl Settings {
                 c,
                 cx,
                 move |view, cx| {
-                    view.unbind_shortcut(&target, removal.clone(), cx);
+                    view.change_shortcut(
+                        &target,
+                        bindings::BindingChange::Remove(removal.clone()),
+                        cx,
+                    );
                 },
             )
             .min_h_0()
@@ -502,7 +500,9 @@ impl Settings {
                     false,
                     c,
                     cx,
-                    move |view, cx| view.reset_shortcut(&target, cx),
+                    move |view, cx| {
+                        view.change_shortcut(&target, bindings::BindingChange::Reset, cx);
+                    },
                 )
                 .min_h_0()
                 .px(px(6.)),
@@ -603,93 +603,52 @@ impl Settings {
     }
 
     pub(super) fn save_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(record) = &mut self.shortcuts.record else {
+        let Some(record) = &self.shortcuts.record else {
             return;
         };
-        if record.keys.is_empty() {
-            record.error = Some("Record at least one key.".into());
-            cx.notify();
-            return;
-        }
-        if let Some(original) = record.action.copy.clone() {
-            let keys = record.keys.clone();
-            self.dismiss_recording(window, cx);
-            self.write_copy_shortcut(original, Some(keys), cx);
-            return;
-        }
-        let keymap = KeymapSnapshot::current(
-            self.server.target.source,
-            cx.global::<Preferences>().keybind_preset,
-            cx,
-        );
-        let displaced = bindings::conflicts(
-            &keymap,
-            &record.keys,
-            &json!(record.action.id),
-            &record.action.args,
-        )
-        .cloned()
-        .collect();
-        let edit = bindings::Edit::Rebind {
+        let change = bindings::BindingChange::Assign {
             keys: record.keys.clone(),
             previous: record.previous.clone(),
-            displaced,
         };
         let action = record.action.clone();
-        self.dismiss_recording(window, cx);
-        self.write_shortcut(&action.id, &action.args, edit, cx);
+        if self.change_shortcut(&action, change, cx) {
+            self.dismiss_recording(window, cx);
+        }
     }
 
-    fn unbind_shortcut(
+    fn change_shortcut(
         &mut self,
         action: &ShortcutAction,
-        keys: Vec<String>,
+        change: bindings::BindingChange,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(original) = action.copy.clone() {
-            self.write_copy_shortcut(original, Some(Vec::new()), cx);
-        } else {
-            self.write_shortcut(&action.id, &action.args, bindings::Edit::Remove(keys), cx);
-        }
-    }
-
-    fn reset_shortcut(&mut self, action: &ShortcutAction, cx: &mut Context<Self>) {
-        if let Some(original) = action.copy.clone() {
-            self.write_copy_shortcut(original, None, cx);
-        } else {
-            self.write_shortcut(&action.id, &action.args, bindings::Edit::Reset, cx);
-        }
-    }
-
-    fn write_copy_shortcut(
-        &mut self,
-        original: bindings::CopyBinding,
-        keys: Option<Vec<String>>,
-        cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let keymap = KeymapSnapshot::current(
             self.server.target.source,
             cx.global::<Preferences>().keybind_preset,
             cx,
         );
-        let displaced = bindings::copy_conflicts(
-            &original,
-            keys.as_deref().unwrap_or(&original.keys),
+        match bindings::prepare_edit(
+            &action.id,
+            &action.args,
+            action.copy.clone(),
+            change,
             &keymap,
             cx,
-        );
-        let action = original.action.clone();
-        let args = original.args.clone();
-        self.write_shortcut(
-            &action,
-            &args,
-            bindings::Edit::CopyMode {
-                original,
-                keys,
-                displaced,
-            },
-            cx,
-        );
+        ) {
+            Ok(edit) => {
+                self.write_shortcut(&action.id, &action.args, edit, cx);
+                true
+            }
+            Err(error) => {
+                if let Some(record) = &mut self.shortcuts.record {
+                    record.error = Some(format!("{error:#}"));
+                } else {
+                    self.error = Some(format!("{error:#}"));
+                }
+                cx.notify();
+                false
+            }
+        }
     }
 
     pub(super) fn write_shortcut(
@@ -893,8 +852,12 @@ impl Settings {
             ShortcutControl::Record(action, previous) => {
                 self.start_recording(action, previous, window, cx)
             }
-            ShortcutControl::Unbind(action, keys) => self.unbind_shortcut(&action, keys, cx),
-            ShortcutControl::Reset(action) => self.reset_shortcut(&action, cx),
+            ShortcutControl::Unbind(action, keys) => {
+                self.change_shortcut(&action, bindings::BindingChange::Remove(keys), cx);
+            }
+            ShortcutControl::Reset(action) => {
+                self.change_shortcut(&action, bindings::BindingChange::Reset, cx);
+            }
             ShortcutControl::ResetAll => {
                 self.write_shortcut("", &Value::Null, bindings::Edit::ResetAll, cx)
             }

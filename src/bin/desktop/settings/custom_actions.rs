@@ -335,38 +335,14 @@ impl Settings {
         }
         self.custom_saving = true;
         self.error = None;
-        let orphan = source
-            .as_ref()
-            .filter(|id| spec.as_ref().is_none_or(|spec| spec.id != **id))
-            .cloned();
-        let save = cx.background_spawn(async move { Catalog::edit(source.as_deref(), spec) });
+        let save = Catalog::save_background(source, spec, cx);
         let show_editor = self.page == Page::CustomActionEditor;
         cx.spawn(async move |view, cx| {
-            let result = match save.await {
-                Ok(catalog) => {
-                    let reset = cx.update(|cx| {
-                        cx.set_global(catalog);
-                        orphan.map(|id| {
-                            crate::shortcuts::save_background(
-                                ACTION.into(),
-                                json!({"id": id}),
-                                crate::shortcuts::Edit::Reset,
-                                cx,
-                            )
-                        })
-                    });
-                    match reset {
-                        Ok(Some(task)) => task.await,
-                        Ok(None) => Ok(()),
-                        Err(error) => Err(error),
-                    }
-                }
-                Err(error) => Err(error),
-            };
+            let result = save.await;
             let _ = view.update(cx, |view, cx| {
                 view.custom_saving = false;
                 match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         if close && show_editor && view.page == Page::CustomActionEditor {
                             view.show(Page::CustomActions, cx);
                         }

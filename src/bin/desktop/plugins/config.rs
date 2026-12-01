@@ -27,9 +27,9 @@ const MAX_PLUGIN_ENTRIES: usize = 1_000;
 #[cfg(unix)]
 const MAX_PLUGIN_BYTES: u64 = 64 * 1024 * 1024;
 
-pub(super) struct Discovery {
-    pub(super) manifests: Vec<PluginManifest>,
-    pub(super) invalid: Vec<InvalidPlugin>,
+pub(crate) struct Discovery {
+    pub(crate) manifests: Vec<PluginManifest>,
+    pub(crate) invalid: Vec<InvalidPlugin>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -60,7 +60,7 @@ fn plugin_manifest_paths(config: &Path) -> Vec<PathBuf> {
     paths
 }
 
-pub(super) fn discover_plugins(config: &Path) -> Discovery {
+pub(crate) fn discover_plugins(config: &Path) -> Discovery {
     discover_manifests(plugin_manifest_paths(config))
 }
 
@@ -211,7 +211,7 @@ fn installed_path(config: &Path, id: &str) -> Result<PathBuf> {
     Ok(installed_manifest(config, id)?.root)
 }
 
-pub(super) fn installed_manifest(config: &Path, id: &str) -> Result<PluginManifest> {
+pub(crate) fn installed_manifest(config: &Path, id: &str) -> Result<PluginManifest> {
     ensure!(valid_id(id), "Invalid plugin ID {id}");
     discover_plugins(config)
         .manifests
@@ -258,7 +258,7 @@ fn open_config(path: &Path) -> Result<Option<File>> {
     }
 }
 
-pub(super) fn read_plugin_config(manifest: &PluginManifest) -> Result<Map<String, Value>> {
+pub(crate) fn read_plugin_config(manifest: &PluginManifest) -> Result<Map<String, Value>> {
     let path = manifest.root.join(PLUGIN_CONFIG);
     let Some(file) = open_config(&path)? else {
         return Ok(Map::new());
@@ -272,7 +272,7 @@ pub(super) fn read_plugin_config(manifest: &PluginManifest) -> Result<Map<String
     serde_json::from_slice(&raw).with_context(|| format!("Reading {}", path.display()))
 }
 
-pub(super) fn resolve_plugin_config(
+pub(crate) fn resolve_plugin_config(
     manifest: &PluginManifest,
     overrides: &Map<String, Value>,
 ) -> Value {

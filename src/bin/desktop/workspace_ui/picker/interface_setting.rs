@@ -48,36 +48,12 @@ impl InterfaceSetting {
             })
             .collect()
     }
-
-    fn change(self, value: &Value) -> Result<Change, String> {
-        if self.is_padding() {
-            let points = value
-                .as_u64()
-                .filter(|n| *n <= u64::from(MAX_PADDING))
-                .ok_or_else(|| format!("Enter a whole number of points from 0 to {MAX_PADDING}"))?;
-            return Ok(Change::Padding {
-                vertical: self == Self::PaddingY,
-                points: points as u16,
-            });
-        }
-        let enabled = value
-            .as_bool()
-            .ok_or_else(|| "value must be true or false".to_owned())?;
-        Ok(match self {
-            Self::FocusFollowsMouse => Change::FocusFollowsMouse(enabled),
-            _ => Change::ExtendedPalette {
-                dark: self == Self::ExtendedDark,
-                enabled,
-            },
-        })
-    }
 }
 
 impl WorkspaceUi {
     pub(in crate::workspace_ui) fn perform_interface_setting(
         &mut self,
         action: &str,
-        args: &Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -93,41 +69,22 @@ impl WorkspaceUi {
         .find(|setting| setting.action() == action) else {
             return false;
         };
-        if let Some(value) = args.get("value") {
-            let outcome = setting
-                .change(value)
-                .map_err(|message| ("bad_request", message))
-                .and_then(|change| {
-                    self.write_preference(change, cx)
-                        .map_err(|error| ("failed", format!("{error:#}")))
-                });
-            if let Err((code, error)) = outcome {
-                if let (Some(request), Some(commands)) =
-                    (self.external_call.take(), self.commands.as_ref())
-                {
-                    let _ = commands.reply_perform(request.call_id, Err((code, &error)));
-                }
-                self.notice = Some(error);
-                cx.notify();
-            }
-        } else {
-            let prefs = cx.global::<Preferences>();
-            let (initial, enabled) = match setting {
-                PaddingX => (prefs.padding_x.to_string(), true),
-                PaddingY => (prefs.padding_y.to_string(), true),
-                ExtendedLight => (String::new(), prefs.extended_light_palette),
-                ExtendedDark => (String::new(), prefs.extended_dark_palette),
-                FocusFollowsMouse => (String::new(), prefs.focus_follows_mouse),
-            };
-            self.open_sheet(Sheet::InterfaceSetting(setting), initial, window, cx);
-            if !enabled
-                && let Some(picker) = self
-                    .picker
-                    .as_mut()
-                    .filter(|p| p.kind == Sheet::InterfaceSetting(setting))
-            {
-                picker.chosen = 1;
-            }
+        let prefs = cx.global::<Preferences>();
+        let (initial, enabled) = match setting {
+            PaddingX => (prefs.padding_x.to_string(), true),
+            PaddingY => (prefs.padding_y.to_string(), true),
+            ExtendedLight => (String::new(), prefs.extended_light_palette),
+            ExtendedDark => (String::new(), prefs.extended_dark_palette),
+            FocusFollowsMouse => (String::new(), prefs.focus_follows_mouse),
+        };
+        self.open_sheet(Sheet::InterfaceSetting(setting), initial, window, cx);
+        if !enabled
+            && let Some(picker) = self
+                .picker
+                .as_mut()
+                .filter(|p| p.kind == Sheet::InterfaceSetting(setting))
+        {
+            picker.chosen = 1;
         }
         true
     }
@@ -147,6 +104,12 @@ impl WorkspaceUi {
             return;
         };
         self.close_sheet(window, cx);
-        self.perform_interface_setting(setting.action(), &json!({"value":points}), window, cx);
+        self.perform(
+            setting.action(),
+            &json!({"value":points}),
+            "palette",
+            window,
+            cx,
+        );
     }
 }

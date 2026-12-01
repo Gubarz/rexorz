@@ -56,10 +56,18 @@ impl Page {
         if interface::appearance_option(action) {
             return Some(Self::Appearance);
         }
-        if let Some(spec) = crate::options::find(action) {
+        if let Some(spec) = crate::preferences::controls::find(action)
+            .map(|setting| &setting.spec)
+            .or_else(|| crate::options::find(action))
+        {
             return Some(match spec.group() {
+                "themes" => Self::Appearance,
+                "interface" if action == "client.setting.interface.appearance.scheme" => {
+                    Self::Appearance
+                }
                 "interface" => Self::Interface,
                 "terminal" => Self::Terminal,
+                "shortcuts" => Self::Shortcuts,
                 group => Self::Section(group),
             });
         }
@@ -69,21 +77,6 @@ impl Page {
             "rexorz.settings.plugins" => Some(Self::Plugins),
             "rexorz.plugins.inspector" => Some(Self::PluginInspector),
             "session.layout.save_current" => Some(Self::Layouts),
-            "client.setting.interface.appearance.scheme"
-            | "client.setting.themes.light.palette"
-            | "client.setting.themes.light.extended_palette"
-            | "client.setting.themes.dark.palette"
-            | "client.setting.themes.dark.extended_palette" => Some(Self::Appearance),
-            "client.setting.interface.pane_padding.horizontal"
-            | "client.setting.interface.pane_padding.vertical"
-            | "client.setting.interface.splits_focus.focus_follows_mouse"
-            | "client.setting.interface.toolbar.layout" => Some(Self::Interface),
-            "client.setting.terminal.typography.size" => Some(Self::Terminal),
-            "client.setting.terminal.typography.font" => Some(Self::Terminal),
-            "client.setting.terminal.cursor.blink"
-            | "client.setting.terminal.cursor.interval"
-            | "client.setting.terminal.cursor.style"
-            | "client.setting.terminal.cursor.force" => Some(Self::Terminal),
             _ => None,
         }
     }
@@ -135,6 +128,7 @@ impl Page {
     }
 }
 
+pub(crate) use plugins::BarPreset;
 pub(super) use server::{ServerTarget, refresh_server_access};
 
 pub(super) fn update_workspace_target(target: ServerTarget, cx: &mut App) {
@@ -662,7 +656,7 @@ impl Settings {
                 .integer_slider(
                     spec,
                     [min, max, default],
-                    controls::integer_value(prefs, spec.id),
+                    prefs.value(spec.id).as_i64().unwrap_or(default),
                     c,
                     cx,
                 ),

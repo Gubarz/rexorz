@@ -29,17 +29,6 @@ pub(super) fn uses_slider(spec: &Spec) -> bool {
     )
 }
 
-pub(super) fn integer_value(prefs: &Preferences, option: &str) -> i64 {
-    if matches!(option, WINDOW_OPACITY | PANE_OPACITY) && !prefs.options.contains_key(option) {
-        i64::from(crate::theme::appearance::opacity(
-            prefs,
-            option == PANE_OPACITY,
-        ))
-    } else {
-        prefs.integer(option)
-    }
-}
-
 pub(super) fn material_enabled(option: &str, style: &str) -> bool {
     use crate::options::appearance::{BLUR, GLASS};
     let glass_control = matches!(option, BLUR | GLASS | WINDOW_OPACITY | PANE_OPACITY);

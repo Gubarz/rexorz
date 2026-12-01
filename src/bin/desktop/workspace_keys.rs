@@ -22,6 +22,19 @@ fn catalog() -> impl Iterator<Item = ActionEntry> {
         .chain(commands::COMMANDS)
         .copied()
         .chain(crate::options::all().map(|s| (s.id, s.title, &[][..])))
+        .chain(crate::preferences::controls::all().map(|s| (s.spec.id, s.spec.title, &[][..])))
+        .chain(
+            crate::workspace_ui::settings_actions::ACTIONS
+                .iter()
+                .copied()
+                .chain(crate::workspace_ui::config_actions::catalog())
+                .chain(
+                    crate::workspace_ui::preference_documents::ACTIONS
+                        .iter()
+                        .copied(),
+                )
+                .map(|(name, title)| (name, title, &[][..])),
+        )
 }
 
 // Later defaults win when two actions share a key. In particular, closing a pane
@@ -42,69 +55,6 @@ const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("client.notice.dismiss", "Dismiss Notice", &["shift+cmd+."]),
     ("client.config.copy_path", "Copy Config File Path", &[]),
     ("client.config.reload", "Reload Config", &[]),
-    (
-        "client.setting.interface.pane_padding.horizontal",
-        "Padding X",
-        &[],
-    ),
-    (
-        "client.setting.interface.pane_padding.vertical",
-        "Padding Y",
-        &[],
-    ),
-    (
-        "client.setting.interface.splits_focus.focus_follows_mouse",
-        "Focus Follows Mouse",
-        &[],
-    ),
-    (
-        "client.setting.themes.light.extended_palette",
-        "Use Extended Light Theme Palette",
-        &[],
-    ),
-    (
-        "client.setting.themes.dark.extended_palette",
-        "Use Extended Dark Theme Palette",
-        &[],
-    ),
-    (
-        "client.setting.interface.appearance.scheme",
-        "Color Scheme",
-        &[],
-    ),
-    (
-        "client.setting.interface.toolbar.layout",
-        "Toolbar Layout",
-        &[],
-    ),
-    ("client.setting.themes.light.palette", "Light Theme", &[]),
-    ("client.setting.themes.dark.palette", "Dark Theme", &[]),
-    (
-        "client.setting.terminal.typography.font",
-        "Terminal Font",
-        &[],
-    ),
-    (
-        "client.setting.terminal.cursor.blink",
-        "Cursor Blink Speed",
-        &[],
-    ),
-    (
-        "client.setting.terminal.cursor.interval",
-        "Cursor Blink Interval",
-        &[],
-    ),
-    ("client.setting.terminal.cursor.style", "Cursor Style", &[]),
-    (
-        "client.setting.terminal.cursor.force",
-        "Force Cursor Style",
-        &[],
-    ),
-    (
-        "client.setting.terminal.typography.size",
-        "Terminal Font Size",
-        &[],
-    ),
     (
         "client.palette.toggle",
         "Command Palette…",
@@ -339,7 +289,8 @@ pub(super) fn palette_commands() -> impl Iterator<Item = (&'static str, &'static
                 | "pane.resize"
                 | "client.key.forward"
                 | "client.palette.toggle"
-        ) || id.starts_with("client.mode.")
+        ) || crate::workspace_ui::settings_actions::automation_action(id)
+            || id.starts_with("client.mode.")
             || (id.starts_with("pane.copy_mode.") && id != "pane.copy_mode.enter");
         (!binding_only).then_some((id, title))
     })
@@ -517,6 +468,16 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
             action["args"] = theme_import_schema();
         } else if let Some(spec) = crate::options::find(name) {
             action["args"] = spec.schema();
+        } else if let Some(setting) = crate::preferences::controls::find(name) {
+            action["args"] = setting.schema();
+            action["description"] = json!(
+                "Set value directly and receive the saved value. Omit value to open Settings. Read current values with client.settings.get."
+            );
+        } else if let Some(schema) = crate::workspace_ui::settings_actions::schema(name)
+            .or_else(|| crate::workspace_ui::config_actions::config_action_schema(name))
+            .or_else(|| crate::workspace_ui::preference_documents::document_action_schema(name))
+        {
+            action["args"] = schema;
         } else if let Some(schema) = crate::workspace_ui::updates::update_schema(name) {
             action["args"] = schema;
         }
@@ -663,6 +624,14 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
     documented.insert("client.url.open");
     documented.insert("rexorz.browser.split");
     documented.insert(crate::options::appearance::SIDEBAR_STATE);
+    documented.extend(crate::preferences::controls::all().map(|setting| setting.spec.id));
+    documented.extend(
+        crate::workspace_ui::settings_actions::ACTIONS
+            .iter()
+            .chain(crate::workspace_ui::preference_documents::ACTIONS)
+            .map(|(id, _)| *id),
+    );
+    documented.extend(crate::workspace_ui::config_actions::catalog().map(|(id, _)| id));
     let request = default_keymap_request();
     let actions = request["actions"].as_array().unwrap();
     let advertised: HashSet<_> = actions
