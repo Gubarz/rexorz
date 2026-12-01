@@ -4,6 +4,8 @@ mod color_math;
 mod picker;
 
 use super::*;
+use crate::options::appearance;
+use crate::theme::appearance::{AppColor, Colors as AppColors, Interface};
 use crate::theme::{ColorSlot, Theme};
 use crate::workspace_ui::hint;
 use anyhow::ensure;
@@ -18,6 +20,25 @@ use std::time::Instant;
 struct ColorTip {
     swatch: u32,
     text: SharedString,
+}
+
+fn application_colors(theme: &Theme, cx: &App) -> AppColors {
+    let prefs = cx.global::<Preferences>();
+    let interface = theme.interface.as_ref();
+    let tint = interface
+        .and_then(|ui| ui.tint)
+        .unwrap_or_else(|| prefs.flag(appearance::TINT));
+    let style = interface
+        .and_then(|ui| ui.style.as_deref())
+        .unwrap_or_else(|| prefs.text(appearance::STYLE));
+    AppColors::resolve(theme, tint, style)
+}
+
+fn theme_color(theme: &Theme, slot: ColorSlot, cx: &App) -> u32 {
+    match slot {
+        ColorSlot::Application(color) => application_colors(theme, cx).color_at(color),
+        _ => theme.color_at(slot),
+    }
 }
 
 impl Render for ColorTip {
@@ -75,19 +96,25 @@ pub(super) struct ThemeEditor {
 
 impl ThemeEditor {
     pub(super) fn active_rgb(&self, cx: &App) -> u32 {
-        parse_hex(self.color.read(cx).value()).unwrap_or_else(|_| self.draft.color_at(self.slot))
+        parse_hex(self.color.read(cx).value())
+            .unwrap_or_else(|_| theme_color(&self.draft, self.slot, cx))
     }
 
     fn preview_color(&self, slot: ColorSlot, cx: &App) -> u32 {
         if slot == self.slot {
             self.active_rgb(cx)
         } else {
-            self.draft.color_at(slot)
+            theme_color(&self.draft, slot, cx)
         }
     }
 
     fn is_modified(&self, slot: ColorSlot, cx: &App) -> bool {
-        self.preview_color(slot, cx) != self.original.color_at(slot)
+        self.preview_color(slot, cx) != theme_color(&self.original, slot, cx)
+    }
+
+    fn set_color(&mut self, slot: ColorSlot, rgb: u32, cx: &App) {
+        let colors = application_colors(&self.draft, cx);
+        self.draft.set_color(slot, rgb, colors);
     }
 
     fn modified_count(&self, cx: &App) -> usize {
@@ -98,6 +125,24 @@ impl ThemeEditor {
         count += (0..=255u8)
             .filter(|i| self.is_modified(ColorSlot::Indexed(*i), cx))
             .count();
+        count += AppColor::ALL
+            .into_iter()
+            .filter(|slot| self.is_modified(ColorSlot::Application(*slot), cx))
+            .count();
+        if let (Some(current), Some(original)) = (&self.draft.interface, &self.original.interface) {
+            count += [
+                current.tint != original.tint,
+                current.active_pane_border != original.active_pane_border,
+                current.style != original.style,
+                current.blur != original.blur,
+                current.window_opacity != original.window_opacity,
+                current.pane_opacity != original.pane_opacity,
+                current.colors.is_some() != original.colors.is_some(),
+            ]
+            .into_iter()
+            .filter(|changed| *changed)
+            .count();
+        }
         if self.draft.dark != self.original.dark {
             count += 1;
         }
@@ -107,7 +152,32 @@ impl ThemeEditor {
 
 impl Settings {
     pub(super) fn edit_theme(&mut self, source: &Theme, cx: &mut Context<Self>) {
-        let draft = source.editable_copy();
+        let prefs = cx.global::<Preferences>();
+        let mut draft = source.editable_copy();
+        draft.interface = Some(Interface {
+            tint: Some(prefs.flag(appearance::TINT)),
+            active_pane_border: Some(if prefs.flag(appearance::BORDER) {
+                prefs.text(appearance::BORDER_COLOR).to_owned()
+            } else {
+                "off".to_owned()
+            }),
+            style: Some(prefs.text(appearance::STYLE).to_owned()),
+            blur: Some(prefs.flag(appearance::BLUR)),
+            window_opacity: Some(if prefs.options.contains_key(appearance::WINDOW_OPACITY) {
+                prefs.integer(appearance::WINDOW_OPACITY) as u8
+            } else {
+                crate::theme::appearance::opacity(prefs, false)
+            }),
+            pane_opacity: Some(if prefs.options.contains_key(appearance::PANE_OPACITY) {
+                prefs.integer(appearance::PANE_OPACITY) as u8
+            } else {
+                crate::theme::appearance::opacity(prefs, true)
+            }),
+            colors: source
+                .interface
+                .as_ref()
+                .and_then(|interface| interface.colors),
+        });
         let original = draft.clone();
         let slot = ColorSlot::Foreground;
         let initial_rgb = draft.color_at(slot);
@@ -143,6 +213,33 @@ impl Settings {
         self.show(Page::ThemeEditor, cx);
     }
 
+    fn sync_application_picker(editor: &mut ThemeEditor, cx: &mut Context<Self>) {
+        let rgb = theme_color(&editor.draft, editor.slot, cx);
+        let hex = format!("#{rgb:06x}");
+        editor.hsv = rgb_to_hsv(rgb, editor.hsv.0);
+        editor.last_hex_synced = hex.clone();
+        editor
+            .color
+            .update(cx, |field, cx| field.set_value(hex, cx));
+    }
+
+    fn set_automatic_application_colors(&mut self, automatic: bool, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.theme_editor else {
+            return;
+        };
+        let colors = application_colors(&editor.draft, cx);
+        editor
+            .draft
+            .interface
+            .get_or_insert_with(Interface::default)
+            .colors = if automatic { None } else { Some(colors) };
+        if matches!(editor.slot, ColorSlot::Application(_)) {
+            Self::sync_application_picker(editor, cx);
+        }
+        self.error = None;
+        cx.notify();
+    }
+
     fn sync_hex_input(&mut self, field: &Entity<OptionField>, cx: &mut Context<Self>) {
         let Some(editor) = &mut self.theme_editor else {
             return;
@@ -152,7 +249,7 @@ impl Settings {
             return;
         }
         if let Ok(rgb) = parse_hex(&raw) {
-            editor.draft.set_color(editor.slot, rgb);
+            editor.set_color(editor.slot, rgb, cx);
             editor.hsv = rgb_to_hsv(rgb, editor.hsv.0);
             editor.last_hex_synced = raw;
             editor.copied_hex = None;
@@ -190,7 +287,7 @@ impl Settings {
         if recompute_hsv {
             editor.hsv = rgb_to_hsv(rgb, editor.hsv.0);
         }
-        editor.draft.set_color(editor.slot, rgb);
+        editor.set_color(editor.slot, rgb, cx);
         let hex = format!("#{rgb:06x}");
         editor.last_hex_synced = hex.clone();
         editor.copied_hex = None;
@@ -218,12 +315,12 @@ impl Settings {
             return;
         }
         if let Ok(current) = parse_hex(editor.color.read(cx).value()) {
-            editor.draft.set_color(editor.slot, current);
+            editor.set_color(editor.slot, current, cx);
         }
         editor.slot = slot;
         editor.drag = None;
         editor.copied_hex = None;
-        let next_rgb = editor.draft.color_at(slot);
+        let next_rgb = theme_color(&editor.draft, slot, cx);
         editor.hsv = rgb_to_hsv(next_rgb, editor.hsv.0);
         let hex = format!("#{next_rgb:06x}");
         editor.last_hex_synced = hex.clone();
@@ -258,7 +355,7 @@ impl Settings {
         let Some(editor) = &self.theme_editor else {
             return;
         };
-        let original_rgb = editor.original.color_at(editor.slot);
+        let original_rgb = theme_color(&editor.original, editor.slot, cx);
         self.commit_picker_rgb(original_rgb, true, cx);
     }
 
@@ -268,7 +365,7 @@ impl Settings {
         };
         editor.draft = editor.original.clone();
         editor.copied_hex = None;
-        let next_rgb = editor.draft.color_at(editor.slot);
+        let next_rgb = theme_color(&editor.draft, editor.slot, cx);
         editor.hsv = rgb_to_hsv(next_rgb, editor.hsv.0);
         let hex = format!("#{next_rgb:06x}");
         editor.last_hex_synced = hex.clone();
@@ -282,6 +379,15 @@ impl Settings {
     fn set_theme_dark(&mut self, dark: bool, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.theme_editor {
             editor.draft.dark = dark;
+            if matches!(editor.slot, ColorSlot::Application(_))
+                && editor
+                    .draft
+                    .interface
+                    .as_ref()
+                    .is_none_or(|ui| ui.colors.is_none())
+            {
+                Self::sync_application_picker(editor, cx);
+            }
             cx.notify();
         }
     }
@@ -297,16 +403,19 @@ impl Settings {
         let Some(editor) = self.theme_editor.as_mut().filter(|editor| !editor.saving) else {
             return;
         };
-        let name = editor.name.read(cx).value().trim();
+        let name = editor.name.read(cx).value().trim().to_owned();
         let result = (|| {
             ensure!(!name.is_empty(), "Enter a name for the theme.");
             ensure!(
                 name.chars().count() <= 80,
                 "Use up to 80 characters in the theme name."
             );
+            editor.set_color(editor.slot, parse_hex(editor.color.read(cx).value())?, cx);
             let mut theme = editor.draft.clone();
-            theme.name = name.to_owned();
-            theme.set_color(editor.slot, parse_hex(editor.color.read(cx).value())?);
+            theme.name = name.clone();
+            if let Some(interface) = &theme.interface {
+                interface.validate()?;
+            }
             Ok::<_, anyhow::Error>(theme)
         })();
         let theme = match result {
@@ -719,7 +828,7 @@ impl Settings {
         let current_rgb = editor.active_rgb(cx);
         let current_hex = format!("#{current_rgb:06x}");
         let copied = editor.copied_hex.as_deref() == Some(current_hex.as_str());
-        let original_rgb = editor.original.color_at(editor.slot);
+        let original_rgb = theme_color(&editor.original, editor.slot, cx);
         let modified = current_rgb != original_rgb;
         let (r, g, b) = rgb_channels(current_rgb);
         let (h, s, l) = rgb_to_hsl(current_rgb);
@@ -1052,6 +1161,94 @@ impl Settings {
                     .child("Grayscale Ramp (232–255)"),
             )
             .child(gray)
+    }
+
+    fn application_color_controls(
+        &self,
+        editor: &ThemeEditor,
+        c: Colors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let automatic = editor
+            .draft
+            .interface
+            .as_ref()
+            .is_none_or(|ui| ui.colors.is_none());
+        let mode = Self::list_button(
+            "theme-automatic-application-colors",
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child("Automatic Application Colors"),
+                )
+                .child(Self::switch(automatic, c)),
+            c,
+            cx,
+            move |view, cx| view.set_automatic_application_colors(!automatic, cx),
+        );
+        let mut grid = div().flex().flex_col().gap(px(8.));
+        for colors in AppColor::ALL.chunks(3) {
+            let mut row = div().flex().gap(px(8.));
+            for color in colors {
+                let slot = ColorSlot::Application(*color);
+                let color_value = editor.preview_color(slot, cx);
+                let info = slot_info(slot);
+                row = row.child(
+                    Self::button(
+                        format!("application-color-{color:?}"),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .size(px(22.))
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(rgb(c.line))
+                                    .bg(rgb(color_value)),
+                            )
+                            .child(
+                                div().flex().flex_col().min_w_0().child(info.title).child(
+                                    div()
+                                        .font_family("monospace")
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(c.muted))
+                                        .child(format!("#{color_value:06x}")),
+                                ),
+                            ),
+                        slot == editor.slot,
+                        c,
+                        cx,
+                        move |view, cx| view.select_theme_color(slot, cx),
+                    )
+                    .flex_1()
+                    .min_w(px(150.))
+                    .justify_start()
+                    .tooltip(move |_, cx| color_tip(color_value, info.description.clone(), cx)),
+                );
+            }
+            grid = grid.child(row);
+        }
+        Self::section("Application Colors").child(
+            Self::group(c)
+                .child(mode)
+                .child(
+                    div().text_size(px(12.)).text_color(rgb(c.muted))
+                        .child(if automatic {
+                            "Colors follow the terminal palette. Editing a swatch creates custom interface colors."
+                        } else {
+                            "Custom colors apply to the workspace, Settings, and dialogs."
+                        }),
+                )
+                .child(grid),
+        )
     }
 
     pub(super) fn theme_editor_panel(
@@ -1456,5 +1653,6 @@ impl Settings {
             .child(Self::section("Core Terminal Colors").child(Self::group(c).child(core_grid)))
             .child(Self::section("ANSI 16-Color Palette").child(ansi_card))
             .child(Self::section("Extended Palette (16–255)").child(extended_card))
+            .child(self.application_color_controls(editor, c, cx))
     }
 }

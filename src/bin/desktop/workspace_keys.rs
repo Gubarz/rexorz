@@ -407,13 +407,13 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
             }
             crate::theme::SET_COLOR => {
                 action["description"] = json!(
-                    "Edit one color of the active terminal theme. Bundled themes are copied. The current appearance mode is preserved. To create a named theme with a complete palette, use client.theme.import."
+                    "Edit one terminal or application color in the active theme. Bundled themes are copied. The current appearance mode is preserved. To create a complete named theme, use client.theme.import."
                 );
                 Some((
                     json!({
                         "slot": {
                             "type": ["string", "integer"],
-                            "description": "foreground, background, cursor, cursor_text, selection_foreground, selection_background, or a palette index (0–255).",
+                            "description": "foreground, background, cursor, cursor_text, selection_foreground, selection_background, a palette index (0–255), or application_background, application_panel, application_field, application_text, application_muted, application_line, application_selected, application_hover, application_accent.",
                             "minimum": 0, "maximum": 255
                         },
                         "color": {"type":"string","description":"RGB hex color, for example #FF69B4.","pattern":"^#?[0-9a-fA-F]{6}$"}
@@ -548,10 +548,10 @@ fn theme_import_schema() -> Value {
                 "description":"Application appearance saved with this named theme. Choose a coordinated sidebar, toolbar, tabs, settings and controls palette, plus materials and focus ring.",
                 "properties":{
                     "tint":{"type":"boolean","description":"Use terminal theme colors in the sidebar and toolbar."},
-                    "style":{"type":"string","enum":["glass","classic"]},
-                    "blur":{"type":"boolean","description":"Request native background blur in glass style."},
-                    "window_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Application background opacity in percent. Text and controls keep their opacity."},
-                    "pane_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Opacity of terminal backgrounds and padding, including backgrounds painted by terminal programs. Text, cursor and selection highlights remain opaque."},
+                    "style":{"type":"string","enum":["glass","classic"],"description":"Classic uses flat, opaque backgrounds. Glass uses the selected opacity and optional blur."},
+                    "blur":{"type":"boolean","description":"Request native background blur in Glass style when the display supports it. Strength is controlled by the desktop. The reply reports requested, supported and effective blur."},
+                    "window_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Glass application background opacity in percent. Text and controls keep their opacity."},
+                    "pane_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Glass terminal background and padding opacity, including backgrounds painted by programs. Text, cursor and selection highlights remain opaque."},
                     "colors":{
                         "type":"object","additionalProperties":false,
                         "required":["background","panel","field","text","muted","line","selected","hover","accent"],

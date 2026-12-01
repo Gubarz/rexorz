@@ -46,6 +46,123 @@ pub(crate) struct Colors {
     pub accent: u32,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) enum AppColor {
+    #[serde(rename = "application_background")]
+    Background,
+    #[serde(rename = "application_panel")]
+    Panel,
+    #[serde(rename = "application_field")]
+    Field,
+    #[serde(rename = "application_text")]
+    Text,
+    #[serde(rename = "application_muted")]
+    Muted,
+    #[serde(rename = "application_line")]
+    Line,
+    #[serde(rename = "application_selected")]
+    Selected,
+    #[serde(rename = "application_hover")]
+    Hover,
+    #[serde(rename = "application_accent")]
+    Accent,
+}
+
+impl AppColor {
+    pub(crate) const ALL: [Self; 9] = [
+        Self::Background,
+        Self::Panel,
+        Self::Field,
+        Self::Text,
+        Self::Muted,
+        Self::Line,
+        Self::Selected,
+        Self::Hover,
+        Self::Accent,
+    ];
+}
+
+impl Colors {
+    pub(crate) fn resolve(theme: &super::Theme, tint: bool, style: &str) -> Self {
+        if let Some(saved) = theme
+            .interface
+            .as_ref()
+            .and_then(|interface| interface.colors)
+        {
+            return saved;
+        }
+        let mut colors = if theme.dark {
+            Self {
+                background: 0x2e282d,
+                panel: 0x332e34,
+                field: 0x3a343b,
+                selected: 0x484147,
+                line: 0x554e56,
+                text: 0xe4e5e8,
+                muted: 0xa9a5ae,
+                hover: 0x4c454d,
+                accent: theme.palette_color(4),
+            }
+        } else {
+            Self {
+                background: 0xece5ec,
+                panel: 0xfffeff,
+                field: 0xe5dfe6,
+                selected: 0xfffdff,
+                line: 0xd3cdd5,
+                text: 0x23252b,
+                muted: 0x65636a,
+                hover: 0xf3eef3,
+                accent: theme.palette_color(4),
+            }
+        };
+        if tint {
+            for surface in [
+                &mut colors.panel,
+                &mut colors.background,
+                &mut colors.selected,
+                &mut colors.field,
+            ] {
+                *surface = crate::workspace_ui::blend(*surface, theme.background_color(), 0.20);
+            }
+        }
+        if style == "classic" {
+            colors.background = if theme.dark { 0x272729 } else { 0xf0f0f1 };
+            colors.field = crate::workspace_ui::blend(colors.panel, colors.text, 0.09);
+        }
+        colors
+    }
+
+    pub(crate) fn color_at(self, slot: AppColor) -> u32 {
+        match slot {
+            AppColor::Background => self.background,
+            AppColor::Panel => self.panel,
+            AppColor::Field => self.field,
+            AppColor::Text => self.text,
+            AppColor::Muted => self.muted,
+            AppColor::Line => self.line,
+            AppColor::Selected => self.selected,
+            AppColor::Hover => self.hover,
+            AppColor::Accent => self.accent,
+        }
+    }
+
+    pub(crate) fn set_color(&mut self, slot: AppColor, value: u32) {
+        let color = match slot {
+            AppColor::Background => &mut self.background,
+            AppColor::Panel => &mut self.panel,
+            AppColor::Field => &mut self.field,
+            AppColor::Text => &mut self.text,
+            AppColor::Muted => &mut self.muted,
+            AppColor::Line => &mut self.line,
+            AppColor::Selected => &mut self.selected,
+            AppColor::Hover => &mut self.hover,
+            AppColor::Accent => &mut self.accent,
+        };
+        *color = value;
+    }
+}
+
 impl Interface {
     pub(crate) fn validate(&self) -> Result<()> {
         for (id, value) in self.option_values() {

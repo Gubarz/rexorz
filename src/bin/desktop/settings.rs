@@ -53,6 +53,9 @@ enum Page {
 
 impl Page {
     fn for_action(action: &str) -> Option<Self> {
+        if interface::appearance_option(action) {
+            return Some(Self::Appearance);
+        }
         if let Some(spec) = crate::options::find(action) {
             return Some(match spec.group() {
                 "interface" => Self::Interface,
@@ -328,6 +331,7 @@ pub(super) fn edit_layout_snapshot(
 #[derive(Clone, Copy)]
 pub(crate) struct Colors {
     pub(crate) background: u32,
+    pub(crate) tint_enabled: bool,
     pub(crate) blur_supported: bool,
     sidebar: u32,
     pub(crate) field: u32,
@@ -436,9 +440,14 @@ pub(crate) fn list_action_button(
 impl Colors {
     pub(crate) fn appearance(window: &Window, cx: &gpui::App) -> Self {
         let theme = theme::current(window, cx);
+        let tint_enabled = theme
+            .interface
+            .as_ref()
+            .is_none_or(|ui| ui.colors.is_none());
         let mut colors = if theme.dark {
             Self {
                 background: 0x222226,
+                tint_enabled,
                 blur_supported: window.supports_background_blur(),
                 sidebar: 0x2c2c30,
                 field: 0x323236,
@@ -452,6 +461,7 @@ impl Colors {
         } else {
             Self {
                 background: 0xf7f7f8,
+                tint_enabled,
                 blur_supported: window.supports_background_blur(),
                 sidebar: 0xebebed,
                 field: 0xffffff,
@@ -632,15 +642,30 @@ impl Settings {
         c: Colors,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        if matches!(spec.kind, crate::options::Kind::Bool(_))
+            && (!controls::material_enabled(spec.id, prefs.text(crate::options::appearance::STYLE))
+                || (spec.id == crate::options::appearance::TINT && !c.tint_enabled)
+                || (spec.id == crate::options::appearance::BLUR && !c.blur_supported))
+        {
+            let row = Self::value_row(spec.title, Self::switch(prefs.flag(spec.id), c))
+                .id(spec.title)
+                .opacity(0.45);
+            return self.position_preference_row(spec.title, row, cx);
+        }
         let row = match spec.kind {
             crate::options::Kind::Bool(_) => {
                 Self::toggle(spec.title, prefs.flag(spec.id), c, cx, move |enabled| {
                     Change::Option(spec.id, enabled.into())
                 })
             }
-            crate::options::Kind::Integer(min, max, default) if controls::uses_slider(spec) => {
-                self.integer_slider(spec, [min, max, default], prefs, c, cx)
-            }
+            crate::options::Kind::Integer(min, max, default) if controls::uses_slider(spec) => self
+                .integer_slider(
+                    spec,
+                    [min, max, default],
+                    controls::integer_value(prefs, spec.id),
+                    c,
+                    cx,
+                ),
             crate::options::Kind::Integer(min, max, _) => {
                 let value = prefs.value(spec.id).as_i64().unwrap_or(min);
                 Self::stepper(
@@ -968,7 +993,24 @@ impl Settings {
                         },
                     )),
             )
-            .child(self.theme_palette(dark, prefs, c, cx))
+            .child(
+                Self::section("Theme").child(
+                    Self::list_group(c)
+                        .child(self.preference_row(Edit::Theme(dark), prefs, c, cx))
+                        .child(self.position_preference_row(
+                            EXTENDED_PALETTE_LABEL,
+                            Self::toggle(
+                                EXTENDED_PALETTE_LABEL,
+                                prefs.extended_palette(dark),
+                                c,
+                                cx,
+                                move |enabled| Change::ExtendedPalette { dark, enabled },
+                            ),
+                            cx,
+                        )),
+                ),
+            )
+            .child(self.appearance_options(prefs, c, cx))
     }
 
     fn import_terminal_theme(cx: &mut Context<Self>) {
@@ -1026,71 +1068,37 @@ impl Settings {
         .detach();
     }
 
-    fn theme_palette(
-        &self,
-        dark: bool,
-        prefs: &Preferences,
-        c: Colors,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut options = Self::list_group(c);
-        let chosen = prefs
-            .theme(dark)
-            .unwrap_or(if dark { "merino-dark" } else { "merino-light" });
-        for theme in theme::available()
-            .into_iter()
-            .filter(|theme| theme.dark == dark)
-        {
-            let mut swatches = div().flex().items_center().gap(px(3.));
-            for color in theme.preview_colors() {
-                swatches = swatches.child(div().size(px(10.)).rounded_full().bg(rgb(color)));
-            }
-            let label = div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(Self::radio(chosen == theme.id, c))
-                .child(
-                    div()
-                        .w(px(20.))
-                        .h(px(15.))
-                        .rounded(px(3.))
-                        .bg(rgb(theme.background_color()))
-                        .border_1()
-                        .border_color(rgb(c.line)),
-                )
-                .child(div().flex_1().child(theme.name.clone()))
-                .child(swatches);
-            options = options.child(
-                Self::list_button(theme.id.clone(), label, c, cx, move |view, cx| {
-                    view.change(
-                        Change::Theme {
-                            dark,
-                            name: theme.id.clone(),
-                        },
-                        cx,
-                    )
-                })
-                .w_full(),
-            );
+    fn theme_preview(theme: &theme::Theme, selected: Option<bool>, c: Colors) -> Div {
+        let mut swatches = div().flex().items_center().gap(px(3.));
+        for color in theme.preview_colors() {
+            swatches = swatches.child(div().size(px(10.)).rounded_full().bg(rgb(color)));
         }
         div()
+            .w_full()
             .flex()
-            .flex_col()
+            .items_center()
             .gap(px(10.))
-            .child(Self::list_group(c).child(self.position_preference_row(
-                EXTENDED_PALETTE_LABEL,
-                Self::toggle(
-                    EXTENDED_PALETTE_LABEL,
-                    prefs.extended_palette(dark),
-                    c,
-                    cx,
-                    move |enabled| Change::ExtendedPalette { dark, enabled },
-                ),
-                cx,
-            )))
-            .child(options)
+            .when_some(selected, |row, selected| {
+                row.child(Self::radio(selected, c))
+            })
+            .child(
+                div()
+                    .w(px(20.))
+                    .h(px(15.))
+                    .flex_shrink_0()
+                    .rounded(px(3.))
+                    .bg(rgb(theme.background_color()))
+                    .border_1()
+                    .border_color(rgb(c.line)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(theme.name.clone()),
+            )
+            .child(swatches)
     }
 
     fn terminal(&self, prefs: &Preferences, c: Colors, cx: &mut Context<Self>) -> Div {
@@ -1302,10 +1310,7 @@ impl Render for Settings {
             .when(self.page == Page::ThemeEditor, |root| {
                 root.child(self.picker_drag_tracker(cx))
             })
-            .when(
-                matches!(self.page, Page::Interface | Page::Section("notifications")),
-                |root| root.child(Self::slider_drag_tracker(cx)),
-            )
+            .child(Self::slider_drag_tracker(cx))
             .children(crate::workspace_ui::window_resize_handles(window))
             .children(self.render_preference(c, dark, corner_radius, window, cx))
             .children(self.render_shortcut_record(&prefs, c, cx))

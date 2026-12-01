@@ -17,8 +17,17 @@ async fn apply_theme_color(
     static EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let edit = crate::theme::ColorEdit::deserialize(args)?;
     let _guard = EDIT.lock().await;
-    let mut theme = cx.update(|window, cx| crate::theme::current(window, cx).editable_copy())?;
-    theme.set_color(edit.slot, edit.color);
+    let theme = cx.update(|window, cx| {
+        let mut theme = crate::theme::current(window, cx).editable_copy();
+        let prefs = cx.global::<Preferences>();
+        let colors = crate::theme::appearance::Colors::resolve(
+            &theme,
+            prefs.flag(opt::TINT),
+            prefs.text(opt::STYLE),
+        );
+        theme.set_color(edit.slot, edit.color, colors);
+        theme
+    })?;
     let saved = cx
         .background_spawn(async move { crate::theme::import::save_edited(theme) })
         .await?;
