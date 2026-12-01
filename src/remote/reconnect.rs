@@ -1,4 +1,4 @@
-use super::{SshTunnel, network_path};
+use super::{SshPromptMode, SshTunnel, network_path};
 use anyhow::{Context, Result};
 use std::{
     os::unix::fs::{PermissionsExt, symlink},
@@ -21,17 +21,7 @@ pub struct WorkspaceTunnel {
 }
 
 #[cfg(feature = "desktop")]
-pub type SshStartup = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
-
-#[cfg(feature = "desktop")]
-pub async fn wait_ssh_start(mut startup: SshStartup) -> Result<()> {
-    startup
-        .wait_for(Option::is_some)
-        .await?
-        .clone()
-        .context("SSH startup did not report a result")?
-        .map_err(anyhow::Error::msg)
-}
+pub use super::{SshStartup, SshStartupState, wait_ssh_start};
 
 enum Shutdown {
     Ssh(SshWorker),
@@ -129,16 +119,27 @@ pub fn install_signal_handlers() -> Result<()> {
 impl WorkspaceTunnel {
     #[cfg(feature = "desktop")]
     pub fn start_ssh(address: String, agent: Option<PathBuf>) -> Result<(Self, SshStartup)> {
-        let (ready, waiting) = tokio::sync::watch::channel(None);
-        let tunnel = Self::spawn_ssh(address, agent, move |result| {
-            ready.send_replace(Some(result.map_err(|error| format!("{error:#}"))));
-        })?;
+        let (ready, waiting) = tokio::sync::watch::channel(SshStartupState::default());
+        let progress = ready.clone();
+        let tunnel = Self::spawn_ssh(
+            address,
+            agent,
+            SshPromptMode::Graphical,
+            move |detail| progress.send_modify(|state| state.detail = detail.to_owned()),
+            move |result| {
+                ready.send_modify(|state| {
+                    state.result = Some(result.map_err(|error| format!("{error:#}")));
+                });
+            },
+        )?;
         Ok((tunnel, waiting))
     }
 
     fn spawn_ssh(
         address: String,
         agent: Option<PathBuf>,
+        prompt_mode: SshPromptMode,
+        progress: impl Fn(&str) + Send + Sync + 'static,
         ready: impl FnOnce(Result<()>) + Send + 'static,
     ) -> Result<Self> {
         let dir = tempfile::Builder::new()
@@ -148,14 +149,17 @@ impl WorkspaceTunnel {
         let socket = dir.path().join("server.sock");
         let endpoint = super::ssh_address(&address)?;
         let worker = SshWorker::start(move |stop| {
-            let connected =
-                SshTunnel::start(&address, agent.as_deref(), super::system_prompt, || {
-                    stop.try_recv() != Err(TryRecvError::Empty)
-                })
-                .and_then(|tunnel| {
-                    point_socket(dir.path(), tunnel.socket())?;
-                    Ok(tunnel)
-                });
+            let connected = SshTunnel::start(
+                &address,
+                agent.as_deref(),
+                move |prompt| super::system_prompt(prompt, prompt_mode),
+                progress,
+                || stop.try_recv() != Err(TryRecvError::Empty),
+            )
+            .and_then(|tunnel| {
+                point_socket(dir.path(), tunnel.socket())?;
+                Ok(tunnel)
+            });
             match connected {
                 Ok(tunnel) => {
                     ready(Ok(()));
@@ -172,7 +176,11 @@ impl WorkspaceTunnel {
     }
 
     #[cfg(feature = "desktop")]
-    pub fn connect_endpoint(address: &str, agent: Option<&Path>) -> Result<Self> {
+    pub fn connect_endpoint(
+        address: &str,
+        agent: Option<&Path>,
+        progress: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Result<Self> {
         if super::hosts::is_web_address(address) {
             let endpoint = super::https::WebEndpoint::new(address)?;
             let address = endpoint.address().to_owned();
@@ -217,14 +225,21 @@ impl WorkspaceTunnel {
                 _shutdown: Shutdown::Web(Mutex::new(Some(close))),
             });
         }
-        Self::connect_with_agent(address, agent)
+        Self::connect_with_agent(address, agent, SshPromptMode::Graphical, progress)
     }
 
-    pub fn connect_with_agent(address: &str, agent: Option<&Path>) -> Result<Self> {
+    pub fn connect_with_agent(
+        address: &str,
+        agent: Option<&Path>,
+        prompt_mode: SshPromptMode,
+        progress: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Result<Self> {
         let (ready, connected) = mpsc::sync_channel(1);
         let tunnel = Self::spawn_ssh(
             address.to_owned(),
             agent.map(Path::to_owned),
+            prompt_mode,
+            progress,
             move |result| {
                 let _ = ready.send(result);
             },
@@ -298,6 +313,7 @@ fn supervise(
                 address,
                 agent,
                 |_| Ok(None),
+                |_| {},
                 || stop.try_recv() != Err(TryRecvError::Empty),
             );
             if let Ok(next) = connect

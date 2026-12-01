@@ -232,6 +232,7 @@ fn answer(path: &Path) -> Result<()> {
     let mut bytes = Vec::new();
     stream.take(MAX as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= MAX, "SSH answer exceeds size limit");
+    ensure!(!bytes.is_empty(), "SSH prompt cancelled");
     let answer: String = serde_json::from_slice(&bytes).context("SSH prompt cancelled")?;
     ensure!(
         kind != "confirm" || affirmative(&answer),

@@ -230,6 +230,7 @@ impl WorkspaceUi {
                 return;
             }
         };
+        let progress = crate::hosts::connection_progress(None, window, cx);
         let task = cx.background_spawn(async move {
             let layouts = crate::layouts::LayoutCatalog::load()?;
             let mut tunnel = None;
@@ -244,10 +245,17 @@ impl WorkspaceUi {
                 let agent = ssh_agent(&preferences);
                 let mut error = anyhow!("No supported endpoint is configured for {label}");
                 for address in candidates {
-                    match crate::hosts::connect_workspace_endpoint(&address, &agent) {
+                    match crate::hosts::connect_workspace_endpoint(
+                        &address,
+                        &agent,
+                        progress.clone(),
+                    ) {
                         Ok(connected) => {
                             tunnel = Some(connected);
                             break;
+                        }
+                        Err(failure) if !rex_client::remote::hosts::is_web_address(&address) => {
+                            return Err(failure);
                         }
                         Err(failure) => error = failure,
                     }

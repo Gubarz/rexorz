@@ -15,29 +15,22 @@ pub fn shutdown_all() {
 }
 
 #[cfg(feature = "desktop")]
-pub use web::{SshStartup, WorkspaceTunnel, wait_ssh_start};
+pub use super::{SshStartup, SshStartupState, wait_ssh_start};
+#[cfg(feature = "desktop")]
+pub use web::WorkspaceTunnel;
 
 #[cfg(feature = "desktop")]
 mod web {
-    use super::super::{hosts, https::WebEndpoint, operations};
-    use anyhow::{Context, Result, bail};
+    use super::super::{
+        SshPromptMode, SshStartup, SshStartupState, hosts, https::WebEndpoint, operations,
+    };
+    use anyhow::{Result, bail};
     use std::{
         path::{Path, PathBuf},
         sync::{Mutex, mpsc},
         thread,
     };
     use tokio::{sync::oneshot, task::JoinSet};
-
-    pub type SshStartup = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
-
-    pub async fn wait_ssh_start(mut startup: SshStartup) -> Result<()> {
-        startup
-            .wait_for(Option::is_some)
-            .await?
-            .clone()
-            .context("SSH startup did not report a result")?
-            .map_err(anyhow::Error::msg)
-    }
 
     pub struct WorkspaceTunnel {
         socket: PathBuf,
@@ -46,9 +39,18 @@ mod web {
     }
 
     impl WorkspaceTunnel {
-        pub fn connect_endpoint(address: &str, agent: Option<&Path>) -> Result<Self> {
+        pub fn connect_endpoint(
+            address: &str,
+            agent: Option<&Path>,
+            progress: impl Fn(&str) + Send + Sync + 'static,
+        ) -> Result<Self> {
             if !hosts::is_web_address(address) {
-                return Self::connect_with_agent(address, agent);
+                return Self::connect_with_agent(
+                    address,
+                    agent,
+                    SshPromptMode::Graphical,
+                    progress,
+                );
             }
             let endpoint = WebEndpoint::new(address)?;
             let address = endpoint.address().to_owned();
@@ -96,13 +98,26 @@ mod web {
             })
         }
 
-        pub fn connect_with_agent(_: &str, _: Option<&Path>) -> Result<Self> {
+        pub fn connect_with_agent(
+            _: &str,
+            _: Option<&Path>,
+            _: SshPromptMode,
+            _: impl Fn(&str) + Send + Sync + 'static,
+        ) -> Result<Self> {
             bail!("Use an HTTPS endpoint on Windows")
         }
 
         pub fn start_ssh(address: String, agent: Option<PathBuf>) -> Result<(Self, SshStartup)> {
-            let tunnel = Self::connect_with_agent(&address, agent.as_deref())?;
-            let (_, ready) = tokio::sync::watch::channel(Some(Ok(())));
+            let tunnel = Self::connect_with_agent(
+                &address,
+                agent.as_deref(),
+                SshPromptMode::Graphical,
+                |_| {},
+            )?;
+            let (_, ready) = tokio::sync::watch::channel(SshStartupState {
+                result: Some(Ok(())),
+                detail: String::new(),
+            });
             Ok((tunnel, ready))
         }
 

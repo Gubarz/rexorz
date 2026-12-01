@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use std::fmt;
 
 pub(crate) const MAX: u64 = 29;
-pub(crate) const KEYMAP: u64 = 1;
 pub(crate) const BLOCK_OWNERSHIP: u64 = 1;
 pub(crate) const LISTENING_PORTS: u64 = 15;
 pub(crate) const IDEMPOTENT_CREATION: u64 = 26;
@@ -63,7 +62,6 @@ pub(super) fn key_creation(revision: u64, method: &str, payload: &mut Value) -> 
 
 pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Result<()> {
     let minimum = match method {
-        "client.keymap" => KEYMAP,
         "client.action"
         | "server.config_reload"
         | "session.move"
@@ -176,7 +174,6 @@ mod tests {
     #[test]
     fn rejects_features_below_their_api_revision() -> Result<()> {
         for (method, minimum) in [
-            ("client.keymap", 1),
             ("session.own_block", 1),
             ("session.move", 1),
             ("server.stop", 4),

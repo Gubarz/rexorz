@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 #[cfg(unix)]
-use rex_client::remote::reconnect::WorkspaceTunnel;
+use rex_client::remote::{SshPromptMode, reconnect::WorkspaceTunnel};
 use rex_client::{
     connection::Attachment, endpoint::local_socket, remote::reconnect, terminal::TerminalMirror,
     workflow,
@@ -73,7 +73,14 @@ async fn main() -> Result<ExitCode> {
     let tunnel = match args.ssh {
         Some(address) => Some(
             tokio::task::spawn_blocking(move || {
-                WorkspaceTunnel::connect_with_agent(&address, None)
+                WorkspaceTunnel::connect_with_agent(
+                    &address,
+                    None,
+                    SshPromptMode::Automatic,
+                    |detail| {
+                        eprintln!("{detail}");
+                    },
+                )
             })
             .await??,
         ),

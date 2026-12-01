@@ -339,7 +339,7 @@ async fn retry_terminal_open<T>(mut open: impl AsyncFnMut() -> Result<T>) -> Res
 }
 
 impl PaneConnection {
-    async fn open(target: PaneTarget) -> Result<Self> {
+    async fn open(target: PaneTarget, updates: &async_channel::Sender<Update>) -> Result<Self> {
         Ok(match target {
             PaneTarget::Pinned {
                 socket,
@@ -349,7 +349,10 @@ impl PaneConnection {
                 remote,
             } => {
                 if let Some(startup) = startup {
-                    rex_client::remote::reconnect::wait_ssh_start(startup).await?;
+                    rex_client::remote::reconnect::wait_ssh_start(startup, |detail| {
+                        let _ = updates.try_send(Update::Status(Some(detail.to_owned())));
+                    })
+                    .await?;
                 }
                 let (control, data) = retry_terminal_open(async || {
                     Attachment::open_interactive_with_compression(
@@ -618,7 +621,7 @@ impl Worker {
                 let run = async {
                     let mut attachment = tokio::select! {
                         _ = &mut stopping => return Ok(()),
-                        a = PaneConnection::open(target) => a?,
+                        a = PaneConnection::open(target, &updates) => a?,
                     };
                     let result = {
                         let mut handling = Box::pin(follow(

@@ -1,7 +1,7 @@
 //! Use the installed CLI so home selection, local overrides, cache and held
 //! offline changes follow the same rules as other Rex clients.
 
-use super::ssh_address;
+use super::{SshPromptMode, ssh_address};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::process::Stdio;
@@ -52,8 +52,10 @@ pub struct HostCatalog {
     pub warnings: Vec<String>,
 }
 
-fn command(args: &[&str]) -> Result<Vec<u8>> {
-    let output = crate::server_install::command()?
+fn command(args: &[&str], prompt_mode: SshPromptMode) -> Result<Vec<u8>> {
+    let mut child = crate::server_install::command()?;
+    prompt_mode.configure(&mut child);
+    let output = child
         .args(["--autostart=false", "--timeout", "5s", "hosts"])
         .args(args)
         .stdin(Stdio::null())
@@ -68,8 +70,9 @@ fn command(args: &[&str]) -> Result<Vec<u8>> {
 }
 
 pub fn saved_hosts() -> Result<HostCatalog> {
-    let table: Catalog = serde_json::from_slice(&command(&["list", "--json"])?)
-        .context("decoding rex hosts list")?;
+    let table: Catalog =
+        serde_json::from_slice(&command(&["list", "--json"], SshPromptMode::Automatic)?)
+            .context("decoding rex hosts list")?;
     Ok(HostCatalog {
         hosts: table
             .hosts
@@ -84,7 +87,7 @@ pub fn saved_hosts() -> Result<HostCatalog> {
 pub fn add_ssh_host(label: &str, address: &str) -> Result<()> {
     let address = ssh_address(address)?;
     // 'add' is create-only. The CLI and the home server reject conflicting labels.
-    command(&["add", "--", label, &address])?;
+    command(&["add", "--", label, &address], SshPromptMode::Automatic)?;
     Ok(())
 }
 
@@ -99,37 +102,49 @@ pub fn desktop_address(address: &str) -> Result<String> {
 
 /// Use the vendor CLI's discovery policy to locate a Rex network endpoint.
 #[cfg(feature = "desktop")]
-pub fn discover_desktop_address(input: &str) -> Result<String> {
+pub fn discover_desktop_address(
+    input: &str,
+    progress: impl Fn(&str) + Send + Sync + 'static,
+) -> Result<String> {
     let input = input.trim();
-    if is_web_address(input) {
-        return Ok(super::https::parse(input)?.into());
+    if is_web_address(input) || input.contains('/') {
+        return desktop_address(input);
     }
     ensure!(
         !input.is_empty()
-            && !input.contains('/')
             && !input
                 .chars()
                 .any(|character| character.is_whitespace() || character.is_control()),
         "Enter a host name, optional account and port, or an HTTP(S) address"
     );
     super::https::parse(&format!("https://{input}"))?;
-    let output = crate::server_install::command()?
+    let mut child = crate::server_install::command()?;
+    SshPromptMode::Graphical.configure(&mut child);
+    let mut child = child
         .args([
             "--autostart=false",
             "--timeout",
-            "5s",
+            "5m",
             "-S",
             input,
             "whoami",
             "--json",
         ])
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .context("running Rex network discovery")?;
+    let detail = super::ssh_output::LoginOutput::new(progress);
+    let capture = detail.capture(child.stderr.take().context("Rex discovery stderr")?)?;
+    let output = child.wait_with_output();
+    drop(capture);
+    detail.finish();
+    let output = output.context("waiting for Rex network discovery")?;
     ensure!(
         output.status.success(),
         "Rex discovery: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
+        detail.detail()
     );
     #[derive(Deserialize)]
     struct Location {
@@ -137,6 +152,9 @@ pub fn discover_desktop_address(input: &str) -> Result<String> {
     }
     let result: Location =
         serde_json::from_slice(&output.stdout).context("reading the discovered Rex endpoint")?;
+    if result.endpoint.starts_with("ssh://") {
+        return desktop_address(&result.endpoint);
+    }
     let mut endpoint = super::https::parse(&result.endpoint)?;
     if let Some((account, _)) = input.rsplit_once('@')
         && endpoint.username().is_empty()
@@ -151,7 +169,7 @@ pub fn discover_desktop_address(input: &str) -> Result<String> {
 #[cfg(feature = "desktop")]
 pub fn add_desktop_host(label: &str, address: &str) -> Result<()> {
     let address = desktop_address(address)?;
-    command(&["add", "--", label, &address])?;
+    command(&["add", "--", label, &address], SshPromptMode::Graphical)?;
     Ok(())
 }
 
@@ -165,6 +183,6 @@ pub fn remove_saved_host(expected: &SavedHost) -> Result<()> {
             .any(|h| h.id == expected.id && h.label == expected.label),
         "the saved host changed; open Remove Host again"
     );
-    command(&["remove", "--", &expected.label])?;
+    command(&["remove", "--", &expected.label], SshPromptMode::Automatic)?;
     Ok(())
 }

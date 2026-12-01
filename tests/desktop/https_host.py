@@ -8,13 +8,13 @@ import subprocess
 from Xlib import X
 
 from harness import settled_grid
-from prior_settings import settings_click
+from prior_settings import settings_click, words
 
 
 def check_https_host(
     binary, directory, env, launch, socket_path, rex, display, key, until, skip
 ):
-    for tool in ("openssl", "socat"):
+    for tool in ("openssl", "socat", "tesseract"):
         if not shutil.which(tool):
             skip("install " + tool + " for the native HTTPS host check")
     ca = directory / "test-ca.pem"
@@ -208,17 +208,29 @@ def check_https_host(
             return ident
 
     local_id = until("registered local client", app_client)
+    origin.configure(stack_mode=X.Above)
     origin.set_input_focus(X.RevertToParent, X.CurrentTime)
     display.sync()
     before = log.read_text().count("GET /api/data")
     rex("-C", local_id, "do", "-s", session, "client.host.add")
     endpoint = f"https://localhost:{port}"
-    for char in endpoint:
+    for char in f"localhost:{port}":
         if char == ":":
             key("Shift_L", "semicolon")
         else:
             key({"-": "minus", "/": "slash", ".": "period"}.get(char, char))
     key("Return")
+    geometry = origin.get_geometry()
+    center_x = geometry.x + geometry.width // 2
+    label_region = (center_x - 200, geometry.y + 40, center_x + 200, geometry.y + 180)
+    try:
+        until(
+            "host label prompt after address discovery",
+            lambda: any(text == "rename" for text, _, _ in words(label_region, psm=11)),
+        )
+    except AssertionError:
+        print("Host discovery picker:", words(label_region, psm=11))
+        raise
     key("Control_L", "a")
     for char in "tlslab":
         key(char)
