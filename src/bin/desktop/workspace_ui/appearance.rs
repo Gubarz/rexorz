@@ -192,8 +192,8 @@ struct SidebarDrag {
     plugin_limit: Option<f32>,
 }
 
-const MIN_SIDEBAR_WIDTH: f32 = 128.;
-const MAX_SIDEBAR_WIDTH: f32 = 520.;
+const MIN_SIDEBAR_WIDTH: f32 = crate::preferences::MIN_SIDEBAR_WIDTH as f32;
+const MAX_SIDEBAR_WIDTH: f32 = crate::preferences::MAX_SIDEBAR_WIDTH as f32;
 
 fn preferred_sidebar_width(p: &Preferences) -> f32 {
     f32::from(p.sidebar_width).clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)

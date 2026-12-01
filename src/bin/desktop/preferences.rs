@@ -11,6 +11,8 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+pub(crate) mod controls;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Appearance {
@@ -151,6 +153,8 @@ pub(super) struct Preferences {
 }
 
 pub(super) const MAX_PADDING: u16 = 48;
+pub(crate) const MIN_SIDEBAR_WIDTH: u16 = 128;
+pub(crate) const MAX_SIDEBAR_WIDTH: u16 = 520;
 
 impl Global for Preferences {}
 
@@ -534,6 +538,30 @@ impl Preferences {
         Ok(done)
     }
 
+    pub(super) fn set_many_persisted(
+        &self,
+        mut changes: Vec<Change>,
+    ) -> Result<Vec<oneshot::Receiver<Result<()>>>> {
+        // Theme selections apply saved appearance, so explicit settings must follow them.
+        changes.sort_by_key(|change| {
+            !matches!(change, Change::Theme { .. } | Change::ImportedTheme { .. })
+        });
+        let Value::Object(mut object) = serde_json::to_value(self)? else {
+            anyhow::bail!("expected preference object");
+        };
+        for change in &changes {
+            Self::apply(&mut object, change.clone())?;
+        }
+        changes
+            .into_iter()
+            .map(|change| {
+                let (reply, done) = oneshot::channel();
+                PreferenceWriter::enqueue(change, Some(reply))?;
+                Ok(done)
+            })
+            .collect()
+    }
+
     fn queue_change(&self, change: Change, receipt: Option<Receipt>) -> Result<()> {
         let Value::Object(mut object) = serde_json::to_value(self)? else {
             anyhow::bail!("expected preference object");
@@ -672,6 +700,10 @@ impl Preferences {
                     "theme identifier must contain text"
                 );
                 let theme = crate::theme::import::selected(Some(&name), dark);
+                ensure!(
+                    theme.id == name,
+                    "Choose an available theme for this appearance"
+                );
                 if let Some(interface) = &theme.interface {
                     interface.validate()?;
                     let mut edited = object.clone();

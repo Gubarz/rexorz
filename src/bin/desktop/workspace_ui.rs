@@ -26,6 +26,7 @@ mod accessibility;
 mod actions;
 mod activity;
 mod activity_hosts;
+pub(crate) mod settings_actions;
 #[cfg(target_os = "linux")]
 pub(crate) use activity::open_notification;
 pub(crate) use activity::{ActivityChanged, NotificationTarget};

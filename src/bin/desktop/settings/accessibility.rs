@@ -855,8 +855,8 @@ impl Settings {
                     Target::Toggle(spec, !enabled),
                 )
             }
-            options::Kind::Integer(min, max, _) => {
-                let current = controls::integer_value(prefs, spec.id);
+            options::Kind::Integer(min, max, default) => {
+                let current = prefs.value(spec.id).as_i64().unwrap_or(default);
                 let role = if controls::uses_slider(spec) {
                     Role::Slider
                 } else {

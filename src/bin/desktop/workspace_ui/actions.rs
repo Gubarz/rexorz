@@ -48,6 +48,11 @@ impl WorkspaceUi {
     }
 
     pub(super) fn can(&self, action: &str, args: &Value) -> bool {
+        if crate::preferences::controls::find(action).is_some()
+            || super::settings_actions::automation_action(action)
+        {
+            return true;
+        }
         if action == crate::custom_actions::ACTION {
             return self.custom_action_available();
         }
@@ -208,6 +213,9 @@ impl WorkspaceUi {
         if !self.can(action, args) {
             return;
         }
+        if self.perform_settings_action(action, args, window, cx) {
+            return;
+        }
         if action == "client.url.open" {
             self.open_requested_url(args, origin, window, cx);
             return;
@@ -225,20 +233,7 @@ impl WorkspaceUi {
             _ => (),
         }
         if let Some(spec) = crate::options::find(action) {
-            if let Some(value) = args.get("value") {
-                if let Err(e) = self.write_preference(Change::Option(spec.id, value.clone()), cx) {
-                    let err = format!("{e:#}");
-                    if let (Some(request), Some(commands)) =
-                        (self.external_call.take(), &self.commands)
-                    {
-                        let _ =
-                            commands.reply_perform(request.call_id, Err(("invalid_args", &err)));
-                    }
-                    self.connection_notice(Some(err), cx);
-                }
-            } else {
-                self.open_option(spec, window, cx);
-            }
+            self.open_option(spec, window, cx);
             return;
         }
         if self.layout_action(action, args, window, cx)
@@ -251,7 +246,7 @@ impl WorkspaceUi {
             || self.perform_update(action, args, window, cx)
             || self.perform_layout_action(action, args, window, cx)
             || self.diagnostic_action(action, window, cx)
-            || self.perform_interface_setting(action, args, window, cx)
+            || self.perform_interface_setting(action, window, cx)
         {
             return;
         }
