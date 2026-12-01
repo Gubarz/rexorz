@@ -546,16 +546,9 @@ impl WorkspaceUi {
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.navigation_history.cancel_step();
         let prefs = cx.global::<Preferences>();
-        if matches!(
-            prefs.toolbar_layout,
-            ToolbarLayout::Left | ToolbarLayout::Right
-        ) {
-            let show = !(prefs.sidebar_visible || self.activity.open);
-            self.activity.open = false;
-            self.save_preference(Change::SidebarVisible(show), cx);
-        } else {
-            self.activity.open = !self.activity.open;
-        }
+        let show = !(prefs.sidebar_visible || self.activity.open);
+        self.activity.open = false;
+        self.save_preference(Change::SidebarVisible(show), cx);
         self.record_navigation();
         cx.notify();
     }
@@ -565,16 +558,9 @@ impl WorkspaceUi {
         self.activity.status_only = false;
         self.activity.pane = None;
         let prefs = cx.global::<Preferences>();
-        if matches!(
-            prefs.toolbar_layout,
-            ToolbarLayout::Left | ToolbarLayout::Right
-        ) {
-            self.activity.open = false;
-            if !prefs.sidebar_visible {
-                self.save_preference(Change::SidebarVisible(true), cx);
-            }
-        } else {
-            self.activity.open = true;
+        self.activity.open = false;
+        if !prefs.sidebar_visible {
+            self.save_preference(Change::SidebarVisible(true), cx);
         }
         self.record_navigation();
         cx.notify();

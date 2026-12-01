@@ -168,7 +168,7 @@ impl Default for Preferences {
             extended_dark_palette: true,
             focus_follows_mouse: false,
             inactive_pane_buttons: true,
-            sidebar_visible: true,
+            sidebar_visible: false,
             sidebar_width: 172,
             plugin_sidebar_width: 260,
             font_size: crate::grid::DEFAULT_FONT_SIZE,
@@ -351,11 +351,20 @@ fn merge_seen(ledger: &mut SeenLedger, entries: impl IntoIterator<Item = (String
 }
 
 impl Preferences {
-    pub(super) fn install(self, cx: &mut App) {
+    pub(super) fn install(mut self, cx: &mut App) {
+        let initial_sidebar = self.initial_sidebar_visible();
+        let sidebar_change = (self.sidebar_visible != initial_sidebar)
+            .then_some(Change::SidebarVisible(initial_sidebar));
+        self.sidebar_visible = initial_sidebar;
         cx.set_global(self);
         let Ok(writer) = WRITER.get_or_init(|| PreferenceWriter::start(config_path()?)) else {
             return;
         };
+        if let Some(change) = sidebar_change
+            && let Err(error) = writer.requests.send(WriteRequest::Change(change, None))
+        {
+            eprintln!("Could not save initial sidebar state: {error}");
+        }
         let publications = writer.publications.clone();
         cx.spawn(async move |cx| {
             while let Ok(Publication {
@@ -374,6 +383,15 @@ impl Preferences {
             }
         })
         .detach();
+    }
+
+    fn initial_sidebar_visible(&self) -> bool {
+        use crate::options::appearance::SIDEBAR_STATE;
+        match self.text(SIDEBAR_STATE) {
+            "alwaysOpen" => true,
+            "alwaysClosed" => false,
+            _ => self.sidebar_visible,
+        }
     }
 
     pub(super) fn mark_seen(&self, entries: Vec<(String, String)>) -> Result<()> {
@@ -851,7 +869,7 @@ mod tests {
         let prefs = Preferences::read_at(&path).unwrap();
         assert_eq!(prefs.appearance, Appearance::System);
         assert_eq!(prefs.toolbar_layout, ToolbarLayout::Top);
-        assert!(prefs.sidebar_visible);
+        assert!(!prefs.sidebar_visible);
         assert_eq!(prefs.font_size, 12.);
         assert!(!path.exists());
     }
@@ -984,6 +1002,30 @@ mod tests {
         for bad in [f32::NAN, 0., 97.] {
             assert!(prefs.set_at(&path, Change::FontSize(bad)).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+        }
+    }
+
+    #[test]
+    fn sidebar_startup_policy_preserves_last_state_and_manual_changes() {
+        use crate::options::appearance::SIDEBAR_STATE;
+        for last_visible in [false, true] {
+            let mut prefs = Preferences {
+                sidebar_visible: last_visible,
+                ..Default::default()
+            };
+            assert_eq!(prefs.initial_sidebar_visible(), last_visible);
+            for (policy, expected) in [
+                ("alwaysOpen", true),
+                ("alwaysClosed", false),
+                ("lastState", last_visible),
+            ] {
+                prefs.options.insert(SIDEBAR_STATE.into(), policy.into());
+                assert_eq!(prefs.initial_sidebar_visible(), expected);
+                let restored: Preferences =
+                    serde_json::from_value(serde_json::to_value(&prefs).unwrap()).unwrap();
+                assert_eq!(restored.sidebar_visible, last_visible);
+                assert_eq!(restored.initial_sidebar_visible(), expected);
+            }
         }
     }
 

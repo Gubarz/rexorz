@@ -412,7 +412,7 @@ impl WorkspaceUi {
         }
         let vertical = matches!(p.toolbar_layout, ToolbarLayout::Left | ToolbarLayout::Right);
         let right = p.toolbar_layout == ToolbarLayout::Right;
-        let shown = (vertical && p.sidebar_visible) || self.activity.open;
+        let shown = p.sidebar_visible || self.activity.open;
         if let Some(before) = self.appearance.sidebar_shown.replace(shown) {
             if before != shown {
                 let previous = self.sidebar_width(before, window, cx);
