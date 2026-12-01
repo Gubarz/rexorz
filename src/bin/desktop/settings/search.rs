@@ -93,6 +93,11 @@ fn find_settings(
     }
     for (page, title, terms) in [
         (
+            Page::Section("general"),
+            "Skills",
+            "agent setup status remove rexorz",
+        ),
+        (
             Page::Interface,
             "Toolbar Layout",
             "above below left right toolbar",

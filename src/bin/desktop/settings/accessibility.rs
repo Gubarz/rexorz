@@ -33,6 +33,7 @@ enum Target {
     InspectPlugin(inspector::Selection),
     CopyPluginLog,
     CheckClientUpdates,
+    Skill(crate::agent_skills::Operation),
     CheckNotifications,
     TestNotifications,
     Shortcut(shortcuts::ShortcutControl),
@@ -156,6 +157,7 @@ impl Settings {
                         Target::InspectPlugin(selection) => self.inspect_plugin(selection, cx),
                         Target::CopyPluginLog => self.copy_plugin_log(cx),
                         Target::CheckClientUpdates => crate::workspace_ui::updates::check_now(cx),
+                        Target::Skill(operation) => self.run_skill_operation(operation, cx),
                         Target::CheckNotifications => crate::notifications::check(cx),
                         Target::TestNotifications => crate::notifications::test(cx),
                         Target::Choice(index) => self.choose_preference(index, window, cx),
@@ -497,6 +499,36 @@ impl Settings {
                         .map(|spec| Self::accessible_option(prefs, spec, colors, cx)),
                 );
                 if group == "general" {
+                    let (enabled, available, status) = self.skills.summary();
+                    let operation = if enabled {
+                        crate::agent_skills::Operation::Remove
+                    } else {
+                        crate::agent_skills::Operation::Setup
+                    };
+                    let (id, mut toggle, target) = Self::accessible_toggle(
+                        "rexorz-skill",
+                        "Enable Rexorz Skill",
+                        enabled,
+                        Target::Skill(operation),
+                    );
+                    if !available {
+                        toggle.set_disabled();
+                    }
+                    nodes.push((id, toggle, available.then_some(target).flatten()));
+                    let mut node = Node::new(Role::Label);
+                    node.set_label("Skill Status");
+                    node.set_value(status);
+                    nodes.push((node_id("settings", "skill-status", 0), node, None));
+                    if let Some(message) = self
+                        .skills
+                        .report
+                        .as_ref()
+                        .and_then(|report| report["message"].as_str())
+                    {
+                        let mut node = Node::new(Role::Label);
+                        node.set_value(message);
+                        nodes.push((node_id("settings", "skill-message", 0), node, None));
+                    }
                     let status = crate::workspace_ui::updates::check_status(cx);
                     let mut version = Node::new(Role::Label);
                     version.set_label("Current Version");

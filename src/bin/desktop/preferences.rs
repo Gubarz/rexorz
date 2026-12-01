@@ -532,6 +532,14 @@ impl Preferences {
         self.queue_change(change, None)
     }
 
+    pub(crate) fn save_changes_sync(changes: Vec<Change>) -> Result<Self> {
+        let (preferences, results) = Self::write_to(&config_path()?, changes)?;
+        for result in results {
+            result?;
+        }
+        Ok(preferences)
+    }
+
     pub(super) fn set_persisted(&self, change: Change) -> Result<oneshot::Receiver<Result<()>>> {
         let (reply, done) = oneshot::channel();
         self.queue_change(change, Some(reply))?;

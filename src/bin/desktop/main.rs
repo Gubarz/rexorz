@@ -1,6 +1,7 @@
 //! Native Rex workspace and pinned terminal windows.
 #[cfg_attr(not(target_os = "linux"), path = "accessibility_portable.rs")]
 mod accessibility;
+mod agent_skills;
 mod config_file;
 mod copy_mode;
 mod custom_actions;
@@ -98,6 +99,13 @@ enum DesktopCommand {
     /// Manage local visual plugins without opening a window.
     #[command(subcommand)]
     Plugin(plugins::PluginArgs),
+    /// Manage the Rexorz companion skill without opening a window.
+    Skill {
+        #[command(subcommand)]
+        command: agent_skills::Operation,
+        #[arg(long, global = true)]
+        json: bool,
+    },
 }
 
 // A closed tab releases its socket immediately. Join any remaining terminal
@@ -1024,8 +1032,37 @@ fn main() -> Result<()> {
     }
     perf_trace::start();
     let args = Args::parse();
-    if let Some(DesktopCommand::Plugin(command)) = args.command {
-        return plugins::run_cli(command);
+    match args.command {
+        Some(DesktopCommand::Plugin(command)) => return plugins::run_cli(command),
+        Some(DesktopCommand::Skill { command, json }) => {
+            let report = agent_skills::run(command)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Automatic updates: {}",
+                    if report["automatic_update"] == true {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                );
+                if let Some(skills) = report["skills"].as_array() {
+                    for skill in skills {
+                        println!(
+                            "{}  {}",
+                            skill["state"].as_str().unwrap_or_default(),
+                            skill["path"].as_str().unwrap_or_default()
+                        );
+                    }
+                }
+                if let Some(message) = report["message"].as_str() {
+                    println!("{message}");
+                }
+            }
+            return Ok(());
+        }
+        None => (),
     }
     #[cfg(target_os = "linux")]
     ensure!(
@@ -1161,6 +1198,13 @@ fn main() -> Result<()> {
         }));
         cx.set_global(notifications::Health::default());
         cx.set_global(custom_actions::Catalog::default());
+        cx.background_executor()
+            .spawn(async {
+                if let Err(error) = agent_skills::refresh() {
+                    eprintln!("rexorz agent skill: {error:#}");
+                }
+            })
+            .detach();
         let catalog = cx
             .background_executor()
             .spawn(async { custom_actions::Catalog::load() });
