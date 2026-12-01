@@ -485,6 +485,9 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn is_out_of_sight(&self) -> bool { false }
     fn is_hovered(&self) -> bool;
     fn set_title(&mut self, title: &str);
+    fn supports_background_blur(&self) -> bool {
+        false
+    }
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
     fn minimize(&self);
     fn zoom(&self);

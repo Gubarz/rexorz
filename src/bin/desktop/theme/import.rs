@@ -1,4 +1,4 @@
-use super::{Theme, all, parse_color};
+use super::{Theme, all, appearance::Interface, parse_color};
 use anyhow::{Context, Result, ensure};
 use ghostty_vt::style::{Palette, RgbColor};
 use std::{
@@ -111,7 +111,7 @@ pub(in crate::theme) fn available() -> Vec<Arc<Theme>> {
     let imported = catalog().read().unwrap_or_else(|e| e.into_inner());
     all().iter().chain(imported.iter()).cloned().collect()
 }
-pub(in crate::theme) fn selected(id: Option<&str>, dark: bool) -> Arc<Theme> {
+pub(crate) fn selected(id: Option<&str>, dark: bool) -> Arc<Theme> {
     static BUNDLED: OnceLock<std::collections::HashMap<&'static str, &'static Arc<Theme>>> =
         OnceLock::new();
     let bundled = BUNDLED.get_or_init(|| {
@@ -231,7 +231,7 @@ fn iterm(data: &[u8]) -> Result<BTreeMap<String, String>> {
     Ok(fields)
 }
 
-fn parse(path: &Path, data: &[u8]) -> Result<Theme> {
+fn parse(path: &Path, data: &[u8], interface: Option<Interface>) -> Result<Theme> {
     let name = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -243,6 +243,17 @@ fn parse(path: &Path, data: &[u8]) -> Result<Theme> {
         || data.starts_with(b"bplist")
         || data.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'<');
     let values = if plist { iterm(data)? } else { ghostty(data)? };
+    theme_from_fields(name, &values, interface)
+}
+
+fn theme_from_fields(
+    name: &str,
+    values: &BTreeMap<String, String>,
+    interface: Option<Interface>,
+) -> Result<Theme> {
+    if let Some(interface) = &interface {
+        interface.validate()?;
+    }
     let bg = values
         .get("background")
         .map(String::as_str)
@@ -266,10 +277,16 @@ fn parse(path: &Path, data: &[u8]) -> Result<Theme> {
     let fg = parse_color(fg).context("invalid foreground")?;
     let dark = luminance(bg) < luminance(fg);
     // Content-derived identifiers allow files with the same display name to coexist.
+    let interface_bytes = interface
+        .as_ref()
+        .map(serde_json::to_vec)
+        .transpose()?
+        .unwrap_or_default();
     let digest = values
         .iter()
         .flat_map(|(k, v)| k.bytes().chain([0]).chain(v.bytes()))
         .chain(name.bytes())
+        .chain(interface_bytes)
         .fold(0xcbf29ce484222325u64, |hash, b| {
             (hash ^ u64::from(b)).wrapping_mul(0x100000001b3)
         });
@@ -298,17 +315,71 @@ fn parse(path: &Path, data: &[u8]) -> Result<Theme> {
         selection_background: field("selection-background", fg),
         selection_foreground: field("selection-foreground", bg),
         palette,
+        interface,
     })
 }
-pub(crate) fn from_path(path: &Path) -> Result<Arc<Theme>> {
-    persist(parse(path, &read_file(path)?)?, false)
+pub(crate) fn from_path(path: &Path, interface: Option<Interface>) -> Result<Arc<Theme>> {
+    persist(parse(path, &read_file(path)?, interface)?, false)
+}
+
+pub(crate) fn from_inline(args: serde_json::Value) -> Result<Arc<Theme>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct InlineTheme {
+        name: String,
+        colors: BTreeMap<String, serde_json::Value>,
+        interface: Option<Interface>,
+    }
+
+    let InlineTheme {
+        name,
+        colors,
+        interface,
+    } = serde_json::from_value(args)?;
+    let name = name.trim();
+    ensure!(!name.is_empty(), "theme name must contain text");
+    ensure!(
+        colors.contains_key("background") && colors.contains_key("foreground"),
+        "colors must include background and foreground"
+    );
+    let mut fields = BTreeMap::new();
+    let mut insert = |key: String, value: &serde_json::Value| -> Result<()> {
+        let rgb = value
+            .as_str()
+            .and_then(parse_color)
+            .with_context(|| format!("expected a six-digit RGB hex color for {key}"))?;
+        fields.insert(key, format!("{rgb:06x}"));
+        Ok(())
+    };
+    for (key, value) in colors {
+        if key == "palette" {
+            let entries = value
+                .as_array()
+                .context("palette must be an array of colors")?;
+            ensure!(entries.len() <= 256, "palette allows at most 256 colors");
+            for (index, color) in entries.iter().enumerate() {
+                insert(format!("palette-{index}"), color)?;
+            }
+        } else {
+            let field = match key.as_str() {
+                "background" | "foreground" => key.as_str(),
+                "cursor" => "cursor-color",
+                "cursor_text" => "cursor-text",
+                "selection_background" => "selection-background",
+                "selection_foreground" => "selection-foreground",
+                _ => anyhow::bail!("unknown theme color field {key}"),
+            };
+            insert(field.to_owned(), &value)?;
+        }
+    }
+    persist(theme_from_fields(name, &fields, interface)?, false)
 }
 
 pub(crate) fn save_edited(theme: Theme) -> Result<Arc<Theme>> {
     persist(theme, true)
 }
 
-fn persist(theme: Theme, replace: bool) -> Result<Arc<Theme>> {
+fn persist(mut theme: Theme, replace: bool) -> Result<Arc<Theme>> {
     ensure!(
         theme.id.strip_prefix("imported-").is_some_and(|id| {
             !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
@@ -316,20 +387,39 @@ fn persist(theme: Theme, replace: bool) -> Result<Arc<Theme>> {
         "invalid custom theme identifier"
     );
     let mut themes = catalog().write().unwrap_or_else(|e| e.into_inner());
-    let existing = themes.iter().position(|entry| entry.id == theme.id);
-    if !replace && let Some(index) = existing {
-        return Ok(themes[index].clone());
-    }
     let out = directory()?;
     fs::create_dir_all(&out)?;
-    let mut staged = tempfile::NamedTempFile::new_in(&out)?;
-    serde_json::to_writer(staged.as_file_mut(), &theme)?;
-    staged.flush()?;
-    staged.as_file().sync_all()?;
-    staged.persist(out.join(format!("{}.json", theme.id)))?;
+    let base = theme.id.clone();
+    let mut copy = 0usize;
+    loop {
+        let path = out.join(format!("{}.json", theme.id));
+        if !replace && path.try_exists()? {
+            let saved: Theme = serde_json::from_slice(&read_file(&path)?)?;
+            if theme == saved {
+                break;
+            }
+            // Editing a custom theme keeps its ID. Preserve that edit on reimport.
+            copy += 1;
+            theme.id = format!("{base}-{copy:x}");
+            continue;
+        }
+        let mut staged = tempfile::NamedTempFile::new_in(&out)?;
+        serde_json::to_writer(staged.as_file_mut(), &theme)?;
+        staged.flush()?;
+        staged.as_file().sync_all()?;
+        if replace {
+            staged.persist(path)?;
+        } else if let Err(e) = staged.persist_noclobber(path) {
+            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(e.into());
+        }
+        break;
+    }
     let theme = Arc::new(theme);
-    if let Some(index) = existing {
-        themes[index] = theme.clone();
+    if let Some(entry) = themes.iter_mut().find(|entry| entry.id == theme.id) {
+        *entry = theme.clone();
     } else {
         themes.push(theme.clone());
     }
@@ -338,16 +428,53 @@ fn persist(theme: Theme, replace: bool) -> Result<Arc<Theme>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_appearance_roundtrips_and_distinguishes_named_themes() -> Result<()> {
+        let values = BTreeMap::from([
+            ("background".into(), "1b0c17".into()),
+            ("foreground".into(), "ffe6f2".into()),
+        ]);
+        let interface: Interface = serde_json::from_value(serde_json::json!({
+            "style":"glass","window_opacity":80,"pane_opacity":60,
+            "active_pane_border":"accent",
+            "colors":{
+                "background":"#1B0C17","panel":"#281321","field":"#341A2C",
+                "text":"#FFE6F2","muted":"#B891A7","line":"#68304F",
+                "selected":"#68304F","hover":"#452039","accent":"#E0218A"
+            }
+        }))?;
+        let theme = theme_from_fields("Pink", &values, Some(interface.clone()))?;
+        let encoded = serde_json::to_vec(&theme)?;
+        let decoded: Theme = serde_json::from_slice(&encoded)?;
+        assert!(decoded == theme);
+        assert_eq!(decoded.focus_color("accent"), 0xe0218a);
+        assert_eq!(
+            theme_from_fields("Pink", &values, Some(interface.clone()))?.id,
+            theme.id
+        );
+        let opaque = Interface {
+            window_opacity: Some(100),
+            ..interface
+        };
+        assert_ne!(
+            theme_from_fields("Pink", &values, Some(opaque))?.id,
+            theme.id
+        );
+        Ok(())
+    }
+
     #[test]
     fn ghostty_import_preserves_palette_and_light_classification() {
         let theme = parse(
             Path::new("Paper"),
             b"background = #ffffff\nforeground = #151515\npalette = 4=#5094ff\n",
+            None,
         )
         .unwrap();
         assert!(!theme.dark);
         assert_eq!(theme.palette_color(4), 0x5094ff);
-        assert!(parse(Path::new("junk"), b"font-size=14").is_err());
+        assert!(parse(Path::new("junk"), b"font-size=14", None).is_err());
     }
     #[test]
     fn imports_binary_and_xml_iterm_colors() {
@@ -366,7 +493,7 @@ mod tests {
         dict.to_writer_xml(&mut xml).unwrap();
         for data in [xml, binary] {
             assert_eq!(
-                parse(Path::new("Sample.itermcolors"), &data)
+                parse(Path::new("Sample.itermcolors"), &data, None)
                     .unwrap()
                     .palette_color(2),
                 0xff0080

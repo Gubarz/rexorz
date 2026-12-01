@@ -6,8 +6,148 @@ use gpui::{
 };
 use std::time::{Duration, Instant};
 
+async fn apply_theme_color(
+    args: &Value,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<Value> {
+    use anyhow::Context as _;
+    use serde::Deserialize;
+
+    // Resolve the active theme after the preceding color edit has been published.
+    static EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let edit = crate::theme::ColorEdit::deserialize(args)?;
+    let _guard = EDIT.lock().await;
+    let mut theme = cx.update(|window, cx| crate::theme::current(window, cx).editable_copy())?;
+    theme.set_color(edit.slot, edit.color);
+    let saved = cx
+        .background_spawn(async move { crate::theme::import::save_edited(theme) })
+        .await?;
+    let receipt = cx.update(|_, cx| {
+        let prefs = cx.global::<Preferences>();
+        if prefs.theme(saved.dark) == Some(saved.id.as_str()) {
+            cx.update_global::<Preferences, _>(|_, _| ());
+            Ok(None)
+        } else {
+            prefs
+                .set_persisted(Change::Theme {
+                    dark: saved.dark,
+                    name: saved.id.clone(),
+                })
+                .map(Some)
+        }
+    })??;
+    if let Some(receipt) = receipt {
+        receipt.await.context("preference writer stopped")??;
+    }
+    Ok(json!({
+        "id": saved.id, "name": saved.name, "slot": edit.slot,
+        "color": format!("#{:06X}", edit.color)
+    }))
+}
+
+async fn import_theme(args: Value, cx: &mut gpui::AsyncWindowContext) -> anyhow::Result<Value> {
+    use crate::theme::import;
+    use anyhow::{Context as _, ensure};
+
+    let interface: Option<crate::theme::appearance::Interface> = args
+        .get("interface")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()?;
+    if let Some(interface) = &interface {
+        interface.validate()?;
+    }
+    let picker = args.is_null() || args.as_object().is_some_and(|object| object.is_empty());
+    let path = if picker {
+        let choice = cx.update(|_, cx| cx.prompt_for_paths(import::picker_options()))?;
+        let Some(path) = choice.await??.and_then(|mut paths| paths.pop()) else {
+            return Ok(Value::Null);
+        };
+        Some(path)
+    } else if let Some(path) = args.get("path") {
+        ensure!(
+            args.as_object().is_some_and(|object| object
+                .keys()
+                .all(|key| matches!(key.as_str(), "path" | "interface"))),
+            "pass either path or name and colors"
+        );
+        Some(PathBuf::from(
+            path.as_str()
+                .filter(|p| !p.is_empty())
+                .context("path must be a non-empty string")?,
+        ))
+    } else {
+        None
+    };
+    let saved = cx
+        .background_spawn(async move {
+            match path {
+                Some(path) => import::from_path(&path, interface),
+                None => import::from_inline(args),
+            }
+        })
+        .await?;
+    let previous = cx.update(|_, cx| {
+        let prefs = cx.global::<Preferences>();
+        import::selected(prefs.theme(saved.dark), saved.dark)
+    })?;
+    let change = if picker {
+        Change::ImportedTheme {
+            dark: saved.dark,
+            name: saved.id.clone(),
+        }
+    } else {
+        Change::Theme {
+            dark: saved.dark,
+            name: saved.id.clone(),
+        }
+    };
+    let receipt = cx.update(|_, cx| cx.global::<Preferences>().set_persisted(change))??;
+    receipt.await.context("preference writer stopped")??;
+    cx.update(|window, cx| theme_result(&saved, &previous, window, cx))
+}
+
+fn theme_result(
+    theme: &crate::theme::Theme,
+    previous: &crate::theme::Theme,
+    window: &Window,
+    cx: &App,
+) -> Value {
+    let prefs = cx.global::<Preferences>();
+    let ui = super::chrome::Chrome::appearance(window, cx);
+    let active_theme = crate::theme::current(window, cx);
+    let colors = json!({
+                "background":format!("#{:06X}",ui.background),"panel":format!("#{:06X}",ui.panel),
+                "field":format!("#{:06X}",ui.tab_well),"text":format!("#{:06X}",ui.text),
+                "muted":format!("#{:06X}",ui.muted),"line":format!("#{:06X}",ui.line),
+                "selected":format!("#{:06X}",ui.selected),"hover":format!("#{:06X}",ui.hover),
+                "accent":format!("#{:06X}",ui.accent)
+    });
+    json!({
+        "id":theme.id,"name":theme.name,"dark":theme.dark,"colors":theme.colors(),
+        "saved":true,"appearance":prefs.appearance,
+        "active":active_theme.id == theme.id,
+        "previous_theme":{"id":previous.id,"name":previous.name},
+        "theme_interface":theme.interface,
+        "interface":{
+            "tint":prefs.flag(opt::TINT),
+            "colors":colors,"style":prefs.text(opt::STYLE),
+            "blur":prefs.flag(opt::BLUR) && prefs.text(opt::STYLE) == "glass" && window.supports_background_blur(),
+            "blur_requested":prefs.flag(opt::BLUR),
+            "blur_supported":window.supports_background_blur(),
+            "window_opacity":crate::theme::appearance::opacity(prefs,false),
+            "pane_opacity":crate::theme::appearance::opacity(prefs,true),
+            "active_pane_border":{
+                "enabled":prefs.flag(opt::BORDER),"color":prefs.text(opt::BORDER_COLOR),
+                "resolved_color":format!("#{:06X}",active_theme.focus_color(prefs.text(opt::BORDER_COLOR)))
+            }
+        }
+    })
+}
+
 #[derive(Default)]
 pub(super) struct AppearanceState {
+    theme_id: Option<String>,
     hovered_toolbar: bool,
     pub(super) session_selector_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     pub(super) tab_scroll: gpui::ScrollHandle,
@@ -108,7 +248,7 @@ pub(super) fn request_frame(window: &Window, kind: &str) {
     window.request_animation_frame();
 }
 
-fn pane_bounds(workspace: Bounds<Pixels>, [x, y, w, h]: [f32; 4]) -> Bounds<Pixels> {
+pub(super) fn pane_bounds(workspace: Bounds<Pixels>, [x, y, w, h]: [f32; 4]) -> Bounds<Pixels> {
     Bounds::new(
         gpui::point(
             workspace.left() + workspace.size.width * x,
@@ -118,7 +258,10 @@ fn pane_bounds(workspace: Bounds<Pixels>, [x, y, w, h]: [f32; 4]) -> Bounds<Pixe
     )
 }
 
-fn uncovered_bounds(bounds: Bounds<Pixels>, covers: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
+pub(super) fn uncovered_bounds(
+    bounds: Bounds<Pixels>,
+    covers: &[Bounds<Pixels>],
+) -> Vec<Bounds<Pixels>> {
     let mut visible = vec![bounds];
     for cover in covers {
         visible = visible
@@ -213,10 +356,44 @@ impl WorkspaceUi {
     }
 
     pub(super) fn apply_window_appearance(&mut self, window: &mut Window, cx: &Context<Self>) {
+        let theme = crate::theme::current(window, cx);
+        let prefs = cx.global::<Preferences>();
+        let selected_id = prefs.theme(theme.dark).unwrap_or(theme.id.as_str());
+        if self.appearance.theme_id.is_none() {
+            self.appearance.theme_id = Some(selected_id.to_owned());
+        } else if self.appearance.theme_id.as_deref() != Some(selected_id)
+            && selected_id == theme.id
+        {
+            self.appearance.theme_id = Some(theme.id.clone());
+            if let Some(interface) = &theme.interface {
+                let changed = interface.option_values().iter().any(|(id, value)| {
+                    let current = prefs.options.get(*id).cloned().unwrap_or_else(|| {
+                        crate::options::find(id)
+                            .expect("theme interface setting")
+                            .default_value()
+                    });
+                    current != *value
+                });
+                if changed
+                    && let Err(error) = prefs.set(Change::Theme {
+                        dark: theme.dark,
+                        name: theme.id.clone(),
+                    })
+                {
+                    eprintln!("Could not apply theme appearance: {error:#}");
+                }
+            }
+        }
         let p = cx.global::<Preferences>();
-        let material = if p.text(opt::STYLE) == "glass" {
+        let material = if p.text(opt::STYLE) == "glass"
+            && p.flag(opt::BLUR)
+            && window.supports_background_blur()
+        {
             WindowBackgroundAppearance::Blurred
-        } else if super::chrome::window_corner_radius(window) > px(0.) {
+        } else if super::chrome::window_corner_radius(window) > px(0.)
+            || crate::theme::appearance::opacity(p, false) < 100
+            || crate::theme::appearance::opacity(p, true) < 100
+        {
             WindowBackgroundAppearance::Transparent
         } else {
             WindowBackgroundAppearance::Opaque
@@ -600,8 +777,31 @@ impl WorkspaceUi {
             "client.pane_header.reveal" => {
                 self.appearance.reveal_header = self.active_id().map(|id| (id.to_owned(), end))
             }
-            "client.theme.import" => {
-                self.import_theme(args, window, cx);
+            crate::theme::SET_COLOR | "client.theme.import" => {
+                let import = action == "client.theme.import";
+                let args = args.clone();
+                let reply = self.external_call.take().zip(self.commands.clone());
+                cx.spawn_in(window, async move |view, cx| {
+                    let result = if import {
+                        import_theme(args, cx).await
+                    } else {
+                        apply_theme_color(&args, cx).await
+                    }
+                    .map_err(|e| e.to_string());
+                    if let Err(message) = &result {
+                        let _ = view.update_in(cx, |ui, _, cx| {
+                            ui.connection_notice(Some(message.clone()), cx);
+                        });
+                    }
+                    if let Some((request, commands)) = reply {
+                        let outcome = result
+                            .as_ref()
+                            .map_err(|msg| ("failed", msg.as_str()))
+                            .cloned();
+                        let _ = commands.reply_perform(request.call_id, outcome);
+                    }
+                })
+                .detach();
                 return true;
             }
             _ => return false,
@@ -616,68 +816,6 @@ impl WorkspaceUi {
         .detach();
         cx.notify();
         true
-    }
-
-    fn import_theme(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        use anyhow::{Context as _, Result, anyhow};
-        let path = args.get("path").map(|v| {
-            v.as_str()
-                .filter(|p| !p.is_empty())
-                .map(PathBuf::from)
-                .ok_or_else(|| anyhow!("path must be a non-empty path"))
-        });
-        let picker = path
-            .is_none()
-            .then(|| cx.prompt_for_paths(crate::theme::import::picker_options()));
-        let request = self.external_call.take();
-        let commands = self.commands.clone();
-        cx.spawn_in(window, async move |view, cx| {
-            let selected = async {
-                if let Some(path) = path {
-                    return path.map(Some);
-                }
-                Ok(picker
-                    .context("theme file picker was not opened")?
-                    .await??
-                    .and_then(|mut paths| paths.pop()))
-            }
-            .await;
-            let outcome: Result<_> = match selected {
-                Ok(Some(path)) => cx
-                    .background_spawn(async move { crate::theme::import::from_path(&path) })
-                    .await
-                    .map(Some),
-                Ok(None) => Ok(None),
-                Err(e) => Err(e),
-            };
-            let result = view.update_in(cx, |ui, _, cx| {
-                let result = outcome.and_then(|theme| {
-                    if let Some(theme) = theme {
-                        cx.global::<Preferences>().set(Change::ImportedTheme {
-                            dark: theme.dark,
-                            name: theme.id.clone(),
-                        })?;
-                    }
-                    Ok(())
-                });
-                if let Err(e) = &result {
-                    ui.connection_notice(Some(format!("Couldn’t import theme — {e:#}")), cx);
-                }
-                result
-            });
-            if let (Some(request), Some(commands)) = (request, commands) {
-                let outcome = result.and_then(|v| v);
-                let message = outcome.as_ref().err().map(|e| format!("{e:#}"));
-                let _ = commands.reply_perform(
-                    request.call_id,
-                    match message.as_deref() {
-                        Some(e) => Err(("failed", e)),
-                        None => Ok(Value::Null),
-                    },
-                );
-            }
-        })
-        .detach();
     }
 
     pub(super) fn appearance_input(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -892,28 +1030,7 @@ impl WorkspaceUi {
             request_frame(window, "border");
         }
         let theme = crate::theme::current(window, cx);
-        let names = [
-            "black",
-            "red",
-            "green",
-            "yellow",
-            "blue",
-            "magenta",
-            "cyan",
-            "white",
-            "brightBlack",
-            "brightRed",
-            "brightGreen",
-            "brightYellow",
-            "brightBlue",
-            "brightMagenta",
-            "brightCyan",
-            "brightWhite",
-        ];
-        let color = match p.text(opt::BORDER_COLOR) {
-            "foreground" => theme.foreground_color(),
-            name => theme.palette_color(names.iter().position(|n| *n == name).unwrap_or(4)),
-        };
+        let color = theme.focus_color(p.text(opt::BORDER_COLOR));
         let alpha = p.integer(opt::BORDER_OPACITY) as f32 / 100.
             * if window.is_window_active() { 1. } else { 0.6 };
         let inset = if p.text(opt::DENSITY) == "compact" {

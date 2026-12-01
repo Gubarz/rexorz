@@ -330,6 +330,7 @@ pub(super) fn palette_commands() -> impl Iterator<Item = (&'static str, &'static
             "session.select"
                 | crate::custom_actions::ACTION
                 | "client.url.open"
+                | crate::theme::SET_COLOR
                 | "client.tab.goto"
                 | "client.tab.move"
                 | "pane.split"
@@ -404,7 +405,22 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
             "client.scratchpad.toggle" => {
                 Some((json!({"name":{"type":"string","minLength":1}}), vec![]))
             }
-            "client.theme.import" => Some((json!({"path":{"type":"string"}}), vec![])),
+            crate::theme::SET_COLOR => {
+                action["description"] = json!(
+                    "Edit one color of the active terminal theme. Bundled themes are copied. The current appearance mode is preserved. To create a named theme with a complete palette, use client.theme.import."
+                );
+                Some((
+                    json!({
+                        "slot": {
+                            "type": ["string", "integer"],
+                            "description": "foreground, background, cursor, cursor_text, selection_foreground, selection_background, or a palette index (0–255).",
+                            "minimum": 0, "maximum": 255
+                        },
+                        "color": {"type":"string","description":"RGB hex color, for example #FF69B4.","pattern":"^#?[0-9a-fA-F]{6}$"}
+                    }),
+                    vec!["slot", "color"],
+                ))
+            }
             "pane.go_to_directory" | "pane.insert_path" | "pane.download" => {
                 Some((json!({"path":{"type":"string","minLength":1}}), vec![]))
             }
@@ -494,6 +510,11 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
         };
         if let Some((properties, required)) = schema {
             action["args"] = json!({"type":"object","properties":properties,"required":required});
+        } else if name == "client.theme.import" {
+            action["description"] = json!(
+                "Create and apply a complete named Rexorz theme in one call. The saved theme includes terminal colors, application colors, focus ring, glass and background opacity. Use args.examples for a complete appearance. The result confirms saved colors, appearance and settings."
+            );
+            action["args"] = theme_import_schema();
         } else if let Some(spec) = crate::options::find(name) {
             action["args"] = spec.schema();
         } else if let Some(schema) = crate::workspace_ui::updates::update_schema(name) {
@@ -502,6 +523,84 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
         actions.push(action);
     }
     json!({"actions": actions, "defaults": keymap_defaults(preset)})
+}
+
+fn theme_import_schema() -> Value {
+    let rgb = json!({"type":"string","pattern":"^#?[0-9a-fA-F]{6}$"});
+    let border = crate::options::find(crate::options::appearance::BORDER_COLOR)
+        .expect("pane border color setting")
+        .schema()["properties"]["value"]
+        .clone();
+    json!({
+        "type": "object",
+        "description": "Adapt examples[0] and pass the JSON to rex -C <client> do client.theme.import --args '<JSON>'. For a whole-app theme, include the interface palette and materials as well as terminal colors. Named themes retain this appearance when selected again. The result confirms saved colors, application palette, resolved focus-ring color, opacity, appearance mode and active status. The client selects the dark or light slot from background/foreground brightness and preserves Auto.",
+        "additionalProperties": false,
+        "oneOf": [
+            {"maxProperties": 0},
+            {"required": ["path"], "not":{"anyOf":[{"required":["name"]},{"required":["colors"]}]}},
+            {"required": ["name", "colors"], "not":{"required":["path"]}}
+        ],
+        "properties": {
+            "path": {"type":"string","minLength":1,"description":"Path on the Rexorz client machine. An empty argument object opens its file picker."},
+            "name": {"type":"string","pattern":"\\S","description":"Display name in Settings > Themes."},
+            "interface": {
+                "type":"object","additionalProperties":false,
+                "description":"Application appearance saved with this named theme. Choose a coordinated sidebar, toolbar, tabs, settings and controls palette, plus materials and focus ring.",
+                "properties":{
+                    "tint":{"type":"boolean","description":"Use terminal theme colors in the sidebar and toolbar."},
+                    "style":{"type":"string","enum":["glass","classic"]},
+                    "blur":{"type":"boolean","description":"Request native background blur in glass style."},
+                    "window_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Application background opacity in percent. Text and controls keep their opacity."},
+                    "pane_opacity":{"type":"integer","minimum":0,"maximum":100,"description":"Opacity of terminal backgrounds and padding, including backgrounds painted by terminal programs. Text, cursor and selection highlights remain opaque."},
+                    "colors":{
+                        "type":"object","additionalProperties":false,
+                        "required":["background","panel","field","text","muted","line","selected","hover","accent"],
+                        "properties":{
+                            "background":rgb,"panel":rgb,"field":rgb,"text":rgb,"muted":rgb,
+                            "line":rgb,"selected":rgb,"hover":rgb,"accent":rgb
+                        },
+                        "description":"Shared UI colors for the workspace and Settings. panel colors the sidebar and toolbar, field colors tabs and inputs, and accent colors controls and the accent focus ring."
+                    },
+                    "active_pane_border":{
+                        "description":"Use accent to follow the application's accent color. A palette name selects that ANSI entry. off disables the ring.",
+                        "anyOf":[border,{"const":"off"}]
+                    }
+                }
+            },
+            "colors": {
+                "type":"object","required":["background","foreground"],"additionalProperties":false,
+                "description":"Choose readable foreground/background, cursor/text and selection/text pairs. Omitted cursor and selection colors use the foreground and background.",
+                "properties": {
+                    "background":rgb, "foreground":rgb, "cursor":rgb, "cursor_text":rgb,
+                    "selection_background":rgb, "selection_foreground":rgb,
+                    "palette":{
+                        "type":"array","maxItems":256,"items":rgb,
+                        "description":"Supply ANSI black, red, green, yellow, blue, magenta, cyan and white, then their bright variants. Entries 16–255 are optional and use the extended-palette setting. Omitted entries use terminal defaults."
+                    }
+                }
+            }
+        },
+        "examples": [{
+            "name":"Rose Glass",
+            "colors":{
+                "background":"#1B0C17","foreground":"#FFE6F2","cursor":"#F26BB9","cursor_text":"#1B0C17",
+                "selection_background":"#68304F","selection_foreground":"#FFF7FC",
+                "palette":[
+                    "#24101C","#E0218A","#8BCF8B","#F4C95D","#69B7FF","#F26BB9","#64D8D2","#F8D8E8",
+                    "#75435E","#FF5C9D","#B3E6A3","#FFE08A","#9CD3FF","#FF9DCE","#9BF0E7","#FFF7FC"
+                ]
+            },
+            "interface":{
+                "tint":true,"active_pane_border":"accent","style":"glass","blur":true,
+                "window_opacity":90,"pane_opacity":85,
+                "colors":{
+                    "background":"#1B0C17","panel":"#2B1324","field":"#371A30",
+                    "text":"#FFE6F2","muted":"#C9A3BC","line":"#68304F",
+                    "selected":"#68304F","hover":"#46223D","accent":"#F26BB9"
+                }
+            }
+        }]
+    })
 }
 
 pub(super) const COPY_MODE: &str = "copy_mode";

@@ -173,7 +173,17 @@ fn bar_container(
         .flex_shrink_0()
         .gap(px(8.))
         .overflow_hidden()
-        .bg(rgb(c.panel))
+        .relative()
+        .child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    crate::workspace_ui::paint_window_surface(bounds, rgb(c.panel).into(), window);
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
         .text_size(px(11.));
     bar = match slot {
         Slot::TopBar => bar.border_b_1().border_color(rgb(c.line)),

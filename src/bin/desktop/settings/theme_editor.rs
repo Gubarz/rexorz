@@ -22,11 +22,7 @@ struct ColorTip {
 
 impl Render for ColorTip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = Colors::new(
-            cx.global::<Preferences>()
-                .appearance
-                .is_dark(window.appearance()),
-        );
+        let c = Colors::appearance(window, cx);
         div()
             .flex()
             .items_center()
@@ -111,11 +107,7 @@ impl ThemeEditor {
 
 impl Settings {
     pub(super) fn edit_theme(&mut self, source: &Theme, cx: &mut Context<Self>) {
-        let mut draft = source.clone();
-        if !draft.id.starts_with("imported-") {
-            draft.id = format!("imported-{}", uuid::Uuid::new_v4());
-            draft.name.push_str(" Custom");
-        }
+        let draft = source.editable_copy();
         let original = draft.clone();
         let slot = ColorSlot::Foreground;
         let initial_rgb = draft.color_at(slot);

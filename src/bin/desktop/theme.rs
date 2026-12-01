@@ -1,13 +1,14 @@
 use crate::preferences::Preferences;
 use gpui::{App, Window};
 use serde::{Deserialize, Serialize};
+pub(super) mod appearance;
 pub(super) mod import;
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 // Source colors from the Mac build 2061 theme catalog. Entries 16–255 of
 // each wide-gamut palette are converted to sRGB for the Rex control API.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Theme {
     pub id: String,
@@ -27,9 +28,21 @@ pub(super) struct Theme {
     selection_background: u32,
     #[serde(with = "palette_hex")]
     palette: [u32; 256],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<appearance::Interface>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) const SET_COLOR: &str = "client.theme.set_color";
+
+#[derive(Deserialize)]
+pub(super) struct ColorEdit {
+    pub(super) slot: ColorSlot,
+    #[serde(with = "color_hex")]
+    pub(super) color: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum ColorSlot {
     Background,
     Foreground,
@@ -37,6 +50,7 @@ pub(super) enum ColorSlot {
     CursorText,
     SelectionBackground,
     SelectionForeground,
+    #[serde(untagged)]
     Indexed(u8),
 }
 
@@ -68,6 +82,7 @@ pub(super) fn all() -> &'static [std::sync::Arc<Theme>] {
                     selection_foreground,
                     selection_background,
                     palette: *palette,
+                    interface: None,
                 })
             })
             .collect()
@@ -85,6 +100,30 @@ pub(super) fn current(window: &Window, cx: &App) -> std::sync::Arc<Theme> {
 }
 
 impl Theme {
+    pub(super) fn colors(&self) -> Value {
+        let mut colors = serde_json::Map::new();
+        for (name, slot) in [
+            ("background", ColorSlot::Background),
+            ("foreground", ColorSlot::Foreground),
+            ("cursor", ColorSlot::Cursor),
+            ("cursor_text", ColorSlot::CursorText),
+            ("selection_background", ColorSlot::SelectionBackground),
+            ("selection_foreground", ColorSlot::SelectionForeground),
+        ] {
+            colors.insert(name.into(), json!(format!("#{:06X}", self.color_at(slot))));
+        }
+        colors.insert(
+            "palette".into(),
+            json!(
+                self.palette
+                    .iter()
+                    .map(|color| format!("#{color:06X}"))
+                    .collect::<Vec<_>>()
+            ),
+        );
+        Value::Object(colors)
+    }
+
     fn fallback(dark: bool) -> Self {
         let (id, name, background, foreground) = if dark {
             ("merino-dark", "Merino Dark", 0x202124, 0xe8eaed)
@@ -105,7 +144,17 @@ impl Theme {
             selection_background: foreground,
             selection_foreground: background,
             palette,
+            interface: None,
         }
+    }
+
+    pub(super) fn editable_copy(&self) -> Self {
+        let mut draft = self.clone();
+        if !draft.id.starts_with("imported-") {
+            draft.id = format!("imported-{}", uuid::Uuid::new_v4());
+            draft.name.push_str(" Custom");
+        }
+        draft
     }
 
     pub(super) fn color_at(&self, slot: ColorSlot) -> u32 {
@@ -171,6 +220,43 @@ impl Theme {
     }
     pub fn cursor_text(&self) -> u32 {
         self.cursor_text
+    }
+
+    pub(super) fn focus_color(&self, selector: &str) -> u32 {
+        match selector {
+            "foreground" => self.foreground,
+            "accent" => self
+                .interface
+                .as_ref()
+                .and_then(|ui| ui.colors.as_ref())
+                .map_or(self.palette_color(4), |colors| colors.accent),
+            name => {
+                let names = [
+                    "black",
+                    "red",
+                    "green",
+                    "yellow",
+                    "blue",
+                    "magenta",
+                    "cyan",
+                    "white",
+                    "brightBlack",
+                    "brightRed",
+                    "brightGreen",
+                    "brightYellow",
+                    "brightBlue",
+                    "brightMagenta",
+                    "brightCyan",
+                    "brightWhite",
+                ];
+                self.palette_color(
+                    names
+                        .iter()
+                        .position(|candidate| *candidate == name)
+                        .unwrap_or(4),
+                )
+            }
+        }
     }
 }
 

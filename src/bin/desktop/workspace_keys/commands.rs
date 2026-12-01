@@ -112,4 +112,5 @@ pub(super) const COMMANDS: &[super::ActionEntry] = &[
         &["alt+shift+cmd+t"],
     ),
     ("client.theme.import", "Import Theme File", &[]),
+    (crate::theme::SET_COLOR, "Set Active Theme Color", &[]),
 ];

@@ -784,7 +784,6 @@ impl Render for TerminalPane {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(rgb(0x15171a))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_any_mouse_down(cx.listener(Self::on_mouse_down))

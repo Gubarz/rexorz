@@ -645,7 +645,21 @@ impl WorkspaceUi {
                 .h_full()
                 .flex()
                 .flex_col()
-                .bg(rgb(c.panel))
+                .relative()
+                .child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            chrome::paint_window_surface(
+                                bounds,
+                                gpui::rgba((c.panel << 8) | u32::from(c.background_alpha)),
+                                window,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .p(px(8.))
                 .gap(px(6.))
                 .child(header)
@@ -726,10 +740,20 @@ impl WorkspaceUi {
                 .inset_0()
                 .occlude()
                 .when(is_hud, |el| {
-                    el.flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(gpui::rgba(0x00000066))
+                    el.flex().items_center().justify_center().child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            |bounds, (), window, _| {
+                                chrome::paint_window_surface(
+                                    bounds,
+                                    gpui::rgba(0x00000066),
+                                    window,
+                                );
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                 })
                 .on_mouse_down(
                     MouseButton::Left,

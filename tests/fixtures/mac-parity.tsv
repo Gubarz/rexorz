@@ -138,6 +138,7 @@ action	view	-	client.toolbar.reveal	-	-	cstring	registered	appearance	tests/desk
 action	view	-	client.pane_header.reveal	-	-	cstring	registered	appearance	tests/desktop/appearance_options.py
 action	view	-	client.theme.change	-	-	cstring	registered	appearance	tests/desktop/prior_settings.py
 action	view	-	client.theme.import	-	-	cstring	registered	appearance	tests/desktop/appearance_options.py
+linux-action	view	-	client.theme.set_color	-	-	-	registered	appearance	tests/desktop/appearance_options.py
 action	view	-	client.appearance.switch_mode	-	-	cstring	registered	appearance	tests/desktop/appearance.py
 action	view	-	client.config.copy_path	-	-	cstring	registered	app-config	tests/desktop/workspace.py
 action	view	-	client.config.reload	-	-	cstring	registered	app-config	tests/desktop/workspace.py
@@ -157,6 +158,9 @@ action	settings	-	client.setting.interface.appearance.scheme	-	-	unresolved	regi
 action	settings	-	client.setting.interface.appearance.style	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
 action	settings	-	client.setting.interface.appearance.tint	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
 action	settings	-	client.setting.interface.appearance.glass	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
+linux-action	settings	-	client.setting.interface.appearance.window_opacity	-	-	-	registered	appearance	tests/desktop/appearance_options.py
+linux-action	settings	-	client.setting.interface.appearance.pane_opacity	-	-	-	registered	appearance	tests/desktop/appearance_options.py
+linux-action	settings	-	client.setting.interface.appearance.blur	-	-	-	registered	appearance	tests/desktop/appearance_options.py
 action	settings	-	client.setting.interface.toolbar.layout	-	-	unresolved	registered	appearance	tests/desktop/prior_settings.py
 action	settings	-	client.setting.interface.toolbar.auto_hide_toolbar	-	-	unresolved	registered	appearance	tests/desktop/appearance_options.py
 action	settings	-	client.setting.interface.tab_behavior.fill	-	-	unresolved	registered	appearance	tests/desktop/render_options.py

@@ -292,6 +292,7 @@ fn open_settings(
                     Settings::accessibility_event,
                 ),
                 accessibility_focus: crate::accessibility::ROOT,
+                background_appearance: None,
             };
             view.display(page, cx);
             if let Some(plugin) = plugin {
@@ -327,6 +328,7 @@ pub(super) fn edit_layout_snapshot(
 #[derive(Clone, Copy)]
 pub(crate) struct Colors {
     pub(crate) background: u32,
+    pub(crate) blur_supported: bool,
     sidebar: u32,
     pub(crate) field: u32,
     pub(crate) hover: u32,
@@ -367,11 +369,7 @@ impl IntoElement for SettingsRows {
 }
 
 pub(crate) fn input_colors(window: &Window, cx: &gpui::App) -> crate::text_field::FieldColors {
-    let c = Colors::new(
-        cx.global::<Preferences>()
-            .appearance
-            .is_dark(window.appearance()),
-    );
+    let c = Colors::appearance(window, cx);
     crate::text_field::FieldColors {
         text: c.text,
         muted: c.muted,
@@ -436,10 +434,12 @@ pub(crate) fn list_action_button(
 }
 
 impl Colors {
-    pub(crate) fn new(dark: bool) -> Self {
-        if dark {
+    pub(crate) fn appearance(window: &Window, cx: &gpui::App) -> Self {
+        let theme = theme::current(window, cx);
+        let mut colors = if theme.dark {
             Self {
                 background: 0x222226,
+                blur_supported: window.supports_background_blur(),
                 sidebar: 0x2c2c30,
                 field: 0x323236,
                 hover: 0x3c3c40,
@@ -452,6 +452,7 @@ impl Colors {
         } else {
             Self {
                 background: 0xf7f7f8,
+                blur_supported: window.supports_background_blur(),
                 sidebar: 0xebebed,
                 field: 0xffffff,
                 hover: 0xededf0,
@@ -461,11 +462,24 @@ impl Colors {
                 accent: 0x246cbf,
                 selected: 0xd8d8db,
             }
+        };
+        if let Some(saved) = theme.interface.as_ref().and_then(|ui| ui.colors) {
+            colors.background = saved.background;
+            colors.sidebar = saved.panel;
+            colors.field = saved.field;
+            colors.text = saved.text;
+            colors.muted = saved.muted;
+            colors.line = saved.line;
+            colors.selected = saved.selected;
+            colors.hover = saved.hover;
+            colors.accent = saved.accent;
         }
+        colors
     }
 }
 
 struct Settings {
+    background_appearance: Option<gpui::WindowBackgroundAppearance>,
     dialog: Option<PreferenceDialog>,
     search: Option<search::Search>,
     reveal: Option<SharedString>,
@@ -964,7 +978,7 @@ impl Settings {
                 let Some(path) = chooser.await??.and_then(|mut paths| paths.pop()) else {
                     return Ok(None);
                 };
-                cx.background_spawn(async move { theme::import::from_path(&path) })
+                cx.background_spawn(async move { theme::import::from_path(&path, None) })
                     .await
                     .map(Some)
             }
@@ -1148,8 +1162,17 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = cx.global::<Preferences>().clone();
         let dark = prefs.appearance.is_dark(window.appearance());
-        let c = Colors::new(dark);
+        let c = Colors::appearance(window, cx);
         let corner_radius = crate::workspace_ui::window_corner_radius(window);
+        let material = if corner_radius > px(0.) {
+            gpui::WindowBackgroundAppearance::Transparent
+        } else {
+            gpui::WindowBackgroundAppearance::Opaque
+        };
+        if self.background_appearance != Some(material) {
+            window.set_background_appearance(material);
+            self.background_appearance = Some(material);
+        }
         self.publish_accessibility(window, &prefs, cx);
         let width = window.viewport_size().width;
         let compact = width < px(720.);
@@ -1260,7 +1283,6 @@ impl Render for Settings {
             .on_key_down(cx.listener(Self::key_down))
             .flex()
             .rounded(corner_radius)
-            .bg(rgb(c.background))
             .text_color(rgb(c.text))
             .text_size(px(14.))
             .child(nav)
@@ -1269,6 +1291,8 @@ impl Render for Settings {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .bg(rgb(c.background))
+                    .rounded_r(corner_radius)
                     .flex()
                     .flex_col()
                     .child(header)

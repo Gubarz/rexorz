@@ -1941,6 +1941,11 @@ impl Window {
         self.platform_window.set_app_id(app_id);
     }
 
+    /// Backdrop blur requires a native effect exposed by the active platform compositor.
+    pub fn supports_background_blur(&self) -> bool {
+        self.platform_window.supports_background_blur()
+    }
+
     /// Sets the window background appearance.
     pub fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
         self.platform_window

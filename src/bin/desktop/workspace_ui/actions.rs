@@ -96,7 +96,8 @@ impl WorkspaceUi {
             | "client.visibility.toggle"
             | "client.toolbar.reveal"
             | "client.pane_header.reveal"
-            | "client.theme.import" => true,
+            | "client.theme.import"
+            | crate::theme::SET_COLOR => true,
             id if id.starts_with("client.update.") => {
                 crate::workspace_keys::declares_client_action(id)
             }

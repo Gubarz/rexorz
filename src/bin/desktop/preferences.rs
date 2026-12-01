@@ -140,7 +140,7 @@ pub(super) struct Preferences {
     pub keybind_preset: KeybindPreset,
     pub server_release_channel: Channel,
     pub remote_hosts: Vec<String>,
-    options: Map<String, Value>,
+    pub(crate) options: Map<String, Value>,
     #[serde(skip)]
     pub(super) render: std::sync::OnceLock<std::sync::Arc<crate::grid::RenderConfig>>,
     pub(crate) recent_paths: std::collections::BTreeMap<String, Vec<String>>,
@@ -427,6 +427,11 @@ impl Preferences {
         self.options
             .get(id)
             .cloned()
+            .or_else(|| {
+                use crate::options::appearance::{PANE_OPACITY, WINDOW_OPACITY};
+                matches!(id, WINDOW_OPACITY | PANE_OPACITY)
+                    .then(|| crate::theme::appearance::opacity(self, id == PANE_OPACITY).into())
+            })
             .or_else(|| crate::options::find(id).map(|s| s.default_value()))
             .unwrap_or(Value::Null)
     }
@@ -641,16 +646,22 @@ impl Preferences {
                         Appearance::Light
                     })?,
                 );
-                (
-                    if dark { "dark_theme" } else { "light_theme" },
-                    Value::String(name),
-                )
+                return Self::apply(object, Change::Theme { dark, name });
             }
             Change::Theme { dark, name } => {
                 ensure!(
                     !name.trim().is_empty(),
                     "theme identifier must contain text"
                 );
+                let theme = crate::theme::import::selected(Some(&name), dark);
+                if let Some(interface) = &theme.interface {
+                    interface.validate()?;
+                    let mut edited = object.clone();
+                    for (id, value) in interface.option_values() {
+                        Self::apply(&mut edited, Change::Option(id, value))?;
+                    }
+                    *object = edited;
+                }
                 (
                     if dark { "dark_theme" } else { "light_theme" },
                     Value::String(name),
