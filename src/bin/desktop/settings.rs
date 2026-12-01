@@ -993,7 +993,23 @@ impl Settings {
                         },
                     )),
             )
-            .child(self.theme_palette(dark, prefs, c, cx))
+            .child(
+                Self::section("Theme").child(
+                    Self::list_group(c)
+                        .child(self.preference_row(Edit::Theme(dark), prefs, c, cx))
+                        .child(self.position_preference_row(
+                            EXTENDED_PALETTE_LABEL,
+                            Self::toggle(
+                                EXTENDED_PALETTE_LABEL,
+                                prefs.extended_palette(dark),
+                                c,
+                                cx,
+                                move |enabled| Change::ExtendedPalette { dark, enabled },
+                            ),
+                            cx,
+                        )),
+                ),
+            )
             .child(self.appearance_options(prefs, c, cx))
     }
 
@@ -1052,71 +1068,37 @@ impl Settings {
         .detach();
     }
 
-    fn theme_palette(
-        &self,
-        dark: bool,
-        prefs: &Preferences,
-        c: Colors,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut options = Self::list_group(c);
-        let chosen = prefs
-            .theme(dark)
-            .unwrap_or(if dark { "merino-dark" } else { "merino-light" });
-        for theme in theme::available()
-            .into_iter()
-            .filter(|theme| theme.dark == dark)
-        {
-            let mut swatches = div().flex().items_center().gap(px(3.));
-            for color in theme.preview_colors() {
-                swatches = swatches.child(div().size(px(10.)).rounded_full().bg(rgb(color)));
-            }
-            let label = div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(Self::radio(chosen == theme.id, c))
-                .child(
-                    div()
-                        .w(px(20.))
-                        .h(px(15.))
-                        .rounded(px(3.))
-                        .bg(rgb(theme.background_color()))
-                        .border_1()
-                        .border_color(rgb(c.line)),
-                )
-                .child(div().flex_1().child(theme.name.clone()))
-                .child(swatches);
-            options = options.child(
-                Self::list_button(theme.id.clone(), label, c, cx, move |view, cx| {
-                    view.change(
-                        Change::Theme {
-                            dark,
-                            name: theme.id.clone(),
-                        },
-                        cx,
-                    )
-                })
-                .w_full(),
-            );
+    fn theme_preview(theme: &theme::Theme, selected: Option<bool>, c: Colors) -> Div {
+        let mut swatches = div().flex().items_center().gap(px(3.));
+        for color in theme.preview_colors() {
+            swatches = swatches.child(div().size(px(10.)).rounded_full().bg(rgb(color)));
         }
         div()
+            .w_full()
             .flex()
-            .flex_col()
+            .items_center()
             .gap(px(10.))
-            .child(Self::list_group(c).child(self.position_preference_row(
-                EXTENDED_PALETTE_LABEL,
-                Self::toggle(
-                    EXTENDED_PALETTE_LABEL,
-                    prefs.extended_palette(dark),
-                    c,
-                    cx,
-                    move |enabled| Change::ExtendedPalette { dark, enabled },
-                ),
-                cx,
-            )))
-            .child(options)
+            .when_some(selected, |row, selected| {
+                row.child(Self::radio(selected, c))
+            })
+            .child(
+                div()
+                    .w(px(20.))
+                    .h(px(15.))
+                    .flex_shrink_0()
+                    .rounded(px(3.))
+                    .bg(rgb(theme.background_color()))
+                    .border_1()
+                    .border_color(rgb(c.line)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(theme.name.clone()),
+            )
+            .child(swatches)
     }
 
     fn terminal(&self, prefs: &Preferences, c: Colors, cx: &mut Context<Self>) -> Div {

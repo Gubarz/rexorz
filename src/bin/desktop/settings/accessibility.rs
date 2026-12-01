@@ -371,6 +371,12 @@ impl Settings {
         nodes.push((node_id("settings-heading", "", 0), heading, None));
         match self.page {
             Page::Appearance => {
+                nodes.push(Self::accessible_editor(
+                    prefs,
+                    Edit::Theme(theme::current(window, cx).dark),
+                    "Theme",
+                    cx,
+                ));
                 for (title, section) in interface::appearance_sections(prefs) {
                     let mut heading = Node::new(Role::Heading);
                     heading.set_label(title);

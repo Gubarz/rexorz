@@ -63,6 +63,7 @@ pub(super) enum Edit {
     KeybindPreset,
     ServerReleaseChannel,
     Font,
+    Theme(bool),
     BarsPreset,
     Plugin(PluginEdit),
     CustomAction(ChoiceGroup, Vec<custom_actions::Choice>),
@@ -80,6 +81,7 @@ impl Edit {
             Self::KeybindPreset => "Keybind Preset",
             Self::ServerReleaseChannel => "Release Channel",
             Self::Font => "Terminal Font",
+            Self::Theme(_) => "Theme",
             Self::BarsPreset => "Toolbar & Status Bar Preset",
             Self::Plugin(plugin) => &plugin.spec.title,
             Self::CustomAction(group, _) => group.label(),
@@ -131,6 +133,17 @@ impl Edit {
                 .font_family
                 .clone()
                 .unwrap_or_else(|| "Default".into()),
+            Self::Theme(dark) => theme::available()
+                .into_iter()
+                .find(|theme| {
+                    theme.id
+                        == prefs.theme(*dark).unwrap_or(if *dark {
+                            "merino-dark"
+                        } else {
+                            "merino-light"
+                        })
+                })
+                .map_or_else(String::new, |theme| theme.name.clone()),
             Self::BarsPreset => BarPreset::current(cx)
                 .map_or("Custom", BarPreset::title)
                 .into(),
@@ -167,6 +180,7 @@ enum Selection {
     Keybind(KeybindPreset),
     ServerReleaseChannel(Channel),
     Font(Option<String>),
+    Theme(String),
     BarsPreset(BarPreset),
     CustomAction(usize),
 }
@@ -277,6 +291,19 @@ impl Draft {
                 Some(&Selection::Font(prefs.font_family.clone())),
                 &Selection::Font(None),
             ),
+            Edit::Theme(dark) => {
+                let default = if *dark { "merino-dark" } else { "merino-light" };
+                Self::choices(
+                    theme::available()
+                        .into_iter()
+                        .filter(|theme| theme.dark == *dark)
+                        .map(|theme| (theme.name.clone(), Selection::Theme(theme.id.clone()))),
+                    Some(&Selection::Theme(
+                        prefs.theme(*dark).unwrap_or(default).to_owned(),
+                    )),
+                    &Selection::Theme(default.to_owned()),
+                )
+            }
             Edit::BarsPreset => Self::choices(
                 BarPreset::ALL
                     .into_iter()
@@ -439,6 +466,10 @@ impl PreferenceDialog {
                             Change::ServerReleaseChannel(*value)
                         }
                         (Selection::Font(value), _) => Change::FontFamily(value.clone()),
+                        (Selection::Theme(name), Edit::Theme(dark)) => Change::Theme {
+                            dark: *dark,
+                            name: name.clone(),
+                        },
                         _ => anyhow::bail!("Invalid setting choice"),
                     },
                 )))
@@ -498,12 +529,34 @@ impl Settings {
                 matches!(&edit, Edit::Option(spec) if spec.id == options::desktop::ICON_SELECTION),
                 |row| row.child(icon_preview(prefs.text(options::desktop::ICON_SELECTION))),
             )
-            .child(
-                div()
-                    .max_w(gpui::relative(0.4))
-                    .truncate()
-                    .text_color(rgb(c.muted))
-                    .child(edit.summary(prefs, cx)),
+            .when(!matches!(edit, Edit::Theme(_)), |row| {
+                row.child(
+                    div()
+                        .max_w(gpui::relative(0.4))
+                        .truncate()
+                        .text_color(rgb(c.muted))
+                        .child(edit.summary(prefs, cx)),
+                )
+            })
+            .when_some(
+                match &edit {
+                    Edit::Theme(dark) => theme::available().into_iter().find(|theme| {
+                        theme.id
+                            == prefs.theme(*dark).unwrap_or(if *dark {
+                                "merino-dark"
+                            } else {
+                                "merino-light"
+                            })
+                    }),
+                    _ => None,
+                },
+                |row, theme| {
+                    row.child(
+                        div()
+                            .max_w(gpui::relative(0.8))
+                            .child(Self::theme_preview(&theme, None, c)),
+                    )
+                },
             )
             .child(
                 div()
@@ -804,7 +857,10 @@ impl Settings {
             return None;
         };
         let show_reset = default.is_some() && default != selected;
-        let height = px(10. + (items.len() + usize::from(show_reset)) as f32 * 34.).min(px(310.));
+        let theme_menu = matches!(dialog.edit, Edit::Theme(_));
+        let row_height = if theme_menu { 46. } else { 34. };
+        let height =
+            px(10. + (items.len() + usize::from(show_reset)) as f32 * row_height).min(px(310.));
         let viewport = window.viewport_size();
         let below = (viewport.height - bounds.bottom() - px(12.)).max(px(0.));
         let above = (bounds.top() - px(12.)).max(px(0.));
@@ -832,7 +888,14 @@ impl Settings {
             .p(px(4.));
         for (index, item) in items.iter().enumerate() {
             let active = *selected == Some(index);
-            let content = Self::choice_content(&item.label, active, c);
+            let content = match &item.value {
+                Selection::Theme(id) => theme::available()
+                    .into_iter()
+                    .find(|theme| theme.id == *id)
+                    .map(|theme| Self::theme_preview(&theme, Some(active), c))
+                    .unwrap_or_else(|| Self::choice_content(&item.label, active, c)),
+                _ => Self::choice_content(&item.label, active, c),
+            };
             let content = if let (Edit::Option(spec), Selection::Option(value)) =
                 (&dialog.edit, &item.value)
                 && spec.id == options::desktop::ICON_SELECTION
@@ -851,7 +914,7 @@ impl Settings {
             list = list.child(
                 Self::list_button_style(format!("dropdown-choice-{index}"), content, c)
                     .flex_shrink_0()
-                    .min_h(px(34.))
+                    .min_h(px(row_height))
                     .px(px(8.))
                     .rounded(px(6.))
                     .when(active, |row| row.bg(rgb(c.selected)))
@@ -878,7 +941,11 @@ impl Settings {
                 );
         }
         let menu = Self::editor_keys(div().id("setting-dropdown"), dialog, cx)
-            .w(px(248.))
+            .w(if theme_menu {
+                bounds.size.width.min(px(576.))
+            } else {
+                px(248.)
+            })
             .min_w_0()
             .flex()
             .flex_col()
