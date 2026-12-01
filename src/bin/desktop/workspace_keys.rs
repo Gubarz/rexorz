@@ -28,6 +28,11 @@ fn catalog() -> impl Iterator<Item = ActionEntry> {
                 .iter()
                 .copied()
                 .chain(crate::workspace_ui::config_actions::catalog())
+                .chain(
+                    crate::workspace_ui::preference_documents::ACTIONS
+                        .iter()
+                        .copied(),
+                )
                 .map(|(name, title)| (name, title, &[][..])),
         )
 }
@@ -470,6 +475,7 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
             );
         } else if let Some(schema) = crate::workspace_ui::settings_actions::schema(name)
             .or_else(|| crate::workspace_ui::config_actions::config_action_schema(name))
+            .or_else(|| crate::workspace_ui::preference_documents::document_action_schema(name))
         {
             action["args"] = schema;
         } else if let Some(schema) = crate::workspace_ui::updates::update_schema(name) {
@@ -622,6 +628,7 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
     documented.extend(
         crate::workspace_ui::settings_actions::ACTIONS
             .iter()
+            .chain(crate::workspace_ui::preference_documents::ACTIONS)
             .map(|(id, _)| *id),
     );
     documented.extend(crate::workspace_ui::config_actions::catalog().map(|(id, _)| id));

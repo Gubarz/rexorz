@@ -215,6 +215,7 @@ impl WorkspaceUi {
         }
         if self.perform_settings_action(action, args, window, cx)
             || self.perform_config_action(action, args, window, cx)
+            || self.perform_document_action(action, args, window, cx)
         {
             return;
         }

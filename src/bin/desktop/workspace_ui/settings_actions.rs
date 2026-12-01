@@ -13,6 +13,7 @@ pub(crate) fn automation_action(name: &str) -> bool {
         .iter()
         .copied()
         .chain(super::config_actions::catalog())
+        .chain(super::preference_documents::ACTIONS.iter().copied())
         .any(|(action, _)| action == name)
 }
 

@@ -27,6 +27,7 @@ mod actions;
 mod activity;
 mod activity_hosts;
 pub(crate) mod config_actions;
+pub(crate) mod preference_documents;
 pub(crate) mod settings_actions;
 #[cfg(target_os = "linux")]
 pub(crate) use activity::open_notification;

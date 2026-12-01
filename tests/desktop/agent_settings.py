@@ -1,11 +1,18 @@
 """Exercise advertised settings actions through Rex without UI automation."""
 
+import copy
 import json
 import subprocess
 
 REQUIRED_ACTIONS = {
     "client.settings.get",
     "client.settings.set",
+    "client.layout.list",
+    "client.layout.get",
+    "client.layout.create",
+    "client.layout.update",
+    "client.layout.delete",
+    "client.layout.assign",
     "client.shortcuts.get",
     "client.shortcuts.set",
     "client.shortcuts.remove",
@@ -90,12 +97,44 @@ def check_agent_settings(directory, perform, advertised):
         persisted["options"]["client.setting.interface.window.sidebar_state"]
         == "alwaysClosed"
     )
+    check_documents(call, catalog)
     check_shortcuts(call)
     check_plugin_configuration(directory, call)
     print(
         "PASS: agent settings controls",
         flush=True,
     )
+
+
+def check_documents(call, catalog):
+    for kind, field, collection, title in (
+        ("layout", "template", "templates", "name"),
+    ):
+        prefix = "client." + kind
+        example = copy.deepcopy(catalog[prefix + ".create"]["args"]["examples"][0])
+        document = example[field]
+        identity = document["id"]
+        assert not any(
+            item["id"] == identity for item in call(prefix + ".list")[collection]
+        )
+        created = call(prefix + ".create", **example)[field]
+        assert call(prefix + ".get", id=identity)[field] == created
+        updated = copy.deepcopy(created)
+        updated[title] = "Agent Smoke Updated"
+        receipt = call(prefix + ".update", id=identity, **{field: updated})
+        assert receipt[field][title] == updated[title]
+        assert call(prefix + ".get", id=identity)[field] == receipt[field]
+        if kind == "layout":
+            assigned = call("client.layout.assign", id=identity)
+            assert assigned["default_session_layout"] == identity
+            assigned = call("client.layout.assign", host="local", id=identity)
+            assert assigned["host_defaults"]["local"] == identity
+        assert call(prefix + ".delete", id=identity)["deleted"] == identity
+        remaining = call(prefix + ".list")
+        assert not any(item["id"] == identity for item in remaining[collection])
+        if kind == "layout":
+            assert remaining["default_session_layout"] is None
+            assert "local" not in remaining["host_defaults"]
 
 
 def check_shortcuts(call):
