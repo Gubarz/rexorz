@@ -662,6 +662,7 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
     documented.insert("client.browser.open");
     documented.insert("client.url.open");
     documented.insert("rexorz.browser.split");
+    documented.insert(crate::options::appearance::SIDEBAR_STATE);
     let request = default_keymap_request();
     let actions = request["actions"].as_array().unwrap();
     let advertised: HashSet<_> = actions

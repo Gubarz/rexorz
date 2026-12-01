@@ -60,6 +60,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
     (
         "Sidebar",
         &[
+            Row::Option(SIDEBAR_STATE),
             Row::Option(SIDEBAR_SIZE),
             Row::Option(PRESERVE_WIDTH),
             Row::Option(SIDEBAR_SWIPE),

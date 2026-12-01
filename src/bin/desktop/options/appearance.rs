@@ -22,6 +22,7 @@ appearance_settings! {
     DENSITY, "panes.density", "Pane Style", Choice(&["comfortable", "compact"], "comfortable");
     HEADERS, "panes.headers", "Pane Header Behavior", Choice(&["always", "onHover", "onHeaderHover", "never"], "always");
     SIDEBAR_SIZE, "window.sidebar_text_size", "Sidebar Text Size", Choice(&["system", "small", "medium", "large"], "system");
+    SIDEBAR_STATE, "window.sidebar_state", "Sidebar at Startup", Choice(&["alwaysOpen", "alwaysClosed", "lastState"], "lastState");
     NAVIGATION_BUTTONS, "window.show_history_buttons", "Show Back and Forward Buttons", Bool(false);
     PRESERVE_WIDTH, "window.window_width", "Preserve Width When Resizing Sidebar", Bool(true);
     SIDEBAR_SWIPE, "window.sidebar_swipe", "Use a Gesture to Toggle the Sidebar", Choice(&["swipe", "optionSwipe", "off"], "swipe");

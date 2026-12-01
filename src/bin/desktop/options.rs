@@ -220,6 +220,6 @@ mod tests {
                 _ => (),
             }
         }
-        assert!(!ids.is_empty());
+        assert!(!ids.is_empty(), "settings catalog must not be empty");
     }
 }
