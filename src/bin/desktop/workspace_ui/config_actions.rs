@@ -3,6 +3,8 @@ use crate::shortcuts::{self, Edit, KeymapSnapshot};
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 
+mod plugins;
+
 const ACTIONS: &[(&str, &str)] = &[
     ("client.shortcuts.get", "Read Keyboard Shortcuts"),
     ("client.shortcuts.set", "Set Keyboard Shortcut"),
@@ -11,7 +13,7 @@ const ACTIONS: &[(&str, &str)] = &[
 ];
 
 pub(crate) fn catalog() -> impl Iterator<Item = (&'static str, &'static str)> {
-    ACTIONS.iter().copied()
+    ACTIONS.iter().chain(plugins::ACTIONS).copied()
 }
 
 pub(crate) fn config_action_schema(name: &str) -> Option<Value> {
@@ -40,7 +42,7 @@ pub(crate) fn config_action_schema(name: &str) -> Option<Value> {
             vec!["action"]
         }
         "client.shortcuts.reset" => Vec::new(),
-        _ => return None,
+        _ => return plugins::schema(name),
     };
     Some(json!({"type":"object","additionalProperties":false,
         "description":if name == "client.shortcuts.reset" {
@@ -182,11 +184,11 @@ impl WorkspaceUi {
         &mut self,
         action: &str,
         args: &Value,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !ACTIONS.iter().any(|(name, _)| *name == action) {
-            return false;
+            return self.perform_plugin_config(action, args, window, cx);
         }
         let reply = ConfigReply::take(self);
         if action == "client.shortcuts.get" {

@@ -10,6 +10,10 @@ REQUIRED_ACTIONS = {
     "client.shortcuts.set",
     "client.shortcuts.remove",
     "client.shortcuts.reset",
+    "client.plugins.list",
+    "client.plugins.configure",
+    "client.plugins.enable",
+    "client.plugins.install",
 }
 
 
@@ -85,6 +89,7 @@ def check_agent_settings(directory, perform, advertised):
         == "alwaysClosed"
     )
     check_shortcuts(call)
+    check_plugin_configuration(directory, call)
     print(
         "PASS: agent settings controls",
         flush=True,
@@ -104,4 +109,51 @@ def check_shortcuts(call):
     assert call("client.shortcuts.reset", action=action)["saved"]
     assert (
         call("client.shortcuts.get", action=action)["bindings"] == original["bindings"]
+    )
+
+
+def check_plugin_configuration(directory, call):
+    assert isinstance(call("client.plugins.list")["plugins"], list)
+    source = directory / "agent-settings-plugin"
+    source.mkdir()
+    manifest = {
+        "id": "agent-settings-fixture",
+        "name": "Agent Settings Fixture",
+        "command": ["true"],
+        "enabled": False,
+        "settings": [
+            {"key": "flag", "title": "Flag", "type": "bool", "default": False},
+            {"key": "label", "title": "Label", "type": "string", "default": "Default"},
+            {
+                "key": "count",
+                "title": "Count",
+                "type": "integer",
+                "min": 1,
+                "max": 5,
+                "default": 1,
+            },
+        ],
+    }
+    (source / "plugin.json").write_text(json.dumps(manifest))
+    installed = call("client.plugins.install", path=str(source))
+    assert installed["id"] == manifest["id"] and installed["enabled"] is False
+    values = {"flag": True, "label": 'Agent "settings"', "count": 3}
+    assert (
+        call("client.plugins.configure", id=manifest["id"], values=values)["config"]
+        == values
+    )
+    rejected(
+        call,
+        "client.plugins.configure",
+        id=manifest["id"],
+        values={"flag": False, "unknown": 1},
+    )
+    assert call("client.plugins.list", id=manifest["id"])["config"] == values
+    assert (
+        call("client.plugins.enable", id=manifest["id"], enabled=True)["enabled"]
+        is True
+    )
+    assert (
+        call("client.plugins.enable", id=manifest["id"], enabled=False)["enabled"]
+        is False
     )

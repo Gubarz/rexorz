@@ -243,7 +243,7 @@ impl SettingKind {
         }
     }
 
-    pub(super) fn accepts(&self, value: &Value) -> bool {
+    pub(crate) fn accepts(&self, value: &Value) -> bool {
         match self {
             Self::Bool { .. } => value.is_boolean(),
             Self::Integer { min, max, .. } => value
