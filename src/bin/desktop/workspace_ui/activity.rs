@@ -1355,6 +1355,9 @@ impl WorkspaceUi {
                             div()
                                 .id(gpui::SharedString::from(id.clone()))
                                 .px(px(6.))
+                                .when(status_pill.is_some(), |row| {
+                                    row.pr(px(super::chrome::ACTION_WIDTH + 4.))
+                                })
                                 .h(px(29.))
                                 .flex_shrink_0()
                                 .rounded(px(6.))
@@ -1546,13 +1549,13 @@ fn inline_status_pill(
         .py(px(1.))
         .rounded_full()
         .bg(rgb(c.tab_well))
-        .child(activity_dot(color, progress))
         .child(
             div()
                 .text_size(px(10.))
                 .text_color(rgb(c.muted))
                 .child(text),
         )
+        .child(activity_dot(color, progress))
         .into_any_element()
 }
 
