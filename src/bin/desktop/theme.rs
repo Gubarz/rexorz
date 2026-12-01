@@ -41,7 +41,7 @@ pub(super) struct ColorEdit {
     pub(super) color: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ColorSlot {
     Background,
@@ -50,6 +50,8 @@ pub(super) enum ColorSlot {
     CursorText,
     SelectionBackground,
     SelectionForeground,
+    #[serde(untagged)]
+    Application(appearance::AppColor),
     #[serde(untagged)]
     Indexed(u8),
 }
@@ -165,11 +167,19 @@ impl Theme {
             ColorSlot::CursorText => self.cursor_text,
             ColorSlot::SelectionBackground => self.selection_background,
             ColorSlot::SelectionForeground => self.selection_foreground,
+            ColorSlot::Application(slot) => {
+                appearance::Colors::resolve(self, true, "glass").color_at(slot)
+            }
             ColorSlot::Indexed(index) => self.palette[usize::from(index)],
         }
     }
 
-    pub(super) fn set_color(&mut self, slot: ColorSlot, rgb: u32) {
+    pub(super) fn set_color(
+        &mut self,
+        slot: ColorSlot,
+        rgb: u32,
+        application_colors: appearance::Colors,
+    ) {
         let field = match slot {
             ColorSlot::Background => &mut self.background,
             ColorSlot::Foreground => &mut self.foreground,
@@ -177,6 +187,19 @@ impl Theme {
             ColorSlot::CursorText => &mut self.cursor_text,
             ColorSlot::SelectionBackground => &mut self.selection_background,
             ColorSlot::SelectionForeground => &mut self.selection_foreground,
+            ColorSlot::Application(slot) => {
+                let colors = self
+                    .interface
+                    .as_ref()
+                    .and_then(|interface| interface.colors)
+                    .unwrap_or(application_colors);
+                if colors.color_at(slot) == rgb {
+                    return;
+                }
+                let interface = self.interface.get_or_insert_with(Default::default);
+                interface.colors.get_or_insert(colors).set_color(slot, rgb);
+                return;
+            }
             ColorSlot::Indexed(index) => &mut self.palette[usize::from(index)],
         };
         *field = rgb;
@@ -319,6 +342,70 @@ mod palette_hex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_edit_identifiers_cover_terminal_palette_and_application_slots() {
+        for (value, slot) in [
+            (json!("foreground"), ColorSlot::Foreground),
+            (json!(42), ColorSlot::Indexed(42)),
+            (
+                json!("application_accent"),
+                ColorSlot::Application(appearance::AppColor::Accent),
+            ),
+        ] {
+            let edit: ColorEdit = serde_json::from_value(json!({
+                "slot":value,"color":"#ed2487"
+            }))
+            .unwrap();
+            assert_eq!(edit.slot, slot);
+            assert_eq!(serde_json::to_value(edit.slot).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn application_color_edits_preserve_terminal_colors_and_saved_appearance() {
+        let mut theme = Theme::fallback(true);
+        let terminal = theme.colors();
+        theme.interface = Some(appearance::Interface {
+            pane_opacity: Some(35),
+            ..Default::default()
+        });
+        let slot = ColorSlot::Application(appearance::AppColor::Accent);
+        let colors = appearance::Colors::resolve(&theme, false, "classic");
+        theme.set_color(slot, 0xed2487, colors);
+        assert_eq!(theme.color_at(slot), 0xed2487);
+        assert_eq!(theme.colors(), terminal);
+        let saved = serde_json::to_value(&theme).unwrap();
+        assert_eq!(saved["interface"]["pane_opacity"], 35);
+        assert_eq!(saved["interface"]["colors"]["accent"], "#ed2487");
+        let loaded: Theme = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.color_at(slot), 0xed2487);
+    }
+
+    #[test]
+    fn application_color_changes_preserve_automatic_mode_until_a_real_edit() {
+        let slot = ColorSlot::Application(appearance::AppColor::Accent);
+        for (dark, tint, style) in [(true, false, "classic"), (false, true, "glass")] {
+            let mut theme = Theme::fallback(dark);
+            let colors = appearance::Colors::resolve(&theme, tint, style);
+            theme.set_color(slot, colors.accent, colors);
+            assert!(theme.interface.is_none());
+
+            theme.interface = Some(appearance::Interface {
+                pane_opacity: Some(35),
+                ..Default::default()
+            });
+            let original = serde_json::to_value(&theme).unwrap();
+            theme.set_color(slot, colors.accent, colors);
+            assert_eq!(serde_json::to_value(&theme).unwrap(), original);
+
+            theme.set_color(slot, 0xed2487, colors);
+            let mut expected = colors;
+            expected.accent = 0xed2487;
+            assert!(theme.interface.as_ref().unwrap().colors == Some(expected));
+            assert_eq!(theme.interface.as_ref().unwrap().pane_opacity, Some(35));
+        }
+    }
     #[test]
     fn disabling_extended_colors_preserves_the_base_palette_for_both_appearances() {
         for id in ["merino-dark", "merino-light"] {

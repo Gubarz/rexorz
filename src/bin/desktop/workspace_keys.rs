@@ -407,13 +407,13 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
             }
             crate::theme::SET_COLOR => {
                 action["description"] = json!(
-                    "Edit one color of the active terminal theme. Bundled themes are copied. The current appearance mode is preserved. To create a named theme with a complete palette, use client.theme.import."
+                    "Edit one terminal or application color in the active theme. Bundled themes are copied. The current appearance mode is preserved. To create a complete named theme, use client.theme.import."
                 );
                 Some((
                     json!({
                         "slot": {
                             "type": ["string", "integer"],
-                            "description": "foreground, background, cursor, cursor_text, selection_foreground, selection_background, or a palette index (0–255).",
+                            "description": "foreground, background, cursor, cursor_text, selection_foreground, selection_background, a palette index (0–255), or application_background, application_panel, application_field, application_text, application_muted, application_line, application_selected, application_hover, application_accent.",
                             "minimum": 0, "maximum": 255
                         },
                         "color": {"type":"string","description":"RGB hex color, for example #FF69B4.","pattern":"^#?[0-9a-fA-F]{6}$"}

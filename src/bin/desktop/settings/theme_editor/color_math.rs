@@ -1,5 +1,6 @@
 //! Color conversions, WCAG contrast math, and human-readable metadata for every theme slot.
 use crate::theme::ColorSlot;
+use crate::theme::appearance::AppColor;
 use anyhow::{Result, ensure};
 
 pub(super) const TERMINAL_COLORS: [(ColorSlot, &str); 6] = [
@@ -43,6 +44,70 @@ pub(super) struct SlotInfo {
 
 pub(super) fn slot_info(slot: ColorSlot) -> SlotInfo {
     match slot {
+        ColorSlot::Application(color) => {
+            let (title, description, against, against_title) = match color {
+                AppColor::Background => (
+                    "Window Background",
+                    "Surface behind the application workspace.",
+                    AppColor::Text,
+                    "Interface Text",
+                ),
+                AppColor::Panel => (
+                    "Sidebar & Toolbar",
+                    "Application navigation and toolbar panels.",
+                    AppColor::Text,
+                    "Interface Text",
+                ),
+                AppColor::Field => (
+                    "Tabs & Fields",
+                    "Tab wells, inputs, and field surfaces.",
+                    AppColor::Text,
+                    "Interface Text",
+                ),
+                AppColor::Text => (
+                    "Interface Text",
+                    "Primary text in the workspace, settings, and dialogs.",
+                    AppColor::Panel,
+                    "Sidebar & Toolbar",
+                ),
+                AppColor::Muted => (
+                    "Secondary Text",
+                    "Supporting labels and less prominent interface text.",
+                    AppColor::Panel,
+                    "Sidebar & Toolbar",
+                ),
+                AppColor::Line => (
+                    "Separators",
+                    "Dividers and borders between interface surfaces.",
+                    AppColor::Panel,
+                    "Sidebar & Toolbar",
+                ),
+                AppColor::Selected => (
+                    "Interface Selection",
+                    "Selected navigation items and controls.",
+                    AppColor::Text,
+                    "Interface Text",
+                ),
+                AppColor::Hover => (
+                    "Hover",
+                    "Surface fill beneath a hovered control.",
+                    AppColor::Text,
+                    "Interface Text",
+                ),
+                AppColor::Accent => (
+                    "Accent",
+                    "Primary interface accent and the accent focus ring.",
+                    AppColor::Panel,
+                    "Sidebar & Toolbar",
+                ),
+            };
+            SlotInfo {
+                title: title.into(),
+                category: "Application",
+                description: description.into(),
+                contrast_against: (ColorSlot::Application(against), against_title),
+            }
+        }
         ColorSlot::Foreground => SlotInfo {
             title: "Foreground".into(),
             category: "Core",
@@ -335,6 +400,10 @@ mod tests {
 
     #[test]
     fn every_slot_has_descriptive_metadata() {
+        for color in AppColor::ALL {
+            let info = slot_info(ColorSlot::Application(color));
+            assert!(!info.title.is_empty() && !info.description.is_empty());
+        }
         for (slot, _) in TERMINAL_COLORS {
             let info = slot_info(slot);
             assert!(!info.title.is_empty() && !info.description.is_empty());

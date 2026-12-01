@@ -202,6 +202,14 @@ impl Settings {
                                 .child("Choose Glass to adjust transparency and blur."),
                         )
                     },
+                )
+                .when(
+                    title == "Application Appearance" && !c.tint_enabled,
+                    |section| {
+                        section.child(div().text_size(px(12.)).text_color(rgb(c.muted)).child(
+                            "Use Automatic Application Colors in the theme editor to enable tint.",
+                        ))
+                    },
                 );
             list = list.child(section);
         }

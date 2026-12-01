@@ -32,81 +32,36 @@ pub(crate) struct Chrome {
 impl Chrome {
     pub(crate) fn appearance(window: &Window, cx: &App) -> Self {
         let theme = crate::theme::current(window, cx);
+        let prefs = cx.global::<Preferences>();
         let dark = theme.dark;
         let active_window = window.is_window_active();
-        let background_alpha = crate::theme::appearance::alpha(crate::theme::appearance::opacity(
-            cx.global::<Preferences>(),
-            false,
-        ));
-        let accent = theme.palette_color(4);
+        let background_alpha =
+            crate::theme::appearance::alpha(crate::theme::appearance::opacity(prefs, false));
         let terminal_bg = theme.background_color();
         let terminal_fg = theme.foreground_color();
-        let mut colors = if dark {
-            Self {
-                dark,
-                active_window,
-                background_alpha,
-                accent,
-                progress_error: theme.palette_color(1),
-                progress_pause: theme.palette_color(3),
-                terminal_bg,
-                terminal_fg,
-                background: 0x2e282d,
-                panel: 0x332e34,
-                tab_well: 0x3a343b,
-                selected: 0x484147,
-                line: 0x554e56,
-                text: 0xe4e5e8,
-                muted: 0xa9a5ae,
-                hover: 0x4c454d,
-            }
-        } else {
-            Self {
-                dark,
-                active_window,
-                background_alpha,
-                accent,
-                progress_error: theme.palette_color(1),
-                progress_pause: theme.palette_color(3),
-                terminal_bg,
-                terminal_fg,
-                background: 0xece5ec,
-                panel: 0xfffeff,
-                tab_well: 0xe5dfe6,
-                selected: 0xfffdff,
-                line: 0xd3cdd5,
-                text: 0x23252b,
-                muted: 0x65636a,
-                hover: 0xf3eef3,
-            }
-        };
-        let prefs = cx.global::<Preferences>();
-        if prefs.flag(opt::TINT) {
-            for surface in [
-                &mut colors.panel,
-                &mut colors.background,
-                &mut colors.selected,
-                &mut colors.tab_well,
-            ] {
-                *surface = blend(*surface, terminal_bg, 0.20);
-            }
+        let colors = crate::theme::appearance::Colors::resolve(
+            &theme,
+            prefs.flag(opt::TINT),
+            prefs.text(opt::STYLE),
+        );
+        Self {
+            dark,
+            active_window,
+            background_alpha,
+            accent: colors.accent,
+            progress_error: theme.palette_color(1),
+            progress_pause: theme.palette_color(3),
+            terminal_bg,
+            terminal_fg,
+            background: colors.background,
+            panel: colors.panel,
+            tab_well: colors.field,
+            selected: colors.selected,
+            line: colors.line,
+            text: colors.text,
+            muted: colors.muted,
+            hover: colors.hover,
         }
-        if prefs.text(opt::STYLE) == "classic" {
-            colors.background = if dark { 0x272729 } else { 0xf0f0f1 };
-            colors.tab_well = blend(colors.panel, colors.text, 0.09);
-        }
-        if let Some(saved) = theme.interface.as_ref().and_then(|ui| ui.colors) {
-            colors.background = saved.background;
-            colors.panel = saved.panel;
-            colors.tab_well = saved.field;
-            colors.text = saved.text;
-            colors.muted = saved.muted;
-            colors.line = saved.line;
-            colors.selected = saved.selected;
-            colors.hover = saved.hover;
-            colors.accent = saved.accent;
-        }
-        colors
     }
 }
 
