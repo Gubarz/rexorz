@@ -62,7 +62,7 @@ async fn import_theme(args: Value, cx: &mut gpui::AsyncWindowContext) -> anyhow:
     let saved = cx
         .background_spawn(async move {
             match path {
-                Some(path) => import::from_path(&path),
+                Some(path) => import::from_path(&path, None),
                 None => import::from_inline(args),
             }
         })

@@ -964,7 +964,7 @@ impl Settings {
                 let Some(path) = chooser.await??.and_then(|mut paths| paths.pop()) else {
                     return Ok(None);
                 };
-                cx.background_spawn(async move { theme::import::from_path(&path) })
+                cx.background_spawn(async move { theme::import::from_path(&path, None) })
                     .await
                     .map(Some)
             }

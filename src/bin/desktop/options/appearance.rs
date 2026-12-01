@@ -11,6 +11,9 @@ appearance_settings! {
     STYLE, "appearance.style", "Interface Style", Choice(&["glass", "classic"], "glass");
     TINT, "appearance.tint", "Tint With Theme", Bool(true);
     GLASS, "appearance.glass", "Use Glass for Panes", Bool(false);
+    BLUR, "appearance.blur", "Blur Background", Bool(true);
+    WINDOW_OPACITY, "appearance.window_opacity", "Window Background Opacity", Integer(0,100,92);
+    PANE_OPACITY, "appearance.pane_opacity", "Pane Background Opacity", Integer(0,100,77);
     TOOLBAR, "toolbar.auto_hide_toolbar", "Toolbar Behavior", Choice(&["always", "onHover", "never"], "always");
     FILL, "tab_behavior.fill", "Tabs Fill Available Space", Bool(false);
     ICON_COLOR, "tabs.color", "Use Color for Tab Icons", Choice(&["always", "activePanes", "activeTabs", "never"], "always");

@@ -158,6 +158,9 @@ action	settings	-	client.setting.interface.appearance.scheme	-	-	unresolved	regi
 action	settings	-	client.setting.interface.appearance.style	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
 action	settings	-	client.setting.interface.appearance.tint	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
 action	settings	-	client.setting.interface.appearance.glass	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
+linux-action	settings	-	client.setting.interface.appearance.window_opacity	-	-	-	registered	appearance	tests/desktop/appearance_options.py
+linux-action	settings	-	client.setting.interface.appearance.pane_opacity	-	-	-	registered	appearance	tests/desktop/appearance_options.py
+linux-action	settings	-	client.setting.interface.appearance.blur	-	-	-	registered	appearance	tests/desktop/appearance_options.py
 action	settings	-	client.setting.interface.toolbar.layout	-	-	unresolved	registered	appearance	tests/desktop/prior_settings.py
 action	settings	-	client.setting.interface.toolbar.auto_hide_toolbar	-	-	unresolved	registered	appearance	tests/desktop/appearance_options.py
 action	settings	-	client.setting.interface.tab_behavior.fill	-	-	unresolved	registered	appearance	tests/desktop/render_options.py

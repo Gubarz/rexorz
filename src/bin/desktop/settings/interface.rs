@@ -88,7 +88,14 @@ const SECTIONS: &[(&str, &[Row])] = &[
     ),
     (
         "Interface Appearance",
-        &[Row::Option(STYLE), Row::Option(TINT), Row::Option(GLASS)],
+        &[
+            Row::Option(STYLE),
+            Row::Option(TINT),
+            Row::Option(GLASS),
+            Row::Option(BLUR),
+            Row::Option(WINDOW_OPACITY),
+            Row::Option(PANE_OPACITY),
+        ],
     ),
     (
         "Motion & Gestures",
