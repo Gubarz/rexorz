@@ -713,6 +713,7 @@ impl WorkspaceUi {
         if prefs.muted_tabs.contains(&tab.window_id) {
             return Some(
                 div()
+                    .flex_shrink_0()
                     .text_size(px(11.))
                     .text_color(rgb(c.muted))
                     .child("Muted")
@@ -1136,15 +1137,6 @@ impl WorkspaceUi {
                             .items_center()
                             .flex_shrink_0()
                             .gap(px(2.))
-                            .when(self.can("session.new", &Value::Null), |buttons| {
-                                buttons.child(self.action_button(
-                                    "New Session",
-                                    "",
-                                    "session.new",
-                                    c,
-                                    cx,
-                                ))
-                            })
                             .child(self.action_button(
                                 "Filter Tabs",
                                 "",
@@ -1307,8 +1299,6 @@ impl WorkspaceUi {
                 }
             }
             let saved_hosts = self.saved_host_rows(c, cx);
-            let show_headings =
-                !self.local_connection || !self.hosts.is_empty() || saved_hosts.is_some();
             let centers =
                 std::rc::Rc::new(std::cell::RefCell::new(HashMap::<String, Pixels>::new()));
             let can_reorder = !self.read_only
@@ -1330,10 +1320,8 @@ impl WorkspaceUi {
                     .flex_col()
                     .flex_shrink_0()
                     .gap(px(2.))
-                    .when(show_headings, |group| group.pt(px(4.)))
-                    .when(show_headings, |group| {
-                        group.child(self.host_heading(host, c, cx))
-                    });
+                    .pt(px(4.))
+                    .child(self.host_heading(host, c, cx));
                 if let Some(state) = host.state.as_ref().filter(|_| !host.collapsed) {
                     let new_session = super::activity_hosts::SidebarHostAction::NewSession;
                     if state.sessions.is_empty()
@@ -1367,6 +1355,9 @@ impl WorkspaceUi {
                             div()
                                 .id(gpui::SharedString::from(id.clone()))
                                 .px(px(6.))
+                                .when(status_pill.is_some(), |row| {
+                                    row.pr(px(super::chrome::ACTION_WIDTH + 4.))
+                                })
                                 .h(px(29.))
                                 .flex_shrink_0()
                                 .rounded(px(6.))
@@ -1558,13 +1549,13 @@ fn inline_status_pill(
         .py(px(1.))
         .rounded_full()
         .bg(rgb(c.tab_well))
-        .child(activity_dot(color, progress))
         .child(
             div()
                 .text_size(px(10.))
                 .text_color(rgb(c.muted))
                 .child(text),
         )
+        .child(activity_dot(color, progress))
         .into_any_element()
 }
 
@@ -1648,10 +1639,10 @@ fn tab_activity_badge(
     let compact = vertical && prefs.sidebar_width < 224;
     let row = div()
         .flex()
+        .flex_shrink_0()
         .when(vertical, |row| {
             row.flex_row_reverse().min_w(px(ACTIVITY_DOT_SIZE))
         })
-        .when(!vertical, |row| row.min_w_0())
         .items_center()
         .gap(px(4.))
         .child(dot);

@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace_ui::{hint, line_icon};
+use crate::workspace_ui::{SEARCH, hint, line_icon};
 
 type Strokes = &'static [&'static [(u8, u8)]];
 
@@ -89,21 +89,6 @@ const PLUGINS: Strokes = &[
     &[(8, 10), (8, 15)],
 ];
 const BACK: Strokes = &[&[(11, 2), (5, 8), (11, 14)]];
-const SEARCH: Strokes = &[
-    &[
-        (2, 6),
-        (3, 3),
-        (6, 2),
-        (9, 3),
-        (10, 6),
-        (9, 9),
-        (6, 10),
-        (3, 9),
-        (2, 6),
-    ],
-    &[(9, 9), (14, 14)],
-];
-
 pub(super) fn pages() -> [(Page, Strokes, bool); 12] {
     [
         (Page::Interface, INTERFACE, false),

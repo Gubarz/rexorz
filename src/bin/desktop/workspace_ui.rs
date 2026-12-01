@@ -69,7 +69,7 @@ mod tunnel;
 pub(crate) mod updates;
 pub(crate) use chrome::Chrome;
 pub(crate) use chrome::{
-    blend, line_icon, menu_icon, paint_window_surface, sidebar_icon, window_controls,
+    SEARCH, blend, line_icon, menu_icon, paint_window_surface, sidebar_icon, window_controls,
     window_corner_radius, window_resize_handles,
 };
 use picker::{Picker, Sheet};

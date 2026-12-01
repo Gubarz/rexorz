@@ -91,6 +91,27 @@ impl WorkspaceUi {
         })
     }
 
+    pub(super) fn close_session(
+        &mut self,
+        session: String,
+        always_confirm: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let empty = self
+            .state
+            .as_ref()
+            .and_then(|state| state.session_view(&session))
+            .is_some_and(|view| view.windows.is_empty());
+        let close = LayoutAction::CloseSession {
+            session,
+            confirmed: empty.then(HashSet::new),
+        };
+        if !self.confirm_bulk_close(&close, always_confirm && !empty, window, cx) {
+            self.send(WorkspaceAction::Layout(close), cx);
+        }
+    }
+
     pub(super) fn confirm_bulk_close(
         &mut self,
         action: &LayoutAction,
@@ -499,13 +520,7 @@ impl WorkspaceUi {
             }
             "session.close" => {
                 if let Some(view) = self.state.as_ref().and_then(|s| s.view.as_ref()) {
-                    let close = LayoutAction::CloseSession {
-                        session: view.session_id.clone(),
-                        confirmed: None,
-                    };
-                    if !self.confirm_bulk_close(&close, false, window, cx) {
-                        self.send(WorkspaceAction::Layout(close), cx);
-                    }
+                    self.close_session(view.session_id.clone(), false, window, cx);
                 }
                 return true;
             }

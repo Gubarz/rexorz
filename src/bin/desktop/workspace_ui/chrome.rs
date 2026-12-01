@@ -8,6 +8,8 @@ use rex_client::terminal::TerminalProgress;
 use std::sync::{Arc, OnceLock};
 
 pub(super) const TOOLBAR_SIZE: f32 = 42.;
+pub(super) const ACTION_WIDTH: f32 = 24.;
+pub(super) const ACTION_HEIGHT: f32 = 25.;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Chrome {
@@ -138,6 +140,21 @@ pub(super) fn sidebar_text_size(prefs: &Preferences) -> f32 {
 }
 
 type Strokes = &'static [&'static [(u8, u8)]];
+
+pub(crate) const SEARCH: Strokes = &[
+    &[
+        (2, 6),
+        (3, 3),
+        (6, 2),
+        (9, 3),
+        (10, 6),
+        (9, 9),
+        (6, 10),
+        (3, 9),
+        (2, 6),
+    ],
+    &[(9, 9), (14, 14)],
+];
 
 pub(crate) fn line_icon(strokes: Strokes) -> gpui::AnyElement {
     canvas(
@@ -378,8 +395,8 @@ impl WorkspaceUi {
                 "client.sidebar.toggle" | "client.sidebar.activity.toggle" => action,
                 _ => title,
             })
-            .w(px(24.))
-            .h(px(25.))
+            .w(px(ACTION_WIDTH))
+            .h(px(ACTION_HEIGHT))
             .when(
                 matches!(
                     action,
@@ -387,6 +404,7 @@ impl WorkspaceUi {
                         | "client.palette.toggle"
                         | "client.tab.new"
                         | "session.new"
+                        | "client.sidebar.filter.focus"
                 ),
                 |button| button.flex_shrink_0(),
             )
@@ -416,11 +434,7 @@ impl WorkspaceUi {
                 }
                 "client.palette.toggle" => menu_icon(),
                 "client.tab.new" | "session.new" => chrome_glyph("ui-plus", c),
-                "client.sidebar.filter.focus" => div()
-                    .text_size(px(20.))
-                    .line_height(px(16.))
-                    .child("⌕")
-                    .into_any_element(),
+                "client.sidebar.filter.focus" => line_icon(SEARCH),
                 _ => div().child(glyph).into_any_element(),
             })
             .on_click(cx.listener(move |ui, _, window, cx| {
@@ -546,7 +560,9 @@ impl WorkspaceUi {
                         .when(fill, |s| s.flex_1().min_w_0())
                         .when(fill && can_close, |s| s.min_w(px(112.)))
                         .px(px(11.))
-                        .when(can_close || vertical, |s| s.pr(px(6.)))
+                        .when(can_close || vertical, |s| {
+                            s.pr(px(if vertical { 0. } else { 6. }))
+                        })
                         .gap(px(9.))
                         .flex()
                         .items_center()
@@ -618,7 +634,8 @@ impl WorkspaceUi {
                             pill.child(
                                 div()
                                     .id("close-tab")
-                                    .size(px(20.))
+                                    .w(px(if vertical { ACTION_WIDTH } else { 20. }))
+                                    .h(px(if vertical { ACTION_HEIGHT } else { 20. }))
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()
@@ -646,7 +663,12 @@ impl WorkspaceUi {
                             )
                         })
                         .when(vertical && !can_close, |pill| {
-                            pill.child(div().size(px(20.)).flex_shrink_0())
+                            pill.child(
+                                div()
+                                    .w(px(ACTION_WIDTH))
+                                    .h(px(ACTION_HEIGHT))
+                                    .flex_shrink_0(),
+                            )
                         })
                         .on_click(
                             cx.listener(move |ui, event: &gpui::ClickEvent, window, cx| {
@@ -1378,7 +1400,7 @@ impl WorkspaceUi {
     }
 }
 
-fn chrome_glyph(name: &str, c: Chrome) -> gpui::AnyElement {
+pub(super) fn chrome_glyph(name: &str, c: Chrome) -> gpui::AnyElement {
     glyph(name, c.dark, 16.).opacity(0.57).into_any_element()
 }
 

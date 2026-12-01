@@ -1,3 +1,4 @@
+use super::chrome::{ACTION_HEIGHT, ACTION_WIDTH};
 use super::*;
 use gpui::Div;
 
@@ -109,7 +110,7 @@ impl WorkspaceUi {
             .flex()
             .items_center()
             .gap(px(3.))
-            .px(px(5.))
+            .pl(px(5.))
             .min_h(px(29.))
             .rounded(px(6.))
             .flex_shrink_0()
@@ -179,11 +180,15 @@ impl WorkspaceUi {
                 .is_some_and(|state| state.sessions.is_empty());
         if !has_inline_new_session && self.can_use_sidebar_host_action(host, action) {
             row = row.child(
-                host_button("host-new-session", "＋", action.label(), c).on_click(cx.listener(
-                    move |ui, _, window, cx| {
-                        ui.use_sidebar_host_action(id, action, window, cx);
-                    },
-                )),
+                host_button(
+                    "host-new-session",
+                    super::chrome::chrome_glyph("ui-plus", c),
+                    action.label(),
+                    c,
+                )
+                .on_click(cx.listener(move |ui, _, window, cx| {
+                    ui.use_sidebar_host_action(id, action, window, cx);
+                })),
             );
         }
         self.with_context_menu(row, super::context_menu::MenuTarget::Host(id), cx)
@@ -249,7 +254,6 @@ impl WorkspaceUi {
                     .items_center()
                     .gap(px(4.))
                     .min_h(px(26.))
-                    .pr_1()
                     .rounded(px(5.))
                     .child(
                         div()
@@ -286,13 +290,14 @@ impl WorkspaceUi {
 
 fn host_button(
     id: &'static str,
-    glyph: &'static str,
+    icon: impl IntoElement,
     title: &'static str,
     c: Chrome,
 ) -> gpui::Stateful<Div> {
     div()
         .id(id)
-        .size(px(22.))
+        .w(px(ACTION_WIDTH))
+        .h(px(ACTION_HEIGHT))
         .flex()
         .items_center()
         .justify_center()
@@ -302,5 +307,5 @@ fn host_button(
         .text_color(rgb(c.muted))
         .hover(move |style| style.bg(rgb(c.hover)).text_color(rgb(c.text)))
         .tooltip(move |window, cx| super::chrome::hint(title, window, cx))
-        .child(glyph)
+        .child(icon)
 }
