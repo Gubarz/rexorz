@@ -213,8 +213,11 @@ def check_theme_receipt(result, saved, preferences):
     assert interface["tint"] == options.get(prefix + "appearance.tint", True)
     assert interface["style"] == options.get(prefix + "appearance.style", "glass")
     assert interface["blur"] is (
-        interface["style"] == "glass" and options.get(prefix + "appearance.blur", True)
+        interface["style"] == "glass"
+        and options.get(prefix + "appearance.blur", True)
+        and interface["blur_supported"]
     )
+    assert interface["blur_requested"] is options.get(prefix + "appearance.blur", True)
     if interface["style"] == "classic":
         assert interface["window_opacity"] == interface["pane_opacity"] == 100
     else:

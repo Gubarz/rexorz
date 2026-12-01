@@ -328,6 +328,7 @@ pub(super) fn edit_layout_snapshot(
 #[derive(Clone, Copy)]
 pub(crate) struct Colors {
     pub(crate) background: u32,
+    pub(crate) blur_supported: bool,
     sidebar: u32,
     pub(crate) field: u32,
     pub(crate) hover: u32,
@@ -438,6 +439,7 @@ impl Colors {
         let mut colors = if theme.dark {
             Self {
                 background: 0x222226,
+                blur_supported: window.supports_background_blur(),
                 sidebar: 0x2c2c30,
                 field: 0x323236,
                 hover: 0x3c3c40,
@@ -450,6 +452,7 @@ impl Colors {
         } else {
             Self {
                 background: 0xf7f7f8,
+                blur_supported: window.supports_background_blur(),
                 sidebar: 0xebebed,
                 field: 0xffffff,
                 hover: 0xededf0,

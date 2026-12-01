@@ -132,7 +132,9 @@ fn theme_result(
         "interface":{
             "tint":prefs.flag(opt::TINT),
             "colors":colors,"style":prefs.text(opt::STYLE),
-            "blur":prefs.flag(opt::BLUR) && prefs.text(opt::STYLE) == "glass",
+            "blur":prefs.flag(opt::BLUR) && prefs.text(opt::STYLE) == "glass" && window.supports_background_blur(),
+            "blur_requested":prefs.flag(opt::BLUR),
+            "blur_supported":window.supports_background_blur(),
             "window_opacity":crate::theme::appearance::opacity(prefs,false),
             "pane_opacity":crate::theme::appearance::opacity(prefs,true),
             "active_pane_border":{
@@ -383,7 +385,10 @@ impl WorkspaceUi {
             }
         }
         let p = cx.global::<Preferences>();
-        let material = if p.text(opt::STYLE) == "glass" && p.flag(opt::BLUR) {
+        let material = if p.text(opt::STYLE) == "glass"
+            && p.flag(opt::BLUR)
+            && window.supports_background_blur()
+        {
             WindowBackgroundAppearance::Blurred
         } else if super::chrome::window_corner_radius(window) > px(0.)
             || crate::theme::appearance::opacity(p, false) < 100
