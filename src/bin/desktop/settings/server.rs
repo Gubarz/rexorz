@@ -229,17 +229,27 @@ impl Settings {
                                 value.push_str(" · Uses fixed restart command");
                             }
                             value.push_str(&format!(
-                                " · {} kept, {} dropped",
+                                " · {} flags kept, {} dropped",
                                 keep.len(),
                                 drop.len()
                             ));
                             if !refused.is_empty() {
                                 value.push_str(&format!(", {} refused", refused.len()));
                             }
+                            if !rule.kept_env.is_empty() {
+                                value.push_str(&format!(
+                                    " · {} environment variables kept",
+                                    rule.kept_env.len()
+                                ));
+                            }
                             let detail = [
                                 ("Kept flags", keep),
                                 ("Dropped flags", drop),
                                 ("Refused flags", refused),
+                                (
+                                    "Kept environment",
+                                    rule.kept_env.iter().map(String::as_str).collect(),
+                                ),
                             ]
                             .into_iter()
                             .filter(|(_, flags)| !flags.is_empty())

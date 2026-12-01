@@ -125,6 +125,8 @@ pub struct ResumeTrustRule {
     #[serde(default)]
     pub built_in: bool,
     #[serde(default, deserialize_with = "null_default")]
+    pub kept_env: Vec<String>,
+    #[serde(default, deserialize_with = "null_default")]
     changes: Vec<ResumeRuleChange>,
     rule: ResumeRuleFields,
 }
@@ -844,6 +846,26 @@ pub fn restart_local(socket: &Path, expected_pid: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_rules_expose_kept_environment_names_without_values() -> Result<()> {
+        let parsed: ResumeRules = serde_json::from_value(serde_json::json!({
+            "resume_rules": [
+                {"name":"codex","built_in":true,"kept_env":["CODEX_HOME"],"rule":{}},
+                {"name":"fixture","kept_env":["MYAGENT_HOME","MYAGENT_TOKEN"],"rule":{
+                    "env":{"MYAGENT_HOME":"keep","MYAGENT_TOKEN":"fixture-secret"}
+                }},
+                {"name":"none","kept_env":null,"rule":{}},
+                {"name":"absent","rule":{}}
+            ]
+        }))?;
+        assert_eq!(parsed.rules[0].kept_env, ["CODEX_HOME"]);
+        assert_eq!(parsed.rules[1].kept_env, ["MYAGENT_HOME", "MYAGENT_TOKEN"]);
+        assert!(parsed.rules[2].kept_env.is_empty());
+        assert!(parsed.rules[3].kept_env.is_empty());
+        assert!(!format!("{parsed:?}").contains("fixture-secret"));
+        Ok(())
+    }
 
     #[test]
     fn resume_rules_accept_null_defaults_and_ignore_unknown_flags() -> Result<()> {
