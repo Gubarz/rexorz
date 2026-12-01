@@ -1,5 +1,9 @@
 use super::*;
-use crate::options::{Spec, activity::VOLUME, appearance::BORDER_OPACITY};
+use crate::options::{
+    Spec,
+    activity::VOLUME,
+    appearance::{BORDER_OPACITY, PANE_OPACITY, WINDOW_OPACITY},
+};
 use gpui::{Bounds, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, canvas, point, relative};
 use std::{cell::Cell, rc::Rc};
 
@@ -19,7 +23,27 @@ impl SliderDrag {
 }
 
 pub(super) fn uses_slider(spec: &Spec) -> bool {
-    matches!(spec.id, BORDER_OPACITY | VOLUME)
+    matches!(
+        spec.id,
+        BORDER_OPACITY | VOLUME | WINDOW_OPACITY | PANE_OPACITY
+    )
+}
+
+pub(super) fn integer_value(prefs: &Preferences, option: &str) -> i64 {
+    if matches!(option, WINDOW_OPACITY | PANE_OPACITY) && !prefs.options.contains_key(option) {
+        i64::from(crate::theme::appearance::opacity(
+            prefs,
+            option == PANE_OPACITY,
+        ))
+    } else {
+        prefs.integer(option)
+    }
+}
+
+pub(super) fn material_enabled(option: &str, style: &str) -> bool {
+    use crate::options::appearance::{BLUR, GLASS};
+    let glass_control = matches!(option, BLUR | GLASS | WINDOW_OPACITY | PANE_OPACITY);
+    !glass_control || style != "classic"
 }
 
 impl Settings {
@@ -159,16 +183,17 @@ impl Settings {
     pub(super) fn integer_slider(
         &self,
         spec: &'static Spec,
-        [min, max, default]: [i64; 3],
-        prefs: &Preferences,
+        [min, max, _]: [i64; 3],
+        current: i64,
         c: Colors,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let current = prefs
-            .value(spec.id)
-            .as_i64()
-            .unwrap_or(default)
-            .clamp(min, max);
+        let current = current.clamp(min, max);
+        let enabled = material_enabled(
+            spec.id,
+            cx.global::<Preferences>()
+                .text(crate::options::appearance::STYLE),
+        );
         let value = self
             .slider_drag
             .as_ref()
@@ -215,7 +240,6 @@ impl Settings {
         let slider = div()
             .id(spec.id)
             .relative()
-            .tab_index(0)
             .min_w_0()
             .w(px(220.))
             .max_w(relative(0.58))
@@ -227,10 +251,14 @@ impl Settings {
             .flex()
             .items_center()
             .gap(px(4.))
-            .cursor_pointer()
+            .when(enabled, |slider| slider.tab_index(0).cursor_pointer())
+            .when(!enabled, |slider| slider.opacity(0.45))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                    if !enabled {
+                        return;
+                    }
                     if let Some(bounds) = bounds.get() {
                         let mut drag = SliderDrag {
                             bounds,
@@ -245,6 +273,10 @@ impl Settings {
                 }),
             )
             .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                if !enabled {
+                    cx.stop_propagation();
+                    return;
+                }
                 let next = match event.keystroke.key.as_str() {
                     "left" | "down" => (current - 1).max(min),
                     "right" | "up" => (current + 1).min(max),
@@ -315,7 +347,13 @@ impl Settings {
     pub(super) fn finish_slider_drag(&mut self, x: Option<Pixels>, cx: &mut Context<Self>) {
         if let Some(drag) = self.slider_drag.take() {
             let value = x.map_or(drag.value, |x| drag.value_at(x));
-            self.change(Change::Option(drag.option, value.into()), cx);
+            if material_enabled(
+                drag.option,
+                cx.global::<Preferences>()
+                    .text(crate::options::appearance::STYLE),
+            ) {
+                self.change(Change::Option(drag.option, value.into()), cx);
+            }
         }
     }
 }

@@ -638,9 +638,14 @@ impl Settings {
                     Change::Option(spec.id, enabled.into())
                 })
             }
-            crate::options::Kind::Integer(min, max, default) if controls::uses_slider(spec) => {
-                self.integer_slider(spec, [min, max, default], prefs, c, cx)
-            }
+            crate::options::Kind::Integer(min, max, default) if controls::uses_slider(spec) => self
+                .integer_slider(
+                    spec,
+                    [min, max, default],
+                    controls::integer_value(prefs, spec.id),
+                    c,
+                    cx,
+                ),
             crate::options::Kind::Integer(min, max, _) => {
                 let value = prefs.value(spec.id).as_i64().unwrap_or(min);
                 Self::stepper(
@@ -1302,10 +1307,7 @@ impl Render for Settings {
             .when(self.page == Page::ThemeEditor, |root| {
                 root.child(self.picker_drag_tracker(cx))
             })
-            .when(
-                matches!(self.page, Page::Interface | Page::Section("notifications")),
-                |root| root.child(Self::slider_drag_tracker(cx)),
-            )
+            .child(Self::slider_drag_tracker(cx))
             .children(crate::workspace_ui::window_resize_handles(window))
             .children(self.render_preference(c, dark, corner_radius, window, cx))
             .children(self.render_shortcut_record(&prefs, c, cx))

@@ -826,7 +826,7 @@ impl Settings {
         spec: &'static Spec,
         cx: &App,
     ) -> (NodeId, Node, Option<Target>) {
-        match spec.kind {
+        let (id, mut node, target) = match spec.kind {
             options::Kind::Bool(_) => {
                 let enabled = prefs.flag(spec.id);
                 Self::accessible_toggle(
@@ -836,8 +836,8 @@ impl Settings {
                     Target::Toggle(spec, !enabled),
                 )
             }
-            options::Kind::Integer(min, max, default) => {
-                let current = prefs.value(spec.id).as_i64().unwrap_or(default);
+            options::Kind::Integer(min, max, _) => {
+                let current = controls::integer_value(prefs, spec.id);
                 let role = if controls::uses_slider(spec) {
                     Role::Slider
                 } else {
@@ -859,6 +859,14 @@ impl Settings {
                 )
             }
             _ => Self::accessible_editor(prefs, Edit::Option(spec), spec.id, cx),
+        };
+        if controls::uses_slider(spec)
+            && !controls::material_enabled(spec.id, prefs.text(crate::options::appearance::STYLE))
+        {
+            node.set_disabled();
+            (id, node, None)
+        } else {
+            (id, node, target)
         }
     }
 
