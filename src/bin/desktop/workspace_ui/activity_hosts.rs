@@ -179,11 +179,16 @@ impl WorkspaceUi {
                 .is_some_and(|state| state.sessions.is_empty());
         if !has_inline_new_session && self.can_use_sidebar_host_action(host, action) {
             row = row.child(
-                host_button("host-new-session", "＋", action.label(), c).on_click(cx.listener(
-                    move |ui, _, window, cx| {
-                        ui.use_sidebar_host_action(id, action, window, cx);
-                    },
-                )),
+                host_button(
+                    "host-new-session",
+                    super::chrome::chrome_glyph("ui-plus", c),
+                    action.label(),
+                    26.,
+                    c,
+                )
+                .on_click(cx.listener(move |ui, _, window, cx| {
+                    ui.use_sidebar_host_action(id, action, window, cx);
+                })),
             );
         }
         self.with_context_menu(row, super::context_menu::MenuTarget::Host(id), cx)
@@ -267,16 +272,16 @@ impl WorkspaceUi {
                             })),
                     )
                     .child(
-                        host_button("saved-host-new-window", "↗", "Open Host in New Window", c)
-                            .on_click(cx.listener(move |ui, _, window, cx| {
-                                ui.perform(
-                                    "client.host.open_in_new_window",
-                                    &open,
-                                    "click",
-                                    window,
-                                    cx,
-                                )
-                            })),
+                        host_button(
+                            "saved-host-new-window",
+                            "↗",
+                            "Open Host in New Window",
+                            22.,
+                            c,
+                        )
+                        .on_click(cx.listener(move |ui, _, window, cx| {
+                            ui.perform("client.host.open_in_new_window", &open, "click", window, cx)
+                        })),
                     ),
             );
         }
@@ -286,13 +291,14 @@ impl WorkspaceUi {
 
 fn host_button(
     id: &'static str,
-    glyph: &'static str,
+    icon: impl IntoElement,
     title: &'static str,
+    button_size: f32,
     c: Chrome,
 ) -> gpui::Stateful<Div> {
     div()
         .id(id)
-        .size(px(22.))
+        .size(px(button_size))
         .flex()
         .items_center()
         .justify_center()
@@ -302,5 +308,5 @@ fn host_button(
         .text_color(rgb(c.muted))
         .hover(move |style| style.bg(rgb(c.hover)).text_color(rgb(c.text)))
         .tooltip(move |window, cx| super::chrome::hint(title, window, cx))
-        .child(glyph)
+        .child(icon)
 }

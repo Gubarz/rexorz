@@ -1378,7 +1378,7 @@ impl WorkspaceUi {
     }
 }
 
-fn chrome_glyph(name: &str, c: Chrome) -> gpui::AnyElement {
+pub(super) fn chrome_glyph(name: &str, c: Chrome) -> gpui::AnyElement {
     glyph(name, c.dark, 16.).opacity(0.57).into_any_element()
 }
 
