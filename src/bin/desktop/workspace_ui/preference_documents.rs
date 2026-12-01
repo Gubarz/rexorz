@@ -1,5 +1,5 @@
 use super::*;
-use crate::layouts::LayoutCatalog;
+use crate::{custom_actions::Catalog, layouts::LayoutCatalog};
 use anyhow::{Context as _, Result, ensure};
 use rex_client::workspace::SessionLayoutTemplate;
 
@@ -10,13 +10,21 @@ pub(crate) const ACTIONS: &[(&str, &str)] = &[
     ("client.layout.update", "Update Saved Layout"),
     ("client.layout.delete", "Delete Saved Layout"),
     ("client.layout.assign", "Assign Default Layout"),
+    ("client.custom_action.list", "List Custom Actions"),
+    ("client.custom_action.get", "Read Custom Action"),
+    ("client.custom_action.create", "Create Custom Action"),
+    ("client.custom_action.update", "Update Custom Action"),
+    ("client.custom_action.delete", "Delete Custom Action"),
 ];
 
 pub(crate) fn document_action_schema(name: &str) -> Option<Value> {
     let id = json!({"type":"string","minLength":1});
     let (properties, required) = match name {
-        "client.layout.list" => (json!({}), vec![]),
-        "client.layout.get" | "client.layout.delete" => (json!({"id":id}), vec!["id"]),
+        "client.layout.list" | "client.custom_action.list" => (json!({}), vec![]),
+        "client.layout.get"
+        | "client.layout.delete"
+        | "client.custom_action.get"
+        | "client.custom_action.delete" => (json!({"id":id}), vec!["id"]),
         "client.layout.create" => (
             json!({"template":{"$ref":"#/$defs/template"}}),
             vec!["template"],
@@ -32,6 +40,13 @@ pub(crate) fn document_action_schema(name: &str) -> Option<Value> {
             }),
             vec!["id"],
         ),
+        "client.custom_action.create" => {
+            (json!({"action":{"$ref":"#/$defs/action"}}), vec!["action"])
+        }
+        "client.custom_action.update" => (
+            json!({"id":id,"action":{"$ref":"#/$defs/action","description":"Complete replacement action. A changed action ID also clears shortcuts for the old ID."}}),
+            vec!["id", "action"],
+        ),
         _ => return None,
     };
     let mut schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
@@ -42,6 +57,18 @@ pub(crate) fn document_action_schema(name: &str) -> Option<Value> {
         }]);
         if name.ends_with("update") {
             schema["examples"][0]["id"] = json!("work");
+        }
+    }
+    if matches!(
+        name,
+        "client.custom_action.create" | "client.custom_action.update"
+    ) {
+        schema["$defs"] = action_definitions();
+        schema["examples"] = json!([{
+            "action":{"id":"status","title":"Git Status","command":["git","status"],"placement":{"kind":"tab"}}
+        }]);
+        if name.ends_with("update") {
+            schema["examples"][0]["id"] = json!("status");
         }
     }
     Some(schema)
@@ -82,8 +109,34 @@ fn layout_definitions() -> Value {
     })
 }
 
+fn action_definitions() -> Value {
+    json!({"action":{
+        "type":"object","additionalProperties":false,"required":["id","title"],
+        "properties":{
+            "id":{"type":"string","minLength":1,"maxLength":100},"title":{"type":"string","minLength":1},"label":{"type":["string","null"]},
+            "command":{"type":"array","items":{"type":"string"}},"env":{"type":"object"},
+            "lua":{"type":["string","null"],"description":"Lua workflow source; use this or command, not both."},
+            "placement":{"oneOf":[
+                {"type":"object","required":["kind","bounds"],"additionalProperties":false,"properties":{"kind":{"const":"floating"},"bounds":{"type":"array","items":{"type":"number","minimum":0,"maximum":1},"minItems":4,"maxItems":4}}},
+                {"type":"object","required":["kind","direction","side","ratio"],"additionalProperties":false,"properties":{"kind":{"const":"split"},"direction":{"enum":["horizontal","vertical"]},"side":{"enum":["before","after"]},"ratio":{"type":"number","minimum":0.05,"maximum":0.95}}},
+                {"type":"object","required":["kind"],"additionalProperties":false,"properties":{"kind":{"const":"tab"}}}
+            ]},
+            "shell":{"type":"string","description":"Empty uses the default shell, none bypasses it, or supply a custom shell."},
+            "cwd":{"oneOf":[{"enum":["inherit","home"]},{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string"}}}]},
+            "capture":{"enum":["output_file","screen_output","static_template","none"]},"template":{"type":["string","null"]},
+            "target":{"oneOf":[{"enum":["prior","active"]},{"type":"object","additionalProperties":false,"required":["pane_label"],"properties":{"pane_label":{"type":"string"}}}]},
+            "paste_mode":{"enum":["bracketed","raw"]},"submit":{"type":"boolean"},"trim_trailing_newline":{"type":"boolean"},"on_nonzero_exit":{"enum":["ignore","keep_open","send"]}
+        }
+    }})
+}
+
 enum Document {
     Layouts(LayoutCatalog),
+    Actions(Catalog),
+    ActionEdit {
+        source: Option<String>,
+        replacement: Option<crate::custom_actions::Spec>,
+    },
 }
 
 struct Saved {
@@ -175,6 +228,53 @@ fn edit_layout(action: &str, args: &Value) -> Result<Saved> {
     })
 }
 
+fn edit_action(action: &str, args: &Value) -> Result<Saved> {
+    let id = || args["id"].as_str().context("Choose a custom action ID");
+    let (document, value) = match action {
+        "client.custom_action.list" => {
+            let catalog = Catalog::load()?;
+            let value = serde_json::to_value(&catalog)?;
+            (Document::Actions(catalog), value)
+        }
+        "client.custom_action.get" => {
+            let id = id()?;
+            let catalog = Catalog::load()?;
+            let spec = catalog
+                .actions
+                .iter()
+                .find(|spec| spec.id == id)
+                .context("Unknown custom action")?;
+            let value = json!({"action":spec});
+            (Document::Actions(catalog), value)
+        }
+        "client.custom_action.create" | "client.custom_action.update" => {
+            let original = action.ends_with("update").then(id).transpose()?;
+            let spec: crate::custom_actions::Spec =
+                serde_json::from_value(args["action"].clone()).context("Invalid custom action")?;
+            let value = json!({"saved":true,"action":spec});
+            (
+                Document::ActionEdit {
+                    source: original.map(str::to_owned),
+                    replacement: Some(spec),
+                },
+                value,
+            )
+        }
+        "client.custom_action.delete" => {
+            let id = id()?;
+            (
+                Document::ActionEdit {
+                    source: Some(id.to_owned()),
+                    replacement: None,
+                },
+                json!({"deleted":id}),
+            )
+        }
+        _ => anyhow::bail!("Unknown custom action operation"),
+    };
+    Ok(Saved { document, value })
+}
+
 impl WorkspaceUi {
     pub(super) fn perform_document_action(
         &mut self,
@@ -190,14 +290,36 @@ impl WorkspaceUi {
         let commands = self.commands.clone();
         let action = action.to_owned();
         let args = args.clone();
-        let work = cx.background_spawn(async move { edit_layout(&action, &args) });
+        let work = cx.background_spawn(async move {
+            if action.starts_with("client.layout.") {
+                edit_layout(&action, &args)
+            } else {
+                edit_action(&action, &args)
+            }
+        });
         cx.spawn(async move |view, cx| {
             let outcome = match work.await {
-                Ok(Saved { document, value }) => cx
-                    .update(|cx| match document {
-                        Document::Layouts(catalog) => cx.set_global(catalog),
-                    })
-                    .map(|_| value),
+                Ok(Saved { document, value }) => {
+                    let save = cx.update(|cx| match document {
+                        Document::Layouts(catalog) => {
+                            cx.set_global(catalog);
+                            None
+                        }
+                        Document::Actions(catalog) => {
+                            cx.set_global(catalog);
+                            None
+                        }
+                        Document::ActionEdit {
+                            source,
+                            replacement,
+                        } => Some(Catalog::save_background(source, replacement, cx)),
+                    });
+                    match save {
+                        Ok(Some(task)) => task.await.map(|_| value),
+                        Ok(None) => Ok(value),
+                        Err(error) => Err(error),
+                    }
+                }
                 Err(error) => Err(error),
             };
             if let Some((request, commands)) = request.zip(commands) {
@@ -235,6 +357,9 @@ mod tests {
             serde_json::from_value(layout["examples"][0]["template"].clone())?;
         template.validate()?;
 
-        Ok(())
+        let action = document_action_schema("client.custom_action.create").unwrap();
+        let spec: crate::custom_actions::Spec =
+            serde_json::from_value(action["examples"][0]["action"].clone())?;
+        spec.validate()
     }
 }

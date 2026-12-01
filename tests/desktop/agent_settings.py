@@ -13,6 +13,11 @@ REQUIRED_ACTIONS = {
     "client.layout.update",
     "client.layout.delete",
     "client.layout.assign",
+    "client.custom_action.list",
+    "client.custom_action.get",
+    "client.custom_action.create",
+    "client.custom_action.update",
+    "client.custom_action.delete",
     "client.shortcuts.get",
     "client.shortcuts.set",
     "client.shortcuts.remove",
@@ -101,13 +106,14 @@ def check_agent_settings(directory, perform, advertised):
     check_shortcuts(call)
     check_plugin_configuration(directory, call)
     print(
-        "PASS: agent settings controls",
+        "PASS: typed settings, atomic validation, document CRUD, shortcuts and plugin configuration",
         flush=True,
     )
 
 
 def check_documents(call, catalog):
     for kind, field, collection, title in (
+        ("custom_action", "action", "actions", "title"),
         ("layout", "template", "templates", "name"),
     ):
         prefix = "client." + kind

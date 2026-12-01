@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use gpui::Global;
+use gpui::{App, AppContext, Global};
 use rex_client::workflow;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -41,7 +41,37 @@ impl Catalog {
         Ok(spec)
     }
 
-    pub fn edit(old: Option<&str>, replacement: Option<Spec>) -> Result<Self> {
+    pub fn save_background(
+        source: Option<String>,
+        replacement: Option<Spec>,
+        cx: &mut App,
+    ) -> gpui::Task<Result<Self>> {
+        let orphan = source
+            .as_ref()
+            .filter(|id| replacement.as_ref().is_none_or(|spec| spec.id != **id))
+            .cloned();
+        let save = cx.background_spawn(async move { Self::edit(source.as_deref(), replacement) });
+        cx.spawn(async move |cx| {
+            let catalog = save.await?;
+            let reset = cx.update(|cx| {
+                cx.set_global(catalog.clone());
+                orphan.map(|id| {
+                    crate::shortcuts::save_background(
+                        ACTION.into(),
+                        serde_json::json!({"id": id}),
+                        crate::shortcuts::Edit::Reset,
+                        cx,
+                    )
+                })
+            })?;
+            if let Some(reset) = reset {
+                reset.await?;
+            }
+            Ok(catalog)
+        })
+    }
+
+    fn edit(old: Option<&str>, replacement: Option<Spec>) -> Result<Self> {
         if let Some(lua) = replacement.as_ref().and_then(|spec| spec.lua.as_deref()) {
             workflow::check(lua)?;
         }
