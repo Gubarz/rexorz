@@ -219,7 +219,76 @@ pub fn command() -> anyhow::Result<Command> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 pub fn command() -> anyhow::Result<Command> {
-    Ok(managed_executable().map_or_else(|| Command::new("rex"), Command::new))
+    let Some(executable) = managed_executable() else {
+        return Ok(Command::new("rex"));
+    };
+    let mut command = Command::new(&executable);
+    configure_managed_command(&mut command, &executable)?;
+    Ok(command)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn configure_managed_command(
+    command: &mut Command,
+    executable: &Path,
+) -> anyhow::Result<()> {
+    let directory = managed_commands(executable)?;
+    let path = command
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .map(|(_, value)| value.unwrap_or_default().to_owned())
+        .or_else(|| env::var_os("PATH"))
+        .unwrap_or_default();
+    command.env(
+        "PATH",
+        env::join_paths(std::iter::once(directory).chain(env::split_paths(&path)))?,
+    );
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn managed_commands(executable: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::{Context as _, ensure};
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+
+    let root = executable
+        .parent()
+        .context("Missing Rex installation directory")?;
+    let metadata = fs::symlink_metadata(root)?;
+    ensure!(
+        metadata.is_dir() && private(&metadata) && managed_file(root, executable),
+        "Invalid managed Rex executable"
+    );
+    let name = executable
+        .file_name()
+        .context("Missing Rex executable name")?;
+    let mut directory_name = name.to_os_string();
+    directory_name.push(".bin");
+    let directory = root.join(directory_name);
+    match fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Ok(()) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(error.into()),
+    }
+    let metadata = fs::symlink_metadata(&directory)?;
+    ensure!(
+        metadata.is_dir() && private(&metadata),
+        "The managed Rex command directory must be private"
+    );
+    let target = Path::new("..").join(name);
+    for alias in ["rex", "rex-open"] {
+        let path = directory.join(alias);
+        match symlink(&target, &path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.into()),
+        }
+        ensure!(
+            fs::read_link(&path)? == target,
+            "Invalid managed Rex command alias"
+        );
+    }
+    Ok(directory)
 }
 
 #[cfg(windows)]
@@ -290,6 +359,66 @@ pub fn command() -> anyhow::Result<Command> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn managed_browser_commands_follow_their_release_and_preserve_path() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+        for (digit, marker) in [('1', "first"), ('2', "second")] {
+            let executable = root
+                .path()
+                .join(format!("rex-{}", digit.to_string().repeat(64)));
+            fs::write(
+                &executable,
+                format!("#!/bin/sh\nprintf '{marker}:%s\\n' \"${{0##*/}}\"\n"),
+            )?;
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+            let mut command = Command::new("/bin/sh");
+            command
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .args(["-c", "rex-open https://example.org/; rex version"]);
+            configure_managed_command(&mut command, &executable)?;
+            let path = command
+                .get_envs()
+                .find(|(key, _)| *key == "PATH")
+                .and_then(|(_, value)| value)
+                .ok_or_else(|| anyhow::anyhow!("Missing command PATH"))?;
+            assert!(path.to_string_lossy().ends_with(":/usr/bin:/bin"));
+            let output = command.output()?;
+            assert!(output.status.success());
+            assert_eq!(
+                String::from_utf8(output.stdout)?,
+                format!("{marker}:rex-open\n{marker}:rex\n")
+            );
+        }
+        let first = root.path().join(format!("rex-{}", "1".repeat(64)));
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "rex-open https://example.org/"]);
+        configure_managed_command(&mut command, &first)?;
+        assert_eq!(command.output()?.stdout, b"first:rex-open\n");
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn managed_browser_commands_reject_redirected_aliases() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+        let executable = root.path().join(format!("rex-{}", "1".repeat(64)));
+        fs::write(&executable, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        let directory = managed_commands(&executable)?;
+        let alias = directory.join("rex-open");
+        fs::remove_file(&alias)?;
+        std::os::unix::fs::symlink("/bin/sh", &alias)?;
+        assert!(managed_commands(&executable).is_err());
+        fs::remove_file(alias)?;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
+        assert!(managed_commands(&executable).is_err());
+        Ok(())
+    }
 
     #[test]
     fn selection_accepts_only_private_executables_beneath_the_store() -> anyhow::Result<()> {

@@ -785,6 +785,9 @@ pub fn restart_local(socket: &Path, expected_pid: u64) -> Result<()> {
                     start.env(key, OsStr::from_bytes(&item[i + 1..]));
                 }
             }
+            if crate::server_install::is_managed(path) {
+                crate::server_install::configure_managed_command(&mut start, path)?;
+            }
             Ok(start)
         };
         let start = start_command(&replacement)?;

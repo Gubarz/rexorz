@@ -10,7 +10,6 @@ use std::{
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
-    process::Command,
 };
 
 const START: &str = "<!-- rexorz:start -->";
@@ -129,7 +128,7 @@ pub(super) fn refresh() -> Result<()> {
 }
 
 fn installed_destinations() -> Result<BTreeSet<PathBuf>> {
-    let report = match Command::new("rex")
+    let report = match rex_client::server_install::command()?
         .args(["skill", "status", "--json"])
         .output()
     {

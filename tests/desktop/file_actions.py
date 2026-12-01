@@ -151,6 +151,21 @@ def check_rex_open(root, rex, client, session, block, until):
     until("requested file reached the desktop portal", files.exists)
     assert files.read_text().splitlines() == [str(document)]
 
+    browser = root / "browser-command"
+    browser_exit = root / "browser-exit"
+    browser_url = "https://example.invalid/rex-browser-sign-in"
+    command = (
+        f'printf "%s" "$BROWSER" > {shlex.quote(str(browser))}; '
+        f'"$BROWSER" {shlex.quote(browser_url)}; '
+        f"echo $? > {shlex.quote(str(browser_exit))}"
+    )
+    rex("send", "-s", session, "-b", block, command + "\n")
+    until("BROWSER returned through rex-open", browser_exit.exists)
+    assert browser.read_text() == "rex-open"
+    assert browser_exit.read_text().strip() == "0"
+    assert activated.read_text().splitlines() == [url, browser_url]
+    print("PASS rex open and BROWSER=rex-open reach the local desktop portal")
+
 
 def check_files(
     root,
