@@ -713,6 +713,7 @@ impl WorkspaceUi {
         if prefs.muted_tabs.contains(&tab.window_id) {
             return Some(
                 div()
+                    .flex_shrink_0()
                     .text_size(px(11.))
                     .text_color(rgb(c.muted))
                     .child("Muted")
@@ -1635,10 +1636,10 @@ fn tab_activity_badge(
     let compact = vertical && prefs.sidebar_width < 224;
     let row = div()
         .flex()
+        .flex_shrink_0()
         .when(vertical, |row| {
             row.flex_row_reverse().min_w(px(ACTIVITY_DOT_SIZE))
         })
-        .when(!vertical, |row| row.min_w_0())
         .items_center()
         .gap(px(4.))
         .child(dot);

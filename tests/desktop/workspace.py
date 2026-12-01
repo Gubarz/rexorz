@@ -614,6 +614,19 @@ def exercise(binary, directory, cleanup, mode=None):
         close_window(process, window)
         return
 
+    if mode == "--tab-status":
+        from tab_status import check_tab_status, prepare_tab_status
+
+        if not shutil.which("tesseract"):
+            skip("install tesseract for the native tab status check")
+        prepare_tab_status(directory)
+        session = json.loads(rex("new", "--json", "--", "/bin/sh"))["session_id"]
+        process, window = workspace("--session", session)
+        client = until("tab status client connected", lambda: client_id(process.pid))
+        check_tab_status(rex, session, view, x, until)
+        close_window(process, window)
+        return
+
     if mode == "--tab-controls":
         from tab_controls import (
             check_session_reorder,
@@ -1491,6 +1504,7 @@ if __name__ == "__main__":
         "agent-settings",
         "window-surfaces",
         "terminal-browser",
+        "tab-status",
         "login-host",
         "benchmark-local",
         "benchmark-ssh",
