@@ -1,19 +1,15 @@
 #![cfg(unix)]
 
-use anyhow::{Context, Result, bail, ensure};
+#[path = "common/control.rs"]
+mod control;
+
+use anyhow::{Result, bail, ensure};
+use control::Message;
 use futures_util::{SinkExt, StreamExt};
 use rex_client::{connection::RequestRejected, workspace::Workspace};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 use tokio::{net::UnixListener, task::JoinHandle, time::timeout};
-use tokio_tungstenite::{
-    accept_hdr_async,
-    tungstenite::{
-        Message,
-        handshake::server::{Request, Response},
-        http::{HeaderValue, header::SEC_WEBSOCKET_PROTOCOL},
-    },
-};
 
 struct Server {
     _directory: tempfile::TempDir,
@@ -37,28 +33,7 @@ impl Server {
 
 async fn serve(listener: UnixListener, rejection: Option<&str>) -> Result<Vec<Value>> {
     let (stream, _) = listener.accept().await?;
-    let mut socket = accept_hdr_async(stream, |request: &Request, mut response: Response| {
-        assert_eq!(request.uri().path(), "/api/control");
-        response.headers_mut().insert(
-            SEC_WEBSOCKET_PROTOCOL,
-            HeaderValue::from_static("rex.control.v1"),
-        );
-        Ok(response)
-    })
-    .await?;
-    let hello = socket.next().await.context("client hello")??;
-    assert_eq!(
-        serde_json::from_slice::<Value>(&hello.into_data())?["type"],
-        "hello"
-    );
-    socket
-        .send(Message::text(
-            json!({
-                "type":"welcome", "protocol":"rex.control.v1", "api_revision":24
-            })
-            .to_string(),
-        ))
-        .await?;
+    let mut socket = control::accept(stream, 24).await?;
     let mut calls = Vec::new();
     while let Some(frame) = socket.next().await {
         let text = match frame {

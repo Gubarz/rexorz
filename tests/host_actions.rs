@@ -223,14 +223,14 @@ fn restarts_selected_private_server_with_its_configuration() -> Result<()> {
 #[test]
 fn pairing_shares_only_the_ready_servers_https_address() {
     let mut status = json!({"tailscale":{"state":"needs_login","auth_url":"https://login.example/secret","https":{"state":"pending"}}});
-    assert!(operations::pairing_address(&status).is_err());
+    assert!(operations::tailscale_address(&status).is_err());
     status["tailscale"]["state"] = json!("running");
-    assert!(operations::pairing_address(&status).is_err());
+    assert!(operations::tailscale_address(&status).is_err());
     status["tailscale"]["https"] = json!({"state":"available","url":"https://rex.example.ts.net"});
     assert_eq!(
-        operations::pairing_address(&status).unwrap(),
+        operations::tailscale_address(&status).unwrap(),
         "https://rex.example.ts.net"
     );
     status["tailscale"]["https"]["url"] = json!("https://rex.example/?token=private");
-    assert!(operations::pairing_address(&status).is_err());
+    assert!(operations::tailscale_address(&status).is_err());
 }

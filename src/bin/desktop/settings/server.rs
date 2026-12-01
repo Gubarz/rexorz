@@ -2,7 +2,8 @@ use super::*;
 use anyhow::{Context as _, ensure};
 use rex_client::{
     remote::operations::{
-        ResumeRules, pairing_address, resume_rules, server_build, server_status, tailscale_setting,
+        ResumeRules, resume_rules, server_build, server_status, tailscale_address,
+        tailscale_setting,
     },
     workspace::{ServerBuild, WorkspaceState},
 };
@@ -569,7 +570,7 @@ impl Settings {
                 cx,
             ));
         }
-        let address = pairing_address(status).ok();
+        let address = tailscale_address(status).ok();
         let endpoint = address.unwrap_or(if enabled {
             "Waiting for HTTPS"
         } else {
@@ -590,6 +591,26 @@ impl Settings {
             ));
         }
         panel = panel.child(Self::section("Remote Access").child(address_rows));
+        if status.get("pairing").is_some() && self.server.target.writable {
+            panel = panel.child(
+                Self::section("Device Pairing").child(Self::list_group(c).child(
+                    Self::list_button(
+                        "manage-device-pairing",
+                        "Manage Paired Devices…",
+                        c,
+                        cx,
+                        |view, cx| {
+                            if let Err(error) =
+                                crate::pairing::open(view.server.target.socket.clone(), cx)
+                            {
+                                view.error = Some(format!("{error:#}"));
+                                cx.notify();
+                            }
+                        },
+                    ),
+                )),
+            );
+        }
         if state.is_empty() {
             return panel;
         }

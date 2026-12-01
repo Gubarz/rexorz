@@ -29,6 +29,7 @@ mod layout;
 mod tiled;
 pub use tiled::TileEdit;
 mod navigation;
+pub mod pairing;
 pub(crate) mod program_resume;
 pub use layout::{LayoutAction, TabOperation, TabPosition};
 pub use program_resume::{ProgramResumeEvent, ProgramResumeSummary};

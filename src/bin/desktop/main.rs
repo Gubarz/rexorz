@@ -15,6 +15,7 @@ mod input;
 mod layouts;
 mod notifications;
 mod options;
+mod pairing;
 mod perf_trace;
 mod plugins;
 mod preferences;
