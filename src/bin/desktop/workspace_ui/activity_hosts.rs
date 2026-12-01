@@ -1,3 +1,4 @@
+use super::chrome::{ACTION_HEIGHT, ACTION_WIDTH};
 use super::*;
 use gpui::Div;
 
@@ -109,7 +110,7 @@ impl WorkspaceUi {
             .flex()
             .items_center()
             .gap(px(3.))
-            .px(px(5.))
+            .pl(px(5.))
             .min_h(px(29.))
             .rounded(px(6.))
             .flex_shrink_0()
@@ -183,7 +184,6 @@ impl WorkspaceUi {
                     "host-new-session",
                     super::chrome::chrome_glyph("ui-plus", c),
                     action.label(),
-                    26.,
                     c,
                 )
                 .on_click(cx.listener(move |ui, _, window, cx| {
@@ -254,7 +254,6 @@ impl WorkspaceUi {
                     .items_center()
                     .gap(px(4.))
                     .min_h(px(26.))
-                    .pr_1()
                     .rounded(px(5.))
                     .child(
                         div()
@@ -272,16 +271,16 @@ impl WorkspaceUi {
                             })),
                     )
                     .child(
-                        host_button(
-                            "saved-host-new-window",
-                            "↗",
-                            "Open Host in New Window",
-                            22.,
-                            c,
-                        )
-                        .on_click(cx.listener(move |ui, _, window, cx| {
-                            ui.perform("client.host.open_in_new_window", &open, "click", window, cx)
-                        })),
+                        host_button("saved-host-new-window", "↗", "Open Host in New Window", c)
+                            .on_click(cx.listener(move |ui, _, window, cx| {
+                                ui.perform(
+                                    "client.host.open_in_new_window",
+                                    &open,
+                                    "click",
+                                    window,
+                                    cx,
+                                )
+                            })),
                     ),
             );
         }
@@ -293,12 +292,12 @@ fn host_button(
     id: &'static str,
     icon: impl IntoElement,
     title: &'static str,
-    button_size: f32,
     c: Chrome,
 ) -> gpui::Stateful<Div> {
     div()
         .id(id)
-        .size(px(button_size))
+        .w(px(ACTION_WIDTH))
+        .h(px(ACTION_HEIGHT))
         .flex()
         .items_center()
         .justify_center()

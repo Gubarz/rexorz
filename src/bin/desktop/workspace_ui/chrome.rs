@@ -8,6 +8,8 @@ use rex_client::terminal::TerminalProgress;
 use std::sync::{Arc, OnceLock};
 
 pub(super) const TOOLBAR_SIZE: f32 = 42.;
+pub(super) const ACTION_WIDTH: f32 = 24.;
+pub(super) const ACTION_HEIGHT: f32 = 25.;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Chrome {
@@ -393,8 +395,8 @@ impl WorkspaceUi {
                 "client.sidebar.toggle" | "client.sidebar.activity.toggle" => action,
                 _ => title,
             })
-            .w(px(24.))
-            .h(px(25.))
+            .w(px(ACTION_WIDTH))
+            .h(px(ACTION_HEIGHT))
             .when(
                 matches!(
                     action,
@@ -558,7 +560,9 @@ impl WorkspaceUi {
                         .when(fill, |s| s.flex_1().min_w_0())
                         .when(fill && can_close, |s| s.min_w(px(112.)))
                         .px(px(11.))
-                        .when(can_close || vertical, |s| s.pr(px(6.)))
+                        .when(can_close || vertical, |s| {
+                            s.pr(px(if vertical { 0. } else { 6. }))
+                        })
                         .gap(px(9.))
                         .flex()
                         .items_center()
@@ -630,7 +634,8 @@ impl WorkspaceUi {
                             pill.child(
                                 div()
                                     .id("close-tab")
-                                    .size(px(20.))
+                                    .w(px(if vertical { ACTION_WIDTH } else { 20. }))
+                                    .h(px(if vertical { ACTION_HEIGHT } else { 20. }))
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()
@@ -658,7 +663,12 @@ impl WorkspaceUi {
                             )
                         })
                         .when(vertical && !can_close, |pill| {
-                            pill.child(div().size(px(20.)).flex_shrink_0())
+                            pill.child(
+                                div()
+                                    .w(px(ACTION_WIDTH))
+                                    .h(px(ACTION_HEIGHT))
+                                    .flex_shrink_0(),
+                            )
                         })
                         .on_click(
                             cx.listener(move |ui, event: &gpui::ClickEvent, window, cx| {

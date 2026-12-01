@@ -203,7 +203,7 @@ def check_sidebar_layout(directory, rex, workspace, close_window, display, until
 
     count = session_count()
     local = until("Local host heading is visible", lambda: positions()[0].get("local"))
-    settings_click(display, sidebar_edge - 18, local)
+    settings_click(display, sidebar_edge - 12, local)
     until("host plus adds a session", lambda: session_count() == count + 1)
 
     sessions = json.loads(rex("ls", "--json"))["sessions"]
