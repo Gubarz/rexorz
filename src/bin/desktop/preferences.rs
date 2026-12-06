@@ -436,8 +436,12 @@ impl Preferences {
     }
 
     pub(crate) fn undo_close_seconds(&self) -> u64 {
-        self.integer(crate::options::appearance::UNDO_CLOSE_SECONDS)
-            .max(0) as u64
+        use crate::options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
+        if self.flag(UNDO_CLOSE_ENABLED) {
+            self.integer(UNDO_CLOSE_SECONDS) as u64
+        } else {
+            0
+        }
     }
 
     pub(crate) fn integer(&self, id: &str) -> i64 {
@@ -490,7 +494,20 @@ impl Preferences {
     }
 
     fn decode(object: &Map<String, Value>) -> Result<Self> {
-        let prefs: Self = serde_json::from_value(Value::Object(object.clone()))?;
+        use crate::options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
+        let mut prefs: Self = serde_json::from_value(Value::Object(object.clone()))?;
+        if prefs
+            .options
+            .get(UNDO_CLOSE_SECONDS)
+            .and_then(Value::as_i64)
+            == Some(0)
+        {
+            prefs.options.remove(UNDO_CLOSE_SECONDS);
+            prefs
+                .options
+                .entry(UNDO_CLOSE_ENABLED)
+                .or_insert(false.into());
+        }
         for (id, value) in &prefs.options {
             if let Some(spec) = crate::options::find(id) {
                 spec.validate(value)
@@ -793,6 +810,46 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn undo_close_switch_remembers_the_time_limit_across_restarts() -> Result<()> {
+        use crate::options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("preferences.json");
+        let mut prefs = Preferences::read_at(&path)?;
+        assert_eq!(
+            prefs.undo_close_seconds(),
+            rex_client::workspace::DEFAULT_UNDO_CLOSE_SECS
+        );
+        prefs.set_at(&path, Change::Option(UNDO_CLOSE_SECONDS, 17.into()))?;
+        prefs.set_at(&path, Change::Option(UNDO_CLOSE_ENABLED, false.into()))?;
+        let mut prefs = Preferences::read_at(&path)?;
+        assert_eq!(prefs.undo_close_seconds(), 0);
+        assert_eq!(prefs.integer(UNDO_CLOSE_SECONDS), 17);
+        prefs.set_at(&path, Change::Option(UNDO_CLOSE_ENABLED, true.into()))?;
+        assert_eq!(Preferences::read_at(&path)?.undo_close_seconds(), 17);
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_zero_time_limit_leaves_undo_close_off_until_enabled() -> Result<()> {
+        use crate::options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("preferences.json");
+        fs::write(
+            &path,
+            json!({"options": {UNDO_CLOSE_SECONDS: 0}}).to_string(),
+        )?;
+        let mut prefs = Preferences::read_at(&path)?;
+        assert!(!prefs.flag(UNDO_CLOSE_ENABLED));
+        assert_eq!(prefs.undo_close_seconds(), 0);
+        prefs.set_at(&path, Change::Option(UNDO_CLOSE_ENABLED, true.into()))?;
+        assert_eq!(
+            Preferences::read_at(&path)?.undo_close_seconds(),
+            rex_client::workspace::DEFAULT_UNDO_CLOSE_SECS
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_rejected_change_keeps_valid_changes_and_seen_activity_in_one_write() -> Result<()> {
