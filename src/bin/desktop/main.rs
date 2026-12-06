@@ -690,7 +690,7 @@ impl TerminalPane {
                     && self
                         .frame
                         .as_ref()
-                        .is_some_and(|frame| frame.cursor_blinking && frame.cursor.is_some())
+                        .is_some_and(|frame| frame.cursor_blinking)
             });
         if period == self.cursor_period {
             return;

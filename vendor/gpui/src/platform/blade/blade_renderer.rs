@@ -114,7 +114,7 @@ struct PathSprite {
     bounds: Bounds<ScaledPixels>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[repr(C)]
 struct PathRasterizationVertex {
     xy_position: Point<ScaledPixels>,
@@ -337,6 +337,7 @@ struct PathTarget {
     texture: gpu::Texture,
     view: gpu::TextureView,
     msaa: Option<(gpu::Texture, gpu::TextureView)>,
+    rasterized_vertices: Option<Vec<PathRasterizationVertex>>,
 }
 
 impl PathTarget {
@@ -353,6 +354,7 @@ impl PathTarget {
             texture,
             view,
             msaa,
+            rasterized_vertices: None,
         }
     }
 
@@ -567,9 +569,23 @@ impl BladeRenderer {
         width: f32,
         height: f32,
     ) {
-        let target = self.path_target.as_ref().unwrap();
+        let target = self.path_target.as_mut().unwrap();
+        let mut vertices = Vec::new();
+        for path in paths {
+            let bounds = path.clipped_bounds();
+            vertices.extend(path.vertices.iter().map(|v| PathRasterizationVertex {
+                xy_position: v.xy_position,
+                st_position: v.st_position,
+                color: path.color,
+                bounds,
+            }));
+        }
+        // Clearing and resolving a window-sized MSAA target is expensive on a CPU renderer.
+        if target.rasterized_vertices.as_ref() == Some(&vertices) {
+            return;
+        }
         self.command_encoder.init_texture(target.texture);
-        let target = if let Some((texture, view)) = target.msaa {
+        let attachment = if let Some((texture, view)) = target.msaa {
             self.command_encoder.init_texture(texture);
             gpu::RenderTarget {
                 view,
@@ -586,7 +602,7 @@ impl BladeRenderer {
         if let mut pass = self.command_encoder.render(
             "rasterize paths",
             gpu::RenderTargetSet {
-                colors: &[target],
+                colors: &[attachment],
                 depth_stencil: None,
             },
         ) {
@@ -597,15 +613,6 @@ impl BladeRenderer {
             };
             let mut encoder = pass.with(&self.pipelines.path_rasterization);
 
-            let mut vertices = Vec::new();
-            for path in paths {
-                vertices.extend(path.vertices.iter().map(|v| PathRasterizationVertex {
-                    xy_position: v.xy_position,
-                    st_position: v.st_position,
-                    color: path.color,
-                    bounds: path.clipped_bounds(),
-                }));
-            }
             let vertex_buf = unsafe { self.instance_belt.alloc_typed(&vertices, &self.gpu) };
             encoder.bind(
                 0,
@@ -615,6 +622,9 @@ impl BladeRenderer {
                 },
             );
             encoder.draw(0, vertices.len() as u32, 0, 1);
+            if self.gpu.device_information().is_software_emulated {
+                target.rasterized_vertices = Some(vertices);
+            }
         }
     }
 

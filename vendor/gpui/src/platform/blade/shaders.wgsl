@@ -504,7 +504,11 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     let quad = b_quads[instance_id];
 
     var out = QuadVarying();
-    out.position = to_device_position(unit_vertex, quad.bounds);
+    // A narrow border mask can cover just one edge of a window-sized quad.
+    // Round outward to keep fractional mask edges for the fragment clip test.
+    let position = clamp(quad.bounds.origin + unit_vertex * quad.bounds.size,
+        floor(quad.content_mask.origin), ceil(quad.content_mask.origin + quad.content_mask.size));
+    out.position = to_device_position_impl(position);
 
     let gradient = prepare_gradient_color(
         quad.background.tag,
@@ -517,7 +521,7 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     out.background_color1 = gradient.color1;
     out.border_color = hsla_to_rgba(quad.border_color);
     out.quad_id = instance_id;
-    out.clip_distances = distance_from_clip_rect(unit_vertex, quad.bounds, quad.content_mask);
+    out.clip_distances = distance_from_clip_rect_impl(position, quad.content_mask);
     return out;
 }
 
