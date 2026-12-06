@@ -123,7 +123,7 @@ fn action_definitions() -> Value {
             ]},
             "shell":{"type":"string","description":"Empty uses the default shell, none bypasses it, or supply a custom shell."},
             "cwd":{"oneOf":[{"enum":["inherit","home"]},{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string"}}}]},
-            "capture":{"enum":["output_file","screen_output","static_template","none"]},"template":{"type":["string","null"]},
+            "capture":{"enum":["output_file","screen_output","visible_screen","static_template","none"]},"template":{"type":["string","null"]},
             "target":{"oneOf":[{"enum":["prior","active"]},{"type":"object","additionalProperties":false,"required":["pane_label"],"properties":{"pane_label":{"type":"string"}}}]},
             "paste_mode":{"enum":["bracketed","raw"]},"submit":{"type":"boolean"},"trim_trailing_newline":{"type":"boolean"},"on_nonzero_exit":{"enum":["ignore","keep_open","send"]}
         }

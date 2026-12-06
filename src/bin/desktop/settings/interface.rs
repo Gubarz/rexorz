@@ -56,6 +56,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
     ),
     ("Floating Windows", &[Row::Edit(Edit::MinimizedCorner)]),
     ("Tabs", &[Row::Option(FILL), Row::Option(ICON_COUNT)]),
+    ("Undo Close", &[Row::Option(UNDO_CLOSE_SECONDS)]),
     ("Panes", &[Row::Option(DENSITY), Row::Option(HEADERS)]),
     (
         "Sidebar",

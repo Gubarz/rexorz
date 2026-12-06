@@ -930,6 +930,7 @@ impl crate::Keystroke {
             (key_utf32 >= 32 && key_utf32 != 127 && !key_utf8.is_empty()).then_some(key_utf8);
 
         Self {
+            is_keypad: key_sym.is_keypad_key(),
             modifiers,
             key,
             key_char,

@@ -26,6 +26,10 @@ pub struct Keystroke {
     /// and the typed character will be present in key_char.
     pub key: String,
 
+    /// A keypad key can have the same logical name as a dedicated navigation key.
+    #[serde(default)]
+    pub is_keypad: bool,
+
     /// key_char is the character that could have been typed when
     /// this binding was pressed.
     /// e.g. for s this is "s", for option-s "ß", and cmd-s None
@@ -213,6 +217,7 @@ impl Keystroke {
         })?;
 
         Ok(Keystroke {
+            is_keypad: false,
             modifiers,
             key,
             key_char,

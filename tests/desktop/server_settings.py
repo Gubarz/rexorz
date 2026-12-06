@@ -2,6 +2,7 @@
 
 import json
 import socket
+from urllib.parse import urlsplit
 
 from Xlib import X
 from prior_settings import settings_click, settings_words
@@ -44,7 +45,8 @@ def check_server_settings(
         "Server settings reports the live protocol",
         lambda: word("compatibility", "content"),
     )
-    version = json.loads(rex("api", "call", "server.version"))["rex_version"]
+    build = json.loads(rex("api", "call", "server.version"))
+    version = build["rex_version"]
     until("Server settings reports the live version", lambda: word(version, "content"))
     until("Server status completed", lambda: word("connected", "content"))
     print(
@@ -75,15 +77,20 @@ def check_server_settings(
             display,
             *until("Control Server", lambda: seek("control", 5), seconds=20),
         )
-        x, y = until("control server editor", lambda: word("apply", "content"))
+        x, y = until("control server editor", lambda: seek("apply", 5))
         settings_click(display, x + 50, y - 29)
-        for char in f"http://127.0.0.1:{port}":
+        control_url = f"http://127.0.0.1:{port}"
+        for char in control_url:
             if char == ":":
                 key("Shift_L", "semicolon")
             else:
                 key({"/": "slash", ".": "period"}.get(char, char))
         key("Return")
         until("control server editor applied", lambda: not word("apply", "content"))
+        if build["api_revision"] >= 32:
+            settings_click(
+                display, *until("Outbound Tailscale", lambda: seek("outbound", 4))
+            )
         settings_click(
             display, *until("Serve over Tailscale", lambda: seek("serve", 4))
         )
@@ -91,8 +98,22 @@ def check_server_settings(
             "Tailscale enabled by Settings",
             lambda: value if (value := tailscale())["state"] != "disabled" else None,
         )
-        assert active["control_url"] == f"http://127.0.0.1:{port}", active
-        click("serve")
+        assert urlsplit(active["control_url"]) == urlsplit(control_url), active[
+            "control_url"
+        ]
+        if build["api_revision"] >= 32:
+            assert active["outbound"] is True, active
+            until("Settings shows the enabled server", lambda: word("https", "content"))
+            settings_click(
+                display, *until("Outbound Tailscale", lambda: seek("outbound", 5))
+            )
+            until(
+                "outbound routing disabled",
+                lambda: not tailscale().get("outbound", False),
+            )
+        settings_click(
+            display, *until("Serve over Tailscale", lambda: seek("serve", 4))
+        )
         until(
             "Tailscale disabled by Settings", lambda: tailscale()["state"] == "disabled"
         )

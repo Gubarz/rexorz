@@ -94,10 +94,6 @@ pub fn tailscale_address(status: &Value) -> Result<&str> {
     Ok(url)
 }
 
-pub fn server_status(socket: &Path) -> Result<Value> {
-    call(socket, &["api", "call", "server.status"])
-}
-
 pub fn server_build(socket: &Path) -> Result<crate::workspace::ServerBuild> {
     let version = call(socket, &["api", "call", "server.version"])?;
     Ok(serde_json::from_value(version)?)
@@ -379,25 +375,6 @@ pub fn tunnel_info(socket: &Path, session: &str, block: &str) -> Result<TunnelIn
         ],
     )?;
     Ok(serde_json::from_value(value)?)
-}
-
-pub fn tailscale_setting(socket: &Path, operation: &str, args: &Value) -> Result<Value> {
-    ensure!(
-        matches!(operation, "enable" | "disable" | "login" | "rename"),
-        "Unknown Tailscale operation"
-    );
-    let method = format!("server.tailscale.{operation}");
-    call(
-        socket,
-        &[
-            "--timeout",
-            "15s",
-            "api",
-            "call",
-            &method,
-            &args.to_string(),
-        ],
-    )
 }
 
 struct HelperProcess {

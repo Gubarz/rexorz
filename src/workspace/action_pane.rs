@@ -1,5 +1,5 @@
 use super::{SHELL_FLAVOR, SessionView, SplitDirection, Workspace};
-use crate::connection::Input;
+use crate::connection::{Input, revision};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
@@ -110,13 +110,21 @@ impl Workspace {
         Ok(())
     }
 
-    pub async fn capture_action_pane(&mut self, pane: &ActionPane) -> Result<String> {
+    pub async fn capture_action_pane(
+        &mut self,
+        pane: &ActionPane,
+        visible_only: bool,
+    ) -> Result<String> {
+        let mut args = json!({"format":"text", "trim":true, "unwrap":true});
+        if visible_only {
+            args["area"] = json!({"from":{"tag":"active", "x":0, "y":0}});
+        }
         let (_, response) = self
             .rpc(
                 "com.superlogical.terminal.format",
                 json!({
                     "session_id":pane.session, "block_id":pane.block,
-                    "args":{"format":"text", "trim":true, "unwrap":true},
+                    "args":args,
                 }),
             )
             .await?;
@@ -160,6 +168,13 @@ impl Workspace {
             self.rpc(
                 "com.superlogical.terminal.write",
                 json!({"session_id":session,"block_id":block,"args":{"data":text}}),
+            )
+            .await?;
+        } else if submit && self.socket.revision() >= revision::TERMINAL_INPUT {
+            self.rpc(
+                "com.superlogical.terminal.input",
+                json!({"session_id":session, "block_id":block,
+                    "args":{"parts":[{"paste":text},{"key":"enter"}]}}),
             )
             .await?;
         } else {

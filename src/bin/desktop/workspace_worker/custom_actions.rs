@@ -243,6 +243,11 @@ impl Running {
         let slot = self.reserve_slot()?;
         run.spec.validate()?;
         let state = workspace.state();
+        ensure!(
+            run.spec.capture != Capture::VisibleScreen
+                || state.server.supports_visible_screen_capture(),
+            "Visible screen capture requires Rex API revision 37"
+        );
         let view = state
             .view
             .as_ref()
@@ -434,7 +439,11 @@ impl Completion {
                 Capture::OutputFile => {
                     file.unwrap_or_else(|| Err(anyhow::anyhow!("Action output was not captured")))
                 }
-                Capture::ScreenOutput => workspace.capture_action_pane(&pane).await,
+                Capture::ScreenOutput | Capture::VisibleScreen => {
+                    workspace
+                        .capture_action_pane(&pane, spec.capture == Capture::VisibleScreen)
+                        .await
+                }
                 Capture::StaticTemplate | Capture::None => Ok(String::new()),
             }
         } else {

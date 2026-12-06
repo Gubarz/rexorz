@@ -70,6 +70,10 @@ pub struct ServerIdentity {
 }
 
 impl ServerIdentity {
+    pub fn supports_visible_screen_capture(&self) -> bool {
+        self.api_revision >= revision::TERMINAL_FORMAT_AREA
+    }
+
     pub fn supports_undo_close(&self) -> bool {
         self.api_revision >= 20
     }
@@ -724,7 +728,8 @@ impl Property {
 }
 
 const MAX_BLOCK_EVENTS: usize = 256;
-const UNDO_ATTACHMENT_TTL: Duration = Duration::from_secs(65);
+pub const DEFAULT_UNDO_CLOSE_SECS: u64 = 60;
+pub const MAX_UNDO_CLOSE_SECS: u64 = 600;
 
 #[derive(Default)]
 struct Pending {
@@ -897,6 +902,7 @@ pub struct Workspace {
     resume_available: bool,
     client_actions: Vec<(String, Value)>,
     requested_ownership: HashSet<String>,
+    undo_close_seconds: u64,
     undo_attachments: HashMap<String, Instant>,
     history_walk: Option<Walk>,
     track_session_selection: bool,
@@ -939,6 +945,7 @@ impl Workspace {
             resume_available: false,
             client_actions: Vec::new(),
             requested_ownership: HashSet::new(),
+            undo_close_seconds: DEFAULT_UNDO_CLOSE_SECS,
             undo_attachments: HashMap::new(),
             history_walk: None,
             track_session_selection: false,
@@ -2348,8 +2355,12 @@ impl Workspace {
         self.socket.close().await
     }
 
+    pub fn set_undo_close_seconds(&mut self, seconds: u64) {
+        self.undo_close_seconds = seconds.min(MAX_UNDO_CLOSE_SECS);
+    }
+
     async fn undoable_close(&mut self, method: &'static str, mut args: Value) -> Result<()> {
-        if !self.state.server.supports_undo_close() {
+        if self.undo_close_seconds == 0 || !self.state.server.supports_undo_close() {
             self.rpc(method, args).await?;
             return Ok(());
         }
@@ -2367,11 +2378,19 @@ impl Workspace {
             self.rpc("session.attach", json!({"session_id":session}))
                 .await?;
         }
-        args["undoable"] = json!(true);
+        let seconds = if self.socket.revision() >= revision::TIMED_UNDO_CLOSE {
+            args["undoable_for_secs"] = json!(self.undo_close_seconds);
+            self.undo_close_seconds
+        } else {
+            args["undoable"] = json!(true);
+            DEFAULT_UNDO_CLOSE_SECS
+        };
         let closed = self.rpc(method, args).await;
         if inactive && closed.is_ok() && method != "session.destroy" {
-            self.undo_attachments
-                .insert(session, Instant::now() + UNDO_ATTACHMENT_TTL);
+            // Leave time for an undo sent just before the server's deadline.
+            let deadline = Instant::now() + Duration::from_secs(seconds + 5);
+            let held = self.undo_attachments.entry(session).or_insert(deadline);
+            *held = (*held).max(deadline);
             return Ok(());
         }
         if attached_for_close {

@@ -144,11 +144,20 @@ impl WorkspaceUi {
         cx.on_release(move |_, cx| crate::shortcuts::KeymapSnapshot::remove(owner, cx))
             .detach();
         focus.focus(window);
-        cx.observe_global_in::<Preferences>(window, |ui, window, cx| {
+        let mut undo_seconds = cx.global::<Preferences>().undo_close_seconds();
+        cx.observe_global_in::<Preferences>(window, move |ui, window, cx| {
             ui.refresh_all_activity(window, cx);
             ui.prune_warm_hosts(cx);
             let prefs = cx.global::<Preferences>();
             ui.developer_mode = prefs.flag("client.setting.developer.mode.enabled");
+            if undo_seconds != prefs.undo_close_seconds() {
+                undo_seconds = prefs.undo_close_seconds();
+                for host in ui.host_connections() {
+                    if let Some(commands) = &host.commands {
+                        commands.set_undo_close_seconds(undo_seconds);
+                    }
+                }
+            }
             let preset = prefs.keybind_preset;
             if ui.keybind_preset != preset {
                 ui.keybind_preset = preset;
@@ -249,7 +258,7 @@ impl WorkspaceUi {
                 .is_some_and(|state| state.resume_counts() != (0, 0));
         match update {
             WorkspaceUpdate::Connected { state, commands } => {
-                self.connection.complete_connection(commands);
+                self.connection.complete_connection(commands, cx);
                 self.activity.last_event = 0;
                 self.notice = None;
                 self.update_keymap(&state.keymap, cx);

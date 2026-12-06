@@ -723,7 +723,7 @@ mod tests {
     #[tokio::test]
     async fn revision_zero_rejects_an_unsupported_request_without_closing_control() -> Result<()> {
         let (control, mut server) = socket_pair(0).await?;
-        let rejected = control.start_snapshot(1, "client.keymap", json!({}))?;
+        let rejected = control.start_snapshot(1, "com.superlogical.terminal.input", json!({}))?;
         let error = time::timeout(Duration::from_secs(2), rejected)
             .await?
             .unwrap_err();

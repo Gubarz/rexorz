@@ -5,7 +5,10 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::fmt;
 
-pub(crate) const MAX: u64 = 31;
+pub(crate) const MAX: u64 = 37;
+pub(crate) const TIMED_UNDO_CLOSE: u64 = 33;
+pub(crate) const TERMINAL_INPUT: u64 = 35;
+pub(crate) const TERMINAL_FORMAT_AREA: u64 = 37;
 pub(crate) const BLOCK_OWNERSHIP: u64 = 1;
 pub(crate) const LISTENING_PORTS: u64 = 15;
 pub(crate) const IDEMPOTENT_CREATION: u64 = 26;
@@ -75,6 +78,11 @@ pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Resul
         "com.superlogical.terminal.ports" => LISTENING_PORTS,
         "focus_history.reverse" => 19,
         "client.undo_close" => 20,
+        "com.superlogical.terminal.input" => TERMINAL_INPUT,
+        "com.superlogical.terminal.format" if payload["args"].get("area").is_some() => {
+            TERMINAL_FORMAT_AREA
+        }
+        "server.tailscale.enable" if payload.get("outbound").is_some() => 32,
         "session.transfer_window" => 22,
         "com.superlogical.terminal.program_resume_records" => 24,
         "server.pairing.open"
@@ -188,6 +196,7 @@ mod tests {
             ("com.superlogical.terminal.ports", 15),
             ("focus_history.reverse", 19),
             ("client.undo_close", 20),
+            ("com.superlogical.terminal.input", TERMINAL_INPUT),
             ("session.transfer_window", 22),
             ("com.superlogical.terminal.program_resume_records", 24),
             ("server.pairing.open", 30),

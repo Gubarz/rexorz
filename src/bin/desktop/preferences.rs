@@ -435,6 +435,11 @@ impl Preferences {
             })
     }
 
+    pub(crate) fn undo_close_seconds(&self) -> u64 {
+        self.integer(crate::options::appearance::UNDO_CLOSE_SECONDS)
+            .max(0) as u64
+    }
+
     pub(crate) fn integer(&self, id: &str) -> i64 {
         self.options
             .get(id)

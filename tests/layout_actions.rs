@@ -216,6 +216,16 @@ async fn undo_close_and_transfer_preserve_the_live_terminal() -> Result<()> {
             .contains("ORIGINAL_PROGRAM")
     );
     assert!(app.apply(WorkspaceAction::UndoClose).await.is_err());
+    app.set_undo_close_seconds(0);
+    app.apply(WorkspaceAction::NewWindow).await?;
+    let temporary = app
+        .state()
+        .view
+        .as_ref()
+        .and_then(|v| v.active_window_id.clone())
+        .context("temporary tab")?;
+    app.apply(WorkspaceAction::CloseWindow(temporary)).await?;
+    assert!(app.apply(WorkspaceAction::UndoClose).await.is_err());
     app.close().await
 }
 

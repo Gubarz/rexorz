@@ -67,6 +67,55 @@ pub(super) fn us_base(ch: char) -> char {
         .map_or(ch.to_ascii_lowercase(), |i| char::from(BASE.as_bytes()[i]))
 }
 
+const PHYSICAL_ONLY_KEYS: &str = "backquote backslash bracket_left bracket_right comma equal intl_backslash intl_ro intl_yen minus
+    period quote semicolon slash alt_left alt_right control_left control_right meta_left meta_right
+    shift_left shift_right";
+
+const NONPRINTING_KEYS: &str =
+    "backspace caps_lock context_menu enter space tab convert kana_mode non_convert delete end help
+    home insert page_down page_up arrow_down arrow_left arrow_right arrow_up num_lock numpad_add
+    numpad_backspace numpad_clear numpad_clear_entry numpad_comma numpad_decimal numpad_divide
+    numpad_enter numpad_equal numpad_memory_add numpad_memory_clear numpad_memory_recall
+    numpad_memory_store numpad_memory_subtract numpad_multiply numpad_paren_left numpad_paren_right
+    numpad_subtract numpad_separator numpad_up numpad_down numpad_right numpad_left numpad_begin
+    numpad_home numpad_end numpad_insert numpad_delete numpad_page_up numpad_page_down escape fn
+    fn_lock print_screen scroll_lock pause browser_back browser_favorites browser_forward
+    browser_home browser_refresh browser_search browser_stop eject launch_app_1 launch_app_2
+    launch_mail media_play_pause media_select media_stop media_track_next media_track_previous power
+    sleep audio_volume_down audio_volume_mute audio_volume_up wake_up copy cut paste";
+
+pub(super) fn nonprinting_key(key: &str) -> bool {
+    key.strip_prefix("numpad_")
+        .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+        || NONPRINTING_KEYS
+            .split_ascii_whitespace()
+            .any(|code| code == key)
+}
+
+pub(super) fn event_key_code(stroke: &Keystroke, us: bool) -> String {
+    if stroke.is_keypad {
+        let key = match stroke.key.as_str() {
+            "pageup" => "page_up",
+            "pagedown" => "page_down",
+            "clear" | "begin" => "begin",
+            "return" => "enter",
+            "+" => "add",
+            "-" => "subtract",
+            "*" => "multiply",
+            "/" => "divide",
+            "." => "decimal",
+            "=" => "equal",
+            "," => "comma",
+            key => key,
+        };
+        let code = format!("numpad_{key}");
+        if nonprinting_key(&code) {
+            return code;
+        }
+    }
+    key_code(&stroke.key, us)
+}
+
 pub(super) fn key_code(key: &str, us: bool) -> String {
     let named = match key {
         "enter" | "backspace" | "delete" | "tab" | "insert" | "home" | "end" | "escape"
@@ -77,6 +126,18 @@ pub(super) fn key_code(key: &str, us: bool) -> String {
         "right" => "arrow_right",
         "pageup" => "page_up",
         "pagedown" => "page_down",
+        "xf86audioplay" | "xf86audiopause" => "media_play_pause",
+        "xf86audionext" => "media_track_next",
+        "xf86audioprev" => "media_track_previous",
+        "xf86audiostop" => "media_stop",
+        "xf86audioraisevolume" => "audio_volume_up",
+        "xf86audiolowervolume" => "audio_volume_down",
+        "xf86audiomute" => "audio_volume_mute",
+        "xf86favorites" => "browser_favorites",
+        "xf86homepage" => "browser_home",
+        "xf86refresh" => "browser_refresh",
+        "xf86search" => "browser_search",
+        "xf86stop" => "browser_stop",
         "back" => "browser_back",
         "forward" => "browser_forward",
         "print" => "print_screen",
@@ -95,6 +156,7 @@ pub(super) fn key_code(key: &str, us: bool) -> String {
         {
             key
         }
+        key if key.len() > 1 && nonprinting_key(key) => key,
         _ => {
             if let Some(ch) = single_char(key).filter(|_| us).map(us_base) {
                 if ch.is_ascii_alphabetic() {
@@ -126,7 +188,7 @@ pub(super) fn key_code(key: &str, us: bool) -> String {
 }
 
 fn key_event(stroke: &Keystroke, mods: Modifiers, caps: bool, us: bool, action: &str) -> Value {
-    let code = key_code(&stroke.key, us);
+    let code = event_key_code(stroke, us);
     // Rex needs the printable base to encode Ctrl+C and its peers when the
     // physical key is unavailable. GPUI filters control bytes from key_char.
     let text = match stroke.key_char.as_deref() {
@@ -291,20 +353,9 @@ fn physical_key(name: &str) -> Option<(String, Option<char>)> {
         return Some((name.to_owned(), None));
     }
     // W3C codes and Rex wire names differ only in casing and underscores.
-    const NAMED: &str = "backquote backslash bracket_left bracket_right comma equal intl_backslash intl_ro intl_yen
-        minus period quote semicolon slash alt_left alt_right backspace caps_lock context_menu control_left control_right
-        enter meta_left meta_right shift_left shift_right space tab convert kana_mode non_convert delete end help home
-        insert page_down page_up arrow_down arrow_left arrow_right arrow_up num_lock numpad_add numpad_backspace
-        numpad_clear numpad_clear_entry numpad_comma numpad_decimal numpad_divide numpad_enter numpad_equal
-        numpad_memory_add numpad_memory_clear numpad_memory_recall numpad_memory_store numpad_memory_subtract
-        numpad_multiply numpad_paren_left numpad_paren_right numpad_subtract numpad_separator numpad_up numpad_down
-        numpad_right numpad_left numpad_begin numpad_home numpad_end numpad_insert numpad_delete numpad_page_up
-        numpad_page_down escape fn fn_lock print_screen scroll_lock pause browser_back browser_favorites browser_forward
-        browser_home browser_refresh browser_search browser_stop eject launch_app_1 launch_app_2 launch_mail
-        media_play_pause media_select media_stop media_track_next media_track_previous power sleep audio_volume_down
-        audio_volume_mute audio_volume_up wake_up copy cut paste";
-    let code = NAMED
+    let code = NONPRINTING_KEYS
         .split_ascii_whitespace()
+        .chain(PHYSICAL_ONLY_KEYS.split_ascii_whitespace())
         .find(|candidate| candidate.bytes().filter(|b| *b != b'_').eq(name.bytes()))?;
     let base = if code == "space" {
         Some(' ')
@@ -1017,7 +1068,7 @@ fn scroll_delta_rows(delta: ScrollDelta, cell_height: gpui::Pixels, remainder: &
 }
 
 fn key_id(stroke: &Keystroke, us: bool) -> String {
-    let code = key_code(&stroke.key, us);
+    let code = event_key_code(stroke, us);
     if code == "unidentified" {
         stroke.key.to_lowercase()
     } else {
@@ -1263,6 +1314,10 @@ mod tests {
             ("[PageDown]", "page_down", "", ""),
             ("[Numpad1]", "numpad_1", "", ""),
             ("return", "enter", "", ""),
+            ("browser_back", "browser_back", "", ""),
+            ("media_play_pause", "media_play_pause", "", ""),
+            ("numpad_up", "numpad_up", "", ""),
+            ("numpad_1", "numpad_1", "", ""),
             ("f12", "f12", "", ""),
             ("ä", "unidentified", "", "ä"),
         ] {
@@ -1273,7 +1328,17 @@ mod tests {
             assert_eq!(event["action"], "press");
         }
         for invalid in [
-            "", "ctrl+", "ctrl++", "hyper+a", "ctrl+b>c", "[Unset]", "key_a", "ctrl+\n",
+            "",
+            "ctrl+",
+            "ctrl++",
+            "hyper+a",
+            "ctrl+b>c",
+            "[Unset]",
+            "key_a",
+            "shift_left",
+            "digit_1",
+            "backquote",
+            "ctrl+\n",
         ] {
             assert!(chord_event(invalid).is_err(), "{invalid}");
         }
@@ -1282,6 +1347,7 @@ mod tests {
 
     fn stroke(key: &str, text: Option<&str>, modifiers: Modifiers) -> Keystroke {
         Keystroke {
+            is_keypad: false,
             key: key.into(),
             key_char: text.map(str::to_owned),
             modifiers,
