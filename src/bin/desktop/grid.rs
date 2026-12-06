@@ -553,7 +553,7 @@ impl GridRenderer {
             cursor_color: color(colors.cursor.unwrap_or(colors.foreground)),
             cursor_style: cursor.visual_style,
             cursor_visible: cursor.visible,
-            cursor_blinking: cursor.blinking,
+            cursor_blinking: cursor.visible && cursor.blinking && cursor.viewport.is_some(),
             cursor: cursor.viewport.map(|v| GridPoint {
                 row: v.y,
                 col: v.x.saturating_sub(u16::from(v.at_wide_tail)),
@@ -1727,6 +1727,10 @@ mod tests {
             assert_eq!(frame.cursor_style, shape);
             assert_eq!(frame.cursor_blinking, blinks);
         }
+        term.vt_write(b"\x1b[?25l");
+        assert!(!renderer.capture(&term)?.cursor_blinking);
+        term.vt_write(b"\x1b[?25h");
+        assert!(renderer.capture(&term)?.cursor_blinking);
         Ok(())
     }
 

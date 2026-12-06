@@ -1143,10 +1143,7 @@ impl Window {
                 });
             }
         }));
-        #[cfg(windows)]
         let present_unchanged_frames = platform_window.present_unchanged_frames();
-        #[cfg(not(windows))]
-        let present_unchanged_frames = true;
         platform_window.on_request_frame(Box::new({
             let mut cx = cx.to_async();
             let invalidator = invalidator.clone();

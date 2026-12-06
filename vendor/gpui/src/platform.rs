@@ -496,9 +496,8 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
     #[cfg(windows)]
     fn request_frame(&self) {}
-    #[cfg(windows)]
     fn present_unchanged_frames(&self) -> bool {
-        true
+        self.gpu_specs().is_none_or(|gpu| !gpu.is_software_emulated)
     }
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>);
     fn drag_across_windows(&self) {}
