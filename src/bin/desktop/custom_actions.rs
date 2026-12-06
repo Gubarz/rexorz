@@ -224,6 +224,7 @@ pub(super) enum Cwd {
 pub(super) enum Capture {
     OutputFile,
     ScreenOutput,
+    VisibleScreen,
     StaticTemplate,
     #[default]
     None,

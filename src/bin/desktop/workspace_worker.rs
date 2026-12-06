@@ -60,6 +60,7 @@ impl Drop for Delivery {
 }
 
 enum Command {
+    SetUndoCloseSeconds(u64),
     Action(
         WorkspaceAction,
         Option<Box<PerformRequest>>,
@@ -119,6 +120,10 @@ pub struct WorkspaceCommands(
 );
 
 impl WorkspaceCommands {
+    pub(super) fn set_undo_close_seconds(&self, seconds: u64) {
+        let _ = self.enqueue(Command::SetUndoCloseSeconds(seconds));
+    }
+
     pub fn received_snapshot(&self) {
         self.5.notify_one();
     }
@@ -899,6 +904,10 @@ async fn follow_workspace(
                     Command::Disown(session, block) => {
                         let outcome = workspace.release_terminal(&session, &block).await;
                         report_action(outcome, None, &performed, updates).await?;
+                        false
+                    }
+                    Command::SetUndoCloseSeconds(seconds) => {
+                        workspace.set_undo_close_seconds(seconds);
                         false
                     }
                     Command::Action(action, request, hosts, navigation) => {

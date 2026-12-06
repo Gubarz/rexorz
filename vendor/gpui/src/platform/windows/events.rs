@@ -1370,6 +1370,18 @@ fn parse_immutable(vkey: VIRTUAL_KEY) -> Option<String> {
             VK_NEXT => "pagedown",
             VK_BROWSER_BACK => "back",
             VK_BROWSER_FORWARD => "forward",
+            VK_BROWSER_FAVORITES => "browser_favorites",
+            VK_BROWSER_HOME => "browser_home",
+            VK_BROWSER_REFRESH => "browser_refresh",
+            VK_BROWSER_SEARCH => "browser_search",
+            VK_BROWSER_STOP => "browser_stop",
+            VK_MEDIA_PLAY_PAUSE => "media_play_pause",
+            VK_MEDIA_STOP => "media_stop",
+            VK_MEDIA_NEXT_TRACK => "media_track_next",
+            VK_MEDIA_PREV_TRACK => "media_track_previous",
+            VK_VOLUME_UP => "audio_volume_up",
+            VK_VOLUME_DOWN => "audio_volume_down",
+            VK_VOLUME_MUTE => "audio_volume_mute",
             VK_ESCAPE => "escape",
             VK_INSERT => "insert",
             VK_DELETE => "delete",
@@ -1421,7 +1433,15 @@ fn parse_normal_key(
         );
         get_keystroke_key(vkey, scan_code as u32, &mut modifiers)
     })?;
+    let extended = lparam.hiword() & 0x100 != 0;
+    let is_keypad = match vkey {
+        VK_RETURN => extended,
+        VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT
+        | VK_INSERT | VK_DELETE | VK_CLEAR => !extended,
+        _ => (VK_NUMPAD0.0..=VK_DIVIDE.0).contains(&vkey.0),
+    };
     Some(Keystroke {
+        is_keypad,
         modifiers,
         key,
         key_char,

@@ -442,6 +442,8 @@ unsafe fn parse_keystroke(native_event: id) -> Keystroke {
         };
 
         Keystroke {
+            // AppKit's numeric-pad modifier also covers the dedicated arrow keys.
+            is_keypad: matches!(native_event.keyCode(), 0x41 | 0x43 | 0x45 | 0x47 | 0x4b | 0x4c | 0x4e | 0x51..=0x59 | 0x5b..=0x5c | 0x5f),
             modifiers: Modifiers {
                 control,
                 alt,

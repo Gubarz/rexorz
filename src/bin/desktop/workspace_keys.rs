@@ -1,7 +1,7 @@
 //! Resolve the workspace's server-merged Rex shortcuts before terminal input.
 
 use crate::{
-    input::{key_code, us_base},
+    input::{event_key_code, nonprinting_key, us_base},
     preferences::KeybindPreset,
 };
 use gpui::{KeyDownEvent, Keystroke, Modifiers};
@@ -629,6 +629,8 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
     documented.insert("client.url.open");
     documented.insert("rexorz.browser.split");
     documented.insert(crate::options::appearance::SIDEBAR_STATE);
+    documented.insert(crate::options::appearance::UNDO_CLOSE_ENABLED);
+    documented.insert(crate::options::appearance::UNDO_CLOSE_SECONDS);
     documented.insert(crate::options::general::AGENT_SKILL_ENABLED);
     documented.extend(crate::agent_skills::ACTIONS.iter().map(|(id, _, _)| *id));
     documented.extend(crate::preferences::controls::all().map(|setting| setting.spec.id));
@@ -813,7 +815,9 @@ impl Stroke {
     fn new(event: &Keystroke, shift: bool, us: bool) -> Self {
         let mut modifiers = event.modifiers;
         modifiers.shift |= shift;
+        let physical = event_key_code(event, us);
         let logical = match event.key.as_str() {
+            _ if event.is_keypad => physical.clone(),
             "escape" => "esc".to_owned(),
             text if us && text.len() == 1 => us_base(char::from(text.as_bytes()[0])).to_string(),
             text => text.to_lowercase(),
@@ -821,7 +825,7 @@ impl Stroke {
         Self {
             modifiers,
             logical,
-            physical: key_code(&event.key, us).replace('_', ""),
+            physical,
         }
     }
 
@@ -834,14 +838,15 @@ impl Stroke {
             .strip_prefix('[')
             .and_then(|k| k.strip_suffix(']'))
         {
-            return key == self.physical && key != "unidentified";
+            return key != "unidentified"
+                && self.physical.bytes().filter(|b| *b != b'_').eq(key.bytes());
         }
         let logical = match chord.key.as_str() {
             "escape" => "esc",
             "return" => "enter",
             key => key,
         };
-        logical == self.logical
+        logical == self.logical || (logical == self.physical && nonprinting_key(logical))
     }
 }
 
@@ -1356,6 +1361,40 @@ mod tests {
                 args: json!({"key":"ctrl+l"})
             })
         );
+    }
+
+    #[test]
+    fn nonprinting_bindings_match_native_key_names_and_positions() {
+        for (native, logical, position) in [
+            ("back", "browser_back", "[BrowserBack]"),
+            ("xf86audioplay", "media_play_pause", "[MediaPlayPause]"),
+            ("up", "numpad_up", "[NumpadUp]"),
+        ] {
+            let stroke = Stroke::new(
+                &Keystroke {
+                    is_keypad: native == "up",
+                    key: native.into(),
+                    ..Default::default()
+                },
+                false,
+                true,
+            );
+            assert!(stroke.matches(&Chord::parse(logical)));
+            assert!(stroke.matches(&Chord::parse(position)));
+            if native == "up" {
+                assert!(!stroke.matches(&Chord::parse("up")));
+            }
+        }
+        let letter = Stroke::new(
+            &Keystroke {
+                key: "q".into(),
+                ..Default::default()
+            },
+            false,
+            true,
+        );
+        assert!(!letter.matches(&Chord::parse("key_q")));
+        assert!(letter.matches(&Chord::parse("[KeyQ]")));
     }
 
     #[test]

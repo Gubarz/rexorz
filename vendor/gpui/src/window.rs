@@ -4045,6 +4045,7 @@ impl Window {
                 };
                 if let Some(key) = key {
                     keystroke = Some(Keystroke {
+                        is_keypad: false,
                         key: key.to_string(),
                         key_char: None,
                         modifiers: Modifiers::default(),

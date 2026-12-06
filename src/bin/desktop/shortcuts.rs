@@ -116,6 +116,12 @@ fn equivalent_chord(a: &str, b: &str) -> bool {
         match key {
             "return" => "enter",
             "escape" => "esc",
+            "arrow_up" => "up",
+            "arrow_down" => "down",
+            "arrow_left" => "left",
+            "arrow_right" => "right",
+            "page_up" => "pageup",
+            "page_down" => "pagedown",
             key => key
                 .strip_prefix('[')
                 .and_then(|key| key.strip_suffix(']'))
@@ -218,6 +224,10 @@ pub(super) fn record_in_scope(
             && !(mods.platform || mods.control || mods.alt)
     {
         return Invalid;
+    }
+    let code = crate::input::event_key_code(&event.keystroke, us);
+    if crate::input::nonprinting_key(&code) && !equivalent_chord(&key, &code) {
+        key = code;
     }
     let mut recorded = String::new();
     for (active, prefix) in [
@@ -875,6 +885,7 @@ mod tests {
         let mut keys = Vec::new();
         let event = |key: &str| KeyDownEvent {
             keystroke: Keystroke {
+                is_keypad: false,
                 modifiers: Default::default(),
                 key: key.into(),
                 key_char: None,
@@ -901,6 +912,7 @@ mod tests {
         let mut keys = Vec::new();
         let event = |key: &str, modifiers| KeyDownEvent {
             keystroke: Keystroke {
+                is_keypad: false,
                 modifiers,
                 key: key.into(),
                 key_char: None,

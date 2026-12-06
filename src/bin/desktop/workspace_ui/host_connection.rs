@@ -109,7 +109,8 @@ impl HostConnection {
         }
     }
 
-    pub(super) fn complete_connection(&mut self, commands: WorkspaceCommands) {
+    pub(super) fn complete_connection(&mut self, commands: WorkspaceCommands, cx: &App) {
+        commands.set_undo_close_seconds(cx.global::<Preferences>().undo_close_seconds());
         if let Some(session) = self.select_on_connect.take() {
             let _ = commands.send(WorkspaceAction::SelectSession(session));
         }
@@ -447,7 +448,7 @@ impl WorkspaceUi {
         let host = &mut self.hosts[index];
         match update {
             WorkspaceUpdate::Connected { state, commands } => {
-                host.complete_connection(commands);
+                host.complete_connection(commands, cx);
                 host.activity.last_event = 0;
                 host.keys.update(&state.keymap);
                 host.state = Some(state);

@@ -737,10 +737,10 @@ pub async fn call_api(
     mut args: Value,
 ) -> Result<Value> {
     ensure!(args.is_object(), "Rex API call requires an object payload");
-    let limit = if method == "server.pairing.open" {
-        35
-    } else {
-        5
+    let limit = match method {
+        "server.pairing.open" => 35,
+        method if method.starts_with("server.tailscale.") => 15,
+        _ => 5,
     };
     timeout(Duration::from_secs(limit), async {
         let (mut socket, revision) =

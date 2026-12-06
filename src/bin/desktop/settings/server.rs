@@ -1,10 +1,8 @@
 use super::*;
 use anyhow::{Context as _, ensure};
 use rex_client::{
-    remote::operations::{
-        ResumeRules, resume_rules, server_build, server_status, tailscale_address,
-        tailscale_setting,
-    },
+    connection::call_api,
+    remote::operations::{ResumeRules, resume_rules, server_build, tailscale_address},
     workspace::{ServerBuild, WorkspaceState},
 };
 use serde_json::{Value, json};
@@ -45,6 +43,7 @@ struct Setup {
     tags: Vec<String>,
     control_url: String,
     allow_members: Option<bool>,
+    outbound: bool,
 }
 
 pub(super) struct ServerSection {
@@ -100,8 +99,14 @@ impl ServerSection {
         }
     }
 
-    fn enable_args(&self, allow: bool) -> Value {
+    fn enable_args(&self, allow: bool, outbound: Option<bool>, starting: bool) -> Value {
         let mut args = json!({"allow_tailnet_members": allow});
+        if let Some(outbound) = outbound {
+            args["outbound"] = json!(outbound);
+        }
+        if !starting {
+            return args;
+        }
         if !self.setup.hostname.is_empty() {
             args["hostname"] = json!(self.setup.hostname);
         }
@@ -318,9 +323,24 @@ impl Settings {
         let inspect_config = cfg!(target_os = "linux") && self.server.target.writable && refresh;
         let work = cx.background_spawn(async move {
             let build = refresh.then(|| server_build(&socket).ok());
-            let result =
-                action.map(|(operation, args)| tailscale_setting(&socket, operation, &args));
-            let mut status = server_status(&socket)?;
+            let (result, mut status) = crate::workspace_ui::run_file_task(async {
+                let result = match action {
+                    Some((operation, args)) => Some(
+                        call_api(
+                            &socket,
+                            &format!("server.tailscale.{operation}"),
+                            None,
+                            args,
+                        )
+                        .await,
+                    ),
+                    None => None,
+                };
+                Ok((
+                    result,
+                    call_api(&socket, "server.status", None, json!({})).await?,
+                ))
+            })?;
             let rules =
                 if inspect_config && status["api_revision"].as_u64().is_some_and(|rev| rev >= 24) {
                     Some(
@@ -629,6 +649,16 @@ impl Settings {
                 .allow_members
                 .unwrap_or_else(|| tail["allow_tailnet_members"].as_bool().unwrap_or(false))
         };
+        let outbound = status["api_revision"]
+            .as_u64()
+            .filter(|&rev| rev >= 32)
+            .map(|_| {
+                if enabled {
+                    tail["outbound"].as_bool().unwrap_or(false)
+                } else {
+                    self.server.setup.outbound
+                }
+            });
         let service = Self::value_row("Serve over Tailscale", Self::switch(enabled, c));
         let limit = Self::value_row(
             "Limit access to your Tailscale account",
@@ -643,7 +673,7 @@ impl Settings {
                             view.server_request(Some(("disable", json!({}))), cx);
                         } else {
                             view.server_request(
-                                Some(("enable", view.server.enable_args(allow))),
+                                Some(("enable", view.server.enable_args(allow, outbound, true))),
                                 cx,
                             );
                         }
@@ -655,7 +685,7 @@ impl Settings {
                         view.server.setup.allow_members = Some(!allow);
                         if enabled {
                             view.server_request(
-                                Some(("enable", json!({"allow_tailnet_members": !allow}))),
+                                Some(("enable", view.server.enable_args(!allow, outbound, false))),
                                 cx,
                             );
                         } else {
@@ -666,6 +696,33 @@ impl Settings {
                 );
         } else {
             rows = rows.child(service).child(limit);
+        }
+        if let Some(outbound) = outbound {
+            let route = Self::value_row(
+                "Use This Server for Outbound Tailscale Connections",
+                Self::switch(outbound, c),
+            );
+            if writable {
+                rows = rows.child(
+                    Self::list_button("tailscale-outbound", route, c, cx, move |view, cx| {
+                        if enabled {
+                            view.server_request(
+                                Some((
+                                    "enable",
+                                    view.server.enable_args(allow, Some(!outbound), false),
+                                )),
+                                cx,
+                            );
+                        } else {
+                            view.server.setup.outbound = !outbound;
+                            cx.notify();
+                        }
+                    })
+                    .px(px(0.)),
+                );
+            } else {
+                rows = rows.child(route);
+            }
         }
         let hostname = if self.server.setup.hostname.is_empty() {
             tail["dns_name"]

@@ -864,7 +864,7 @@ async fn custom_pane_spawn_returns_real_ids_and_reports_child_exit() -> Result<(
     ] {
         let pane = workspace.spawn_action_pane(session.clone(), window.clone(), placement, json!({
             "flavor": SHELL_FLAVOR,
-            "options":{"shell":"none", "command":["/bin/sh", "-c", format!("printf action-marker; exit {code}")], "exit":{"on_completion":false,"quick_exit_threshold_ms":0}}
+            "options":{"shell":"none", "command":["/bin/sh", "-c", format!("printf 'scrollback-marker\n'; seq 1 150; printf action-marker; exit {code}")], "exit":{"on_completion":false,"quick_exit_threshold_ms":0}}
         })).await?;
         assert_ne!(pane.block, anchor);
         assert!(!pane.window.is_empty());
@@ -885,12 +885,15 @@ async fn custom_pane_spawn_returns_real_ids_and_reports_child_exit() -> Result<(
         .context("No terminal exit received")??;
         assert_eq!(event.session, session);
         assert_eq!(event.code, Some(code));
-        assert!(
-            workspace
-                .capture_action_pane(&pane)
-                .await?
-                .contains("action-marker")
-        );
+        let history = workspace.capture_action_pane(&pane, false).await?;
+        assert!(history.contains("scrollback-marker") && history.contains("action-marker"));
+        let visible = workspace.capture_action_pane(&pane, true).await;
+        if workspace.state().server.supports_visible_screen_capture() {
+            let visible = visible?;
+            assert!(visible.contains("action-marker") && !visible.contains("scrollback-marker"));
+        } else {
+            assert!(visible.unwrap_err().to_string().contains("revision 37"));
+        }
         workspace.close_action_pane(&pane).await?;
     }
     Ok(())

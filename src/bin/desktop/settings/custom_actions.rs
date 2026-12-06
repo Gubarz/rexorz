@@ -1010,9 +1010,14 @@ impl ChoiceGroup {
                     spec.capture = Capture::OutputFile
                 }),
                 (
-                    "Screen text",
+                    "Screen and scrollback",
                     spec.capture == Capture::ScreenOutput,
                     |spec| spec.capture = Capture::ScreenOutput,
+                ),
+                (
+                    "Visible screen",
+                    spec.capture == Capture::VisibleScreen,
+                    |spec| spec.capture = Capture::VisibleScreen,
                 ),
                 (
                     "Template",
