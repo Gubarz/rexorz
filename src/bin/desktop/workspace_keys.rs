@@ -46,6 +46,11 @@ fn catalog() -> impl Iterator<Item = ActionEntry> {
 // takes precedence over the contextual tab/window close when a pane can close.
 const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("client.window.new", "New Window", &["cmd+n"]),
+    (
+        "client.quick_terminal.toggle",
+        "Toggle Quick Terminal",
+        &["ctrl+shift+[Backquote]"],
+    ),
     ("client.window.close", "Close Window", &["shift+cmd+w"]),
     (
         "client.window.fullscreen.toggle",
@@ -240,6 +245,26 @@ const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("client.find.previous", "Find Previous", &["shift+cmd+g"]),
     ("client.scroll.page_up", "Scroll Page Up", &[]),
     ("client.scroll.page_down", "Scroll Page Down", &[]),
+    (
+        "client.scroll.top",
+        "Scroll to Top",
+        &[if cfg!(target_os = "macos") {
+            "cmd+home"
+        } else {
+            "ctrl+home"
+        }],
+    ),
+    (
+        "client.scroll.bottom",
+        "Scroll to Bottom",
+        &[if cfg!(target_os = "macos") {
+            "cmd+end"
+        } else {
+            "ctrl+end"
+        }],
+    ),
+    ("client.scroll.lines", "Scroll by Lines", &[]),
+    ("client.scroll.pages", "Scroll by Pages", &[]),
     ("client.sidebar.toggle", "Toggle Sidebar", &["cmd+/"]),
     (
         "client.tab_style.toggle",
@@ -442,8 +467,16 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
                 json!({"name":{"type":"string"},"once":{"type":"boolean"},"replace":{"type":"boolean"}}),
                 vec!["name"],
             )),
+            "client.scroll.lines" => Some((
+                json!({"count":{"type":"integer","description":"Rows to scroll. Negative counts scroll toward older output."}}),
+                vec!["count"],
+            )),
+            "client.scroll.pages" => Some((
+                json!({"count":{"type":"number","description":"Pages to scroll. Fractions are allowed and negative counts scroll toward older output."}}),
+                vec!["count"],
+            )),
             "pane.copy_mode.move" => Some((
-                json!({"motion":{"type":"string"},"count":{"type":"integer","minimum":1}}),
+                json!({"motion":{"type":"string"},"count":{"type":"integer","minimum":1},"extend":{"type":"boolean"}}),
                 vec!["motion"],
             )),
             "pane.copy_mode.select" => Some((
@@ -694,6 +727,20 @@ fn copy_bindings() -> Vec<Value> {
         ("paragraph_forward", &["shift+]"]),
     ] {
         bind(keys, "move", json!({"motion":motion}));
+    }
+    for (key, motion) in [
+        ("shift+left", "left"),
+        ("shift+right", "right"),
+        ("shift+up", "up"),
+        ("shift+down", "down"),
+        ("shift+home", "line_start"),
+        ("shift+end", "line_end"),
+        ("shift+pageup", "page_up"),
+        ("shift+pagedown", "page_down"),
+        ("ctrl+shift+home", "history_top"),
+        ("ctrl+shift+end", "history_bottom"),
+    ] {
+        bind(&[key], "move", json!({"motion":motion,"extend":true}));
     }
     for (key, mode) in [("v", "char"), ("shift+v", "line"), ("ctrl+v", "block")] {
         bind(&[key], "select", json!({"mode":mode}));
@@ -1194,6 +1241,8 @@ impl WorkspaceKeymap {
                     | "pane.resize"
                     | "client.scroll.page_up"
                     | "client.scroll.page_down"
+                    | "client.scroll.lines"
+                    | "client.scroll.pages"
             )
             && !self.repeating_actions.contains(&binding.action)
         {

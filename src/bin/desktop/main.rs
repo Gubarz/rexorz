@@ -201,6 +201,7 @@ struct TerminalPane {
     metrics: CellMetrics,
     selection: Option<(GridPoint, GridPoint)>,
     preedit: String,
+    paste_pending: bool,
     read_only: bool,
     visible: bool,
     output_watch: Arc<worker::OutputWatch>,
@@ -364,10 +365,12 @@ impl TerminalPane {
         self.enqueue(Command::FindNext { previous }, cx);
     }
 
-    fn scroll_page(&mut self, down: bool, cx: &mut Context<Self>) {
+    fn scroll_pages(&mut self, count: f64, cx: &mut Context<Self>) {
         if let Some(frame) = &self.frame {
-            let rows = isize::try_from(frame.rows).unwrap_or(isize::MAX);
-            self.scroll_rows(if down { rows } else { -rows }, cx);
+            let rows = (frame.rows as f64 * count).round() as isize;
+            if rows != 0 {
+                self.scroll_rows(rows, cx);
+            }
         }
     }
 
@@ -567,6 +570,7 @@ impl TerminalPane {
             bottom_anchor,
             selection: None,
             preedit: String::new(),
+            paste_pending: false,
             read_only,
             visible: true,
             commands,

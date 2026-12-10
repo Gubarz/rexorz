@@ -621,7 +621,13 @@ impl Settings {
                     && s.id != crate::options::general::AGENT_SKILL_ENABLED
             })
             .collect();
-        let section = crate::options::desktop::general_section;
+        let section = |id: &str| {
+            if id.starts_with("client.setting.terminal.selection.") {
+                Some("Selection")
+            } else {
+                crate::options::desktop::general_section(id)
+            }
+        };
         let mut list = div().flex().flex_col().gap(px(26.));
         for batch in specs.chunk_by(|a, b| section(a.id) == section(b.id)) {
             let mut rows = Self::list_group(c);

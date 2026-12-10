@@ -63,7 +63,7 @@ lines=['\\x1b[48;2;103;56;130mTOPX123X456X789\\x1b[0m','FIRST needle α']
 lines += [{str(link_path)!r}]
 lines += [f'history line {{n:03}}' for n in range(85)]
 lines += ['SECOND needle β','\\x1b[48;2;46;123;94mTAIL-ROW\\x1b[0m']
-os.write(1, ('\\x1b[2J\\x1b[3J\\x1b[H'+'\\r\\n'.join(lines)).encode())
+os.write(1, ('\\x1b[?2004h\\x1b[2J\\x1b[3J\\x1b[H'+'\\r\\n'.join(lines)).encode())
 """,
     )
 
@@ -76,6 +76,25 @@ os.write(1, ('\\x1b[2J\\x1b[3J\\x1b[H'+'\\r\\n'.join(lines)).encode())
     w.action("client.scroll.page_down")
     w.until("keyboard page down restores shell tail", lambda: visible(last))
     w.passed("client.scroll.page_up", "client.scroll.page_down")
+
+    w.key("Control_L", "Home")
+    w.until("Ctrl+Home scrolls to the oldest row", lambda: visible(first))
+    w.key("Control_L", "End")
+    w.until("Ctrl+End returns to live output", lambda: visible(last))
+    w.action("client.scroll.lines", count=-1)
+    w.until("scroll back one line", lambda: not visible(last))
+    w.action("client.scroll.lines", count=1)
+    w.until("scroll forward one line", lambda: visible(last))
+    w.action("client.scroll.pages", count=-0.5)
+    w.until("scroll back half a page", lambda: not visible(last))
+    w.action("client.scroll.pages", count=0.5)
+    w.until("scroll forward half a page", lambda: visible(last))
+    w.passed(
+        "client.scroll.top",
+        "client.scroll.bottom",
+        "client.scroll.lines",
+        "client.scroll.pages",
+    )
 
     def copy(action, **args):
         w.action("pane.copy_mode." + action, **args)
@@ -90,6 +109,13 @@ os.write(1, ('\\x1b[2J\\x1b[3J\\x1b[H'+'\\r\\n'.join(lines)).encode())
             "system clipboard contains " + repr(expected),
             lambda: w.read_clipboard(w.display).rstrip("\n") == expected,
         )
+
+    top()
+    w.key("Shift_L", "Right")
+    w.key("Shift_L", "Right")
+    w.key("Return")
+    clipboard("TOP")
+    w.until("keyboard selection yank restored the viewport", lambda: visible(last))
 
     top()
     copy("select", mode="char")

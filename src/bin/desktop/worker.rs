@@ -70,6 +70,9 @@ pub enum Command {
         blink: bool,
     },
     Scroll(isize),
+    ScrollEdge {
+        bottom: bool,
+    },
     ScrollPixels {
         rows: isize,
         fraction: f32,
@@ -1145,7 +1148,7 @@ async fn follow(
                     let result = copy.as_ref().map_or(Ok(None), |mode| mode.link_at_cursor(live));
                     let _ = reply.send(result);
                 }
-                Some(Command::Scroll(_) | Command::ScrollPixels { .. } | Command::JumpPrompt { .. }) if copy.is_some()=>(),
+                Some(Command::Scroll(_) | Command::ScrollEdge { .. } | Command::ScrollPixels { .. } | Command::JumpPrompt { .. }) if copy.is_some()=>(),
                 Some(Command::ScrollPixels {rows, fraction}) => {
                     if rows != 0 { mirror.scroll_rows(rows); }
                     scroll_fraction = fraction;
@@ -1197,6 +1200,17 @@ async fn follow(
                     scroll_fraction = 0.;
                     mirror.scroll_rows(delta);
                     scrolled = true;
+                    dirty = true;
+                }
+                Some(Command::ScrollEdge { bottom }) => {
+                    scroll_fraction = 0.;
+                    if bottom {
+                        mirror.scroll_to_bottom();
+                    } else {
+                        compression.history_accessed();
+                        mirror.scroll_to_top();
+                    }
+                    scrolled = !bottom;
                     dirty = true;
                 }
                 Some(Command::JumpPrompt { previous }) => {

@@ -1,5 +1,8 @@
+mod device_policy;
+
 use super::*;
 use anyhow::{Context as _, ensure};
+use device_policy::DevicePolicy;
 use rex_client::{
     connection::call_api,
     remote::operations::{ResumeRules, resume_rules, server_build, tailscale_address},
@@ -55,6 +58,7 @@ pub(super) struct ServerSection {
     pub(super) releases: server_releases::ServerReleases,
     editor: Option<(&'static str, gpui::Entity<OptionField>)>,
     resume_rules: Option<Result<ResumeRules, String>>,
+    device_policy: Option<Result<DevicePolicy, String>>,
     _resume_subscription: Option<gpui::Subscription>,
 }
 
@@ -95,6 +99,7 @@ impl ServerSection {
             releases: server_releases::ServerReleases::default(),
             editor: None,
             resume_rules: None,
+            device_policy: None,
             _resume_subscription: resume_subscription,
         }
     }
@@ -321,6 +326,9 @@ impl Settings {
         let socket = self.server.target.socket.clone();
         let refresh = action.is_none();
         let inspect_config = cfg!(target_os = "linux") && self.server.target.writable && refresh;
+        let local_policy = self.server.target.writable || self.server.target.personal;
+        let inspect_policy = refresh && local_policy;
+        let policy = inspect_policy.then(|| cx.background_spawn(async { DevicePolicy::read() }));
         let work = cx.background_spawn(async move {
             let build = refresh.then(|| server_build(&socket).ok());
             let (result, mut status) = crate::workspace_ui::run_file_task(async {
@@ -362,16 +370,28 @@ impl Settings {
             Ok::<_, anyhow::Error>((status, build, rules))
         });
         self.server.task = Some(cx.spawn(async move |view, cx| {
+            let policy = match policy {
+                Some(task) => task
+                    .await
+                    .transpose()
+                    .map(|result| result.map_err(|e| format!("{e:#}"))),
+                None => None,
+            };
             let outcome = work.await;
             let _ = view.update(cx, |view, cx| {
                 view.server.task = None;
+                if inspect_policy {
+                    view.server.device_policy = policy;
+                }
                 match outcome {
                     Ok((status, build, rules)) => {
-                        let should_inspect_config = !inspect_config
+                        let should_inspect_config = cfg!(target_os = "linux")
+                            && !inspect_config
                             && view.server.resume_rules.is_none()
                             && view.server.target.writable
-                            && view.page == Page::Section("server")
                             && status["api_revision"].as_u64().is_some_and(|rev| rev >= 24);
+                        let should_inspect_policy =
+                            refresh && !local_policy && view.server.target.writable;
                         view.server.status = Some(status);
                         if let Some(build) = build {
                             view.server.build = build;
@@ -381,7 +401,9 @@ impl Settings {
                         {
                             view.server.resume_rules = Some(rules);
                         }
-                        if should_inspect_config {
+                        if view.page == Page::Section("server")
+                            && (should_inspect_config || should_inspect_policy)
+                        {
                             view.refresh_server(cx);
                         }
                     }
@@ -611,6 +633,14 @@ impl Settings {
             ));
         }
         panel = panel.child(Self::section("Remote Access").child(address_rows));
+        if (self.server.target.writable || self.server.target.personal)
+            && let Some(policy) = &self.server.device_policy
+        {
+            panel = panel.child(Self::section("Local Device Policy").child(match policy {
+                Ok(policy) => policy.rows(c),
+                Err(error) => Self::list_group(c).child(div().p(px(14.)).child(error.clone())),
+            }));
+        }
         if status.get("pairing").is_some() && self.server.target.writable {
             panel = panel.child(
                 Self::section("Device Pairing").child(Self::list_group(c).child(

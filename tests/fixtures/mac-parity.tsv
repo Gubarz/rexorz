@@ -9,6 +9,7 @@ action	app	-	client.diagnostics	-	-	cstring	registered	app-config	tests/desktop/
 action	app	-	client.onboarding	-	-	cstring	registered	app-config	tests/desktop/setup_actions.py
 action	app	-	client.permissions	-	-	cstring	registered	desktop	tests/desktop/presence.py
 action	app	-	client.visibility.toggle	-	-	cstring	registered	desktop	tests/desktop/presence.py
+linux-action	pane	-	client.quick_terminal.toggle	-	-	n/a	registered	terminal	tests/desktop/scratchpads.py
 action	app	-	client.version.copy	-	-	cstring	registered	app-config	tests/desktop/workspace.py
 action	app	-	client.debug.copy	-	-	cstring	registered	app-config	tests/desktop/workspace.py
 action	app	-	client.pair_device	-	-	cstring	registered	hosts	tests/desktop/host_actions.py
@@ -118,6 +119,10 @@ action	pane	-	client.prompt.previous	-	-	cstring	registered	terminal	tests/deskt
 action	pane	-	client.prompt.next	-	-	cstring	registered	terminal	tests/desktop/workspace.py
 action	pane	-	client.scroll.page_up	-	-	cstring	registered	terminal	tests/desktop/prior_terminal.py
 action	pane	-	client.scroll.page_down	-	-	cstring	registered	terminal	tests/desktop/prior_terminal.py
+action	pane	-	client.scroll.top	-	-	cstring	registered	terminal	tests/desktop/prior_terminal.py
+action	pane	-	client.scroll.bottom	-	-	cstring	registered	terminal	tests/desktop/prior_terminal.py
+action	pane	-	client.scroll.lines	-	-	cstring	registered	terminal	tests/desktop/prior_terminal.py
+action	pane	-	client.scroll.pages	-	-	cstring	registered	terminal	tests/desktop/prior_terminal.py
 action	pane	-	client.quick_look	-	-	cstring	registered	desktop	tests/desktop/file_actions.py
 action	keys	-	client.mode.enter	-	-	cstring	registered	terminal	tests/desktop/prior_terminal.py
 action	keys	-	client.mode.exit	-	-	cstring	registered	terminal	tests/desktop/prior_terminal.py
@@ -244,6 +249,7 @@ linux-action	pane	-	pane.focus_recent.in_tab	-	-	cstring	registered	layout	tests
 linux-action	tab	-	client.tab.move_to_session	-	-	n/a	registered	layout	tests/desktop/prior_actions.py
 linux-action	settings	-	client.setting.notifications.activity.animate_blocked_tabs	-	-	n/a	registered	activity	tests/desktop/activity.py
 linux-action	settings	-	client.setting.interface.window.show_history_buttons	-	-	n/a	registered	layout	tests/desktop/prior_actions.py
+linux-action	settings	-	client.setting.terminal.selection.warn_before_pasting	-	-	n/a	registered	terminal-settings	src/bin/desktop/input.rs
 linux-action	view	-	client.sidebar.activity.jump_blocked	-	-	n/a	registered	activity	tests/desktop/saved_host_picker.py
 setting	integrations	coding-agents	setting-coding-agents-integrate-with-available-agents	-	-	n/a	n/a	n/a	n/a
 setting	integrations	agent-behavior	setting-agent-behavior-let-agents-name-sessions	-	-	n/a	n/a	n/a	n/a

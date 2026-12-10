@@ -110,9 +110,17 @@ impl WorkspaceUi {
             | "pane.copy"
             | "client.find.open"
             | "client.find.next"
-            | "client.find.previous"
-            | "client.scroll.page_up"
-            | "client.scroll.page_down" => terminal,
+            | "client.find.previous" => terminal,
+            "client.scroll.page_up"
+            | "client.scroll.page_down"
+            | "client.scroll.top"
+            | "client.scroll.bottom" => terminal && self.copy_input.is_none(),
+            "client.scroll.lines" => {
+                terminal && self.copy_input.is_none() && args["count"].as_i64().is_some()
+            }
+            "client.scroll.pages" => {
+                terminal && self.copy_input.is_none() && args["count"].as_f64().is_some()
+            }
             "pane.paste" => editable && terminal,
             "client.prompt.previous" | "client.prompt.next" => {
                 terminal && self.copy_input.is_none()
@@ -165,6 +173,7 @@ impl WorkspaceUi {
             "client.tab.goto" | "client.tab.previous" | "client.tab.next" => tab,
             "client.tab.rename" | "client.tab.close" => editable && tab,
             "client.scratchpad.toggle" => editable && tab && self.pinned_tab.is_none(),
+            "client.quick_terminal.toggle" => editable && tab,
             "pane.copy_id"
             | "client.font.increase"
             | "client.font.decrease"
@@ -303,6 +312,10 @@ impl WorkspaceUi {
                         return;
                     }
                 }
+            }
+            "client.quick_terminal.toggle" => {
+                self.toggle_quick_terminal(cx);
+                return;
             }
             "client.scratchpad.toggle" => {
                 self.scratchpad_action(args, window, cx);
@@ -628,16 +641,42 @@ impl WorkspaceUi {
                 self.open_sheet(Sheet::Find, String::new(), window, cx);
                 return;
             }
-            "client.find.next"
-            | "client.find.previous"
-            | "client.scroll.page_up"
-            | "client.scroll.page_down" => {
+            "client.find.next" | "client.find.previous" => {
                 if let Some(pane) = self.panes.get(&pane_id) {
-                    pane.update(cx, |p, cx| {
-                        if action.starts_with("client.find.") {
-                            p.find_next(action.ends_with("previous"), cx);
-                        } else {
-                            p.scroll_page(action.ends_with("down"), cx);
+                    pane.update(cx, |pane, cx| {
+                        pane.find_next(action.ends_with("previous"), cx)
+                    });
+                }
+                return;
+            }
+            "client.scroll.page_up"
+            | "client.scroll.page_down"
+            | "client.scroll.top"
+            | "client.scroll.bottom"
+            | "client.scroll.lines"
+            | "client.scroll.pages" => {
+                if let Some(pane) = self.panes.get(&pane_id) {
+                    pane.update(cx, |pane, cx| match action {
+                        "client.scroll.page_up" => pane.scroll_pages(-1.0, cx),
+                        "client.scroll.page_down" => pane.scroll_pages(1.0, cx),
+                        "client.scroll.top" | "client.scroll.bottom" => pane.enqueue(
+                            crate::worker::Command::ScrollEdge {
+                                bottom: action == "client.scroll.bottom",
+                            },
+                            cx,
+                        ),
+                        "client.scroll.lines" => {
+                            if let Some(count) = args["count"].as_i64().filter(|count| *count != 0)
+                            {
+                                let rows =
+                                    count.clamp(-(isize::MAX as i64), isize::MAX as i64) as isize;
+                                pane.scroll_rows(rows, cx);
+                            }
+                        }
+                        _ => {
+                            if let Some(count) = args["count"].as_f64() {
+                                pane.scroll_pages(count, cx);
+                            }
                         }
                     });
                 }

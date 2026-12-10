@@ -1,5 +1,5 @@
 use super::{picker::Choice, *};
-use rex_client::workspace::{ScratchpadRequest, valid_scratchpad_name};
+use rex_client::workspace::{ScratchpadKind, ScratchpadRequest, valid_scratchpad_name};
 
 impl WorkspaceUi {
     pub(super) fn scratchpad_rows(&self, query: &str) -> Vec<Choice> {
@@ -35,6 +35,23 @@ impl WorkspaceUi {
         rows
     }
 
+    pub(super) fn toggle_quick_terminal(&mut self, cx: &mut Context<Self>) {
+        let (Some(view), Some(tab)) = (
+            self.state.as_ref().and_then(|state| state.view.as_ref()),
+            self.tab(),
+        ) else {
+            return;
+        };
+        self.send(
+            WorkspaceAction::ToggleScratchpad(ScratchpadRequest {
+                session: view.session_id.clone(),
+                window: tab.window_id.clone(),
+                kind: ScratchpadKind::QuickTerminal,
+            }),
+            cx,
+        );
+    }
+
     pub(super) fn scratchpad_action(
         &mut self,
         args: &Value,
@@ -58,8 +75,10 @@ impl WorkspaceUi {
         let action = WorkspaceAction::ToggleScratchpad(ScratchpadRequest {
             session: view.session_id.clone(),
             window: tab.window_id.clone(),
-            name: name.into(),
-            create_only: args["create_only"] == true,
+            kind: ScratchpadKind::Named {
+                name: name.into(),
+                create_only: args["create_only"] == true,
+            },
         });
         self.send(action, cx);
         if let Some(handle) = show_in {

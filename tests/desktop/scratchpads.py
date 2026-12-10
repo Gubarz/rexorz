@@ -29,10 +29,7 @@ def check_scratchpads(rex, session, workspace, close_window, client_id, key, unt
                         return tab, layer, block
 
     original = snapshot()["active_window_id"]
-    key("Super_L", "Shift_L", "p")
-    for char in "scratchpads":
-        key(char)
-    key("Return")
+    perform("client.scratchpad.toggle")
     for char in "logs":
         key(char)
     key("Return")
@@ -90,6 +87,70 @@ def check_scratchpads(rex, session, workspace, close_window, client_id, key, unt
         lambda: "persistent-still_running"
         in rex("capture", *target, "--trim").splitlines(),
     )
+
+    def first_tab():
+        return next(
+            tab for tab in snapshot()["windows"] if tab["window_id"] == original
+        )
+
+    underlying = next(
+        layer for layer in first_tab()["layers"] if layer["kind"] == "tiled"
+    )
+    underlying_pane = underlying["blocks"][0]["block_id"]
+    rex(
+        "api",
+        "call",
+        "-s",
+        session,
+        "session.focus_block",
+        json.dumps({"block_id": underlying_pane}),
+    )
+    until(
+        "underlying terminal is focused",
+        lambda: first_tab()["focused_block_id"] == underlying_pane,
+    )
+    perform("pane.zoom")
+    until(
+        "underlying terminal is zoomed",
+        lambda: first_tab().get("tiled_zoomed_block_id") == underlying_pane,
+    )
+
+    def quick_terminal():
+        for layer in first_tab()["layers"]:
+            for block in layer["blocks"]:
+                if block["label"] == "Quick Terminal":
+                    return layer, block
+
+    key("Control_L", "Shift_L", "grave")
+    quick_layer, quick_block = until("shortcut opens Quick Terminal", quick_terminal)
+    quick = quick_block["block_id"]
+    assert quick_layer["kind"] == "floating"
+    assert first_tab()["tiled_zoomed_block_id"] == underlying_pane
+    until(
+        "Quick Terminal focused over the zoomed pane",
+        lambda: first_tab()["focused_block_id"] == quick,
+    )
+    quick_target = ("-s", session, "-b", quick)
+    rex("send", *quick_target, "QUICK_TEST=persisted\n")
+
+    perform("client.quick_terminal.toggle")
+    until(
+        "Quick Terminal hides", lambda: quick_terminal()[0].get("state") == "minimized"
+    )
+    assert first_tab()["tiled_zoomed_block_id"] == underlying_pane
+    perform("client.quick_terminal.toggle")
+    until(
+        "same Quick Terminal focused again",
+        lambda: first_tab()["focused_block_id"] == quick,
+    )
+    assert quick_terminal()[1]["block_id"] == quick
+    rex("send", *quick_target, "printf 'quick-%s\\n' \"$QUICK_TEST\"\n")
+    until(
+        "Quick Terminal shell survived hiding",
+        lambda: "quick-persisted"
+        in rex("capture", *quick_target, "--trim").splitlines(),
+    )
+    print("PASS Quick Terminal floats over zoom and keeps its shell", flush=True)
     close_window(process, window)
     print(
         "PASS scratchpad UI preserves the running named shell across tabs and reconnects",

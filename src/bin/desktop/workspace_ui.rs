@@ -133,6 +133,9 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        // Prompts outside the workspace can take focus before the triggering key is released.
+        cx.on_focus_out(&focus, window, |ui, _, _, _| ui.keys.reset())
+            .detach();
         cx.observe_global_in::<crate::shortcuts::Changed>(window, |ui, _, cx| {
             let overrides = cx.global::<crate::shortcuts::Changed>().0.clone();
             for host in std::iter::once(&mut ui.connection).chain(&mut ui.hosts) {
@@ -471,9 +474,25 @@ impl WorkspaceUi {
     fn blocks(tab: &WorkspaceWindow) -> Vec<(&WorkspaceBlock, [f32; 4])> {
         let mut ordered = Self::unzoomed_blocks(tab);
         if let Some(id) = &tab.zoomed_block_id
-            && let Some((block, _)) = ordered.iter().find(|(b, _)| b.block_id == *id)
+            && ordered.iter().any(|(block, _)| block.block_id == *id)
         {
-            return vec![(*block, [0., 0., 1., 1.])];
+            let overlay = tab.layers.iter().find(|layer| {
+                layer.is_quick_terminal() && !layer.blocks.iter().any(|block| block.block_id == *id)
+            });
+            ordered.retain_mut(|(block, rect)| {
+                if block.block_id == *id {
+                    *rect = [0., 0., 1., 1.];
+                    true
+                } else {
+                    overlay.is_some_and(|layer| {
+                        layer
+                            .blocks
+                            .iter()
+                            .any(|item| item.block_id == block.block_id)
+                    })
+                }
+            });
+            return ordered;
         }
         if let Some(zoomed) = &tab.tiled_zoomed_block_id
             && let Some(tiled) = tab.layers.iter().find(|layer| layer.kind == "tiled")
@@ -1231,12 +1250,18 @@ impl Render for WorkspaceUi {
         }
         if let Some(tab) = tab {
             let mut raised = None;
+            let mut quick_terminal = Vec::new();
             for layer in tab
                 .layers
                 .iter()
                 .filter(|layer| layer.state.as_deref() != Some("minimized"))
             {
-                panels = panels.children(self.dividers(layer, cx));
+                let quick = layer.is_quick_terminal();
+                if quick {
+                    quick_terminal.extend(self.dividers(layer, cx));
+                } else {
+                    panels = panels.children(self.dividers(layer, cx));
+                }
                 for (block, rect) in blocks.iter().filter(|(block, _)| {
                     layer
                         .blocks
@@ -1245,7 +1270,9 @@ impl Render for WorkspaceUi {
                 }) {
                     let visual = self.appearance.panes.visual(&block.block_id, *rect);
                     let card = self.pane_card(block, visual, c, window, cx);
-                    if zooming == Some(block.block_id.as_str())
+                    if quick {
+                        quick_terminal.push(card);
+                    } else if zooming == Some(block.block_id.as_str())
                         || self.appearance.panes.above.as_ref() == Some(&block.block_id)
                     {
                         raised = Some(card);
@@ -1261,7 +1288,12 @@ impl Render for WorkspaceUi {
                         .iter()
                         .any(|block| self.appearance.panes.moving(&block.block_id))
                 {
-                    panels = panels.child(self.floating_edges(layer, cx));
+                    let edges = self.floating_edges(layer, cx);
+                    if quick {
+                        quick_terminal.push(edges);
+                    } else {
+                        panels = panels.child(edges);
+                    }
                 }
             }
             panels = panels
@@ -1271,7 +1303,9 @@ impl Render for WorkspaceUi {
                     now,
                     appearance::duration(cx.global::<Preferences>()),
                 ));
-            panels = self.minimized_windows(panels, tab, c, cx);
+            panels = self
+                .minimized_windows(panels, tab, c, cx)
+                .children(quick_terminal);
         }
         panels = panels
             .child(self.pane_border(tab, window, cx))

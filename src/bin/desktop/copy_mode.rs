@@ -595,7 +595,16 @@ impl CopyView {
         let back = args["direction"] == "backward";
         let opposite = args["direction"] == "opposite";
         match action {
-            "move" => self.motion(terminal, args["motion"].as_str().unwrap_or(""), count)?,
+            "move" => {
+                let anchor = self.cursor;
+                self.motion(terminal, args["motion"].as_str().unwrap_or(""), count)?;
+                if args["extend"] == true && self.visual.is_none() && self.cursor != anchor {
+                    self.visual = Some(Visual {
+                        anchor,
+                        mode: Mode::Character,
+                    });
+                }
+            }
             "swap_ends" => {
                 if let Some(v) = &mut self.visual {
                     std::mem::swap(&mut v.anchor, &mut self.cursor);

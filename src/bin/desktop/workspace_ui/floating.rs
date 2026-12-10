@@ -1011,7 +1011,12 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         use MinimizedCorner::*;
-        if !tab.layers.iter().any(minimized) {
+        let mut layers = tab
+            .layers
+            .iter()
+            .filter(|layer| minimized(layer) && !layer.is_quick_terminal())
+            .peekable();
+        if layers.peek().is_none() {
             return panels;
         }
         let corner = cx.global::<Preferences>().minimized_corner;
@@ -1028,7 +1033,7 @@ impl WorkspaceUi {
             .max_w_full()
             .flex()
             .gap(px(5.));
-        for layer in tab.layers.iter().filter(|l| minimized(l)) {
+        for layer in layers {
             let name = layer
                 .blocks
                 .first()
