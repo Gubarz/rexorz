@@ -276,8 +276,11 @@ pub(super) fn rounded_pane_cover(
     radius: Pixels,
     scale: f32,
 ) -> impl Iterator<Item = Bounds<Pixels>> {
+    // The border shader blends across the outside edge of the pane.
+    let antialias = px(1. / scale);
+    let bounds = bounds.inset(antialias);
     let radius = f32::from(
-        radius
+        (radius - antialias)
             .min(bounds.size.width / 2.)
             .min(bounds.size.height / 2.)
             .max(px(0.)),
@@ -1265,10 +1268,16 @@ mod tests {
                     .iter()
                     .any(|band| band.contains(&gpui::point(px(x), px(y))))
             };
-            for (x, y) in [(0.5, 0.5), (79.5, 0.5), (0.5, 49.5), (79.5, 49.5)] {
+            for (x, y) in [
+                (0.5, 0.5),
+                (0.5, 7.5),
+                (79.5, 0.5),
+                (0.5, 49.5),
+                (79.5, 49.5),
+            ] {
                 assert!(paints(x, y));
             }
-            for (x, y) in [(10.5, 0.5), (0.5, 10.5), (5.5, 5.5), (40., 25.)] {
+            for (x, y) in [(10.5, 1.5), (1.5, 10.5), (5.5, 5.5), (40., 25.)] {
                 assert!(!paints(x, y));
             }
         }
