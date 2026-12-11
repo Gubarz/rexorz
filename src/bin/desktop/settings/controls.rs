@@ -1,5 +1,5 @@
 use super::*;
-use crate::options::{
+use crate::settings::options::{
     Spec,
     activity::VOLUME,
     appearance::{BORDER_OPACITY, PANE_OPACITY, WINDOW_OPACITY},
@@ -30,7 +30,7 @@ pub(super) fn uses_slider(spec: &Spec) -> bool {
 }
 
 pub(super) fn material_enabled(option: &str, style: &str) -> bool {
-    use crate::options::appearance::{BLUR, GLASS};
+    use crate::settings::options::appearance::{BLUR, GLASS};
     let glass_control = matches!(option, BLUR | GLASS | WINDOW_OPACITY | PANE_OPACITY);
     !glass_control || style != "classic"
 }
@@ -181,7 +181,7 @@ impl Settings {
         let enabled = material_enabled(
             spec.id,
             cx.global::<Preferences>()
-                .text(crate::options::appearance::STYLE),
+                .text(crate::settings::options::appearance::STYLE),
         );
         let value = self
             .slider_drag
@@ -339,7 +339,7 @@ impl Settings {
             if material_enabled(
                 drag.option,
                 cx.global::<Preferences>()
-                    .text(crate::options::appearance::STYLE),
+                    .text(crate::settings::options::appearance::STYLE),
             ) {
                 self.change(Change::Option(drag.option, value.into()), cx);
             }

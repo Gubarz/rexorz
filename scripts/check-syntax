@@ -2,7 +2,7 @@
 set -euo pipefail
 
 git ls-files -co --exclude-standard -z -- '*.lua' '*.js' '*.mjs' '*.sh' '*.bash' '*.desktop' \
-    src/bin/desktop/themes.json \
+    src/bin/desktop/config/themes.json \
     .githooks/pre-commit scripts/check-syntax \
     ':(exclude)vendor/**' |
 while IFS= read -r -d '' path; do

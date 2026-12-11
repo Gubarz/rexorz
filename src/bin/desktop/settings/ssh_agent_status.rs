@@ -11,10 +11,10 @@ impl Settings {
         let prefs = cx.global::<Preferences>().clone();
         self.agent_status = "Checking…".into();
         let probe = cx.background_spawn(async move {
-            let socket = crate::hosts::ssh_agent(&prefs)?
+            let socket = crate::workspace::hosts::ssh_agent(&prefs)?
                 .or_else(|| std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from))
                 .context("No SSH agent socket is configured")?;
-            crate::workspace_ui::run_file_task(async {
+            crate::workspace::workspace_ui::run_file_task(async {
                 tokio::time::timeout(Duration::from_secs(3), identity_count(socket))
                     .await
                     .context("The SSH agent did not respond")?

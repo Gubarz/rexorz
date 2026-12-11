@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace_ui::updates;
+use crate::workspace::workspace_ui::updates;
 
 impl Settings {
     pub(super) fn client_update_panel(&self, c: Colors, cx: &mut Context<Self>) -> Div {

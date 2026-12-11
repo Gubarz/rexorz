@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent_skills::Operation;
+use crate::config::agent_skills::Operation;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -54,7 +54,7 @@ impl Settings {
         }
         self.skills.busy = true;
         self.error = None;
-        let task = crate::agent_skills::run_background(operation, cx);
+        let task = crate::config::agent_skills::run_background(operation, cx);
         cx.spawn(async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |view, cx| {
@@ -83,8 +83,9 @@ impl Settings {
             clippy::expect_used,
             reason = "The general settings catalog defines this ID"
         )]
-        let spec = crate::options::find(crate::options::general::AGENT_SKILL_ENABLED)
-            .expect("agent skill maintenance setting");
+        let spec =
+            crate::settings::options::find(crate::settings::options::general::AGENT_SKILL_ENABLED)
+                .expect("agent skill maintenance setting");
         let (enabled, available, status) = self.skills.summary();
         let operation = if enabled {
             Operation::Remove

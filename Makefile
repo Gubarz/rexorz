@@ -86,7 +86,7 @@ mutation-remote: MUTATION_TESTS = --lib --test remote --test host_actions
 mutation-workflows: MUTATION_FILES = src/workflow.rs
 mutation-workflows: MUTATION_TESTS = --test headless workflow
 
-mutation-desktop: MUTATION_FILES = src/bin/desktop/workspace_ui/{pane_drag,floating,custom_actions}.rs src/remote/https.rs
+mutation-desktop: MUTATION_FILES = src/bin/desktop/workspace/workspace_ui/{pane_drag,floating,custom_actions}.rs src/remote/https.rs
 mutation-desktop: MUTATION_FILTER = --re '\b(Zone::at|accepts_pane_drop|floating_snap|adjusted|finish_floating|run_custom_action|run_workflow)\b' \
 	--re '^src/remote/https\.rs:'
 mutation-desktop: MUTATION_BUILD = --features desktop --profile release

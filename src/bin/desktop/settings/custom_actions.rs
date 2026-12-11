@@ -1,5 +1,5 @@
 use super::*;
-use crate::custom_actions::{
+use crate::config::custom_actions::{
     ACTION, CENTERED, Capture, Catalog, Cwd, Failure, PasteMode, Placement, Shell, Side, Spec,
     Target,
 };
@@ -105,7 +105,7 @@ impl Editor {
         let mut groups = vec![Placement, Directory, Capture, Target, Paste, Failure, Trim];
         if matches!(
             self.spec.placement,
-            crate::custom_actions::Placement::Split { .. }
+            crate::config::custom_actions::Placement::Split { .. }
         ) {
             groups.insert(1, SplitSide);
         }
@@ -362,7 +362,7 @@ impl Settings {
         if let Some(handle) = cx
             .windows()
             .into_iter()
-            .filter_map(|window| window.downcast::<crate::workspace_ui::WorkspaceUi>())
+            .filter_map(|window| window.downcast::<crate::workspace::workspace_ui::WorkspaceUi>())
             .find(|window| {
                 window
                     .entity(cx)
@@ -739,7 +739,7 @@ impl Settings {
             if field == Field::Shell {
                 row.id("custom-shell-row")
                     .tooltip(|window, cx| {
-                        crate::workspace_ui::hint(
+                        crate::workspace::workspace_ui::hint(
                             "Enter none to run the command directly",
                             window,
                             cx,

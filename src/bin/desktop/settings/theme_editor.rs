@@ -4,10 +4,10 @@ mod color_math;
 mod picker;
 
 use super::*;
-use crate::options::appearance;
-use crate::theme::appearance::{AppColor, Colors as AppColors, Interface};
-use crate::theme::{ColorSlot, Theme};
-use crate::workspace_ui::hint;
+use crate::config::theme::appearance::{AppColor, Colors as AppColors, Interface};
+use crate::config::theme::{ColorSlot, Theme};
+use crate::settings::options::appearance;
+use crate::workspace::workspace_ui::hint;
 use anyhow::ensure;
 use color_math::{
     ANSI_NAMES, ANSI_SHORT, TERMINAL_COLORS, contrast_badge, contrast_ratio, is_light_color,
@@ -166,12 +166,12 @@ impl Settings {
             window_opacity: Some(if prefs.options.contains_key(appearance::WINDOW_OPACITY) {
                 prefs.integer(appearance::WINDOW_OPACITY) as u8
             } else {
-                crate::theme::appearance::opacity(prefs, false)
+                crate::config::theme::appearance::opacity(prefs, false)
             }),
             pane_opacity: Some(if prefs.options.contains_key(appearance::PANE_OPACITY) {
                 prefs.integer(appearance::PANE_OPACITY) as u8
             } else {
-                crate::theme::appearance::opacity(prefs, true)
+                crate::config::theme::appearance::opacity(prefs, true)
             }),
             colors: source
                 .interface

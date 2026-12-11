@@ -14,7 +14,7 @@ use std::path::PathBuf;
 #[derive(PartialEq, Eq)]
 pub(crate) struct ServerTarget {
     pub(crate) source: gpui::EntityId,
-    pub(crate) workspace: gpui::WeakEntity<crate::workspace_ui::WorkspaceUi>,
+    pub(crate) workspace: gpui::WeakEntity<crate::workspace::workspace_ui::WorkspaceUi>,
     pub(crate) name: String,
     pub(crate) socket: PathBuf,
     pub(crate) writable: bool,
@@ -83,7 +83,7 @@ impl ServerSection {
         let resume_subscription = target.workspace.upgrade().map(|workspace| {
             cx.subscribe(
                 &workspace,
-                |settings, _, _: &crate::workspace_ui::ProgramResumeUpdated, cx| {
+                |settings, _, _: &crate::workspace::workspace_ui::ProgramResumeUpdated, cx| {
                     if settings.page == Page::Section("server") {
                         cx.notify();
                     }
@@ -166,7 +166,7 @@ impl Settings {
                 rows.push(RestoreRow::new(pane_status, summary));
                 let generated = cx
                     .global::<Preferences>()
-                    .flag(crate::options::terminal::PREFER_GENERATED);
+                    .flag(crate::settings::options::terminal::PREFER_GENERATED);
                 for view in state
                     .sessions
                     .iter()
@@ -317,7 +317,7 @@ impl Settings {
         let policy = inspect_policy.then(|| cx.background_spawn(async { DevicePolicy::read() }));
         let work = cx.background_spawn(async move {
             let build = refresh.then(|| server_build(&socket).ok());
-            let (result, mut status) = crate::workspace_ui::run_file_task(async {
+            let (result, mut status) = crate::workspace::workspace_ui::run_file_task(async {
                 let result = match action {
                     Some(action) => Some(tailscale_action(&socket, action).await),
                     None => None,
@@ -584,7 +584,7 @@ impl Settings {
                     .id((title, index))
                     .when_some(detail, |value, detail| {
                         value.tooltip(move |window, cx| {
-                            crate::workspace_ui::hint(detail.clone(), window, cx)
+                            crate::workspace::workspace_ui::hint(detail.clone(), window, cx)
                         })
                     });
                 group = group.child(Self::value_row(row.label, control));
@@ -633,9 +633,10 @@ impl Settings {
                         c,
                         cx,
                         |view, cx| {
-                            if let Err(error) =
-                                crate::pairing::open(view.server.target.socket.clone(), cx)
-                            {
+                            if let Err(error) = crate::workspace::pairing::open(
+                                view.server.target.socket.clone(),
+                                cx,
+                            ) {
                                 view.error = Some(format!("{error:#}"));
                                 cx.notify();
                             }

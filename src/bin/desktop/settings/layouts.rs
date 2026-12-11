@@ -3,8 +3,8 @@ mod view;
 
 use super::*;
 use crate::{
-    layouts::{self, LOCAL_HOST, LayoutCatalog},
-    workspace_ui::WorkspaceUi,
+    config::layouts::{self, LOCAL_HOST, LayoutCatalog},
+    workspace::workspace_ui::WorkspaceUi,
 };
 use anyhow::{Result, ensure};
 use editor::{Diagram, EditLayout};
@@ -794,15 +794,16 @@ fn make_field(
     cx.new(|cx| {
         let mut input = OptionField::text(text.clone(), cx);
         input.use_settings_style();
-        let submit: Option<crate::text_field::FieldEvent> = (field == Field::Json).then(|| {
-            input.enable_multiline(px(385.));
-            let view = view.clone();
-            Rc::new(move |_: &str, window: &mut Window, cx: &mut App| {
-                let _ = view.update(cx, |view, cx| {
-                    view.use_layout_control(LayoutControl::Save, window, cx);
-                });
-            }) as crate::text_field::FieldEvent
-        });
+        let submit: Option<crate::settings::text_field::FieldEvent> =
+            (field == Field::Json).then(|| {
+                input.enable_multiline(px(385.));
+                let view = view.clone();
+                Rc::new(move |_: &str, window: &mut Window, cx: &mut App| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.use_layout_control(LayoutControl::Save, window, cx);
+                    });
+                }) as crate::settings::text_field::FieldEvent
+            });
         input.configure(
             text,
             placeholder.into(),

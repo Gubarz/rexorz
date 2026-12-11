@@ -1,4 +1,4 @@
-use crate::text_field::FieldEvent;
+use crate::settings::text_field::FieldEvent;
 use anyhow::{Result, ensure};
 use gpui::{
     App, Bounds, Context, IntoElement, MouseButton, Pixels, Point, Render, RenderOnce,
@@ -468,7 +468,7 @@ impl GraphView {
         div()
             .id(label)
             .tooltip(move |window, cx| {
-                crate::workspace_ui::hint(
+                crate::workspace::workspace_ui::hint(
                     match label {
                         "+" => "Zoom in (+)",
                         "−" => "Zoom out (−)",
@@ -510,7 +510,7 @@ impl Render for GraphView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_camera(window);
         let palette = Palette::new(
-            cx.global::<crate::preferences::Preferences>()
+            cx.global::<crate::config::preferences::Preferences>()
                 .appearance
                 .is_dark(window.appearance()),
         );

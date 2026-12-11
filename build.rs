@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 
-const SOURCE: &str = "src/bin/desktop/themes.json";
+const SOURCE: &str = "src/bin/desktop/config/themes.json";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed={SOURCE}");
