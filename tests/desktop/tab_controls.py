@@ -181,6 +181,8 @@ def check_tab_controls(
     click(50, 22)
     for char in "new tab":
         key("space" if char == " " else char)
+    # The Work section lists "Move Pane to New Tab" before "New Tab" in Commands.
+    key("Down")
     key("Return")
     until("left menu opened a working command palette", lambda: len(order()) == 3)
 
@@ -546,6 +548,8 @@ def check_tab_closes(
 
     sidebar_tab, _, _ = split_tab("Side")
     perform("client.tab_style.toggle")
+    # The overflow session's close buttons would also be visible in the sidebar.
+    perform("session.collapse_others")
     last_points = []
     unchanged_since = monotonic()
 
@@ -564,6 +568,7 @@ def check_tab_closes(
         "sidebar tab and both shells closed",
         lambda: sidebar_tab not in order() and live_blocks() == {base_block},
     )
+    perform("client.sidebar.toggle")
     perform("client.tab_style.toggle")
 
     unread_tab, _, unread_pane = split_tab("Unread")
@@ -662,7 +667,8 @@ def check_tab_closes(
         return bool(tab_close_points(window, display, sidebar=True))
 
     window.configure(stack_mode=X.Above)
-    settings_click(display, 18, 20)
+    # The global toolbar toggle would move the drag source in the detached window.
+    rex("-C", client, "do", "-s", landing, "session.collapse_others")
     until("sidebar tab rows in the original window", sidebar_rows)
     top_target = until(
         "destination tab in the top bar",

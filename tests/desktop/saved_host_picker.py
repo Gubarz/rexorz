@@ -173,6 +173,13 @@ def check_saved_host_picker(
         if action == "client.host.add":
             text(address)
             key("Return")
+            until(
+                "host name picker after address lookup",
+                lambda: any(
+                    word == "rename" and 500 < x < 700 and 80 < y < 150
+                    for word, x, y in settings_words(origin, display)
+                ),
+            )
             key("Control_L", "a")
         text(label)
         if action == "client.host.connect":
@@ -219,7 +226,7 @@ def check_saved_host_picker(
         focus(origin)
         settings_click(
             display,
-            *until("remote session beside local", lambda: point_for("remotefixture")),
+            *until("remote session beside local", lambda: point_for("remote")),
         )
         until(
             "remote host selected using the sidebar",
@@ -304,7 +311,7 @@ def check_saved_host_picker(
         "-s",
         created,
         "session.set_label",
-        json.dumps({"label": "remotefixture"}),
+        json.dumps({"label": "remote"}),
     )
     assert record.read_text().splitlines() == before_masters
     state = json.loads(remote("api", "call", "-s", created, "session.view"))
@@ -591,11 +598,11 @@ def check_saved_host_picker(
             "-s",
             created,
             "session.set_window_label",
-            json.dumps({"window_id": tab["window_id"], "label": "Release Review"}),
+            json.dumps({"window_id": tab["window_id"], "label": "Ship Plan"}),
         )
         until(
             "Activity uses the renamed tab label",
-            lambda: {"release", "review"} <= {word for word, _, _ in activity_words()},
+            lambda: {"ship", "plan"} <= {word for word, _, _ in activity_words()},
         )
         point = until(
             "remote activity rendered in the local workspace",
@@ -816,7 +823,7 @@ def check_saved_host_picker(
         before = until("both host headings are visible", host_positions)
         settings_click(
             display,
-            *until("the background host tab is visible", lambda: point_for("release")),
+            *until("the background host tab is visible", lambda: point_for("ship")),
         )
         until(
             "clicking the tab activated the remote host",
@@ -904,7 +911,7 @@ def check_saved_host_picker(
         )
         settings_click(
             display,
-            *until("remote session beside local", lambda: point_for("remotefixture")),
+            *until("remote session beside local", lambda: point_for("remote")),
         )
         until(
             "remote active after shortcut recording",
@@ -930,9 +937,7 @@ def check_saved_host_picker(
             )
             settings_click(
                 display,
-                *until(
-                    "remote session beside local", lambda: point_for("remotefixture")
-                ),
+                *until("remote session beside local", lambda: point_for("remote")),
             )
             until(
                 "remote host selected using the sidebar",
