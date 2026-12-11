@@ -161,7 +161,7 @@ mod tests {
         options::activity as opt,
         workspace_ui::{Preferences, activity::Activity},
     };
-    use rex_client::workspace::ProgramStatus;
+    use rex_api::workspace::ProgramStatus;
     use serde_json::json;
     use std::collections::HashSet;
 

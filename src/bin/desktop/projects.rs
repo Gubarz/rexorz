@@ -1,12 +1,11 @@
 use crate::config_file;
 use anyhow::{Context, Result, ensure};
-use rex_client::{
-    connection::call_api,
-    files,
-    workspace::{LayoutNodeTemplate, SHELL_FLAVOR, SessionInfo, SessionLayoutSpec, SessionView},
+use rex_api::files;
+use rex_api::workspace::{
+    LayoutNodeTemplate, SHELL_FLAVOR, SessionInfo, SessionLayoutSpec, SessionView, destroy_session,
+    list_sessions, session_view,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -222,8 +221,7 @@ pub(super) async fn validate_remote_directory(
 }
 
 async fn validate_new_terminal(socket: &Path, session: &str, dir: &str) -> Result<()> {
-    let view = call_api(socket, "session.view", Some(session), json!({})).await?;
-    let view: SessionView = serde_json::from_value(view).context("Read the new project session")?;
+    let view = session_view(socket, session).await?;
     let block = first_terminal(&view).context("The new project session has no terminal")?;
     validate_remote_directory(socket, session, block, dir).await
 }
@@ -239,19 +237,15 @@ async fn create_session(
     if !local && let Some((session, block)) = terminal {
         validate_remote_directory(socket, session, block, dir).await?;
     }
-    let id = rex_client::workspace::create_host_session(
-        socket,
-        startup,
-        local_default,
-        Some(&layout(dir)),
-    )
-    .await?;
+    let id =
+        rex_api::workspace::create_host_session(socket, startup, local_default, Some(&layout(dir)))
+            .await?;
     if !local
         && terminal.is_none()
         && let Err(error) = validate_new_terminal(socket, &id, dir).await
     {
-        match call_api(socket, "session.destroy", Some(&id), json!({})).await {
-            Ok(_) => return Err(error),
+        match destroy_session(socket, &id).await {
+            Ok(()) => return Err(error),
             Err(cleanup) => {
                 return Err(
                     error.context(format!("Could not close the new session {id}: {cleanup:#}"))
@@ -276,18 +270,7 @@ pub(super) fn open_session(
         &config_file::path("projects.json")?,
         host,
         &dir,
-        || {
-            runtime.block_on(async {
-                let mut response = call_api(socket, "session.list", None, json!({})).await?;
-                let list = response
-                    .get_mut("sessions")
-                    .context("Rex omitted the session list")?
-                    .take();
-                let sessions: Option<Vec<_>> =
-                    serde_json::from_value(list).context("Read Rex sessions for the project")?;
-                Ok(sessions.unwrap_or_default())
-            })
-        },
+        || runtime.block_on(list_sessions(socket)),
         || {
             if local {
                 local_directory(&dir)?;

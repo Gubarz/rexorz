@@ -1,4 +1,6 @@
-use anyhow::{Context, Result, ensure};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 #[cfg(unix)]
 use percent_encoding::percent_decode;
 use std::env;
@@ -61,23 +63,6 @@ fn personal_server_socket() -> Result<PathBuf> {
 
 fn nonempty_env(name: &str) -> Option<OsString> {
     env::var_os(name).filter(|value| !value.is_empty())
-}
-
-pub fn start_personal_server(path: &Path) -> Result<()> {
-    let mut command = crate::server_install::command()?;
-    if cfg!(unix) || !is_personal_server_socket(path) {
-        command.arg("-S").arg(path);
-    }
-    let output = command
-        .args(["ls", "--json"])
-        .output()
-        .context("open the personal server using the installed rex command")?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(())
 }
 
 pub fn is_personal_server_socket(path: &Path) -> bool {

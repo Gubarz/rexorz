@@ -12,6 +12,10 @@ use tokio_tungstenite::{
 };
 
 pub async fn accept(stream: UnixStream, maximum: u64) -> Result<WebSocketStream<UnixStream>> {
+    #[expect(
+        clippy::result_large_err,
+        reason = "The WebSocket handshake callback uses Tungstenite's error type"
+    )]
     let mut socket = accept_hdr_async(stream, |request: &Request, mut response: Response| {
         assert_eq!(request.uri().path(), "/api/control");
         response.headers_mut().insert(

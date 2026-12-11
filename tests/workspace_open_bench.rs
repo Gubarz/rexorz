@@ -5,7 +5,7 @@ mod common;
 
 use anyhow::{Context, Result};
 use common::Server;
-use rex_client::workspace::Workspace;
+use rex_api::workspace::Workspace;
 use std::{io, path::PathBuf, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},

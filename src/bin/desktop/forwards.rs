@@ -3,8 +3,8 @@ use crate::{forward_link::ForwardLink, hosts::RemoteHosts};
 use anyhow::Result;
 use futures_util::future::{FutureExt, Shared};
 use gpui::{App, AppContext, Context, EntityId, Global, PromptLevel, Task, Window};
-use rex_client::remote::{operations::PortForward, port_watch, reconnect::WorkspaceTunnel};
-use rex_client::workspace::WorkspaceState;
+use rex_api::{ports::watch, workspace::WorkspaceState};
+use rex_client::remote::{operations::PortForward, reconnect::WorkspaceTunnel};
 #[cfg(target_os = "linux")]
 use rustix::net::{AddressFamily, SocketFlags, SocketType, bind, socket_with};
 use std::{
@@ -97,13 +97,12 @@ impl Entry {
             Some(Host::Ipv6(ip)) => Some(ip.into()),
             _ => None,
         };
-        let listener = port_watch::Listener { address, port };
+        let listener = watch::Listener { address, port };
         let socket = tunnel.socket().to_owned();
         let session = self.session.clone();
         let source = block.clone();
-        let watch = runtime.spawn(async move {
-            port_watch::until_closed(&socket, &session, &source, listener).await
-        });
+        let watch = runtime
+            .spawn(async move { watch::until_closed(&socket, &session, &source, listener).await });
         let cancel = CancelWatch(watch.abort_handle());
         let url = self.forward.url.clone();
         self.watches.insert(

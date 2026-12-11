@@ -1,12 +1,10 @@
 pub mod hosts;
 #[cfg(feature = "desktop")]
 mod https;
-pub mod listening_ports;
 #[cfg(unix)]
 #[cfg_attr(target_os = "macos", path = "remote/network_path_macos.rs")]
 mod network_path;
 pub mod operations;
-pub mod port_watch;
 #[cfg_attr(windows, path = "remote/reconnect_windows.rs")]
 pub mod reconnect;
 #[cfg(any(unix, feature = "desktop"))]

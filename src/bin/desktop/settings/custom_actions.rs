@@ -5,7 +5,7 @@ use crate::custom_actions::{
 };
 use anyhow::Context as _;
 use gpui::Entity;
-use rex_client::workspace::SplitDirection;
+use rex_api::workspace::SplitDirection;
 use serde_json::json;
 use std::{collections::HashMap, rc::Rc};
 

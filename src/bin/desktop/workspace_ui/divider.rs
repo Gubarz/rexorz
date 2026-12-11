@@ -1,7 +1,7 @@
 //! Translate a dragged divider into the owning server split's ratio.
 use super::*;
 use gpui::{DispatchPhase, MouseMoveEvent, MouseUpEvent};
-use rex_client::workspace::{LayoutAction, LayoutSplit};
+use rex_api::workspace::{LayoutAction, LayoutSplit};
 use std::time::{Duration, Instant};
 
 /// Magnetic snap radius in screen pixels when dragging near center (50%) or a
@@ -257,14 +257,8 @@ fn collect_snap_targets(layout: Option<&LayoutNode>, target: &Divider) -> Vec<Sn
 }
 
 impl Drag {
-    fn target<'a>(
-        &self,
-        tab: &'a WorkspaceWindow,
-    ) -> Option<&'a rex_client::workspace::LayoutSplit> {
-        fn find<'a>(
-            node: &'a LayoutNode,
-            id: &str,
-        ) -> Option<&'a rex_client::workspace::LayoutSplit> {
+    fn target<'a>(&self, tab: &'a WorkspaceWindow) -> Option<&'a rex_api::workspace::LayoutSplit> {
+        fn find<'a>(node: &'a LayoutNode, id: &str) -> Option<&'a rex_api::workspace::LayoutSplit> {
             let split = node.split.as_deref()?;
             if split.split_id == id {
                 Some(split)
@@ -429,7 +423,7 @@ fn dividers(node: &LayoutNode, out: &mut Vec<Divider>) {
 impl WorkspaceUi {
     pub(super) fn dividers(
         &self,
-        layer: &rex_client::workspace::WorkspaceLayer,
+        layer: &rex_api::workspace::WorkspaceLayer,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let Some(tab) = self.tab() else { return vec![] };

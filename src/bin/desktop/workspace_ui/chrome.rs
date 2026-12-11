@@ -454,7 +454,7 @@ impl WorkspaceUi {
     pub(super) fn tabs(
         &self,
         host: &HostConnection,
-        view: Option<&rex_client::workspace::SessionView>,
+        view: Option<&rex_api::workspace::SessionView>,
         c: Chrome,
         vertical: bool,
         cx: &mut Context<Self>,

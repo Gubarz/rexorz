@@ -181,7 +181,7 @@ impl Settings {
                 let socket = self.server.target.socket.clone();
                 self.server_release_work(
                     move || {
-                        rex_client::endpoint::start_personal_server(&socket)?;
+                        rex_client::server_install::start_personal_server(&socket)?;
                         Ok(Outcome::Activated {
                             installation: releases::installation()
                                 .map_err(|error| format!("{error:#}")),
@@ -199,11 +199,7 @@ impl Settings {
                 };
                 let candidate = path.clone();
                 let socket = self.server.target.socket.clone();
-                let pid = self
-                    .server
-                    .status
-                    .as_ref()
-                    .and_then(|status| status["pid"].as_u64());
+                let pid = self.server.status.as_ref().and_then(|status| status.pid);
                 if let Some(pid) = pid {
                     if !self.server.target.writable {
                         return;

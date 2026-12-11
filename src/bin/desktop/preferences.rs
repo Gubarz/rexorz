@@ -819,7 +819,7 @@ mod tests {
         let mut prefs = Preferences::read_at(&path)?;
         assert_eq!(
             prefs.undo_close_seconds(),
-            rex_client::workspace::DEFAULT_UNDO_CLOSE_SECS
+            rex_api::workspace::DEFAULT_UNDO_CLOSE_SECS
         );
         prefs.set_at(&path, Change::Option(UNDO_CLOSE_SECONDS, 17.into()))?;
         prefs.set_at(&path, Change::Option(UNDO_CLOSE_ENABLED, false.into()))?;
@@ -846,7 +846,7 @@ mod tests {
         prefs.set_at(&path, Change::Option(UNDO_CLOSE_ENABLED, true.into()))?;
         assert_eq!(
             Preferences::read_at(&path)?.undo_close_seconds(),
-            rex_client::workspace::DEFAULT_UNDO_CLOSE_SECS
+            rex_api::workspace::DEFAULT_UNDO_CLOSE_SECS
         );
         Ok(())
     }

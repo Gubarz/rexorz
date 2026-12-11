@@ -3,7 +3,7 @@ use super::*;
 use crate::{forward_link::ForwardLink, options::desktop::LINKS, preview::Source};
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{PromptLevel, Task};
-use rex_client::prompt::PerformRequest;
+use rex_api::prompt::PerformRequest;
 use url::Url;
 
 fn parse_url(args: &Value) -> Result<Url> {

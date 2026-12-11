@@ -1,5 +1,5 @@
 use super::*;
-use rex_client::workspace::LayoutAction;
+use rex_api::workspace::LayoutAction;
 
 impl WorkspaceUi {
     pub(super) fn detach_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {

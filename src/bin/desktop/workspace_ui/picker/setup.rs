@@ -3,7 +3,7 @@ use crate::{
     options::general::{DEVELOPER, QUICK_SWITCHER},
     shortcuts::{self, Edit},
 };
-use rex_client::workspace::LayoutAction;
+use rex_api::workspace::LayoutAction;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 fn choice(title: String, action: &str, args: Value) -> Choice {

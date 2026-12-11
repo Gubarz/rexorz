@@ -6,7 +6,7 @@ mod control;
 use anyhow::{Result, bail, ensure};
 use control::Message;
 use futures_util::{SinkExt, StreamExt};
-use rex_client::{connection::RequestRejected, workspace::Workspace};
+use rex_api::{connection::RequestRejected, workspace::Workspace};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 use tokio::{net::UnixListener, task::JoinHandle, time::timeout};

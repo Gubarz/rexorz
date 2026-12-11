@@ -526,6 +526,10 @@ pub(super) fn keymap_request(preset: KeybindPreset) -> Value {
 
 fn theme_import_schema() -> Value {
     let rgb = json!({"type":"string","pattern":"^#?[0-9a-fA-F]{6}$"});
+    #[expect(
+        clippy::expect_used,
+        reason = "The appearance settings catalog defines this ID"
+    )]
     let border = crate::options::find(crate::options::appearance::BORDER_COLOR)
         .expect("pane border color setting")
         .schema()["properties"]["value"]

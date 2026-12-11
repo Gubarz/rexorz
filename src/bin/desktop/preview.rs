@@ -241,7 +241,7 @@ enum Content {
     Text(String),
     Image(Arc<Image>),
     Link(String),
-    Directory(rex_client::files::Directory),
+    Directory(rex_api::files::Directory),
     Empty,
     Loading,
     Error(String),

@@ -1,10 +1,11 @@
 //! A local Rex workspace and its server-ordered sessions, windows and layers.
 use crate::connection::{
-    Input, LocalPeer, PromptResponder, RequestRejected, TerminalData, WorkspaceControl,
+    Input, LocalPeer, PromptResponder, RequestRejected, Socket, TerminalData, WorkspaceControl,
     control_socket_with_revision, local_peer, ownership_args, revision, ticket_args,
 };
 use crate::history::{HistoryAction, Reversal, Walk};
 use crate::prompt::PromptEvent;
+use crate::rpc::request_value;
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Deserializer};
@@ -23,8 +24,6 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 mod action_pane;
 pub use action_pane::{ActionPane, ActionPlacement, TerminalExit};
-mod folder_open;
-pub use folder_open::open_local_folders;
 mod layout;
 mod tiled;
 pub use tiled::TileEdit;
@@ -75,15 +74,35 @@ impl ServerIdentity {
     }
 
     pub fn supports_undo_close(&self) -> bool {
-        self.api_revision >= 20
+        self.api_revision >= revision::UNDO_CLOSE
     }
 
     pub fn supports_window_transfer(&self) -> bool {
-        self.api_revision >= 22
+        self.api_revision >= revision::WINDOW_TRANSFER
     }
 
     pub fn supports_program_resume(&self) -> bool {
-        self.api_revision >= 24
+        self.api_revision >= revision::PROGRAM_RESUME
+    }
+
+    pub fn supports_resume_rules(&self) -> bool {
+        self.supports_program_resume()
+    }
+
+    pub fn supports_listening_ports(&self) -> bool {
+        self.api_revision >= revision::LISTENING_PORTS
+    }
+
+    pub fn supports_ssh_agent_forwarding(&self) -> bool {
+        self.api_revision >= revision::SESSION_FORWARDING
+    }
+
+    pub fn supports_socket_forwarding(&self) -> bool {
+        self.api_revision >= revision::SESSION_FORWARDING
+    }
+
+    pub fn supports_device_pairing(&self) -> bool {
+        self.api_revision >= revision::DEVICE_PAIRING
     }
 }
 
@@ -131,8 +150,8 @@ fn same_account_rex_server(peer: Option<LocalPeer>, reported: Option<u64>) -> bo
         .skip(1)
         .take(2)
         .eq([b"server".as_slice(), b"run".as_slice()])
-        && (crate::server_install::is_managed(executable)
-            || crate::server_install::path_executables().any(|path| path == executable))
+        && (crate::server_executable::is_managed(executable)
+            || crate::server_executable::path_executables().any(|path| path == executable))
 }
 
 #[cfg(windows)]
@@ -157,6 +176,54 @@ fn terminal_layout(startup: Option<&[String]>) -> Result<Value> {
         layout["block"]["options"] = json!({"shell":"none","command":argv});
     }
     Ok(layout)
+}
+
+pub struct LocalSessionCreator {
+    socket: Socket,
+    revision: u64,
+}
+
+impl LocalSessionCreator {
+    pub async fn connect(path: &Path) -> Result<Self> {
+        let (socket, revision) = timeout(
+            Duration::from_secs(10),
+            control_socket_with_revision(path, "cli", "rexorz"),
+        )
+        .await
+        .context("Timed out connecting to Rex")??;
+        Ok(Self { socket, revision })
+    }
+
+    pub async fn create(
+        self,
+        spec: &SessionLayoutSpec,
+        startup: Option<&[String]>,
+    ) -> Result<String> {
+        let Self {
+            mut socket,
+            revision,
+        } = self;
+        let (_, status) = timeout(
+            Duration::from_secs(10),
+            crate::connection::request_with_events(
+                &mut socket,
+                "status",
+                "server.status",
+                json!({}),
+                |_| {},
+            ),
+        )
+        .await
+        .context("Timed out verifying the local Rex server")??;
+        let peer = local_peer(&socket);
+        let pid = status["pid"].as_u64();
+        ensure!(
+            tokio::task::spawn_blocking(move || same_account_rex_server(peer, pid)).await?,
+            "Opening local folders requires a personal Rex server on this machine"
+        );
+        let mut session = session_layout::RexLayoutSession::setup(socket, revision);
+        session_layout::create_session(&mut session, spec, startup).await
+    }
 }
 
 /// Create the first terminal for a host chosen before a workspace window is open.
@@ -468,6 +535,21 @@ pub struct SessionView {
     pub active_window_id: Option<String>,
     #[serde(default, deserialize_with = "null_vec")]
     pub windows: Vec<WorkspaceWindow>,
+}
+
+pub async fn list_sessions(socket: &Path) -> Result<Vec<SessionInfo>> {
+    let mut reply = request_value(socket, "session.list", None, json!({})).await?;
+    sessions(&mut reply).context("Read Rex sessions")
+}
+
+pub async fn session_view(socket: &Path, session: &str) -> Result<SessionView> {
+    let reply = request_value(socket, "session.view", Some(session), json!({})).await?;
+    serde_json::from_value(reply).context("Read Rex session view")
+}
+
+pub async fn destroy_session(socket: &Path, session: &str) -> Result<()> {
+    request_value(socket, "session.destroy", Some(session), json!({})).await?;
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -1297,10 +1379,10 @@ impl Workspace {
 
     pub fn set_local_keymap_resolver(&mut self, resolve: fn(&Value) -> Value) {
         self.local_keymap = Some(resolve);
-        if self.server_keymap == Some(false) {
-            if let Some(defaults) = &self.key_defaults {
-                self.state.keymap = resolve(defaults);
-            }
+        if self.server_keymap == Some(false)
+            && let Some(defaults) = &self.key_defaults
+        {
+            self.state.keymap = resolve(defaults);
         }
     }
 
@@ -2485,6 +2567,33 @@ fn sessions(response: &mut Value) -> Result<Vec<SessionInfo>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_capabilities_start_at_their_negotiated_revisions() {
+        let capabilities = [
+            (
+                15,
+                ServerIdentity::supports_listening_ports as fn(&ServerIdentity) -> bool,
+            ),
+            (20, ServerIdentity::supports_undo_close),
+            (22, ServerIdentity::supports_window_transfer),
+            (24, ServerIdentity::supports_program_resume),
+            (24, ServerIdentity::supports_resume_rules),
+            (29, ServerIdentity::supports_ssh_agent_forwarding),
+            (29, ServerIdentity::supports_socket_forwarding),
+            (30, ServerIdentity::supports_device_pairing),
+            (37, ServerIdentity::supports_visible_screen_capture),
+        ];
+        for (minimum, supports) in capabilities {
+            let mut server = ServerIdentity {
+                api_revision: minimum - 1,
+                ..ServerIdentity::default()
+            };
+            assert!(!supports(&server), "before revision {minimum}");
+            server.api_revision = minimum;
+            assert!(supports(&server), "at revision {minimum}");
+        }
+    }
 
     #[test]
     fn directory_labels_use_the_panes_home_and_decode_osc7_only() {

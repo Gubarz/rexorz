@@ -7,7 +7,7 @@ use futures_util::{
     future::Either,
     stream::{FuturesOrdered, FuturesUnordered},
 };
-use rex_client::{
+use rex_api::{
     connection::{
         Input, PromptResponder, RequestRejected, ScriptHost, TerminalData, TerminalDataError,
     },
@@ -114,7 +114,7 @@ pub struct WorkspaceCommands(
     mpsc::UnboundedSender<Command>,
     Option<PromptResponder>,
     PromptResponder,
-    rex_client::connection::TerminalClipboardEvents,
+    rex_api::connection::TerminalClipboardEvents,
     Arc<AtomicU64>,
     Arc<tokio::sync::Notify>,
 );
@@ -128,7 +128,7 @@ impl WorkspaceCommands {
         self.5.notify_one();
     }
 
-    pub fn clipboard_events(&self) -> rex_client::connection::TerminalClipboardEvents {
+    pub fn clipboard_events(&self) -> rex_api::connection::TerminalClipboardEvents {
         self.3.clone()
     }
 
@@ -201,7 +201,7 @@ impl WorkspaceCommands {
                 WorkspaceAction::ResizeFloating { .. }
                     | WorkspaceAction::ResizeSplit { .. }
                     | WorkspaceAction::Layout(
-                        rex_client::workspace::LayoutAction::TransposeSplit { .. }
+                        rex_api::workspace::LayoutAction::TransposeSplit { .. }
                     )
             ),
             "Expected a floating pane or split resize"
@@ -491,7 +491,7 @@ async fn maintain(
                     launch.autostart = false;
                     let socket = socket.clone();
                     match tokio::task::spawn_blocking(move || {
-                        rex_client::endpoint::start_personal_server(&socket)
+                        rex_client::server_install::start_personal_server(&socket)
                     })
                     .await
                     {
@@ -653,7 +653,7 @@ async fn follow_workspace(
     updates: &async_channel::Sender<WorkspaceUpdate>,
     mut stopping: watch::Receiver<bool>,
     (peer, launch, socket): (
-        Option<rex_client::connection::LocalPeer>,
+        Option<rex_api::connection::LocalPeer>,
         &WorkspaceLaunch,
         &std::path::Path,
     ),
@@ -945,7 +945,7 @@ async fn follow_workspace(
                                 WorkspaceAction::SelectSession(_)
                                     | WorkspaceAction::Refresh
                                     | WorkspaceAction::Layout(
-                                        rex_client::workspace::LayoutAction::ApplyKeymapDefaults(_)
+                                        rex_api::workspace::LayoutAction::ApplyKeymapDefaults(_)
                                     )
                             )
                         {
@@ -1433,7 +1433,7 @@ mod tests {
         };
         let split = |after: &str, request| DragGeometry {
             action: WorkspaceAction::ResizeSplit {
-                direction: rex_client::workspace::Direction::Right,
+                direction: rex_api::workspace::Direction::Right,
                 before: "one".into(),
                 after: after.into(),
                 ratio: request as f32 / 100.,
@@ -1653,7 +1653,7 @@ mod tests {
             .await?;
         commands.send(WorkspaceAction::Split {
             block_id: block.clone(),
-            direction: rex_client::workspace::Direction::Right,
+            direction: rex_api::workspace::Direction::Right,
         })?;
         let sibling = next_update(&updates, |u| match u {
             WorkspaceUpdate::Snapshot(state) => state

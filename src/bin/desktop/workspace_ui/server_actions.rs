@@ -1,5 +1,5 @@
 use super::*;
-use rex_client::prompt::PerformRequest;
+use rex_api::prompt::PerformRequest;
 
 impl WorkspaceUi {
     pub(super) fn perform_external(
@@ -152,7 +152,7 @@ pub(super) fn same_user_request(request: &PerformRequest, effective_uid: u32) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rex_client::prompt::Requester;
+    use rex_api::prompt::Requester;
 
     fn requested(action: &str) -> PerformRequest {
         PerformRequest {

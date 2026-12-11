@@ -2,7 +2,7 @@ mod common;
 
 use anyhow::{Context, Result, ensure};
 use common::Server;
-use rex_client::workspace::{Direction, Workspace, WorkspaceAction, WorkspaceState};
+use rex_api::workspace::{Direction, Workspace, WorkspaceAction, WorkspaceState};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -106,9 +106,7 @@ async fn program_resume_hydrates_redacted_records_and_tracks_live_changes() -> R
     ] {
         let mut payload = route;
         payload["block_id"] = block.into();
-        let bridge =
-            rex_client::connection::call_api(&server.socket, method, Some(session), payload)
-                .await?;
+        let bridge = rex_api::raw::call_api(&server.socket, method, Some(session), payload).await?;
         let records = if method == "client.action" {
             assert!(bridge.get("client_actions").is_some());
             &bridge["result"]["records"]
@@ -134,7 +132,7 @@ async fn program_resume_hydrates_redacted_records_and_tracks_live_changes() -> R
             resume.program.as_deref() == Some("printf")
                 && !resume.ready
                 && !resume.trusted
-                && resume.last_event == Some(rex_client::workspace::ProgramResumeEvent::Report)
+                && resume.last_event == Some(rex_api::workspace::ProgramResumeEvent::Report)
         })
     })
     .await?;
@@ -292,7 +290,7 @@ async fn reload_uses_the_selected_servers_config_and_keeps_last_good_bindings() 
         .apply(WorkspaceAction::ReloadConfig)
         .await
         .unwrap_err();
-    assert!(error.is::<rex_client::connection::RequestRejected>());
+    assert!(error.is::<rex_api::connection::RequestRejected>());
     assert_eq!(workspace.state().keymap["bindings"], good_bindings);
     assert!(
         workspace.state().keymap["config"]["generation"]
@@ -599,7 +597,8 @@ async fn workspace_controls() -> Result<()> {
 
 #[tokio::test]
 async fn terminal_streams_share_workspace_owner() -> Result<()> {
-    use rex_client::{connection::Input, terminal::TerminalMirror};
+    use rex_api::connection::Input;
+    use rex_client::terminal::TerminalMirror;
     use serde_json::json;
     let server = Server::start()?;
     let cat = "stty -echo; printf 'ready\\n'; exec /bin/cat";
@@ -719,7 +718,7 @@ async fn terminal_streams_share_workspace_owner() -> Result<()> {
 
 #[tokio::test]
 async fn creates_a_tiled_and_floating_session_in_layout_order() -> Result<()> {
-    use rex_client::workspace::{SessionLayoutSpec, SessionLayoutTemplate};
+    use rex_api::workspace::{SessionLayoutSpec, SessionLayoutTemplate};
     use serde_json::json;
 
     let server = Server::start()?;
@@ -761,7 +760,7 @@ async fn creates_a_tiled_and_floating_session_in_layout_order() -> Result<()> {
     assert_eq!(float.state.as_deref(), Some("minimized"));
     assert_eq!(float.blocks[0].label, "Logs");
     let id =
-        rex_client::workspace::create_host_session(&server.socket, None, None, Some(&spec)).await?;
+        rex_api::workspace::create_host_session(&server.socket, None, None, Some(&spec)).await?;
     let second = Workspace::open(&server.socket, Some(&id)).await?;
     let view = second
         .state()
@@ -782,7 +781,7 @@ async fn creates_a_tiled_and_floating_session_in_layout_order() -> Result<()> {
 #[tokio::test]
 async fn saved_layout_sets_terminal_environment_or_rejects_before_creating_a_session() -> Result<()>
 {
-    use rex_client::workspace::{SessionLayoutSpec, create_host_session};
+    use rex_api::workspace::{SessionLayoutSpec, create_host_session};
     use serde_json::json;
 
     let server = Server::start()?;
@@ -831,7 +830,7 @@ async fn saved_layout_sets_terminal_environment_or_rejects_before_creating_a_ses
 
 #[tokio::test]
 async fn custom_pane_spawn_returns_real_ids_and_reports_child_exit() -> Result<()> {
-    use rex_client::workspace::{ActionPlacement, SHELL_FLAVOR, SplitDirection};
+    use rex_api::workspace::{ActionPlacement, SHELL_FLAVOR, SplitDirection};
     use serde_json::json;
 
     let server = Server::start()?;

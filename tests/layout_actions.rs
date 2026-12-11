@@ -2,7 +2,7 @@ mod common;
 
 use anyhow::{Context, Result};
 use common::Server;
-use rex_client::workspace::{
+use rex_api::workspace::{
     Direction, LayoutAction, TabOperation, TabPosition, Workspace, WorkspaceAction, WorkspaceWindow,
 };
 
@@ -44,7 +44,7 @@ async fn undo_close_and_transfer_preserve_the_live_terminal() -> Result<()> {
             app.apply(WorkspaceAction::UndoClose)
                 .await
                 .unwrap_err()
-                .is::<rex_client::connection::RequestRejected>()
+                .is::<rex_api::connection::RequestRejected>()
         );
         return app.close().await;
     }
@@ -385,7 +385,7 @@ async fn pane_drop_places_existing_blocks_and_rechecks_both_windows() -> Result<
         .apply(place(&first, &second, &other, None))
         .await
         .unwrap_err();
-    assert!(rejected.is::<rex_client::connection::RequestRejected>());
+    assert!(rejected.is::<rex_api::connection::RequestRejected>());
 
     // Another client moves the dragged pane after the drag begins. Rex would allow
     // these IDs across windows, so use the live view to catch a stale drop.
@@ -395,7 +395,7 @@ async fn pane_drop_places_existing_blocks_and_rechecks_both_windows() -> Result<
         place(&first, &first, &neighbor, Some(Direction::Up)),
     ] {
         let rejected = app.apply(stale).await.unwrap_err();
-        assert!(rejected.is::<rex_client::connection::RequestRejected>());
+        assert!(rejected.is::<rex_api::connection::RequestRejected>());
     }
     app.apply(place(&second, &first, &neighbor, Some(Direction::Up)))
         .await?;

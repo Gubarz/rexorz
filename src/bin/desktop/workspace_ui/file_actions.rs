@@ -3,7 +3,7 @@ use super::picker::Choice;
 use super::*;
 use crate::options::desktop::RECENTS;
 use anyhow::{Context as _, Result, ensure};
-use rex_client::files;
+use rex_api::files;
 use std::{future::Future, path::Path};
 use tokio::sync::{oneshot, watch};
 

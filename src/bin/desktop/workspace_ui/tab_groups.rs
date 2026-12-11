@@ -1,6 +1,6 @@
 use super::*;
 use anyhow::Context as _;
-use rex_client::workspace::{LayoutAction, SessionView, TabOperation};
+use rex_api::workspace::{LayoutAction, SessionView, TabOperation};
 
 #[derive(Default)]
 pub(super) struct Selection {
@@ -26,7 +26,7 @@ impl Selection {
         true
     }
 
-    pub(super) fn prune(&mut self, state: &rex_client::workspace::WorkspaceState) {
+    pub(super) fn prune(&mut self, state: &rex_api::workspace::WorkspaceState) {
         self.retain_windows(state.session_view(&self.session));
     }
 

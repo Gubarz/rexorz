@@ -25,6 +25,7 @@ mod web {
         SshPromptMode, SshStartup, SshStartupState, hosts, https::WebEndpoint, operations,
     };
     use anyhow::{Result, bail};
+    use rex_api::private_pipe;
     use std::{
         path::{Path, PathBuf},
         sync::{Mutex, mpsc},
@@ -63,7 +64,7 @@ mod web {
                     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
                     let listener = runtime.block_on(async {
                         endpoint.probe().await?;
-                        crate::windows_account::private_pipe(&path, true)
+                        private_pipe(&path, true)
                     })?;
                     Ok((runtime, listener))
                 };
@@ -77,7 +78,7 @@ mod web {
                                     _ = &mut stopped => return Ok(()),
                                     result = listener.connect() => {
                                         result?;
-                                        let next = crate::windows_account::private_pipe(&path, false)?;
+                                        let next = private_pipe(&path, false)?;
                                         let connected = std::mem::replace(&mut listener, next);
                                         let endpoint = endpoint.clone();
                                         connections.spawn(async move { let _ = endpoint.relay(connected).await; });

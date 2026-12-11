@@ -6,7 +6,7 @@ mod control;
 use anyhow::{Context, Result};
 use control::Message;
 use futures_util::{SinkExt, StreamExt};
-use rex_client::{
+use rex_api::{
     connection::RequestRejected,
     workspace::pairing::{self, PairingAction, PairingState},
 };

@@ -19,7 +19,7 @@ appearance_settings! {
     ICON_COLOR, "tabs.color", "Use Color for Tab Icons", Choice(&["always", "activePanes", "activeTabs", "never"], "always");
     SHELL_ICON, "tabs.shell_icon_theme", "Shell Icon Theme", Choice(&["default", "theme", "accent"], "default");
     UNDO_CLOSE_ENABLED, "undo_close.enabled", "Enable Undo Close", Bool(true);
-    UNDO_CLOSE_SECONDS, "undo_close.seconds", "Undo Close Time Limit (seconds)", Integer(1, rex_client::workspace::MAX_UNDO_CLOSE_SECS as i64, rex_client::workspace::DEFAULT_UNDO_CLOSE_SECS as i64);
+    UNDO_CLOSE_SECONDS, "undo_close.seconds", "Undo Close Time Limit (seconds)", Integer(1, rex_api::workspace::MAX_UNDO_CLOSE_SECS as i64, rex_api::workspace::DEFAULT_UNDO_CLOSE_SECS as i64);
     ICON_COUNT, "tabs.count", "Show Tab Icons", Integer(0, 5, 3);
     DENSITY, "panes.density", "Pane Style", Choice(&["comfortable", "compact"], "comfortable");
     HEADERS, "panes.headers", "Pane Header Behavior", Choice(&["always", "onHover", "onHeaderHover", "never"], "always");

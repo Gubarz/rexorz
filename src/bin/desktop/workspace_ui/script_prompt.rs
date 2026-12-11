@@ -1,7 +1,7 @@
 //! Script questions use the same text field, focus and input method as the workspace palette.
 use super::*;
 use gpui::{Div, ScrollStrategy, UniformListScrollHandle, uniform_list};
-use rex_client::prompt::{PromptAnswer, PromptEvent, PromptItem, PromptKind, PromptRequest};
+use rex_api::prompt::{PromptAnswer, PromptEvent, PromptItem, PromptKind, PromptRequest};
 use std::collections::VecDeque;
 
 pub(super) struct ScriptPrompt {

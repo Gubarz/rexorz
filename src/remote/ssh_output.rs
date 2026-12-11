@@ -25,10 +25,12 @@ impl Drop for LoginCapture {
     }
 }
 
+type LoginProgress = Box<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Clone)]
 pub(super) struct LoginOutput {
     detail: Arc<Mutex<String>>,
-    progress: Arc<Mutex<Option<Box<dyn Fn(&str) + Send + Sync>>>>,
+    progress: Arc<Mutex<Option<LoginProgress>>>,
 }
 
 impl LoginOutput {
@@ -192,7 +194,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn captures_bounded_unicode_details_and_reports_updates() -> Result<()> {
+    fn captures_bounded_unicode_details_and_reports_updates() {
         let updates = Arc::new(Mutex::new(Vec::new()));
         let received = updates.clone();
         let output = LoginOutput::new(move |detail| {
@@ -212,7 +214,6 @@ mod tests {
         assert!(detail.ends_with("Approve at https://login.example.test/abc"));
         assert!(!detail.contains('\u{fffd}'));
         assert!(updates.lock().unwrap().len() >= 2);
-        Ok(())
     }
 
     #[cfg(unix)]

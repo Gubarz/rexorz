@@ -152,10 +152,8 @@ fn workflow_check_compiles_without_running_the_script() -> Result<()> {
 
 #[tokio::test]
 async fn interactive_controls() -> Result<()> {
-    use rex_client::{
-        connection::{Attachment, Input, RequestRejected},
-        terminal::TerminalMirror,
-    };
+    use rex_api::connection::{Attachment, Input, RequestRejected};
+    use rex_client::terminal::TerminalMirror;
     use serde_json::json;
 
     let server = Server::start()?;

@@ -165,7 +165,7 @@ pub(super) enum Placement {
         bounds: [f32; 4],
     },
     Split {
-        direction: rex_client::workspace::SplitDirection,
+        direction: rex_api::workspace::SplitDirection,
         side: Side,
         ratio: f32,
     },
@@ -289,7 +289,7 @@ impl Spec {
                 && self.command.iter().all(|part| !part.contains('\0')),
             "Enter a command and its arguments"
         );
-        rex_client::workspace::validate_terminal_env(&self.env)?;
+        rex_api::workspace::validate_terminal_env(&self.env)?;
         ensure!(!self.shell.value().contains('\0'), "Invalid shell");
         if let Cwd::Path(path) = &self.cwd {
             ensure!(

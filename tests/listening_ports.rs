@@ -2,8 +2,8 @@ mod common;
 
 use anyhow::{Context, Result, ensure};
 use common::Server;
-use rex_client::{
-    remote::listening_ports::{self, Reports},
+use rex_api::{
+    ports::listening::{self, Reports},
     workspace::Workspace,
 };
 use std::time::Duration;
@@ -25,7 +25,7 @@ async fn live_listeners_follow_the_session_pane_and_disappear_on_close() -> Resu
         marker.to_str().context("listener port marker path")?,
     ])?;
     let mut workspace = Workspace::open(&server.socket, None).await?;
-    if workspace.state().server.api_revision < listening_ports::MIN_REVISION {
+    if workspace.state().server.api_revision < listening::MIN_REVISION {
         return workspace.close().await;
     }
     let view = workspace
@@ -54,9 +54,10 @@ async fn live_listeners_follow_the_session_pane_and_disappear_on_close() -> Resu
     let (updates, mut reports) = watch::channel(Reports::new());
     let socket = server.socket.clone();
     let watched_session = session.clone();
-    let following = tokio::spawn(async move {
-        listening_ports::watch(&socket, &watched_session, sources, updates).await
-    });
+    let following =
+        tokio::spawn(
+            async move { listening::watch(&socket, &watched_session, sources, updates).await },
+        );
     {
         let reported = timeout(
             Duration::from_secs(6),

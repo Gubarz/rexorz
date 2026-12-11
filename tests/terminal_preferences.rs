@@ -2,7 +2,7 @@ mod common;
 
 use anyhow::{Context, Result};
 use common::Server;
-use rex_client::workspace::{
+use rex_api::workspace::{
     Direction, SessionLayoutSpec, SessionLayoutTemplate, TerminalDirectorySource, Workspace,
     WorkspaceAction, WorkspaceWindow,
 };

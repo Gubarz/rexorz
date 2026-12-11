@@ -1,7 +1,7 @@
 mod common;
 use anyhow::{Context, Result};
 use common::Server;
-use rex_client::{
+use rex_api::{
     history::{HistoryAction, Scope},
     workspace::{Direction, Workspace, WorkspaceAction as Action},
 };

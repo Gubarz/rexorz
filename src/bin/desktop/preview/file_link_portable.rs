@@ -1,7 +1,7 @@
 use super::{Content, PREVIEW_LIMIT, Source, file_operand};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{App, AppContext, Entity, PromptLevel, Task, Window};
-use rex_client::files;
+use rex_api::files;
 use std::{
     fs::File,
     io::Read,

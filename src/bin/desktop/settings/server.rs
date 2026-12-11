@@ -3,12 +3,12 @@ mod device_policy;
 use super::*;
 use anyhow::{Context as _, ensure};
 use device_policy::DevicePolicy;
-use rex_client::{
-    connection::call_api,
-    remote::operations::{ResumeRules, resume_rules, server_build, tailscale_address},
-    workspace::{ServerBuild, WorkspaceState},
+use rex_api::server::{
+    ServerStatus, TailscaleAction, TailscaleOptions, TailscaleState, server_status,
+    tailscale_action,
 };
-use serde_json::{Value, json};
+use rex_api::workspace::{ServerBuild, WorkspaceState};
+use rex_client::remote::operations::{ResumeRules, resume_rules, server_build};
 use std::path::PathBuf;
 
 #[derive(PartialEq, Eq)]
@@ -51,7 +51,7 @@ struct Setup {
 
 pub(super) struct ServerSection {
     pub(super) target: ServerTarget,
-    pub(super) status: Option<Value>,
+    pub(super) status: Option<ServerStatus>,
     pub(super) build: Option<ServerBuild>,
     setup: Setup,
     task: Option<gpui::Task<()>>,
@@ -104,24 +104,23 @@ impl ServerSection {
         }
     }
 
-    fn enable_args(&self, allow: bool, outbound: Option<bool>, starting: bool) -> Value {
-        let mut args = json!({"allow_tailnet_members": allow});
-        if let Some(outbound) = outbound {
-            args["outbound"] = json!(outbound);
+    fn enable_action(
+        &self,
+        allow: bool,
+        outbound: Option<bool>,
+        starting: bool,
+    ) -> TailscaleAction {
+        let mut options = TailscaleOptions {
+            allow_tailnet_members: allow,
+            outbound,
+            ..TailscaleOptions::default()
+        };
+        if starting {
+            options.hostname.clone_from(&self.setup.hostname);
+            options.advertise_tags.clone_from(&self.setup.tags);
+            options.control_url.clone_from(&self.setup.control_url);
         }
-        if !starting {
-            return args;
-        }
-        if !self.setup.hostname.is_empty() {
-            args["hostname"] = json!(self.setup.hostname);
-        }
-        if !self.setup.tags.is_empty() {
-            args["advertise_tags"] = json!(self.setup.tags);
-        }
-        if !self.setup.control_url.is_empty() {
-            args["control_url"] = json!(self.setup.control_url);
-        }
-        args
+        TailscaleAction::Enable(options)
     }
 }
 
@@ -135,42 +134,29 @@ impl Settings {
             .server_resume_state(&self.server.target.socket)
     }
 
-    fn resume_revision(&self, workspace: Option<&WorkspaceState>) -> Option<u64> {
+    fn resume_support(&self, workspace: Option<&WorkspaceState>) -> Option<bool> {
         workspace
-            .map(|state| state.server.api_revision)
-            .or_else(|| {
-                match self
-                    .server
-                    .status
-                    .as_ref()?
-                    .as_object()?
-                    .get("api_revision")
-                {
-                    Some(value) => value.as_u64(),
-                    None => Some(0),
-                }
-            })
+            .map(|state| state.server.supports_resume_rules())
+            .or_else(|| self.server.status.as_ref()?.resume_rules_support())
     }
 
     pub(super) fn show_resume_rules(&self, cx: &App) -> bool {
         cfg!(target_os = "linux")
             && self.server.target.writable
-            && self
-                .resume_revision(self.resume_workspace(cx))
-                .is_some_and(|rev| rev >= 24)
+            && self.resume_support(self.resume_workspace(cx)) == Some(true)
     }
 
     pub(super) fn restore_sections(&self, cx: &App) -> Vec<(&'static str, Vec<RestoreRow>)> {
         let workspace = self.resume_workspace(cx);
-        let revision = self.resume_revision(workspace);
+        let resume_supported = self.resume_support(workspace);
         let pane_status = "Pane Resume Status";
         let mut rows = Vec::new();
-        match (revision, workspace) {
-            (Some(rev), _) if rev < 24 => rows.push(RestoreRow::new(
+        match (resume_supported, workspace) {
+            (Some(false), _) => rows.push(RestoreRow::new(
                 pane_status,
                 "Requires Rex Server Preview 25 (API revision 24)",
             )),
-            (Some(_), Some(state)) => {
+            (Some(true), Some(state)) => {
                 let (ready, blocked) = state.resume_counts();
                 let summary = if ready + blocked == 0 {
                     "No live resume records".into()
@@ -213,7 +199,7 @@ impl Settings {
             _ => rows.push(RestoreRow::new(pane_status, "Waiting for the workspace")),
         }
         let mut sections = vec![("Session Restore", rows)];
-        if self.server.target.writable && revision.is_some_and(|rev| rev >= 24) {
+        if self.server.target.writable && resume_supported == Some(true) {
             let rules = match &self.server.resume_rules {
                 Some(Ok(summary)) => {
                     let mut rows: Vec<_> = summary
@@ -318,7 +304,7 @@ impl Settings {
         self.server_request(None, cx);
     }
 
-    fn server_request(&mut self, action: Option<(&'static str, Value)>, cx: &mut Context<Self>) {
+    fn server_request(&mut self, action: Option<TailscaleAction>, cx: &mut Context<Self>) {
         if self.server.task.is_some() || action.is_some() && !self.server.target.writable {
             return;
         }
@@ -333,39 +319,27 @@ impl Settings {
             let build = refresh.then(|| server_build(&socket).ok());
             let (result, mut status) = crate::workspace_ui::run_file_task(async {
                 let result = match action {
-                    Some((operation, args)) => Some(
-                        call_api(
-                            &socket,
-                            &format!("server.tailscale.{operation}"),
-                            None,
-                            args,
-                        )
-                        .await,
-                    ),
+                    Some(action) => Some(tailscale_action(&socket, action).await),
                     None => None,
                 };
-                Ok((
-                    result,
-                    call_api(&socket, "server.status", None, json!({})).await?,
-                ))
+                Ok((result, server_status(&socket).await?))
             })?;
-            let rules =
-                if inspect_config && status["api_revision"].as_u64().is_some_and(|rev| rev >= 24) {
-                    Some(
-                        status["pid"]
-                            .as_u64()
-                            .context("Rex did not report a PID for the local server")
-                            .and_then(|pid| resume_rules(&socket, pid))
-                            .map_err(|error| error.to_string()),
-                    )
-                } else {
-                    None
-                };
+            let rules = if inspect_config && status.supports_resume_rules() {
+                Some(
+                    status
+                        .pid
+                        .context("Rex did not report a PID for the local server")
+                        .and_then(|pid| resume_rules(&socket, pid))
+                        .map_err(|error| error.to_string()),
+                )
+            } else {
+                None
+            };
             if let Some(result) = result
-                && let Some(auth_url) = result?["tailscale"]["auth_url"].as_str()
-                && status["tailscale"]["state"] == "needs_login"
+                && let Some(auth_url) = result?.auth_url
+                && status.tailscale.state == TailscaleState::NeedsLogin
             {
-                status["tailscale"]["auth_url"] = json!(auth_url);
+                status.tailscale.auth_url = Some(auth_url);
             }
             Ok::<_, anyhow::Error>((status, build, rules))
         });
@@ -389,7 +363,7 @@ impl Settings {
                             && !inspect_config
                             && view.server.resume_rules.is_none()
                             && view.server.target.writable
-                            && status["api_revision"].as_u64().is_some_and(|rev| rev >= 24);
+                            && status.supports_resume_rules();
                         let should_inspect_policy =
                             refresh && !local_policy && view.server.target.writable;
                         view.server.status = Some(status);
@@ -448,7 +422,7 @@ impl Settings {
             .server
             .status
             .as_ref()
-            .is_some_and(|s| s["tailscale"]["state"] != "disabled");
+            .is_some_and(|s| s.tailscale.state != TailscaleState::Disabled);
         match name {
             "Preferred Hostname" => {
                 ensure!(
@@ -463,7 +437,12 @@ impl Settings {
                     "Use up to 63 letters, digits and hyphens, with no hyphen at either end"
                 );
                 if running {
-                    self.server_request(Some(("rename", json!({"hostname": value}))), cx);
+                    self.server_request(
+                        Some(TailscaleAction::Rename {
+                            hostname: value.into(),
+                        }),
+                        cx,
+                    );
                 }
                 self.server.setup.hostname = value.into();
             }
@@ -507,12 +486,16 @@ impl Settings {
 
     pub(super) fn server_panel(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let pending = self.server.task.is_some();
-        let status = self.server.status.as_ref().unwrap_or(&Value::Null);
-        let tail = &status["tailscale"];
-        let state = tail["state"].as_str().unwrap_or("");
-        let enabled = !matches!(state, "" | "disabled");
+        let unavailable = ServerStatus::default();
+        let status = self.server.status.as_ref().unwrap_or(&unavailable);
+        let tail = &status.tailscale;
+        let state = tail.state;
+        let enabled = !matches!(
+            state,
+            TailscaleState::Unavailable | TailscaleState::Disabled
+        );
         let writable = self.server.target.writable && !pending;
-        let connected = status["pid"].as_u64().is_some();
+        let connected = status.pid.is_some();
         let status_label = match (pending, connected) {
             (true, _) => "Checking…",
             (false, true) => "Connected",
@@ -527,7 +510,7 @@ impl Settings {
                 "Server Status",
                 Self::muted(status_label, c),
             ));
-        if let Some(start) = status["started_at"].as_str() {
+        if let Some(start) = status.started_at.as_deref() {
             let started =
                 time::OffsetDateTime::parse(start, &time::format_description::well_known::Rfc3339)
                     .ok();
@@ -543,7 +526,7 @@ impl Settings {
                 overview = overview.child(Self::value_row("Uptime", Self::muted(&text, c)));
             }
         }
-        if let Some(rev) = status["api_revision"].as_u64() {
+        if let Some(rev) = status.api_revision() {
             overview = overview.child(Self::value_row(
                 "Compatibility",
                 Self::muted(&format!("Server API revision {rev}"), c),
@@ -612,7 +595,7 @@ impl Settings {
                 cx,
             ));
         }
-        let address = tailscale_address(status).ok();
+        let address = tail.address().ok();
         let endpoint = address.unwrap_or(if enabled {
             "Waiting for HTTPS"
         } else {
@@ -641,7 +624,7 @@ impl Settings {
                 Err(error) => Self::list_group(c).child(div().p(px(14.)).child(error.clone())),
             }));
         }
-        if status.get("pairing").is_some() && self.server.target.writable {
+        if status.pairing_available && self.server.target.writable {
             panel = panel.child(
                 Self::section("Device Pairing").child(Self::list_group(c).child(
                     Self::list_button(
@@ -661,34 +644,27 @@ impl Settings {
                 )),
             );
         }
-        if state.is_empty() {
-            return panel;
-        }
         let tail_status = match state {
-            "disabled" => "Off",
-            "needs_login" => "Sign-in needed",
-            "needs_machine_approval" => "Needs device approval",
-            "running" => "Connected",
-            _ => "Starting…",
+            TailscaleState::Unavailable => return panel,
+            TailscaleState::Disabled => "Off",
+            TailscaleState::NeedsLogin => "Sign-in needed",
+            TailscaleState::NeedsMachineApproval => "Needs device approval",
+            TailscaleState::Running => "Connected",
+            TailscaleState::Starting => "Starting…",
         };
         let allow = if enabled {
-            tail["allow_tailnet_members"].as_bool().unwrap_or(false)
+            tail.allow_tailnet_members
         } else {
             self.server
                 .setup
                 .allow_members
-                .unwrap_or_else(|| tail["allow_tailnet_members"].as_bool().unwrap_or(false))
+                .unwrap_or(tail.allow_tailnet_members)
         };
-        let outbound = status["api_revision"]
-            .as_u64()
-            .filter(|&rev| rev >= 32)
-            .map(|_| {
-                if enabled {
-                    tail["outbound"].as_bool().unwrap_or(false)
-                } else {
-                    self.server.setup.outbound
-                }
-            });
+        let outbound = status.supports_tailscale_outbound().then_some(if enabled {
+            tail.outbound
+        } else {
+            self.server.setup.outbound
+        });
         let service = Self::value_row("Serve over Tailscale", Self::switch(enabled, c));
         let limit = Self::value_row(
             "Limit access to your Tailscale account",
@@ -700,10 +676,10 @@ impl Settings {
                 .child(
                     Self::list_button("serve-tailscale", service, c, cx, move |view, cx| {
                         if enabled {
-                            view.server_request(Some(("disable", json!({}))), cx);
+                            view.server_request(Some(TailscaleAction::Disable), cx);
                         } else {
                             view.server_request(
-                                Some(("enable", view.server.enable_args(allow, outbound, true))),
+                                Some(view.server.enable_action(allow, outbound, true)),
                                 cx,
                             );
                         }
@@ -715,7 +691,7 @@ impl Settings {
                         view.server.setup.allow_members = Some(!allow);
                         if enabled {
                             view.server_request(
-                                Some(("enable", view.server.enable_args(!allow, outbound, false))),
+                                Some(view.server.enable_action(!allow, outbound, false)),
                                 cx,
                             );
                         } else {
@@ -737,10 +713,7 @@ impl Settings {
                     Self::list_button("tailscale-outbound", route, c, cx, move |view, cx| {
                         if enabled {
                             view.server_request(
-                                Some((
-                                    "enable",
-                                    view.server.enable_args(allow, Some(!outbound), false),
-                                )),
+                                Some(view.server.enable_action(allow, Some(!outbound), false)),
                                 cx,
                             );
                         } else {
@@ -755,26 +728,20 @@ impl Settings {
             }
         }
         let hostname = if self.server.setup.hostname.is_empty() {
-            tail["dns_name"]
-                .as_str()
+            tail.dns_name
+                .as_deref()
                 .and_then(|name| name.split('.').next())
                 .unwrap_or("")
         } else {
             self.server.setup.hostname.as_str()
         };
         let tags = if enabled {
-            tail["tags"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
+            tail.tags.join(", ")
         } else {
             self.server.setup.tags.join(", ")
         };
         let control = if enabled {
-            tail["control_url"].as_str().unwrap_or("")
+            tail.control_url.as_deref().unwrap_or("")
         } else {
             &self.server.setup.control_url
         };
@@ -823,9 +790,10 @@ impl Settings {
             "Sign in to Tailscale",
             Self::muted(tail_status, c),
         ));
-        if writable && state == "needs_login" {
-            if let Some(url) = tail["auth_url"]
-                .as_str()
+        if writable && state == TailscaleState::NeedsLogin {
+            if let Some(url) = tail
+                .auth_url
+                .as_deref()
                 .and_then(|url| url::Url::parse(url).ok())
                 .filter(|url| matches!(url.scheme(), "https" | "http") && url.host().is_some())
             {
@@ -842,11 +810,11 @@ impl Settings {
                     "Get Sign-in Link",
                     c,
                     cx,
-                    |view, cx| view.server_request(Some(("login", json!({}))), cx),
+                    |view, cx| view.server_request(Some(TailscaleAction::Login), cx),
                 ));
             }
         }
-        if let Some(error) = tail["error"].as_str() {
+        if let Some(error) = tail.error.as_deref() {
             rows = rows.child(div().p(px(14.)).child(error.to_owned()));
         }
         panel.child(

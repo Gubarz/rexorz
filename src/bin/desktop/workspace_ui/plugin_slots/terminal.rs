@@ -1,6 +1,6 @@
 use super::*;
 use anyhow::{Context as _, Result, ensure};
-use rex_client::connection::Input;
+use rex_api::connection::Input;
 use std::path::Path;
 
 const MAX_PASTE: usize = 32 * 1024;
@@ -180,7 +180,7 @@ mod tests {
     #[tokio::test]
     async fn bash_waits_for_enter_in_both_paste_modes() -> Result<()> {
         use crate::workspace_worker::test_server::Server;
-        use rex_client::connection::Attachment;
+        use rex_api::connection::Attachment;
         use std::fs;
 
         let server = Server::start()?;

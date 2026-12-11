@@ -48,7 +48,8 @@ use grid::{CellMetrics, GridFrame, GridPoint, Overlay};
 use hosts::{RemoteHosts, open_ssh_workspace, workspace_host};
 use preferences::Preferences;
 use raw_window_handle::RawWindowHandle;
-use rex_client::{connection::Input, endpoint::local_socket, remote::reconnect::WorkspaceTunnel};
+use rex_api::{connection::Input, endpoint::local_socket};
+use rex_client::remote::reconnect::WorkspaceTunnel;
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -261,7 +262,7 @@ impl TerminalPane {
         cx.notify();
         let upload = cx.background_spawn(async move {
             workspace_ui::run_file_task(async {
-                use rex_client::files;
+                use rex_api::files;
                 match payload {
                     PaneUpload::Paths(paths) => {
                         files::upload(&socket, &session, &block, &paths).await
@@ -1145,7 +1146,7 @@ fn main() -> Result<()> {
     } else {
         shell_integration::prepare();
         Some(
-            runtime::shared()?.block_on(rex_client::workspace::open_local_folders(
+            runtime::shared()?.block_on(rex_client::folder_open::open_local_folders(
                 &socket,
                 args.open_folders,
                 autostart,

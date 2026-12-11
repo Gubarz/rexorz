@@ -1,10 +1,8 @@
 use super::*;
 use crate::hosts::{RemoteHost, RemoteHosts};
 use gpui::{App, Task};
-use rex_client::{
-    prompt::{PromptAnswer, PromptEvent},
-    remote::hosts::desktop_address,
-};
+use rex_api::prompt::{PromptAnswer, PromptEvent};
+use rex_client::remote::hosts::desktop_address;
 use std::{
     ops::{Deref, DerefMut},
     path::Path,
@@ -126,7 +124,7 @@ impl HostConnection {
     pub(super) fn apply_defaults(&mut self, preset: KeybindPreset) {
         if let Some(commands) = &self.commands {
             let _ = commands.send(WorkspaceAction::Layout(
-                rex_client::workspace::LayoutAction::ApplyKeymapDefaults(
+                rex_api::workspace::LayoutAction::ApplyKeymapDefaults(
                     crate::workspace_keys::keymap_defaults(preset),
                 ),
             ));
@@ -138,7 +136,7 @@ impl HostConnection {
     pub(super) fn apply_shortcuts(&mut self, overrides: Value) {
         if let Some(commands) = &self.commands {
             let _ = commands.send(WorkspaceAction::Layout(
-                rex_client::workspace::LayoutAction::ApplyShortcuts(overrides),
+                rex_api::workspace::LayoutAction::ApplyShortcuts(overrides),
             ));
         } else {
             self.pending_shortcuts = Some(overrides);
@@ -390,7 +388,7 @@ impl WorkspaceUi {
             if id != self.connection.id || self.local_connection {
                 return Ok(());
             }
-            let local = rex_client::endpoint::local_socket(None)
+            let local = rex_api::endpoint::local_socket(None)
                 .ok()
                 .filter(|socket| *socket != self.socket);
             let Some(local) = local.filter(|_| self.pinned_tab.is_none()) else {

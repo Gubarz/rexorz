@@ -76,13 +76,8 @@ impl ProjectHost {
             let Ok(root) = projects::normalize(root) else {
                 continue;
             };
-            let list = rex_client::files::list_directories(
-                &self.socket,
-                session,
-                block,
-                &root,
-                SCAN_LIMIT,
-            );
+            let list =
+                rex_api::files::list_directories(&self.socket, session, block, &root, SCAN_LIMIT);
             match tokio::time::timeout_at(deadline, list).await {
                 Ok(Ok(directory)) => children.extend(
                     directory

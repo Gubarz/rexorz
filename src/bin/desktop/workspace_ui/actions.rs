@@ -93,7 +93,7 @@ impl WorkspaceUi {
         if let Some(id) = action.strip_prefix("pane.copy_mode.") {
             return self.can_copy(id, args);
         }
-        if rex_client::history::HistoryAction::from_id(action).is_some() {
+        if rex_api::history::HistoryAction::from_id(action).is_some() {
             return editable && tab;
         }
         match action {
@@ -262,7 +262,7 @@ impl WorkspaceUi {
         {
             return;
         }
-        if let Some(step) = rex_client::history::HistoryAction::from_id(action) {
+        if let Some(step) = rex_api::history::HistoryAction::from_id(action) {
             self.send(WorkspaceAction::History(step), cx);
             return;
         }
@@ -563,7 +563,7 @@ impl WorkspaceUi {
                         .host_connections()
                         .find(|host| host.local_connection)
                         .map(|host| host.socket.clone())
-                        .map_or_else(|| rex_client::endpoint::local_socket(None), Ok);
+                        .map_or_else(|| rex_api::endpoint::local_socket(None), Ok);
                     let opened = socket.and_then(|socket| {
                         self.open_host_here(socket, None, read_only, new_window, window, cx)
                     });
@@ -786,7 +786,7 @@ impl WorkspaceUi {
     pub(super) fn can_setup_personal_server(&self) -> bool {
         !self.read_only
             && self.local_connection
-            && rex_client::endpoint::is_personal_server_socket(&self.socket)
+            && rex_api::endpoint::is_personal_server_socket(&self.socket)
     }
 
     pub(crate) fn server_resume_state(&self, socket: &std::path::Path) -> Option<&WorkspaceState> {
@@ -846,12 +846,8 @@ impl WorkspaceUi {
         Ok(())
     }
 
-    fn lua_hosts(
-        &self,
-        window: &Window,
-        cx: &gpui::App,
-    ) -> Vec<rex_client::connection::ScriptHost> {
-        use rex_client::connection::ScriptHost;
+    fn lua_hosts(&self, window: &Window, cx: &gpui::App) -> Vec<rex_api::connection::ScriptHost> {
+        use rex_api::connection::ScriptHost;
         use std::collections::HashMap;
         if !self.local_connection
             || !self

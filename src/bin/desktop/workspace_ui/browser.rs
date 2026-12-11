@@ -8,7 +8,8 @@ use anyhow::{Context as _, Result, ensure};
 use gpui::{
     App, AsyncApp, ClickEvent, EntityId, RenderImage, SharedString, StyledText, UnderlineStyle, img,
 };
-use rex_client::{connection::call_api, workspace::BlockEvent};
+use rex_api::connection::call_block_method;
+use rex_api::workspace::BlockEvent;
 use serde::Deserialize;
 use std::{io::Cursor, rc::Rc, sync::Arc};
 use url::Url;
@@ -50,15 +51,13 @@ impl Source {
 
     fn call(&self, method: &str, args: Value) -> Result<BrowserState> {
         let method = format!("{CREATOR}.{method}");
-        let mut payload = json!({"block_id": self.block});
-        payload["args"] = args;
-        let value = run_file_task(call_api(
+        run_file_task(call_block_method(
             &self.socket,
+            &self.session,
+            &self.block,
             &method,
-            Some(&self.session),
-            payload,
-        ))?;
-        serde_json::from_value(value).context("Invalid Browser block state")
+            args,
+        ))
     }
 }
 

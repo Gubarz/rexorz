@@ -1,5 +1,5 @@
 use super::{picker::Choice, *};
-use rex_client::workspace::{ScratchpadKind, ScratchpadRequest, valid_scratchpad_name};
+use rex_api::workspace::{ScratchpadKind, ScratchpadRequest, valid_scratchpad_name};
 
 impl WorkspaceUi {
     pub(super) fn scratchpad_rows(&self, query: &str) -> Vec<Choice> {
