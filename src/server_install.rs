@@ -1,10 +1,11 @@
-use std::{env, fs, path::PathBuf, process::Command};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[cfg(unix)]
-use std::{
-    os::unix::fs::{MetadataExt, PermissionsExt},
-    path::Path,
-};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 pub mod releases;
@@ -354,6 +355,25 @@ pub fn command() -> anyhow::Result<Command> {
         .next()
         .map(Command::new)
         .context("Rex Server for Windows was not found. Open Local Server Setup to install it.")
+}
+
+pub fn start_personal_server(path: &Path) -> anyhow::Result<()> {
+    use anyhow::{Context as _, ensure};
+
+    let mut command = command()?;
+    if cfg!(unix) || !crate::endpoint::is_personal_server_socket(path) {
+        command.arg("-S").arg(path);
+    }
+    let output = command
+        .args(["ls", "--json"])
+        .output()
+        .context("open the personal server using the installed rex command")?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
