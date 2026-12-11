@@ -65,35 +65,6 @@ pub fn new_session(socket: &Path) -> Result<String> {
         .to_owned())
 }
 
-/// The sign-in URL in server.status authenticates the server itself and must
-/// never be shared as a remote address.
-pub fn tailscale_address(status: &Value) -> Result<&str> {
-    let tail = &status["tailscale"];
-    ensure!(
-        tail["state"] == "running",
-        "Enable Tailscale on this Rex server and finish signing in to get its remote address."
-    );
-    ensure!(
-        tail["https"]["state"] == "available",
-        "Waiting for the Rex server's HTTPS certificate."
-    );
-    let url = tail["https"]["url"]
-        .as_str()
-        .context("The Rex server has no HTTPS address yet.")?;
-    let authority = url
-        .strip_prefix("https://")
-        .context("Invalid Rex Tailscale address")?
-        .trim_end_matches('/');
-    ensure!(
-        !authority.is_empty()
-            && authority
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b".-:[]".contains(&c)),
-        "Invalid Rex Tailscale address"
-    );
-    Ok(url)
-}
-
 pub fn server_build(socket: &Path) -> Result<crate::workspace::ServerBuild> {
     let version = call(socket, &["api", "call", "server.version"])?;
     Ok(serde_json::from_value(version)?)

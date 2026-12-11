@@ -3,7 +3,7 @@ mod common;
 use anyhow::{Context, Result};
 use common::Server;
 use rex_client::remote::operations::{self, PortForward};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -13,34 +13,50 @@ use std::{
 
 #[tokio::test]
 async fn local_folders_open_in_order_without_forwarding_local_paths() -> Result<()> {
+    use rex_api::{
+        connection::call_block_method,
+        server::server_status,
+        workspace::{destroy_session, list_sessions, session_view},
+    };
     use rex_client::folder_open::open_local_folders;
+    use serde::Deserialize;
+    use std::path::PathBuf;
     use tokio::net::{UnixListener, UnixStream};
 
+    #[derive(Deserialize)]
+    struct Process {
+        child: Child,
+    }
+
+    #[derive(Deserialize)]
+    struct Child {
+        cwd: PathBuf,
+    }
+
     let server = Server::start()?;
+    assert!(server_status(&server.socket).await?.pid.is_some());
     let temp = tempfile::tempdir()?;
     let folders = ["first folder", "second; folder"].map(|name| temp.path().join(name));
     for folder in &folders {
         std::fs::create_dir(folder)?;
     }
     let session = open_local_folders(&server.socket, folders.to_vec(), false, None).await?;
-    let view: Value =
-        serde_json::from_str(&server.rex(&["api", "call", "-s", &session, "session.view"])?)?;
-    let tabs = view["windows"].as_array().context("missing folder tabs")?;
-    assert_eq!(tabs.len(), folders.len());
-    for (tab, folder) in tabs.iter().zip(&folders) {
-        let args = json!({"block_id":tab["focused_block_id"],"args":{}}).to_string();
-        let process: Value = serde_json::from_str(&server.rex(&[
-            "api",
-            "call",
-            "-s",
+    let view = session_view(&server.socket, &session).await?;
+    assert_eq!(view.windows.len(), folders.len());
+    for (tab, folder) in view.windows.iter().zip(&folders) {
+        let block = tab
+            .focused_block_id
+            .as_deref()
+            .context("missing folder terminal")?;
+        let process: Process = call_block_method(
+            &server.socket,
             &session,
+            block,
             "com.superlogical.terminal.process",
-            &args,
-        ])?)?;
-        assert_eq!(
-            process["child"]["cwd"].as_str(),
-            folder.canonicalize()?.to_str()
-        );
+            serde_json::json!({}),
+        )
+        .await?;
+        assert_eq!(process.child.cwd, folder.canonicalize()?);
     }
 
     let ordinary_file = temp.path().join("not a folder");
@@ -77,8 +93,11 @@ async fn local_folders_open_in_order_without_forwarding_local_paths() -> Result<
     );
     forwarded_bytes?;
 
-    let sessions: Value = serde_json::from_str(&server.rex(&["ls", "--json"])?)?;
-    assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1);
+    let sessions = list_sessions(&server.socket).await?;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].session_id, session);
+    destroy_session(&server.socket, &session).await?;
+    assert!(list_sessions(&server.socket).await?.is_empty());
     Ok(())
 }
 
@@ -218,19 +237,4 @@ fn restarts_selected_private_server_with_its_configuration() -> Result<()> {
     );
     assert_eq!(after["host_id"], before["host_id"]);
     Ok(())
-}
-
-#[test]
-fn pairing_shares_only_the_ready_servers_https_address() {
-    let mut status = json!({"tailscale":{"state":"needs_login","auth_url":"https://login.example/secret","https":{"state":"pending"}}});
-    assert!(operations::tailscale_address(&status).is_err());
-    status["tailscale"]["state"] = json!("running");
-    assert!(operations::tailscale_address(&status).is_err());
-    status["tailscale"]["https"] = json!({"state":"available","url":"https://rex.example.ts.net"});
-    assert_eq!(
-        operations::tailscale_address(&status).unwrap(),
-        "https://rex.example.ts.net"
-    );
-    status["tailscale"]["https"]["url"] = json!("https://rex.example/?token=private");
-    assert!(operations::tailscale_address(&status).is_err());
 }

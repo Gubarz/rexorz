@@ -6,6 +6,7 @@ pub mod files;
 pub mod history;
 pub mod ports;
 pub mod prompt;
+pub mod server;
 pub mod server_executable;
 #[cfg(windows)]
 mod windows_account;

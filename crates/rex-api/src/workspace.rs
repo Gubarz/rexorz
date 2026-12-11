@@ -1,7 +1,7 @@
 //! A local Rex workspace and its server-ordered sessions, windows and layers.
 use crate::connection::{
     Input, LocalPeer, PromptResponder, RequestRejected, Socket, TerminalData, WorkspaceControl,
-    control_socket_with_revision, local_peer, ownership_args, revision, ticket_args,
+    call_api, control_socket_with_revision, local_peer, ownership_args, revision, ticket_args,
 };
 use crate::history::{HistoryAction, Reversal, Walk};
 use crate::prompt::PromptEvent;
@@ -102,34 +102,6 @@ impl ServerIdentity {
 
     pub fn supports_device_pairing(&self) -> bool {
         self.api_revision >= revision::DEVICE_PAIRING
-    }
-}
-
-/// Revision information advertised by `server.status`, independent of a workspace connection.
-#[derive(Clone, Copy, Debug)]
-pub struct ServerStatus {
-    api_revision: Option<u64>,
-}
-
-impl ServerStatus {
-    pub fn from_json(status: &Value) -> Option<Self> {
-        let api_revision = match status.as_object()?.get("api_revision") {
-            Some(value) => Some(value.as_u64()?),
-            None => None,
-        };
-        Some(Self { api_revision })
-    }
-
-    pub fn api_revision(self) -> Option<u64> {
-        self.api_revision
-    }
-
-    pub fn supports_resume_rules(self) -> bool {
-        self.api_revision.unwrap_or_default() >= revision::PROGRAM_RESUME
-    }
-
-    pub fn supports_tailscale_outbound(self) -> bool {
-        self.api_revision.unwrap_or_default() >= revision::TAILSCALE_OUTBOUND
     }
 }
 
@@ -562,6 +534,21 @@ pub struct SessionView {
     pub active_window_id: Option<String>,
     #[serde(default, deserialize_with = "null_vec")]
     pub windows: Vec<WorkspaceWindow>,
+}
+
+pub async fn list_sessions(socket: &Path) -> Result<Vec<SessionInfo>> {
+    let mut reply = call_api(socket, "session.list", None, json!({})).await?;
+    sessions(&mut reply).context("Read Rex sessions")
+}
+
+pub async fn session_view(socket: &Path, session: &str) -> Result<SessionView> {
+    let reply = call_api(socket, "session.view", Some(session), json!({})).await?;
+    serde_json::from_value(reply).context("Read Rex session view")
+}
+
+pub async fn destroy_session(socket: &Path, session: &str) -> Result<()> {
+    call_api(socket, "session.destroy", Some(session), json!({})).await?;
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -2605,33 +2592,6 @@ mod tests {
             server.api_revision = minimum;
             assert!(supports(&server), "at revision {minimum}");
         }
-    }
-
-    #[test]
-    fn server_status_preserves_missing_and_invalid_revisions() -> Result<()> {
-        let unversioned =
-            ServerStatus::from_json(&json!({})).context("server status without a revision")?;
-        assert_eq!(unversioned.api_revision(), None);
-        assert!(!unversioned.supports_resume_rules());
-        assert!(!unversioned.supports_tailscale_outbound());
-        assert!(ServerStatus::from_json(&Value::Null).is_none());
-        for invalid in [json!(null), json!("24"), json!(-1), json!(24.5)] {
-            assert!(ServerStatus::from_json(&json!({"api_revision": invalid})).is_none());
-        }
-        for (revision, resume, outbound) in [
-            (23, false, false),
-            (24, true, false),
-            (31, true, false),
-            (32, true, true),
-            (38, true, true),
-        ] {
-            let status = ServerStatus::from_json(&json!({"api_revision": revision}))
-                .context("server status with advertised revision")?;
-            assert_eq!(status.api_revision(), Some(revision));
-            assert_eq!(status.supports_resume_rules(), resume);
-            assert_eq!(status.supports_tailscale_outbound(), outbound);
-        }
-        Ok(())
     }
 
     #[test]

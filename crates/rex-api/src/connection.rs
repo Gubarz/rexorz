@@ -2,6 +2,7 @@ use crate::workspace::{SessionView, program_resume::ResumeRecords};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     fmt,
@@ -764,6 +765,25 @@ pub async fn call_api(
     })
     .await
     .with_context(|| format!("timed out waiting for {method}"))?
+}
+
+pub async fn call_block_method<T: DeserializeOwned>(
+    path: &Path,
+    session: &str,
+    block: &str,
+    method: &str,
+    args: impl Serialize,
+) -> Result<T> {
+    let args = serde_json::to_value(args).context("Encode Rex block arguments")?;
+    let reply = call_api(
+        path,
+        method,
+        Some(session),
+        json!({ "block_id": block, "args": args }),
+    )
+    .await?;
+    serde_json::from_value(reply)
+        .with_context(|| format!("Invalid Rex block response for {method}"))
 }
 
 pub(crate) async fn request_with_events(

@@ -199,11 +199,7 @@ impl Settings {
                 };
                 let candidate = path.clone();
                 let socket = self.server.target.socket.clone();
-                let pid = self
-                    .server
-                    .status
-                    .as_ref()
-                    .and_then(|status| status["pid"].as_u64());
+                let pid = self.server.status.as_ref().and_then(|status| status.pid);
                 if let Some(pid) = pid {
                     if !self.server.target.writable {
                         return;
