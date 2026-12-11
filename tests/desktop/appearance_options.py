@@ -301,7 +301,9 @@ def check_app_theme(
     check_app_theme_paint(
         ui, painted, until, key, titled_window, dismiss_window, window
     )
-    check_app_theme_restore(perform, request, result["id"], path, preferences, until)
+    check_app_theme_restore(
+        perform, request, result["id"], path, preferences, painted, until
+    )
     check_theme_opacity(perform, request, preferences, painted, until, window)
 
 
@@ -354,8 +356,11 @@ def check_app_theme_paint(
         x.close()
 
 
-def check_app_theme_restore(perform, request, theme_id, path, preferences, until):
-    perform("client.theme.change", theme="merino-dark")
+def check_app_theme_restore(
+    perform, request, theme_id, path, preferences, painted, until
+):
+    mode = "dark" if json.loads(path.read_text())["dark"] else "light"
+    perform("client.theme.change", theme=f"merino-{mode}")
     for name, value in (
         ("appearance.tint", False),
         ("active_panes.active_border_color", "green"),
@@ -385,6 +390,45 @@ def check_app_theme_restore(perform, request, theme_id, path, preferences, until
     assert json.loads(path.read_text())["interface"]["colors"] == {
         name: color.lower() for name, color in request["interface"]["colors"].items()
     }
+    perform("client.theme.change", theme=f"merino-{mode}")
+    panel = tuple(bytes.fromhex(request["interface"]["colors"]["panel"].lstrip("#")))
+    until("bundled palette drawn", lambda: not painted(panel, 0))
+    opacity = "client.setting.interface.appearance.pane_opacity"
+    values = {f"client.setting.themes.{mode}.palette": theme_id, opacity: 40}
+    assert json.loads(perform("client.settings.set", values=values))["values"] == values
+    until("imported palette redrawn", lambda: painted(panel, 0))
+    perform("client.setting.interface.active_panes.active_border_opacity", value=100)
+    assert json.loads(preferences.read_text())["options"][opacity] == 40
+    perform("client.appearance.switch_mode")
+    perform("client.setting.interface.appearance.scheme", value="auto")
+    until("returning to system appearance restores theme materials", restored)
+
+    other = "light" if mode == "dark" else "dark"
+    colors = request["colors"]
+    alternate = json.loads(
+        perform(
+            "client.theme.import",
+            name="Alternate opacity",
+            colors={
+                "background": colors["foreground"],
+                "foreground": colors["background"],
+            },
+            interface={"window_opacity": 55, "pane_opacity": 70},
+        )
+    )
+    values[f"client.setting.themes.{other}.palette"] = alternate["id"]
+    scheme = "client.setting.interface.appearance.scheme"
+    for active, expected in ((mode, 100), (other, 55)):
+        perform(scheme, value=active)
+        assert (
+            json.loads(perform("client.settings.set", values=values))["values"]
+            == values
+        )
+        options = json.loads(preferences.read_text())["options"]
+        assert options["client.setting.interface.appearance.window_opacity"] == expected
+        assert options[opacity] == 40
+    perform(scheme, value="auto")
+    until("system palette restored after setting both palettes", restored)
 
 
 def check_theme_opacity(perform, request, preferences, painted, until, window):

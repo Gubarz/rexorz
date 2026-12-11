@@ -57,9 +57,9 @@ fn value(prefs: &Preferences, name: &str) -> Result<Value> {
     }
 }
 
-fn change(name: &str, value: &Value) -> Result<Change> {
+fn change(name: &str, value: &Value, system: gpui::WindowAppearance) -> Result<Change> {
     if let Some(setting) = controls::find(name) {
-        setting.change(value)
+        setting.change(value, system)
     } else if let Some(spec) = crate::settings::options::find(name) {
         spec.validate(value)?;
         Ok(Change::Option(spec.id, value.clone()))
@@ -150,9 +150,11 @@ impl WorkspaceUi {
         let result = values.and_then(|values| {
             let changes = values
                 .iter()
-                .map(|(name, value)| change(name, value))
+                .map(|(name, value)| change(name, value, window.appearance()))
                 .collect::<Result<Vec<_>>>()?;
-            let receipts = cx.global::<Preferences>().set_many_persisted(changes)?;
+            let receipts = cx
+                .global::<Preferences>()
+                .set_many_persisted(changes, window.appearance())?;
             Ok((
                 values.into_iter().map(|(name, _)| name).collect::<Vec<_>>(),
                 receipts,

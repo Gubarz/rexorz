@@ -203,7 +203,8 @@ pub(crate) enum Change {
     TabMute { ids: Vec<String>, muted: bool },
     ActivityChannel(&'static str, &'static str, bool),
     Option(&'static str, Value),
-    Appearance(Appearance),
+    Appearance(Appearance, WindowAppearance),
+    SystemAppearance(bool),
     Theme { dark: bool, name: String },
     ImportedTheme { dark: bool, name: String },
     ToolbarLayout(ToolbarLayout),
@@ -273,7 +274,7 @@ impl PreferenceWriter {
                         let mut preferences = None;
                         let results = match Preferences::write_to(&path, changes) {
                             Ok((saved, results)) => {
-                                if results.iter().any(Result::is_ok) {
+                                if results.iter().any(|result| matches!(result, Ok(true))) {
                                     preferences = Some(saved);
                                 }
                                 results
@@ -294,7 +295,7 @@ impl PreferenceWriter {
                                 }
                             }
                             if let Some(receipt) = receipt {
-                                replies.push((receipt, result));
+                                replies.push((receipt, result.map(|_| ())));
                             }
                         }
                         if preferences.is_some() || !replies.is_empty() {
@@ -335,17 +336,25 @@ impl PreferenceWriter {
 
 static WRITER: OnceLock<Result<PreferenceWriter>> = OnceLock::new();
 
+fn activity_time(timestamp: &str) -> Option<time::OffsetDateTime> {
+    time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339).ok()
+}
+
+fn newer_activity(timestamp: &str, seen: &str) -> bool {
+    timestamp != seen && activity_time(timestamp) > activity_time(seen)
+}
+
 fn merge_seen(ledger: &mut SeenLedger, entries: impl IntoIterator<Item = (String, String)>) {
     for (id, timestamp) in entries {
         let current = ledger.entry(id).or_default();
-        if timestamp > *current {
+        if newer_activity(&timestamp, current) {
             *current = timestamp;
         }
     }
     if ledger.len() > 4096 {
         let mut by_time: Vec<_> = ledger
             .iter()
-            .map(|(id, at)| (at.clone(), id.clone()))
+            .map(|(id, at)| (activity_time(at), id.clone()))
             .collect();
         by_time.sort_unstable();
         for (_, id) in by_time.into_iter().take(ledger.len() - 4096) {
@@ -400,6 +409,12 @@ impl Preferences {
 
     pub(crate) fn mark_seen(&self, entries: Vec<(String, String)>) -> Result<()> {
         PreferenceWriter::enqueue(Change::SeenActivity(entries), None)
+    }
+
+    pub(crate) fn activity_unseen(&self, key: &str, updated_at: &str) -> bool {
+        self.seen_activity
+            .get(key)
+            .is_none_or(|seen| newer_activity(updated_at, seen))
     }
 
     pub(crate) fn activity_channel(&self, status: &str, channel: &str) -> bool {
@@ -574,10 +589,22 @@ impl Preferences {
     pub(crate) fn set_many_persisted(
         &self,
         mut changes: Vec<Change>,
+        system: WindowAppearance,
     ) -> Result<Vec<oneshot::Receiver<Result<()>>>> {
-        // Theme selections apply saved appearance, so explicit settings must follow them.
-        changes.sort_by_key(|change| {
-            !matches!(change, Change::Theme { .. } | Change::ImportedTheme { .. })
+        let active_dark = changes
+            .iter()
+            .find_map(|change| match change {
+                Change::Appearance(mode, _) => Some(*mode),
+                _ => None,
+            })
+            .unwrap_or(self.appearance)
+            .is_dark(system);
+        // The active palette takes precedence over the inactive one, then explicit settings win.
+        changes.sort_by_key(|change| match change {
+            Change::Theme { dark, .. } if *dark != active_dark => 0,
+            Change::Theme { .. } | Change::ImportedTheme { .. } => 1,
+            Change::Appearance(..) => 2,
+            _ => 3,
         });
         let Value::Object(mut object) = serde_json::to_value(self)? else {
             anyhow::bail!("expected preference object");
@@ -634,19 +661,30 @@ impl Preferences {
     fn write_to(
         path: &Path,
         changes: impl IntoIterator<Item = Change>,
-    ) -> Result<(Self, Vec<Result<()>>)> {
+    ) -> Result<(Self, Vec<Result<bool>>)> {
         let (_, batch) = config_file::edit(path, |object| {
             let mut current = Self::decode(object)?;
+            let mut changed = false;
             let results: Vec<_> = changes
                 .into_iter()
                 .map(|change| {
+                    let automatic = matches!(
+                        change,
+                        Change::SeenActivity(_) | Change::SystemAppearance(_)
+                    );
                     let mut edited = object.clone();
                     current = Self::apply(&mut edited, change)?;
+                    // Observers can retry evicted activity. Explicit edits still need the latest
+                    // snapshot when a different writer has already saved the requested value.
+                    if edited == *object {
+                        return Ok(!automatic);
+                    }
+                    changed = true;
                     *object = edited;
-                    Ok(())
+                    Ok(true)
                 })
                 .collect();
-            Ok(if results.iter().any(Result::is_ok) {
+            Ok(if changed {
                 Edit::Write((current, results))
             } else {
                 Edit::Skip((current, results))
@@ -715,7 +753,21 @@ impl Preferences {
                 options.insert(id.into(), value);
                 ("options", Value::Object(options))
             }
-            Change::Appearance(value) => ("appearance", serde_json::to_value(value)?),
+            Change::Appearance(value, system) => {
+                let current = Self::decode(object)?;
+                let dark = value.is_dark(system);
+                if current.appearance.is_dark(system) != dark {
+                    current.restore_theme_interface(object, dark)?;
+                }
+                ("appearance", serde_json::to_value(value)?)
+            }
+            Change::SystemAppearance(dark) => {
+                let current = Self::decode(object)?;
+                if current.appearance == Appearance::System {
+                    current.restore_theme_interface(object, dark)?;
+                }
+                return Self::decode(object);
+            }
             Change::ImportedTheme { dark, name } => {
                 object.insert(
                     "appearance".into(),
@@ -737,14 +789,7 @@ impl Preferences {
                     theme.id == name,
                     "Choose an available theme for this appearance"
                 );
-                if let Some(interface) = &theme.interface {
-                    interface.validate()?;
-                    let mut edited = object.clone();
-                    for (id, value) in interface.option_values() {
-                        Self::apply(&mut edited, Change::Option(id, value))?;
-                    }
-                    *object = edited;
-                }
+                Self::apply_theme_interface(object, &theme)?;
                 (
                     if dark { "dark_theme" } else { "light_theme" },
                     Value::String(name),
@@ -805,6 +850,29 @@ impl Preferences {
         };
         object.insert(key.to_owned(), value);
         Self::decode(object)
+    }
+
+    fn restore_theme_interface(&self, object: &mut Map<String, Value>, dark: bool) -> Result<()> {
+        let theme = crate::config::theme::import::selected(self.theme(dark), dark);
+        Self::apply_theme_interface(object, &theme)
+    }
+
+    fn apply_theme_interface(
+        object: &mut Map<String, Value>,
+        theme: &crate::config::theme::Theme,
+    ) -> Result<()> {
+        if let Some(interface) = &theme.interface {
+            interface.validate()?;
+            let options = object
+                .entry("options")
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .context("Expected preference options to be an object")?;
+            for (id, value) in interface.option_values() {
+                options.insert(id.to_owned(), value);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -986,7 +1054,7 @@ mod tests {
         fs::write(&path, br#"{"future":{"tab_ids":[3,2]}}"#).unwrap();
         std::thread::scope(|scope| {
             for change in [
-                Change::Appearance(Appearance::Dark),
+                Change::Appearance(Appearance::Dark, WindowAppearance::Light),
                 Change::Theme {
                     dark: true,
                     name: "merino-dark".into(),
@@ -1076,6 +1144,19 @@ mod tests {
         assert_eq!(replies.len(), 1);
         assert!(replies[0].1.is_ok());
 
+        let external = br#"{"font_size":20.5}"#;
+        fs::write(&path, external)?;
+        writer
+            .requests
+            .send(WriteRequest::Change(Change::FontSize(20.5), None))?;
+        let (send, receive) = mpsc::sync_channel(1);
+        writer.requests.send(WriteRequest::Flush(send))?;
+        receive.recv_timeout(std::time::Duration::from_secs(3))??;
+        let published = writer.publications.try_recv()?;
+        assert_eq!(published.preferences.unwrap().font_size, 20.5);
+        assert!(published.replies.is_empty());
+        assert_eq!(fs::read(&path)?, external);
+
         fs::write(&path, b"{")?;
         let (reply, _) = oneshot::channel();
         writer
@@ -1158,5 +1239,51 @@ mod tests {
 
         fs::write(&path, r#"{"keybind_preset":"unknown"}"#).unwrap();
         assert!(Preferences::read_at(&path).is_err());
+    }
+
+    #[test]
+    fn seen_activity_compares_instants_across_fractional_seconds_and_offsets() {
+        let mut prefs = Preferences::default();
+        let earlier = "2026-12-10T12:00:00Z";
+        let later = "2026-12-10T12:00:00.5Z";
+        prefs.seen_activity.insert("pane".into(), earlier.into());
+        assert!(prefs.activity_unseen("pane", later));
+        merge_seen(
+            &mut prefs.seen_activity,
+            [
+                ("pane".into(), later.into()),
+                ("pane".into(), earlier.into()),
+            ],
+        );
+        assert_eq!(prefs.seen_activity["pane"], later);
+        assert!(!prefs.activity_unseen("pane", "2026-12-10T13:00:00.500+01:00"));
+    }
+
+    #[test]
+    fn stale_and_evicted_activity_do_not_rewrite_or_republish_preferences() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("preferences.json");
+        let seen: SeenLedger = (0..4096)
+            .map(|i| (format!("pane:{i}"), "2026-12-10T12:00:00Z".into()))
+            .collect();
+        let original = serde_json::to_vec(&json!({"seen_activity":seen}))?;
+        fs::write(&path, &original)?;
+        let writer = PreferenceWriter::start(path.clone())?;
+        let stale = ["pane:1", "old:1"]
+            .into_iter()
+            .map(|id| (id.into(), "2026-12-09T12:00:00Z".into()))
+            .collect();
+        writer
+            .requests
+            .send(WriteRequest::Change(Change::SeenActivity(stale), None))?;
+        let (send, receive) = mpsc::sync_channel(1);
+        writer.requests.send(WriteRequest::Flush(send))?;
+        receive.recv_timeout(std::time::Duration::from_secs(3))??;
+        assert!(writer.publications.is_empty());
+        assert_eq!(fs::read(&path)?, original);
+        let prefs = Preferences::read_at(&path)?;
+        assert!(!prefs.activity_unseen("pane:1", "2026-12-09T12:00:00Z"));
+        assert!(prefs.activity_unseen("pane:1", "2026-12-11T12:00:00Z"));
+        Ok(())
     }
 }

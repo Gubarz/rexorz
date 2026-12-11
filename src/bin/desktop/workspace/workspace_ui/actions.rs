@@ -686,7 +686,7 @@ impl WorkspaceUi {
                 } else {
                     Appearance::Dark
                 };
-                self.save_preference(Change::Appearance(appearance), cx);
+                self.save_preference(Change::Appearance(appearance, window.appearance()), cx);
                 return;
             }
             "client.find.open" => {

@@ -156,7 +156,6 @@ fn theme_result(
 
 #[derive(Default)]
 pub(super) struct AppearanceState {
-    theme_id: Option<String>,
     hovered_toolbar: bool,
     pub(super) session_selector_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     pub(super) tab_scroll: gpui::ScrollHandle,
@@ -421,38 +420,6 @@ impl WorkspaceUi {
     }
 
     pub(super) fn apply_window_appearance(&mut self, window: &mut Window, cx: &Context<Self>) {
-        let theme = crate::config::theme::current(window, cx);
-        let prefs = cx.global::<Preferences>();
-        let selected_id = prefs.theme(theme.dark).unwrap_or(theme.id.as_str());
-        if self.appearance.theme_id.is_none() {
-            self.appearance.theme_id = Some(selected_id.to_owned());
-        } else if self.appearance.theme_id.as_deref() != Some(selected_id)
-            && selected_id == theme.id
-        {
-            self.appearance.theme_id = Some(theme.id.clone());
-            if let Some(interface) = &theme.interface {
-                let changed = interface.option_values().iter().any(|(id, value)| {
-                    #[expect(
-                        clippy::expect_used,
-                        reason = "Theme appearance emits IDs from the settings catalog"
-                    )]
-                    let current = prefs.options.get(*id).cloned().unwrap_or_else(|| {
-                        crate::settings::options::find(id)
-                            .expect("theme interface setting")
-                            .default_value()
-                    });
-                    current != *value
-                });
-                if changed
-                    && let Err(error) = prefs.set(Change::Theme {
-                        dark: theme.dark,
-                        name: theme.id.clone(),
-                    })
-                {
-                    eprintln!("Could not apply theme appearance: {error:#}");
-                }
-            }
-        }
         let p = cx.global::<Preferences>();
         let material = if p.text(opt::STYLE) == "glass"
             && p.flag(opt::BLUR)

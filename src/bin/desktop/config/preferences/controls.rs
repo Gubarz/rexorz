@@ -116,7 +116,7 @@ impl Setting {
         clippy::unwrap_used,
         reason = "The setting validates the JSON type and range before conversion"
     )]
-    pub(crate) fn change(&self, value: &Value) -> Result<Change> {
+    pub(crate) fn change(&self, value: &Value, system: gpui::WindowAppearance) -> Result<Change> {
         if let (Field::FontSize, Kind::Integer(min, max, _)) = (self.field, self.spec.kind) {
             ensure!(
                 value.as_f64().is_some_and(
@@ -137,7 +137,7 @@ impl Setting {
                 enabled: value.as_bool().unwrap(),
             },
             Field::FocusFollowsMouse => Change::FocusFollowsMouse(value.as_bool().unwrap()),
-            Field::Appearance => Change::Appearance(serde_json::from_value(value.clone())?),
+            Field::Appearance => Change::Appearance(serde_json::from_value(value.clone())?, system),
             Field::ToolbarLayout => Change::ToolbarLayout(serde_json::from_value(value.clone())?),
             Field::LightTheme | Field::DarkTheme => Change::Theme {
                 dark: self.field == Field::DarkTheme,
@@ -173,34 +173,43 @@ mod tests {
 
     #[test]
     fn every_field_round_trips_its_current_value_through_existing_changes() -> Result<()> {
+        let system = gpui::WindowAppearance::Light;
         let prefs = Preferences::default();
         let object = serde_json::to_value(&prefs)?.as_object().unwrap().clone();
         for setting in all() {
             let value = setting.value(&prefs);
-            let restored = Preferences::apply(&mut object.clone(), setting.change(&value)?)?;
+            let restored =
+                Preferences::apply(&mut object.clone(), setting.change(&value, system)?)?;
             assert_eq!(setting.value(&restored), value, "{}", setting.spec.id);
-            assert!(setting.change(&Value::Null).is_err(), "{}", setting.spec.id);
+            assert!(
+                setting.change(&Value::Null, system).is_err(),
+                "{}",
+                setting.spec.id
+            );
         }
         Ok(())
     }
 
     #[test]
     fn numeric_and_enum_settings_enforce_their_declared_wire_values() -> Result<()> {
+        let system = gpui::WindowAppearance::Light;
         let size = find("client.setting.terminal.typography.size").unwrap();
         assert_eq!(size.schema()["properties"]["value"]["type"], "number");
-        assert!(matches!(size.change(&json!(13.5))?, Change::FontSize(value) if value == 13.5));
+        assert!(
+            matches!(size.change(&json!(13.5), system)?, Change::FontSize(value) if value == 13.5)
+        );
         for value in [json!(5.5), json!(96.5), json!("14")] {
-            assert!(size.change(&value).is_err());
+            assert!(size.change(&value, system).is_err());
         }
         let layout = find("client.setting.interface.toolbar.layout").unwrap();
-        assert!(layout.change(&json!("sideways")).is_err());
+        assert!(layout.change(&json!("sideways"), system).is_err());
         assert!(matches!(
-            layout.change(&json!("left"))?,
+            layout.change(&json!("left"), system)?,
             Change::ToolbarLayout(super::super::ToolbarLayout::Left)
         ));
         let width = find("client.setting.interface.window.sidebar_width").unwrap();
-        assert!(width.change(&json!(127)).is_err());
-        assert!(width.change(&json!(521)).is_err());
+        assert!(width.change(&json!(127), system).is_err());
+        assert!(width.change(&json!(521), system).is_err());
         Ok(())
     }
 }

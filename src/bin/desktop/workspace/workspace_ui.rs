@@ -168,8 +168,19 @@ impl WorkspaceUi {
             cx.notify()
         })
         .detach();
-        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
-            .detach();
+        let mut system_dark = Appearance::System.is_dark(window.appearance());
+        cx.observe_window_appearance(window, move |_, window, cx| {
+            let dark = Appearance::System.is_dark(window.appearance());
+            let prefs = cx.global::<Preferences>();
+            if std::mem::replace(&mut system_dark, dark) != dark
+                && prefs.appearance == Appearance::System
+                && let Err(error) = prefs.set(Change::SystemAppearance(dark))
+            {
+                eprintln!("Could not apply theme appearance: {error:#}");
+            }
+            cx.notify()
+        })
+        .detach();
         cx.observe_global::<crate::workspace::hosts::RemoteHosts>(|ui, cx| {
             if ui.sidebar {
                 cx.notify();

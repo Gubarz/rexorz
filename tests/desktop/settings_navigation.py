@@ -227,8 +227,15 @@ def check_settings_navigation(
     key("Shift_L", "Right")
     key("x")
     assert saved_option(socket_id) is None, "Typing saved the unconfirmed path"
+    saved_config = config.read_bytes()
+    try:
+        config.write_text("{")
+        key("Return")
+        word_position("save")
+    finally:
+        config.write_bytes(saved_config)
     settings_click(display, *popup_ok())
-    until("SSH socket saved", lambda: saved_option(socket_id) == "drafx")
+    until("SSH socket draft saved on retry", lambda: saved_option(socket_id) == "drafx")
     dismiss_popup()
 
     settings_click(display, *socket)
