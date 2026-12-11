@@ -2,7 +2,7 @@
 use super::preferences::{Appearance, Change, KeybindPreset, Preferences, ToolbarLayout};
 use super::workspace_keys::Shortcut;
 use super::workspace_worker::{WorkspaceCommands, WorkspaceUpdate};
-use super::{TerminalPane, input::utf16_range};
+use crate::terminal_pane::{FilesDropped, PaneEndpoint, TerminalPane, input::utf16_range};
 use gpui::{
     Bounds, ClipboardItem, Context, Decorations, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Render, ScrollHandle,
@@ -712,7 +712,7 @@ impl WorkspaceUi {
                 if self.connection.pane_registry.pane_errors.contains_key(&id) {
                     continue;
                 }
-                let endpoint = crate::PaneEndpoint {
+                let endpoint = PaneEndpoint {
                     socket: self.connection.identity.socket.clone(),
                     block: id.clone(),
                     remote_forwards: (!self.connection.identity.is_local())
@@ -736,17 +736,14 @@ impl WorkspaceUi {
                             && let Some((_, frame)) =
                                 self.connection.pane_registry.saved_screens.remove(index)
                         {
-                            pane.update(cx, |pane, _| {
-                                pane.saved_screen = Some(frame);
-                                pane.status = None;
-                            });
+                            pane.update(cx, |pane, _| pane.restore_screen(frame));
                         }
                         let drop_target = id.clone();
                         let origin = self.connection.identity.id;
                         cx.subscribe_in(
                             &pane,
                             window,
-                            move |ui, _, _: &crate::FilesDropped, window, cx| {
+                            move |ui, _, _: &FilesDropped, window, cx| {
                                 if ui.connection.identity.id == origin {
                                     ui.choose_pane(drop_target.clone(), window, cx);
                                 }
@@ -994,9 +991,7 @@ impl WorkspaceUi {
                     return false;
                 };
                 let pane = focused.read(cx);
-                if pane.input_presentation.is_none()
-                    || !pane.visible
-                    || !pane.focus.is_focused(window)
+                if !pane.can_present_focused_input(window)
                     || ui
                         .connection
                         .pane_registry

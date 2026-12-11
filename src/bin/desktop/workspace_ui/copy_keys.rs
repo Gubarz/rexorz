@@ -195,7 +195,7 @@ impl WorkspaceUi {
 
     fn show_copy_link(
         &self,
-        pane: &Entity<crate::TerminalPane>,
+        pane: &Entity<crate::terminal_pane::TerminalPane>,
         link: String,
         preview: bool,
         window: &mut Window,

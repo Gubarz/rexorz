@@ -1,10 +1,11 @@
 use super::{
-    ActivityChanged, Picker, Sheet, TerminalPane, WorkspaceUi, activity, browser, floating,
-    script_prompt, tab_groups,
+    ActivityChanged, Picker, Sheet, WorkspaceUi, activity, browser, floating, script_prompt,
+    tab_groups,
 };
 use crate::{
     hosts::{RemoteHost, RemoteHosts},
     preferences::{KeybindPreset, Preferences},
+    terminal_pane::TerminalPane,
     workspace_keys::WorkspaceKeymap,
     workspace_worker::{WorkspaceCommands, WorkspaceStartup, WorkspaceUpdate, WorkspaceWorker},
 };
@@ -125,7 +126,7 @@ impl HostConnection {
             .as_ref()
             .and_then(|remote| desktop_address(remote.endpoint()).ok())
             .unwrap_or_else(|| socket.to_string_lossy().into_owned());
-        let name = crate::workspace_host(&socket, cx);
+        let name = crate::hosts::workspace_host(&socket, cx);
         let port_forwards = cx.new(|cx| crate::forwards::Forwards::new(socket.clone(), cx));
         cx.observe(&port_forwards, |_, _, cx| cx.notify()).detach();
         Self {

@@ -249,7 +249,7 @@ linux-action	pane	-	pane.focus_recent.in_tab	-	-	cstring	registered	layout	tests
 linux-action	tab	-	client.tab.move_to_session	-	-	n/a	registered	layout	tests/desktop/prior_actions.py
 linux-action	settings	-	client.setting.notifications.activity.animate_blocked_tabs	-	-	n/a	registered	activity	tests/desktop/activity.py
 linux-action	settings	-	client.setting.interface.window.show_history_buttons	-	-	n/a	registered	layout	tests/desktop/prior_actions.py
-linux-action	settings	-	client.setting.terminal.selection.warn_before_pasting	-	-	n/a	registered	terminal-settings	src/bin/desktop/input.rs
+linux-action	settings	-	client.setting.terminal.selection.warn_before_pasting	-	-	n/a	registered	terminal-settings	src/bin/desktop/terminal_pane/input.rs
 linux-action	view	-	client.sidebar.activity.jump_blocked	-	-	n/a	registered	activity	tests/desktop/saved_host_picker.py
 setting	integrations	coding-agents	setting-coding-agents-integrate-with-available-agents	-	-	n/a	n/a	n/a	n/a
 setting	integrations	agent-behavior	setting-agent-behavior-let-agents-name-sessions	-	-	n/a	n/a	n/a	n/a

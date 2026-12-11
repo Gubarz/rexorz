@@ -1512,8 +1512,12 @@ impl WorkspaceUi {
             .unwrap_or_else(|| picker.selection.clone());
         let text = text.lines().collect::<Vec<_>>().join(" ");
         let committed = marked.is_none();
-        let (span, selection) =
-            crate::input::replace_utf16(&mut picker.query, replacement, &text, marked.flatten());
+        let (span, selection) = crate::terminal_pane::input::replace_utf16(
+            &mut picker.query,
+            replacement,
+            &text,
+            marked.flatten(),
+        );
         picker.key_error = None;
         picker.marked = (!committed && !span.is_empty()).then_some(span);
         picker.reversed = false;

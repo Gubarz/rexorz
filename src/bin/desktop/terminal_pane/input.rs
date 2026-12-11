@@ -1,5 +1,6 @@
 //! Translate GPUI events into ordered Rex input and local terminal selection.
-use super::{TerminalPane, grid::GridPoint, worker::Command};
+use super::{PaneUpload, TerminalPane};
+use crate::{grid::GridPoint, worker::Command};
 use gpui::{
     Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke,
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
@@ -69,7 +70,7 @@ fn paste_needs_confirmation(text: &str, bracketed: bool) -> bool {
 
 // GPUI exposes the logical key and typed text. Only a standard US layout has a
 // known ASCII-to-physical mapping. Other layouts still supply text for Rex bindings.
-pub(super) fn us_base(ch: char) -> char {
+pub(crate) fn us_base(ch: char) -> char {
     SHIFTED
         .find(ch)
         .map_or(ch.to_ascii_lowercase(), |i| char::from(BASE.as_bytes()[i]))
@@ -92,7 +93,7 @@ const NONPRINTING_KEYS: &str =
     launch_mail media_play_pause media_select media_stop media_track_next media_track_previous power
     sleep audio_volume_down audio_volume_mute audio_volume_up wake_up copy cut paste";
 
-pub(super) fn nonprinting_key(key: &str) -> bool {
+pub(crate) fn nonprinting_key(key: &str) -> bool {
     key.strip_prefix("numpad_")
         .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
         || NONPRINTING_KEYS
@@ -100,7 +101,7 @@ pub(super) fn nonprinting_key(key: &str) -> bool {
             .any(|code| code == key)
 }
 
-pub(super) fn event_key_code(stroke: &Keystroke, us: bool) -> String {
+pub(crate) fn event_key_code(stroke: &Keystroke, us: bool) -> String {
     if stroke.is_keypad {
         let key = match stroke.key.as_str() {
             "pageup" => "page_up",
@@ -401,7 +402,7 @@ impl TerminalPane {
         }
     }
 
-    pub(super) fn send_chord(
+    pub(crate) fn send_chord(
         &mut self,
         chord: &str,
         cx: &mut Context<Self>,
@@ -409,7 +410,7 @@ impl TerminalPane {
         self.acknowledged_input(Input::DirectKey(chord_event(chord)?), cx)
     }
 
-    pub(super) fn acknowledged_input(
+    pub(crate) fn acknowledged_input(
         &mut self,
         input: Input,
         cx: &mut Context<Self>,
@@ -474,11 +475,11 @@ impl TerminalPane {
         self.forward_sequence(event, Vec::new(), window, cx);
     }
 
-    pub(super) fn has_selection(&self) -> bool {
+    pub(crate) fn has_selection(&self) -> bool {
         self.all_selected || self.selection.is_some()
     }
 
-    pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn copy_selection(&mut self, cx: &mut Context<Self>) {
         if self.all_selected {
             let _ = self.commands.send(crate::worker::Command::CopyAll);
             return;
@@ -492,7 +493,7 @@ impl TerminalPane {
         }
     }
 
-    pub(super) fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only || self.copy_input {
             return;
         }
@@ -504,11 +505,11 @@ impl TerminalPane {
             match entry {
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 gpui::ClipboardEntry::Files(paths) => {
-                    self.upload(crate::PaneUpload::Paths(paths), window, cx);
+                    self.upload(PaneUpload::Paths(paths), window, cx);
                     return;
                 }
                 gpui::ClipboardEntry::Image(image) => {
-                    self.upload(crate::PaneUpload::Image(image), window, cx);
+                    self.upload(PaneUpload::Image(image), window, cx);
                     return;
                 }
                 gpui::ClipboardEntry::String(value) => text.push_str(value.text()),
@@ -562,7 +563,7 @@ impl TerminalPane {
         .detach();
     }
 
-    pub(super) fn forward_sequence(
+    pub(crate) fn forward_sequence(
         &mut self,
         event: &KeyDownEvent,
         prefix: Vec<String>,
@@ -572,7 +573,7 @@ impl TerminalPane {
         self.forward_key(event, Some(prefix), window, cx);
     }
 
-    pub(super) fn forward_copy(
+    pub(crate) fn forward_copy(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
@@ -725,7 +726,7 @@ impl TerminalPane {
         self.send(Input::Mouse(event), cx);
     }
 
-    pub(super) fn capture_pointer_focus(&mut self, window: &Window) {
+    pub(crate) fn capture_pointer_focus(&mut self, window: &Window) {
         self.input.workspace_focus_click = !self.focus.is_focused(window);
     }
 
@@ -825,7 +826,7 @@ impl TerminalPane {
         cx.write_to_primary(ClipboardItem::new_string(text));
     }
 
-    pub(super) fn links_at_pointer(&self, position: Point<Pixels>) -> Vec<String> {
+    pub(crate) fn links_at_pointer(&self, position: Point<Pixels>) -> Vec<String> {
         if self.grid_bounds().contains(&position)
             && let Some(point) = self.hit_cell(position)
             && let Some(frame) = self.frame.as_ref()
@@ -835,7 +836,7 @@ impl TerminalPane {
         Vec::new()
     }
 
-    pub(super) fn preview_source(&self, cx: &gpui::App) -> Option<crate::preview::Source> {
+    pub(crate) fn preview_source(&self, cx: &gpui::App) -> Option<crate::preview::Source> {
         let local = self.endpoint.remote_forwards.is_none();
         let host = cx
             .global::<crate::hosts::RemoteHosts>()
@@ -1128,7 +1129,7 @@ fn key_id(stroke: &Keystroke, us: bool) -> String {
 }
 
 // GPUI ranges are UTF-16 offsets. Expand a split surrogate to a complete scalar.
-pub(super) fn utf16_range(text: &str, range: Range<usize>) -> (Range<usize>, Range<usize>) {
+pub(crate) fn utf16_range(text: &str, range: Range<usize>) -> (Range<usize>, Range<usize>) {
     let mut lower = (text.len(), text.encode_utf16().count());
     let mut upper = lower;
     let mut units = 0;
@@ -1146,7 +1147,7 @@ pub(super) fn utf16_range(text: &str, range: Range<usize>) -> (Range<usize>, Ran
     (lower.0..upper.0.max(lower.0), lower.1..upper.1.max(lower.1))
 }
 
-pub(super) fn replace_utf16(
+pub(crate) fn replace_utf16(
     text: &mut String,
     range: Range<usize>,
     replacement: &str,

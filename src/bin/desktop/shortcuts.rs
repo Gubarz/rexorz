@@ -199,7 +199,7 @@ pub(super) fn record_in_scope(
     let mut mods = event.keystroke.modifiers;
     mods.shift |= shift;
     if us && key.len() == 1 {
-        key = crate::input::us_base(char::from(key.as_bytes()[0])).to_string();
+        key = crate::terminal_pane::input::us_base(char::from(key.as_bytes()[0])).to_string();
     }
     if matches!(key.as_str(), "escape" | "esc") {
         return Cancel;
@@ -225,8 +225,8 @@ pub(super) fn record_in_scope(
     {
         return Invalid;
     }
-    let code = crate::input::event_key_code(&event.keystroke, us);
-    if crate::input::nonprinting_key(&code) && !equivalent_chord(&key, &code) {
+    let code = crate::terminal_pane::input::event_key_code(&event.keystroke, us);
+    if crate::terminal_pane::input::nonprinting_key(&code) && !equivalent_chord(&key, &code) {
         key = code;
     }
     let mut recorded = String::new();

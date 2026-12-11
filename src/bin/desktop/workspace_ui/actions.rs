@@ -292,12 +292,7 @@ impl WorkspaceUi {
         }
         if action == "pane.select_all" {
             if let Some(pane) = self.connection.pane_registry.terminals.get(&pane_id) {
-                pane.update(cx, |p, cx| {
-                    p.all_selected = true;
-                    p.selection = None;
-                    p.enqueue(crate::worker::Command::SelectAll, cx);
-                    cx.notify();
-                });
+                pane.update(cx, |pane, cx| pane.select_all(cx));
             }
             return;
         }
@@ -634,7 +629,9 @@ impl WorkspaceUi {
                     {
                         crate::hosts::open_saved_host(host, read_only, new_window, window, cx);
                     } else {
-                        crate::open_ssh_workspace(address, read_only, new_window, window, cx);
+                        crate::hosts::open_ssh_workspace(
+                            address, read_only, new_window, window, cx,
+                        );
                     }
                 } else {
                     let sheet = match action {

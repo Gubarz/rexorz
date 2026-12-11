@@ -1,8 +1,8 @@
 //! Resolve the workspace's server-merged Rex shortcuts before terminal input.
 
 use crate::{
-    input::{event_key_code, nonprinting_key, us_base},
     preferences::KeybindPreset,
+    terminal_pane::input::{event_key_code, nonprinting_key, us_base},
 };
 use gpui::{KeyDownEvent, Keystroke, Modifiers};
 use serde::Deserialize;

@@ -1,5 +1,5 @@
 use crate::{
-    input::{replace_utf16, utf16_range},
+    terminal_pane::input::{replace_utf16, utf16_range},
     workspace_ui::Chrome,
 };
 use anyhow::Result;
