@@ -169,6 +169,7 @@ linux-action	settings	-	client.setting.interface.appearance.blur	-	-	-	registere
 action	settings	-	client.setting.interface.toolbar.layout	-	-	unresolved	registered	appearance	tests/desktop/prior_settings.py
 action	settings	-	client.setting.interface.toolbar.auto_hide_toolbar	-	-	unresolved	registered	appearance	tests/desktop/appearance_options.py
 action	settings	-	client.setting.interface.tab_behavior.fill	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
+linux-action	settings	-	client.setting.interface.tab_behavior.go_to_tab_current_session	-	-	unresolved	registered	appearance	tests/desktop/sidebar_layout.py
 action	settings	-	client.setting.interface.tab_closing.last_tab	-	-	unresolved	registered	appearance	tests/desktop/restore.py
 action	settings	-	client.setting.interface.tabs.color	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
 action	settings	-	client.setting.interface.tabs.shell_icon_theme	-	-	unresolved	registered	appearance	tests/desktop/render_options.py

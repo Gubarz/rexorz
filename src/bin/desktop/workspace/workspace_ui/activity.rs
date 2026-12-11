@@ -1112,6 +1112,59 @@ impl WorkspaceUi {
         }
     }
 
+    fn sidebar_hosts(&self) -> Vec<&HostConnection> {
+        let mut hosts: Vec<_> = self.host_connections().collect();
+        hosts.sort_unstable_by_key(|host| host.identity.id.0);
+        hosts
+    }
+
+    pub(super) fn tab_destinations(&self, across: bool) -> Vec<(HostId, &str, &str)> {
+        let mut tabs = Vec::new();
+        if !across {
+            if let Some(view) = self
+                .connection
+                .session
+                .state
+                .as_ref()
+                .and_then(|s| s.view.as_ref())
+            {
+                for tab in &view.windows {
+                    tabs.push((
+                        self.connection.identity.id,
+                        view.session_id.as_str(),
+                        tab.window_id.as_str(),
+                    ));
+                }
+            }
+            return tabs;
+        }
+        for host in self.sidebar_hosts() {
+            if host.collapsed
+                || host.session.commands.is_none()
+                || (self.external_call.is_some() && host.identity.id != self.connection.identity.id)
+            {
+                continue;
+            }
+            let Some(state) = &host.session.state else {
+                continue;
+            };
+            for session in &state.sessions {
+                if !host.activity.collapsed.contains(&session.session_id)
+                    && let Some(view) = state.session_view(&session.session_id)
+                {
+                    for tab in &view.windows {
+                        tabs.push((
+                            host.identity.id,
+                            view.session_id.as_str(),
+                            tab.window_id.as_str(),
+                        ));
+                    }
+                }
+            }
+        }
+        tabs
+    }
+
     pub(super) fn activity_sidebar(
         &self,
         c: Chrome,
@@ -1325,9 +1378,7 @@ impl WorkspaceUi {
                     .state
                     .as_ref()
                     .is_some_and(|state| state.sessions.len() > 1);
-            let mut hosts: Vec<_> = self.host_connections().collect();
-            hosts.sort_unstable_by_key(|host| host.identity.id.0);
-            for host in hosts {
+            for host in self.sidebar_hosts() {
                 let status = Self::session_status(host, cx.global::<Preferences>(), now);
                 let host_id = host.identity.id;
                 let active = self.connection.identity.id == host_id;

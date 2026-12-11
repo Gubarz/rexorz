@@ -439,37 +439,47 @@ impl WorkspaceUi {
             "client.close" | "pane.close" => WorkspaceAction::CloseBlock(pane_id),
             "pane.zoom" => WorkspaceAction::ZoomBlock(pane_id),
             "client.tab.next" | "client.tab.previous" | "client.tab.goto" => {
-                let Some(view) = self
-                    .connection
-                    .session
-                    .state
-                    .as_ref()
-                    .and_then(|s| s.view.as_ref())
-                else {
-                    return;
-                };
+                let across = self.sidebar
+                    && self.pinned_tab.is_none()
+                    && (action != "client.tab.goto"
+                        || !cx
+                            .global::<Preferences>()
+                            .flag(crate::settings::options::appearance::GO_TO_TAB_CURRENT_SESSION));
+                let tabs = self.tab_destinations(across);
+                let previous = action == "client.tab.previous";
                 let index = if action == "client.tab.goto" {
-                    if args["index"].as_i64() == Some(-1) {
-                        view.windows.len().checked_sub(1)
-                    } else {
-                        args.get("index")
-                            .and_then(Value::as_u64)
-                            .and_then(|i| i.checked_sub(1))
-                            .and_then(|i| usize::try_from(i).ok())
+                    match args["index"].as_i64() {
+                        Some(-1) => tabs.len().checked_sub(1),
+                        Some(i) if i > 0 => usize::try_from(i - 1).ok(),
+                        _ => None,
                     }
+                } else if let Some(current) = tabs
+                    .iter()
+                    .position(|(host, _, id)| *host == self.connection.identity.id && *id == tab_id)
+                {
+                    cycle(current, tabs.len(), previous)
+                } else if previous {
+                    tabs.len().checked_sub(1)
                 } else {
-                    let index = view
-                        .windows
-                        .iter()
-                        .position(|w| w.window_id == tab_id)
-                        .unwrap_or_default();
-                    cycle(index, view.windows.len(), action.ends_with("previous"))
+                    Some(0)
                 };
-                if let Some(w) = index.and_then(|i| view.windows.get(i)) {
-                    if matches!(origin, "key" | "palette") {
-                        self.choose_tab_from_input(w.window_id.clone(), window, cx);
+                if let Some(&(host, session, id)) = index.and_then(|i| tabs.get(i)) {
+                    let same_session = host == self.connection.identity.id
+                        && self
+                            .connection
+                            .session
+                            .state
+                            .as_ref()
+                            .and_then(|s| s.view.as_ref())
+                            .is_some_and(|view| view.session_id == session);
+                    if !same_session {
+                        let target = activity::Target::tab(session.to_owned(), id.to_owned());
+                        self.select_attached_host(host, window, cx);
+                        self.open_activity_target(target, window, cx);
+                    } else if matches!(origin, "key" | "palette") {
+                        self.choose_tab_from_input(id.to_owned(), window, cx);
                     } else {
-                        self.choose_tab(w.window_id.clone(), window, cx);
+                        self.choose_tab(id.to_owned(), window, cx);
                     }
                 }
                 return;
