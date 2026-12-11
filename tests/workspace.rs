@@ -106,7 +106,14 @@ async fn program_resume_hydrates_redacted_records_and_tracks_live_changes() -> R
     ] {
         let mut payload = route;
         payload["block_id"] = block.into();
-        let bridge = rex_api::raw::call_api(&server.socket, method, Some(session), payload).await?;
+        let bridge = rex_api::raw::call_api(
+            &server.socket,
+            "rexorz-test",
+            method,
+            Some(session),
+            payload,
+        )
+        .await?;
         let records = if method == "client.action" {
             assert!(bridge.get("client_actions").is_some());
             &bridge["result"]["records"]

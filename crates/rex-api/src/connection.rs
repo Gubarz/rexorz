@@ -742,6 +742,7 @@ pub async fn call_block_method<T: DeserializeOwned>(
     let args = serde_json::to_value(args).context("Encode Rex block arguments")?;
     let reply = request_value(
         path,
+        "rex-api",
         method,
         Some(session),
         json!({ "block_id": block, "args": args }),

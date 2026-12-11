@@ -60,7 +60,7 @@ pub async fn status(socket: &Path) -> Result<Option<PairingStatus>> {
     struct Status {
         pairing: Option<PairingStatus>,
     }
-    let response = request_value(socket, "server.status", None, json!({})).await?;
+    let response = request_value(socket, "rex-api", "server.status", None, json!({})).await?;
     let status: Status = serde_json::from_value(response).context("invalid Rex pairing status")?;
     Ok(status.pairing)
 }
@@ -76,7 +76,7 @@ pub async fn perform(socket: &Path, action: PairingAction) -> Result<PairingUpda
         PairingAction::Reject(id) => ("server.pairing.reject", json!({"device_id": id})),
         PairingAction::Remove(id) => ("server.pairing.remove", json!({"device_id": id})),
     };
-    let response = request_value(socket, method, None, args).await?;
+    let response = request_value(socket, "rex-api", method, None, args).await?;
     let update: PairingUpdate =
         serde_json::from_value(response).context("invalid Rex pairing response")?;
     if method == "server.pairing.open" {
