@@ -176,7 +176,7 @@ action	settings	-	client.setting.interface.panes.density	-	-	unresolved	register
 action	settings	-	client.setting.interface.panes.headers	-	-	unresolved	registered	appearance	tests/desktop/appearance_options.py
 action	settings	-	client.setting.interface.window.sidebar_text_size	-	-	unresolved	registered	appearance	tests/desktop/appearance_options.py
 action	settings	-	client.setting.interface.window.window_width	-	-	unresolved	registered	appearance	tests/desktop/appearance_options.py
-action	settings	-	client.setting.interface.window.sidebar_swipe	-	-	unresolved	registered	appearance	src/bin/desktop/workspace_ui/appearance.rs
+action	settings	-	client.setting.interface.window.sidebar_swipe	-	-	unresolved	registered	appearance	src/bin/desktop/workspace/workspace_ui/appearance.rs
 action	settings	-	client.setting.interface.pane_padding.horizontal	-	-	unresolved	registered	appearance	tests/desktop/workspace.py
 action	settings	-	client.setting.interface.pane_padding.vertical	-	-	unresolved	registered	appearance	tests/desktop/workspace.py
 action	settings	-	client.setting.interface.pane_padding.color	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
@@ -189,7 +189,7 @@ action	settings	-	client.setting.interface.active_panes.fade	-	-	unresolved	regi
 action	settings	-	client.setting.interface.active_panes.inactive_window	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
 action	settings	-	client.setting.interface.splits_focus.autobalance	-	-	unresolved	registered	appearance	tests/layout_actions.rs
 action	settings	-	client.setting.interface.splits_focus.focus_follows_mouse	-	-	unresolved	registered	appearance	tests/desktop/workspace.py
-action	settings	-	client.setting.interface.gestures.use_gestures	-	-	unresolved	registered	appearance	src/bin/desktop/workspace_ui/appearance.rs
+action	settings	-	client.setting.interface.gestures.use_gestures	-	-	unresolved	registered	appearance	src/bin/desktop/workspace/workspace_ui/appearance.rs
 action	settings	-	client.setting.interface.animation.style	-	-	unresolved	registered	appearance	tests/desktop/appearance_options.py
 action	settings	-	client.setting.interface.app_icon.selection	-	-	unresolved	registered	desktop	tests/desktop/presence.py
 action	settings	-	client.setting.interface.app_icon.show_app_icon	-	-	unresolved	registered	desktop	tests/desktop/presence.py
@@ -219,7 +219,7 @@ action	settings	-	client.setting.terminal.cursor.shaders	-	-	unresolved	register
 action	settings	-	client.setting.terminal.cursor.shader	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.keyboard.sequence_hints	-	-	unresolved	registered	terminal-settings	tests/desktop/render_options.py
 action	settings	-	client.setting.terminal.keyboard.option	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
-action	settings	-	client.setting.terminal.scrolling.smooth	-	-	unresolved	registered	terminal-settings	src/bin/desktop/grid.rs
+action	settings	-	client.setting.terminal.scrolling.smooth	-	-	unresolved	registered	terminal-settings	src/bin/desktop/terminal/grid.rs
 action	settings	-	client.setting.terminal.resizing.smooth	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.selection.copy_on_select	-	-	unresolved	registered	terminal-settings	tests/desktop/render_options.py
 action	settings	-	client.setting.terminal.selection.play_animation_on_copy	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
@@ -249,7 +249,7 @@ linux-action	pane	-	pane.focus_recent.in_tab	-	-	cstring	registered	layout	tests
 linux-action	tab	-	client.tab.move_to_session	-	-	n/a	registered	layout	tests/desktop/prior_actions.py
 linux-action	settings	-	client.setting.notifications.activity.animate_blocked_tabs	-	-	n/a	registered	activity	tests/desktop/activity.py
 linux-action	settings	-	client.setting.interface.window.show_history_buttons	-	-	n/a	registered	layout	tests/desktop/prior_actions.py
-linux-action	settings	-	client.setting.terminal.selection.warn_before_pasting	-	-	n/a	registered	terminal-settings	src/bin/desktop/input.rs
+linux-action	settings	-	client.setting.terminal.selection.warn_before_pasting	-	-	n/a	registered	terminal-settings	src/bin/desktop/terminal/input.rs
 linux-action	view	-	client.sidebar.activity.jump_blocked	-	-	n/a	registered	activity	tests/desktop/saved_host_picker.py
 setting	integrations	coding-agents	setting-coding-agents-integrate-with-available-agents	-	-	n/a	n/a	n/a	n/a
 setting	integrations	agent-behavior	setting-agent-behavior-let-agents-name-sessions	-	-	n/a	n/a	n/a	n/a

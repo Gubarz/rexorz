@@ -1,5 +1,5 @@
 use super::{Camera, GraphLabels, Link, Mesh, color_value};
-use crate::workspace_ui::blend;
+use crate::workspace::workspace_ui::blend;
 use gpui::{
     App, Bounds, Corners, PathBuilder, Pixels, Point, ShapedLine, SharedString, TextRun, Window,
     fill, point, px, rgb, size,

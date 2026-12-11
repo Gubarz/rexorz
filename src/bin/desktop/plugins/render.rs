@@ -4,7 +4,7 @@ use super::{
     images::ImageWidget,
     protocol::{Align, DrawOp, Justify, TextWeight, Tone, UiAction, UiNode},
 };
-use crate::workspace_ui::{
+use crate::workspace::workspace_ui::{
     Chrome, blend, hint, window_controls, window_corner_radius, window_resize_handles,
 };
 use gpui::{
@@ -782,7 +782,7 @@ impl PluginWindow {
         let options = surface_window_options(default_size, cx);
         let window_title = title.clone();
         let handle = cx.open_window(options, move |window, cx| {
-            crate::desktop_presence::window_opened(window, cx);
+            crate::platform::desktop_presence::window_opened(window, cx);
             window.set_window_title(&window_title);
             cx.new(|cx| {
                 cx.observe_global::<PluginsChanged>(|_, cx| cx.notify())

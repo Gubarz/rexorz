@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace_ui::{SEARCH, hint, line_icon};
+use crate::workspace::workspace_ui::{SEARCH, hint, line_icon};
 
 type Strokes = &'static [&'static [(u8, u8)]];
 
@@ -349,7 +349,7 @@ impl Settings {
                         .h_full()
                         .flex()
                         .items_center()
-                        .child(crate::workspace_ui::window_controls(
+                        .child(crate::workspace::workspace_ui::window_controls(
                             window, c.text, c.hover,
                         )),
                 )

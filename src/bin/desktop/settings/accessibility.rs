@@ -1,7 +1,7 @@
 use super::*;
-use crate::accessibility::{Event, ROOT, node_id};
-use crate::options::{self, Spec};
+use crate::platform::accessibility::{Event, ROOT, node_id};
 use crate::plugins::{Plugins, manifest::SettingKind};
+use crate::settings::options::{self, Spec};
 use accesskit::{Action, ActionData, Node, NodeId, Role, Toggled};
 use dialog::Draft;
 use interface::{Row, TOOLBAR_LAYOUTS};
@@ -33,7 +33,7 @@ enum Target {
     InspectPlugin(inspector::Selection),
     CopyPluginLog,
     CheckClientUpdates,
-    Skill(crate::agent_skills::Operation),
+    Skill(crate::config::agent_skills::Operation),
     CheckNotifications,
     TestNotifications,
     Shortcut(shortcuts::ShortcutControl),
@@ -156,10 +156,12 @@ impl Settings {
                         }
                         Target::InspectPlugin(selection) => self.inspect_plugin(selection, cx),
                         Target::CopyPluginLog => self.copy_plugin_log(cx),
-                        Target::CheckClientUpdates => crate::workspace_ui::updates::check_now(cx),
+                        Target::CheckClientUpdates => {
+                            crate::workspace::workspace_ui::updates::check_now(cx)
+                        }
                         Target::Skill(operation) => self.run_skill_operation(operation, cx),
-                        Target::CheckNotifications => crate::notifications::check(cx),
-                        Target::TestNotifications => crate::notifications::test(cx),
+                        Target::CheckNotifications => crate::platform::notifications::check(cx),
+                        Target::TestNotifications => crate::platform::notifications::test(cx),
                         Target::Choice(index) => self.choose_preference(index, window, cx),
                         Target::Input => {}
                         Target::Reset => {
@@ -494,16 +496,16 @@ impl Settings {
                 }
                 let group = self.page.navigation_group();
                 nodes.extend(
-                    crate::options::all()
+                    crate::settings::options::all()
                         .filter(|spec| spec.group() == group && prefs.shows_option(spec))
                         .map(|spec| Self::accessible_option(prefs, spec, colors, cx)),
                 );
                 if group == "general" {
                     let (enabled, available, status) = self.skills.summary();
                     let operation = if enabled {
-                        crate::agent_skills::Operation::Remove
+                        crate::config::agent_skills::Operation::Remove
                     } else {
-                        crate::agent_skills::Operation::Setup
+                        crate::config::agent_skills::Operation::Setup
                     };
                     let (id, mut toggle, target) = Self::accessible_toggle(
                         "rexorz-skill",
@@ -529,7 +531,7 @@ impl Settings {
                         node.set_value(message);
                         nodes.push((node_id("settings", "skill-message", 0), node, None));
                     }
-                    let status = crate::workspace_ui::updates::check_status(cx);
+                    let status = crate::workspace::workspace_ui::updates::check_status(cx);
                     let mut version = Node::new(Role::Label);
                     version.set_label("Current Version");
                     version.set_value(rex_client::BUILD_VERSION);
@@ -548,7 +550,7 @@ impl Settings {
                     }
                 }
                 if group == "notifications" {
-                    let health = cx.global::<crate::notifications::Health>();
+                    let health = cx.global::<crate::platform::notifications::Health>();
                     let service = notification_settings::service_state(health);
                     let test = notification_settings::test_state(health);
                     for (label, description, target) in [
@@ -616,7 +618,10 @@ impl Settings {
                     Target::CustomAction(NewWorkflow),
                 ));
                 nodes.push(plugin_button("New Command", Target::CustomAction(New)));
-                for spec in &cx.global::<crate::custom_actions::Catalog>().actions {
+                for spec in &cx
+                    .global::<crate::config::custom_actions::Catalog>()
+                    .actions
+                {
                     let id = &spec.id;
                     let mut controls = vec![
                         ("Run", Run(id.clone())),
@@ -911,9 +916,11 @@ impl Settings {
             }
             _ => Self::accessible_editor(prefs, Edit::Option(spec), spec.id, cx),
         };
-        if !controls::material_enabled(spec.id, prefs.text(crate::options::appearance::STYLE))
-            || (spec.id == crate::options::appearance::TINT && !colors.tint_enabled)
-            || (spec.id == crate::options::appearance::BLUR && !colors.blur_supported)
+        if !controls::material_enabled(
+            spec.id,
+            prefs.text(crate::settings::options::appearance::STYLE),
+        ) || (spec.id == crate::settings::options::appearance::TINT && !colors.tint_enabled)
+            || (spec.id == crate::settings::options::appearance::BLUR && !colors.blur_supported)
         {
             node.set_disabled();
             (id, node, None)

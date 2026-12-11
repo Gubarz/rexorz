@@ -3,8 +3,8 @@ use super::{
     render::ActionDispatch,
 };
 use crate::{
-    text_field::{FieldEvent, TextField},
-    workspace_ui::Chrome,
+    settings::text_field::{FieldEvent, TextField},
+    workspace::workspace_ui::Chrome,
 };
 use gpui::{
     App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Pixels, Render,

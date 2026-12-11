@@ -1,5 +1,5 @@
 use super::*;
-use crate::{options, text_field::TextField};
+use crate::{settings::options, settings::text_field::TextField};
 use gpui::MouseButton;
 use std::rc::Rc;
 
@@ -364,7 +364,7 @@ impl Settings {
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.clear_settings_search(window, cx);
                             }))
-                            .child(crate::workspace_ui::line_icon(&[
+                            .child(crate::workspace::workspace_ui::line_icon(&[
                                 &[(4, 4), (12, 12)],
                                 &[(12, 4), (4, 12)],
                             ])),

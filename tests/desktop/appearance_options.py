@@ -47,7 +47,7 @@ def check_theme_color(
     saved_path = config / "themes" / f"{theme_id}.json"
     saved = json.loads(saved_path.read_text())
     mode, other = ("dark", "light") if saved["dark"] else ("light", "dark")
-    catalog = Path(__file__).resolve().parents[2] / "src/bin/desktop/themes.json"
+    catalog = Path(__file__).resolve().parents[2] / "src/bin/desktop/config/themes.json"
     original = next(
         t for t in json.loads(catalog.read_text()) if t["id"] == f"merino-{mode}"
     )

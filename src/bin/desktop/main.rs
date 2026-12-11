@@ -1,55 +1,32 @@
 //! Native Rex workspace and pinned terminal windows.
-#[cfg_attr(not(target_os = "linux"), path = "accessibility_portable.rs")]
-mod accessibility;
-mod agent_skills;
-mod config_file;
-mod copy_mode;
-mod custom_actions;
-#[cfg_attr(not(target_os = "linux"), path = "desktop_presence_portable.rs")]
-mod desktop_presence;
-mod forward_link;
-mod forwards;
-mod grid;
-mod hosts;
-mod input;
-mod layouts;
-mod notifications;
-mod options;
-mod pairing;
-mod perf_trace;
+mod config;
+mod platform;
 mod plugins;
-mod preferences;
-mod preview;
-mod projects;
-mod runtime;
 mod settings;
-#[cfg_attr(not(target_os = "linux"), path = "shell_integration_portable.rs")]
-mod shell_integration;
-mod shortcuts;
-mod text_field;
-mod theme;
-#[cfg_attr(not(target_os = "linux"), path = "update_handoff_portable.rs")]
-mod update_handoff;
-mod worker;
-mod workspace_keys;
-mod workspace_ui;
-mod workspace_worker;
+mod terminal;
+mod workspace;
 
 use anyhow::Result;
 #[cfg(target_os = "linux")]
 use anyhow::ensure;
 use clap::Parser;
+use config::{
+    agent_skills, custom_actions,
+    preferences::{self, Preferences},
+    shortcuts, theme,
+};
 use gpui::{
     App, Application, Bounds, Context, ElementInputHandler, Entity, EntityId, FocusHandle, Global,
     MouseButton, Pixels, Render, SharedString, Window, WindowBounds, WindowDecorations,
     WindowOptions, canvas, div, prelude::*, px, rgb, size,
 };
-use grid::{CellMetrics, GridFrame, GridPoint, Overlay};
-use hosts::{RemoteHosts, open_ssh_workspace, workspace_host};
-use preferences::Preferences;
+use platform::{
+    desktop_presence, notifications, perf_trace, runtime, shell_integration, update_handoff,
+};
 use raw_window_handle::RawWindowHandle;
 use rex_api::{connection::Input, endpoint::local_socket};
 use rex_client::remote::reconnect::WorkspaceTunnel;
+use settings::options;
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -57,9 +34,18 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use terminal::{
+    grid::{self, CellMetrics, GridFrame, GridPoint, Overlay},
+    input,
+    worker::{self, Command, PaneTarget, Update, Worker},
+};
 use tokio::sync::mpsc;
-use worker::{Command, PaneTarget, Update, Worker};
-use workspace_worker::{WorkspaceCommands, WorkspaceLaunch, WorkspaceWorker};
+use workspace::{
+    forwards,
+    hosts::{self, RemoteHosts},
+    workspace_ui,
+    workspace_worker::{self, WorkspaceCommands, WorkspaceLaunch, WorkspaceWorker},
+};
 
 #[derive(Parser)]
 #[command(

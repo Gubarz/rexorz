@@ -1,5 +1,5 @@
 use super::*;
-use crate::notifications::{self, Health};
+use crate::platform::notifications::{self, Health};
 
 pub(super) fn service_state(health: &Health) -> &str {
     if health.checking {

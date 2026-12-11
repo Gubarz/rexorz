@@ -1,6 +1,6 @@
 use super::*;
-use crate::workspace_worker::test_server::Server;
-use crate::workspace_worker::{WorkspaceLaunch, WorkspaceUpdate, WorkspaceWorker};
+use crate::workspace::workspace_worker::test_server::Server;
+use crate::workspace::workspace_worker::{WorkspaceLaunch, WorkspaceUpdate, WorkspaceWorker};
 use std::path::Path;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},

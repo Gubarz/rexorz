@@ -2,11 +2,11 @@ use super::custom_actions::{ActionControl, ChoiceGroup};
 use super::plugins::{BarPreset, PluginEdit};
 use super::*;
 use crate::{
-    options::{self, Kind, Spec},
+    config::preferences::MinimizedCorner,
     plugins::manifest::SettingKind,
-    preferences::MinimizedCorner,
-    text_field::TextField,
-    workspace_ui::line_icon,
+    settings::options::{self, Kind, Spec},
+    settings::text_field::TextField,
+    workspace::workspace_ui::line_icon,
 };
 use anyhow::Context as _;
 use gpui::{Bounds, KeyUpEvent, MouseButton, Pixels, rgba};
@@ -23,7 +23,7 @@ const CORNERS: [(&str, MinimizedCorner); 4] = [
 
 fn icon_preview(value: &str) -> Div {
     div().size(px(24.)).flex_none().when_some(
-        crate::desktop_presence::icon_preview(value),
+        crate::platform::desktop_presence::icon_preview(value),
         |slot, icon| {
             slot.child(
                 gpui::img(icon)
@@ -919,7 +919,9 @@ impl Settings {
                     .rounded(px(6.))
                     .when(active, |row| row.bg(rgb(c.selected)))
                     .when_some(item.description(), |row, hint| {
-                        row.tooltip(move |window, cx| crate::workspace_ui::hint(hint, window, cx))
+                        row.tooltip(move |window, cx| {
+                            crate::workspace::workspace_ui::hint(hint, window, cx)
+                        })
                     })
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.choose_preference(index, window, cx)
@@ -1072,7 +1074,11 @@ impl Settings {
             .text_color(rgb(okay_fg))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .hover(move |s| s.bg(rgb(crate::workspace_ui::blend(c.accent, c.field, 0.10))))
+            .hover(move |s| {
+                s.bg(rgb(crate::workspace::workspace_ui::blend(
+                    c.accent, c.field, 0.10,
+                )))
+            })
             .focus(move |s| s.border_color(rgb(c.text)))
             .on_click(cx.listener(|view, _, window, cx| view.accept_preference(window, cx)))
             .child("OK");

@@ -241,7 +241,7 @@ impl SupervisorHandle {
         let worker_store = store.clone();
         cx.defer(move |_| {
             if let Some(dir) = config_dir()
-                && let Ok(runtime) = crate::runtime::shared()
+                && let Ok(runtime) = crate::platform::runtime::shared()
             {
                 runtime.spawn(async move {
                     run_supervisor(dir, worker_store, cmd_rx, workspace_rx, quit).await;

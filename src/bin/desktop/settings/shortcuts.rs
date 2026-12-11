@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    shortcuts::{self as bindings, KeymapSnapshot, RecordOutcome},
-    workspace_keys::Chord,
+    config::shortcuts::{self as bindings, KeymapSnapshot, RecordOutcome},
+    workspace::workspace_keys::Chord,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, rc::Rc};
@@ -33,7 +33,7 @@ impl ShortcutAction {
             return "Copy Mode";
         }
         match self.id.as_str() {
-            crate::custom_actions::ACTION => "Custom Actions",
+            crate::config::custom_actions::ACTION => "Custom Actions",
             id if id.starts_with("session.layout.") || id == "session.new.with_layout" => "Layouts",
             id if id.starts_with("session.") => "Sessions",
             id if id.starts_with("client.tab.") => "Tabs",
@@ -109,8 +109,8 @@ pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> V
     let declarations = bindings::action_declarations(&keymap);
     let mut rows = BTreeMap::new();
     for (id, action) in &declarations {
-        if !crate::workspace_ui::settings_actions::automation_action(id)
-            && *id != crate::custom_actions::ACTION
+        if !crate::workspace::workspace_ui::settings_actions::automation_action(id)
+            && *id != crate::config::custom_actions::ACTION
             && (!id.starts_with("pane.copy_mode.") || *id == "pane.copy_mode.enter")
             && bindings::items(&action["args"]["required"])
                 .next()
@@ -123,9 +123,12 @@ pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> V
             );
         }
     }
-    for spec in &cx.global::<crate::custom_actions::Catalog>().actions {
+    for spec in &cx
+        .global::<crate::config::custom_actions::Catalog>()
+        .actions
+    {
         let args = json!({"id":spec.id});
-        let action = crate::custom_actions::ACTION;
+        let action = crate::config::custom_actions::ACTION;
         rows.insert(
             (action.into(), args.to_string()),
             ShortcutAction::new(action, &spec.title, args),
@@ -231,8 +234,8 @@ impl Record {
             let conflict = bindings::copy_conflicts(original, &self.keys, &keymap, cx)
                 .into_iter()
                 .next()?;
-            let title =
-                crate::workspace_keys::action_title(&conflict.action).unwrap_or(&conflict.action);
+            let title = crate::workspace::workspace_keys::action_title(&conflict.action)
+                .unwrap_or(&conflict.action);
             return Some(format!(
                 "Already bound to {title} ({}) in Copy Mode — saving will reassign it.",
                 key_label(&conflict.keys)
@@ -241,11 +244,11 @@ impl Record {
         let action = json!(self.action.id);
         let other = bindings::conflicts(&keymap, &self.keys, &action, &self.action.args).next()?;
         let id = other["action"].as_str()?;
-        let title = (id == crate::custom_actions::ACTION)
+        let title = (id == crate::config::custom_actions::ACTION)
             .then(|| other["args"]["id"].as_str())
             .flatten()
             .and_then(|id| {
-                cx.global::<crate::custom_actions::Catalog>()
+                cx.global::<crate::config::custom_actions::Catalog>()
                     .actions
                     .iter()
                     .find(|spec| spec.id == id)
@@ -257,7 +260,7 @@ impl Record {
                     .and_then(|action| action["title"].as_str())
                     .filter(|title| !title.is_empty())
             })
-            .or_else(|| crate::workspace_keys::action_title(id))
+            .or_else(|| crate::workspace::workspace_keys::action_title(id))
             .unwrap_or(id);
         Some(format!(
             "Already bound to {title} — saving will reassign it."

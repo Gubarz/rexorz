@@ -4,7 +4,7 @@ use super::{
     render::{ActionDispatch, render_node, tone_color},
     supervisor::{PluginRuntimeState, PluginSnapshot, PluginStatus},
 };
-use crate::workspace_ui::{Chrome, hint, menu_icon, sidebar_icon, window_controls};
+use crate::workspace::workspace_ui::{Chrome, hint, menu_icon, sidebar_icon, window_controls};
 use gpui::{
     AnyElement, Decorations, FontWeight, MouseButton, SharedString, Window, WindowControlArea, div,
     prelude::*, px, rgb,
@@ -178,7 +178,11 @@ fn bar_container(
             gpui::canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    crate::workspace_ui::paint_window_surface(bounds, rgb(c.panel), window);
+                    crate::workspace::workspace_ui::paint_window_surface(
+                        bounds,
+                        rgb(c.panel),
+                        window,
+                    );
                 },
             )
             .absolute()

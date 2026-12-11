@@ -1,5 +1,5 @@
 use super::*;
-use crate::options::{self, appearance::*};
+use crate::settings::options::{self, appearance::*};
 use dialog::Edit;
 
 #[derive(Clone)]
