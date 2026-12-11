@@ -850,10 +850,13 @@ impl TerminalPane {
                 cx,
             );
         } else if event.button == MouseButton::Left {
-            let unit = self
-                .frame
-                .as_ref()
-                .and_then(|f| f.selectable_unit(cell, click_count));
+            let unit = if event.modifiers.alt {
+                Some(crate::terminal::grid::MouseSelectionUnit::Rectangle)
+            } else {
+                self.frame
+                    .as_ref()
+                    .and_then(|f| f.selectable_unit(cell, click_count))
+            };
             self.input.drag_anchor = Some(SelectionDrag {
                 start: cell,
                 worker_selection: unit.is_some(),

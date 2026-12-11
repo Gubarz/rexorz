@@ -48,6 +48,7 @@ pub struct GridPoint {
 pub enum MouseSelectionUnit {
     Word,
     Line,
+    Rectangle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
