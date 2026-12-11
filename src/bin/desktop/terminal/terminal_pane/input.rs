@@ -1,6 +1,9 @@
 //! Translate GPUI events into ordered Rex input and local terminal selection.
 use super::{PaneUpload, TerminalPane};
-use crate::{terminal::grid::GridPoint, terminal::worker::Command};
+use crate::terminal::{
+    grid::{GridFrame, GridPoint},
+    worker::Command,
+};
 use gpui::{
     Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke,
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
@@ -34,6 +37,25 @@ struct SelectionDrag {
 }
 
 impl InputState {
+    pub(super) fn retain_selection(
+        &mut self,
+        selection: &mut Option<(GridPoint, GridPoint)>,
+        previous: &GridFrame,
+        next: &GridFrame,
+    ) {
+        let range = (*selection).or_else(|| {
+            self.drag_anchor
+                .filter(|drag| !drag.worker_selection)
+                .map(|drag| (drag.start, drag.start))
+        });
+        if let Some((start, end)) = range
+            && !next.preserves_selection(previous, start, end)
+        {
+            *selection = None;
+            self.drag_anchor = None;
+        }
+    }
+
     fn selection_click_count(&mut self, click_count: usize) -> usize {
         if click_count <= self.ignored_click_count {
             self.ignored_click_count = 0;
@@ -1338,6 +1360,50 @@ impl EntityInputHandler for TerminalPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_selection_tracks_selected_text_across_frames() -> anyhow::Result<()> {
+        use crate::terminal::grid::GridRenderer;
+        use ghostty_vt::{
+            Terminal,
+            terminal::{Options, ScrollViewport},
+        };
+
+        let mut term = Terminal::new(Options {
+            cols: 10,
+            rows: 2,
+            ..Default::default()
+        })?;
+        let mut renderer = GridRenderer::new()?;
+        term.vt_write(b"first\r\nsecond");
+        let initial = renderer.capture(&term)?;
+        let start = GridPoint { row: 0, col: 4 };
+        let end = GridPoint { row: 0, col: 0 };
+        let mut selection = Some((start, end));
+        let mut input = InputState::default();
+
+        term.vt_write(b"!\x1b[1;7H*\x1b[2;1H");
+        let unrelated = renderer.capture(&term)?;
+        input.retain_selection(&mut selection, &initial, &unrelated);
+        assert_eq!(selection, Some((start, end)));
+
+        term.vt_write(b"\r\nthird");
+        let live = renderer.capture(&term)?;
+        input.retain_selection(&mut selection, &unrelated, &live);
+        assert!(selection.is_none());
+
+        term.scroll_viewport(ScrollViewport::Top);
+        let history = renderer.capture(&term)?;
+        selection = Some((start, end));
+        input.drag_anchor = Some(SelectionDrag {
+            start,
+            worker_selection: false,
+        });
+        input.retain_selection(&mut selection, &live, &history);
+        assert!(selection.is_none());
+        assert!(input.drag_anchor.is_none());
+        Ok(())
+    }
 
     #[test]
     fn only_risky_terminal_text_requires_paste_confirmation() {

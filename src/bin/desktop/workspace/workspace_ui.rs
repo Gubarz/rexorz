@@ -644,17 +644,10 @@ impl WorkspaceUi {
             .filter(|b| b.creator_name == "com.superlogical.terminal")
             .map(|b| b.block_id.as_str())
             .collect();
-        if let (Some(session), Some(state)) = (&session, &self.connection.session.state) {
+        if let Some(state) = &self.connection.session.state {
             self.connection
                 .pane_registry
-                .output_watches
-                .retain(|id, watches| {
-                    if id == session {
-                        watches.retain(|block, _| live.contains(block.as_str()));
-                    }
-                    state.sessions.iter().any(|entry| entry.session_id == *id)
-                        && !watches.is_empty()
-                });
+                .prune_output_watches(state, |block| live.contains(block));
         }
         use reconciliation::PaneAction;
         let plan = reconciliation::plan_panes(

@@ -220,6 +220,24 @@ impl ConnectionSession {
 }
 
 impl PaneRegistry {
+    pub(super) fn prune_output_watches(
+        &mut self,
+        state: &WorkspaceState,
+        live: impl Fn(&str) -> bool,
+    ) {
+        // Only the selected session has a complete live pane set.
+        self.output_watches.retain(|session, watches| {
+            if state
+                .view
+                .as_ref()
+                .is_some_and(|v| &v.session_id == session)
+            {
+                watches.retain(|block, _| live(block));
+            }
+            !watches.is_empty() && state.sessions.iter().any(|s| &s.session_id == session)
+        });
+    }
+
     fn keep_panes(&mut self, session: &ConnectionSession, remaining: &mut usize, cx: &mut App) {
         let view = session.state.as_ref().and_then(|state| state.view.as_ref());
         let active = session
@@ -509,17 +527,17 @@ impl WorkspaceUi {
                     host.pane_registry.saved_screens.clear();
                     host.pane_registry.pane_errors.clear();
                 }
-                let live = |id: &String| {
+                let live = |id: &str| {
                     active.is_some_and(|view| {
                         view.windows
                             .iter()
                             .flat_map(|tab| &tab.layers)
                             .flat_map(|layer| &layer.blocks)
-                            .any(|pane| pane.block_id == *id)
+                            .any(|pane| pane.block_id == id)
                     })
                 };
                 host.pane_registry.terminals.retain(|id, _| live(id));
-                host.pane_registry.output_watches.retain(|id, _| live(id));
+                host.pane_registry.prune_output_watches(&state, live);
                 host.session.tab_selection.prune(&state);
                 host.port_forwards
                     .update(cx, |forwards, cx| forwards.reconcile_sources(&state, cx));
@@ -613,6 +631,39 @@ fn warm_selection<T: Eq + std::hash::Hash>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_prunes_blocks_only_in_the_selected_session() {
+        let mut state = WorkspaceState::default();
+        state.sessions = ["current", "other"]
+            .map(|id| rex_api::workspace::SessionInfo {
+                session_id: id.into(),
+                label: String::new(),
+            })
+            .into();
+        state.view = Some(
+            serde_json::from_value(serde_json::json!({
+                "session_id": "current", "revision": 1
+            }))
+            .unwrap(),
+        );
+        let mut panes = PaneRegistry::default();
+        for session in ["current", "other", "removed"] {
+            panes.output_watches.insert(
+                session.into(),
+                HashMap::from([
+                    ("live".into(), Arc::default()),
+                    ("unknown".into(), Arc::default()),
+                ]),
+            );
+        }
+
+        panes.prune_output_watches(&state, |id| id == "live");
+        assert_eq!(panes.output_watches["current"].len(), 1);
+        assert!(panes.output_watches["current"].contains_key("live"));
+        assert_eq!(panes.output_watches["other"].len(), 2);
+        assert!(!panes.output_watches.contains_key("removed"));
+    }
 
     #[test]
     fn background_panes_use_one_budget_and_distinct_host_scopes() {

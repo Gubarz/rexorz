@@ -633,9 +633,9 @@ impl Worker {
                             read_only,
                         ));
                         tokio::select! {
-                            // Finish input that was queued immediately before the window closed.
+                            // Even if the input drain times out, close must release the workspace stream.
                             _ = &mut stopping => time::timeout(Duration::from_secs(2), handling)
-                                .await.context("timed out detaching from Rex")?,
+                                .await.context("timed out detaching from Rex").flatten(),
                             result = &mut handling => result,
                         }
                     };
@@ -1001,7 +1001,6 @@ async fn follow(
                         if copy.take().is_some() || mirror.terminal().is_some_and(|t|t.selection().ok().flatten().is_some()) {
                             output.send(Update::CopyStopped(None)).await?;
                         }
-                        search = None;
                         mouse_selection = None;
                         mirror = TerminalMirror::new(attachment.channel_nonce());
                         if !read_pane_snapshot(attachment, &mut mirror, output, progress).await? {
@@ -1014,10 +1013,15 @@ async fn follow(
                         frames = FrameCapture::attach(&mut mirror, next_frame)?;
                         compression = ScrollbackCompression::default();
                         let terminal = mirror.terminal().context("terminal missing after snapshot")?;
+                        if let Some(active) = &mut search {
+                            let mut next = Search::new(terminal)?;
+                            next.set_needle(terminal, active.needle()?)?;
+                            *active = next;
+                        }
                         grid_size = (terminal.cols()?, terminal.rows()?);
                         resize_redraw = None;
                         image_frame_due = None;
-                        scrolled = false;
+                        scrolled = search.is_some();
                         scroll_fraction = 0.;
                     }
                     DataStep::Closed => {

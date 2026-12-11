@@ -413,6 +413,13 @@ impl TerminalPane {
                                 if let Some(previous) = pane.displayed_frame() {
                                     frame.replace_images(previous, window);
                                 }
+                                if let Some(previous) = &pane.frame {
+                                    pane.input.retain_selection(
+                                        &mut pane.selection,
+                                        previous,
+                                        &frame,
+                                    );
+                                }
                                 pane.saved_screen = None;
                                 if pane.frame.is_none() {
                                     pane.status = None;

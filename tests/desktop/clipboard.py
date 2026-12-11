@@ -193,8 +193,19 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
             f"{label} restored the selected text", lambda: copied("clipboard") == marker
         )
 
+    send(
+        source,
+        "printf '\\033[2J\\033[HREPLACED_TEXT\\033[48;2;68;113;146m      \\033[0m\\n'\n",
+    )
+    until(
+        "new output replaced the selected cells",
+        lambda: colored_cells((0, 0, 460, 610), (68, 113, 146)),
+    )
+    key("Control_L", "Shift_L", "c")
     click(700, 145)
     until("destination pane focus", lambda: focused() == destination)
+    after_output = copied("clipboard")
+    assert after_output == marker, after_output
     expected = bytearray()
 
     def expect_paste(text):

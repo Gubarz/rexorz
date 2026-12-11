@@ -910,13 +910,10 @@ impl GridFrame {
         self.cursor_visible = true;
     }
 
-    pub fn selected_text(&self, a: GridPoint, b: GridPoint) -> String {
+    fn selected_rows(&self, a: GridPoint, b: GridPoint) -> impl Iterator<Item = (&str, bool)> {
         let (start, end) = self.endpoints(a, b);
-        let mut result = String::new();
-        for y in start.row..=end.row {
-            let Some(row) = self.lines.get(usize::from(y)) else {
-                break;
-            };
+        (start.row..=end.row).map_while(move |y| {
+            let row = self.lines.get(usize::from(y))?;
             let last = if y == end.row {
                 (usize::from(end.col) + 1).min(row.cells.len())
             } else {
@@ -937,8 +934,22 @@ impl GridFrame {
             } else {
                 occupied
             };
-            result.push_str(row.text_at(first..limit));
-            if y < end.row && !row.soft_wrap {
+            Some((row.text_at(first..limit), y < end.row && !row.soft_wrap))
+        })
+    }
+
+    pub(super) fn preserves_selection(&self, previous: &Self, a: GridPoint, b: GridPoint) -> bool {
+        self.alternate_screen == previous.alternate_screen
+            && self.cell_at(a).is_some()
+            && self.cell_at(b).is_some()
+            && self.selected_rows(a, b).eq(previous.selected_rows(a, b))
+    }
+
+    pub fn selected_text(&self, a: GridPoint, b: GridPoint) -> String {
+        let mut result = String::new();
+        for (text, newline) in self.selected_rows(a, b) {
+            result.push_str(text);
+            if newline {
                 result.push('\n');
             }
         }
