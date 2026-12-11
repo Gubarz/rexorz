@@ -11,7 +11,13 @@ pub(crate) const TERMINAL_INPUT: u64 = 35;
 pub(crate) const TERMINAL_FORMAT_AREA: u64 = 37;
 pub(crate) const BLOCK_OWNERSHIP: u64 = 1;
 pub(crate) const LISTENING_PORTS: u64 = 15;
+pub(crate) const UNDO_CLOSE: u64 = 20;
+pub(crate) const WINDOW_TRANSFER: u64 = 22;
+pub(crate) const PROGRAM_RESUME: u64 = 24;
 pub(crate) const IDEMPOTENT_CREATION: u64 = 26;
+pub(crate) const SESSION_FORWARDING: u64 = 29;
+pub(crate) const DEVICE_PAIRING: u64 = 30;
+pub(crate) const TAILSCALE_OUTBOUND: u64 = 32;
 
 pub(super) fn negotiated(welcome: &Value) -> Result<u64> {
     let revision = welcome
@@ -77,19 +83,19 @@ pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Resul
         "com.superlogical.terminal.download_begin" => 13,
         "com.superlogical.terminal.ports" => LISTENING_PORTS,
         "focus_history.reverse" => 19,
-        "client.undo_close" => 20,
+        "client.undo_close" => UNDO_CLOSE,
         "com.superlogical.terminal.input" => TERMINAL_INPUT,
         "com.superlogical.terminal.format" if payload["args"].get("area").is_some() => {
             TERMINAL_FORMAT_AREA
         }
-        "server.tailscale.enable" if payload.get("outbound").is_some() => 32,
-        "session.transfer_window" => 22,
-        "com.superlogical.terminal.program_resume_records" => 24,
+        "server.tailscale.enable" if payload.get("outbound").is_some() => TAILSCALE_OUTBOUND,
+        "session.transfer_window" => WINDOW_TRANSFER,
+        "com.superlogical.terminal.program_resume_records" => PROGRAM_RESUME,
         "server.pairing.open"
         | "server.pairing.confirm"
         | "server.pairing.reject"
         | "server.pairing.close"
-        | "server.pairing.remove" => 30,
+        | "server.pairing.remove" => DEVICE_PAIRING,
         _ => 0,
     };
     require(revision, minimum, method)?;

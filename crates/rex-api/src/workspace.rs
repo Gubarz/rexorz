@@ -73,15 +73,63 @@ impl ServerIdentity {
     }
 
     pub fn supports_undo_close(&self) -> bool {
-        self.api_revision >= 20
+        self.api_revision >= revision::UNDO_CLOSE
     }
 
     pub fn supports_window_transfer(&self) -> bool {
-        self.api_revision >= 22
+        self.api_revision >= revision::WINDOW_TRANSFER
     }
 
     pub fn supports_program_resume(&self) -> bool {
-        self.api_revision >= 24
+        self.api_revision >= revision::PROGRAM_RESUME
+    }
+
+    pub fn supports_resume_rules(&self) -> bool {
+        self.supports_program_resume()
+    }
+
+    pub fn supports_listening_ports(&self) -> bool {
+        self.api_revision >= revision::LISTENING_PORTS
+    }
+
+    pub fn supports_ssh_agent_forwarding(&self) -> bool {
+        self.api_revision >= revision::SESSION_FORWARDING
+    }
+
+    pub fn supports_socket_forwarding(&self) -> bool {
+        self.api_revision >= revision::SESSION_FORWARDING
+    }
+
+    pub fn supports_device_pairing(&self) -> bool {
+        self.api_revision >= revision::DEVICE_PAIRING
+    }
+}
+
+/// Revision information advertised by `server.status`, independent of a workspace connection.
+#[derive(Clone, Copy, Debug)]
+pub struct ServerStatus {
+    api_revision: Option<u64>,
+}
+
+impl ServerStatus {
+    pub fn from_json(status: &Value) -> Option<Self> {
+        let api_revision = match status.as_object()?.get("api_revision") {
+            Some(value) => Some(value.as_u64()?),
+            None => None,
+        };
+        Some(Self { api_revision })
+    }
+
+    pub fn api_revision(self) -> Option<u64> {
+        self.api_revision
+    }
+
+    pub fn supports_resume_rules(self) -> bool {
+        self.api_revision.unwrap_or_default() >= revision::PROGRAM_RESUME
+    }
+
+    pub fn supports_tailscale_outbound(self) -> bool {
+        self.api_revision.unwrap_or_default() >= revision::TAILSCALE_OUTBOUND
     }
 }
 
@@ -2531,6 +2579,60 @@ fn sessions(response: &mut Value) -> Result<Vec<SessionInfo>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_capabilities_start_at_their_negotiated_revisions() {
+        let capabilities = [
+            (
+                15,
+                ServerIdentity::supports_listening_ports as fn(&ServerIdentity) -> bool,
+            ),
+            (20, ServerIdentity::supports_undo_close),
+            (22, ServerIdentity::supports_window_transfer),
+            (24, ServerIdentity::supports_program_resume),
+            (24, ServerIdentity::supports_resume_rules),
+            (29, ServerIdentity::supports_ssh_agent_forwarding),
+            (29, ServerIdentity::supports_socket_forwarding),
+            (30, ServerIdentity::supports_device_pairing),
+            (37, ServerIdentity::supports_visible_screen_capture),
+        ];
+        for (minimum, supports) in capabilities {
+            let mut server = ServerIdentity {
+                api_revision: minimum - 1,
+                ..ServerIdentity::default()
+            };
+            assert!(!supports(&server), "before revision {minimum}");
+            server.api_revision = minimum;
+            assert!(supports(&server), "at revision {minimum}");
+        }
+    }
+
+    #[test]
+    fn server_status_preserves_missing_and_invalid_revisions() -> Result<()> {
+        let unversioned =
+            ServerStatus::from_json(&json!({})).context("server status without a revision")?;
+        assert_eq!(unversioned.api_revision(), None);
+        assert!(!unversioned.supports_resume_rules());
+        assert!(!unversioned.supports_tailscale_outbound());
+        assert!(ServerStatus::from_json(&Value::Null).is_none());
+        for invalid in [json!(null), json!("24"), json!(-1), json!(24.5)] {
+            assert!(ServerStatus::from_json(&json!({"api_revision": invalid})).is_none());
+        }
+        for (revision, resume, outbound) in [
+            (23, false, false),
+            (24, true, false),
+            (31, true, false),
+            (32, true, true),
+            (38, true, true),
+        ] {
+            let status = ServerStatus::from_json(&json!({"api_revision": revision}))
+                .context("server status with advertised revision")?;
+            assert_eq!(status.api_revision(), Some(revision));
+            assert_eq!(status.supports_resume_rules(), resume);
+            assert_eq!(status.supports_tailscale_outbound(), outbound);
+        }
+        Ok(())
+    }
 
     #[test]
     fn directory_labels_use_the_panes_home_and_decode_osc7_only() {

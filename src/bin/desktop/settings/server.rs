@@ -6,7 +6,7 @@ use device_policy::DevicePolicy;
 use rex_client::{
     connection::call_api,
     remote::operations::{ResumeRules, resume_rules, server_build, tailscale_address},
-    workspace::{ServerBuild, WorkspaceState},
+    workspace::{ServerBuild, ServerStatus, WorkspaceState},
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -135,42 +135,35 @@ impl Settings {
             .server_resume_state(&self.server.target.socket)
     }
 
-    fn resume_revision(&self, workspace: Option<&WorkspaceState>) -> Option<u64> {
+    fn resume_support(&self, workspace: Option<&WorkspaceState>) -> Option<bool> {
         workspace
-            .map(|state| state.server.api_revision)
+            .map(|state| state.server.supports_resume_rules())
             .or_else(|| {
-                match self
-                    .server
+                self.server
                     .status
-                    .as_ref()?
-                    .as_object()?
-                    .get("api_revision")
-                {
-                    Some(value) => value.as_u64(),
-                    None => Some(0),
-                }
+                    .as_ref()
+                    .and_then(ServerStatus::from_json)
+                    .map(ServerStatus::supports_resume_rules)
             })
     }
 
     pub(super) fn show_resume_rules(&self, cx: &App) -> bool {
         cfg!(target_os = "linux")
             && self.server.target.writable
-            && self
-                .resume_revision(self.resume_workspace(cx))
-                .is_some_and(|rev| rev >= 24)
+            && self.resume_support(self.resume_workspace(cx)) == Some(true)
     }
 
     pub(super) fn restore_sections(&self, cx: &App) -> Vec<(&'static str, Vec<RestoreRow>)> {
         let workspace = self.resume_workspace(cx);
-        let revision = self.resume_revision(workspace);
+        let resume_supported = self.resume_support(workspace);
         let pane_status = "Pane Resume Status";
         let mut rows = Vec::new();
-        match (revision, workspace) {
-            (Some(rev), _) if rev < 24 => rows.push(RestoreRow::new(
+        match (resume_supported, workspace) {
+            (Some(false), _) => rows.push(RestoreRow::new(
                 pane_status,
                 "Requires Rex Server Preview 25 (API revision 24)",
             )),
-            (Some(_), Some(state)) => {
+            (Some(true), Some(state)) => {
                 let (ready, blocked) = state.resume_counts();
                 let summary = if ready + blocked == 0 {
                     "No live resume records".into()
@@ -213,7 +206,7 @@ impl Settings {
             _ => rows.push(RestoreRow::new(pane_status, "Waiting for the workspace")),
         }
         let mut sections = vec![("Session Restore", rows)];
-        if self.server.target.writable && revision.is_some_and(|rev| rev >= 24) {
+        if self.server.target.writable && resume_supported == Some(true) {
             let rules = match &self.server.resume_rules {
                 Some(Ok(summary)) => {
                     let mut rows: Vec<_> = summary
@@ -349,18 +342,19 @@ impl Settings {
                     call_api(&socket, "server.status", None, json!({})).await?,
                 ))
             })?;
-            let rules =
-                if inspect_config && status["api_revision"].as_u64().is_some_and(|rev| rev >= 24) {
-                    Some(
-                        status["pid"]
-                            .as_u64()
-                            .context("Rex did not report a PID for the local server")
-                            .and_then(|pid| resume_rules(&socket, pid))
-                            .map_err(|error| error.to_string()),
-                    )
-                } else {
-                    None
-                };
+            let rules = if inspect_config
+                && ServerStatus::from_json(&status).is_some_and(ServerStatus::supports_resume_rules)
+            {
+                Some(
+                    status["pid"]
+                        .as_u64()
+                        .context("Rex did not report a PID for the local server")
+                        .and_then(|pid| resume_rules(&socket, pid))
+                        .map_err(|error| error.to_string()),
+                )
+            } else {
+                None
+            };
             if let Some(result) = result
                 && let Some(auth_url) = result?["tailscale"]["auth_url"].as_str()
                 && status["tailscale"]["state"] == "needs_login"
@@ -389,7 +383,8 @@ impl Settings {
                             && !inspect_config
                             && view.server.resume_rules.is_none()
                             && view.server.target.writable
-                            && status["api_revision"].as_u64().is_some_and(|rev| rev >= 24);
+                            && ServerStatus::from_json(&status)
+                                .is_some_and(ServerStatus::supports_resume_rules);
                         let should_inspect_policy =
                             refresh && !local_policy && view.server.target.writable;
                         view.server.status = Some(status);
@@ -508,6 +503,7 @@ impl Settings {
     pub(super) fn server_panel(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let pending = self.server.task.is_some();
         let status = self.server.status.as_ref().unwrap_or(&Value::Null);
+        let server_status = ServerStatus::from_json(status);
         let tail = &status["tailscale"];
         let state = tail["state"].as_str().unwrap_or("");
         let enabled = !matches!(state, "" | "disabled");
@@ -543,7 +539,7 @@ impl Settings {
                 overview = overview.child(Self::value_row("Uptime", Self::muted(&text, c)));
             }
         }
-        if let Some(rev) = status["api_revision"].as_u64() {
+        if let Some(rev) = server_status.and_then(ServerStatus::api_revision) {
             overview = overview.child(Self::value_row(
                 "Compatibility",
                 Self::muted(&format!("Server API revision {rev}"), c),
@@ -679,10 +675,9 @@ impl Settings {
                 .allow_members
                 .unwrap_or_else(|| tail["allow_tailnet_members"].as_bool().unwrap_or(false))
         };
-        let outbound = status["api_revision"]
-            .as_u64()
-            .filter(|&rev| rev >= 32)
-            .map(|_| {
+        let outbound = server_status
+            .is_some_and(ServerStatus::supports_tailscale_outbound)
+            .then(|| {
                 if enabled {
                     tail["outbound"].as_bool().unwrap_or(false)
                 } else {

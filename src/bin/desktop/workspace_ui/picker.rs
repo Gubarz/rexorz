@@ -378,22 +378,22 @@ impl WorkspaceUi {
                     action: "client.host.forward_port".into(),
                     args: json!({"new":true}),
                 }];
-                if let Some(state) = &self.state
-                    && state.server.api_revision >= 29
-                {
+                if let Some(state) = &self.state {
                     let windows_server = state
                         .server
                         .build
                         .as_ref()
                         .is_some_and(|build| build.platform.starts_with("windows"));
-                    if cfg!(unix) && !windows_server {
+                    if cfg!(unix) && !windows_server && state.server.supports_ssh_agent_forwarding()
+                    {
                         rows.push(Choice {
                             title: "Forward SSH agent to this session".into(),
                             action: String::new(),
                             args: json!({"agent_forward": true}),
                         });
                     }
-                    if cfg!(unix) || !windows_server {
+                    if (cfg!(unix) || !windows_server) && state.server.supports_socket_forwarding()
+                    {
                         for (title, remote) in [
                             ("Listen on this machine (port or socket)…", false),
                             ("Listen on the server (port or socket)…", true),

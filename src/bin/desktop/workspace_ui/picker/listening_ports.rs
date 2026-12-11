@@ -99,7 +99,7 @@ impl WorkspaceUi {
     pub(in super::super) fn listening_ports_available(&self, pane: Option<&str>) -> bool {
         self.commands.is_some()
             && self.state.as_ref().is_some_and(|state| {
-                state.server.api_revision >= listening_ports::MIN_REVISION
+                state.server.supports_listening_ports()
                     && state.view.as_ref().is_some_and(|view| {
                         terminal_panes(view)
                             .any(|(_, block)| pane.is_none_or(|id| block.block_id == id))
@@ -179,7 +179,7 @@ impl WorkspaceUi {
         let state = self.state.as_ref()?;
         if self.commands.is_none()
             || self.connection.id != ports.host
-            || state.server.api_revision < listening_ports::MIN_REVISION
+            || !state.server.supports_listening_ports()
         {
             return None;
         }

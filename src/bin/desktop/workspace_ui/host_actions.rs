@@ -33,7 +33,9 @@ impl WorkspaceUi {
                     && self.local_connection
                     && self.state.as_ref()?.server.pid.is_some()
             }
-            "client.pair_device" => writable && self.state.as_ref()?.server.api_revision >= 30,
+            "client.pair_device" => {
+                writable && self.state.as_ref()?.server.supports_device_pairing()
+            }
             "client.host.forward_port" => writable && self.state.as_ref()?.view.is_some(),
             "client.host.listening_ports" => self.listening_ports_available(None),
             "client.host.disconnect" => self.host_connections().any(|host| !host.local_connection),

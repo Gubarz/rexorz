@@ -1,4 +1,6 @@
-use crate::connection::{RequestRejected, WorkspaceControl, control_socket_with_revision};
+use crate::connection::{
+    RequestRejected, WorkspaceControl, control_socket_with_revision, revision,
+};
 use anyhow::{Result, ensure};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
@@ -13,7 +15,7 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
 
-pub const MIN_REVISION: u64 = 15;
+pub const MIN_REVISION: u64 = revision::LISTENING_PORTS;
 pub const MAX_PANES: usize = 64;
 const EVENTS_REVISION: u64 = 16;
 const MAX_PORTS: usize = 128;
