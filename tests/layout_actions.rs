@@ -26,6 +26,21 @@ fn panes(tab: &WorkspaceWindow) -> Vec<&str> {
         .collect()
 }
 
+fn attached(server: &Server, session: &str) -> Result<bool> {
+    let reply: serde_json::Value = serde_json::from_str(&server.rex(&[
+        "api",
+        "call",
+        "-s",
+        session,
+        "session.list_clients",
+    ])?)?;
+    Ok(reply["clients"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|client| client["info"]["name"] == "rexorz"))
+}
+
 #[tokio::test]
 async fn undo_close_and_transfer_preserve_the_live_terminal() -> Result<()> {
     let server = Server::start()?;
@@ -114,21 +129,7 @@ async fn undo_close_and_transfer_preserve_the_live_terminal() -> Result<()> {
     assert_ne!(source_tab, tab);
     app.apply(WorkspaceAction::SelectSession(destination.clone()))
         .await?;
-    let source_attached = || -> Result<bool> {
-        let reply: serde_json::Value = serde_json::from_str(&server.rex(&[
-            "api",
-            "call",
-            "-s",
-            &source,
-            "session.list_clients",
-        ])?)?;
-        Ok(reply["clients"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|client| client["info"]["name"] == "rexorz"))
-    };
-    assert!(!source_attached()?);
+    assert!(!attached(&server, &source)?);
     app.apply(WorkspaceAction::Layout(LayoutAction::Tabs {
         session: source.clone(),
         windows: vec![tab.clone()],
@@ -136,7 +137,7 @@ async fn undo_close_and_transfer_preserve_the_live_terminal() -> Result<()> {
     }))
     .await?;
     assert!(
-        source_attached()?,
+        attached(&server, &source)?,
         "Undo Close must hold the inactive session"
     );
     app.apply(WorkspaceAction::UndoClose).await?;
@@ -159,7 +160,7 @@ async fn undo_close_and_transfer_preserve_the_live_terminal() -> Result<()> {
     app.apply(WorkspaceAction::SelectSession(destination.clone()))
         .await?;
     assert!(
-        !source_attached()?,
+        !attached(&server, &source)?,
         "leaving the restored session detaches it"
     );
     assert_eq!(
@@ -658,6 +659,192 @@ async fn autobalance_preserves_a_dragged_divider_and_rebalances_its_children() -
         .unwrap();
     assert!((root.ratio - 0.29).abs() < 0.0001);
     assert!((root.after.split.as_ref().unwrap().ratio - 0.5).abs() < 0.0001);
+    app.close().await?;
+    Ok(())
+}
+
+async fn three_tabs_with_middle_split(app: &mut Workspace) -> Result<String> {
+    app.apply(WorkspaceAction::NewSession).await?;
+    app.apply(WorkspaceAction::NewWindow).await?;
+    app.apply(WorkspaceAction::Split {
+        block_id: panes(&windows(app)[1])[0].to_owned(),
+        direction: Direction::Right,
+    })
+    .await?;
+    app.apply(WorkspaceAction::NewWindow).await?;
+    Ok(app
+        .state()
+        .view
+        .as_ref()
+        .context("session")?
+        .session_id
+        .clone())
+}
+
+#[tokio::test]
+async fn group_close_spares_new_and_moved_panes() -> Result<()> {
+    use std::time::Duration;
+
+    let server = Server::start()?;
+    let mut app = Workspace::open(&server.socket, None).await?;
+    let session = three_tabs_with_middle_split(&mut app).await?;
+    let kept = windows(&app)[2].window_id.clone();
+    let tabs = &windows(&app)[..2];
+    let anchor = panes(&tabs[1])[0].to_owned();
+    let moving = panes(&tabs[1])[1].to_owned();
+    let selected = tabs.iter().map(|tab| tab.window_id.clone()).collect();
+    let approved = tabs.iter().flat_map(panes).map(str::to_owned).collect();
+    let second = tabs[1].window_id.clone();
+    let mut other = Workspace::open(&server.socket, Some(&session)).await?;
+    let mut close = Box::pin(app.apply(WorkspaceAction::Layout(LayoutAction::Tabs {
+        session,
+        windows: selected,
+        operation: TabOperation::Close(Some(approved)),
+    })));
+
+    // Poll one RPC at a time so the second client can act between tab closes.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while windows(&other).len() == 3 {
+            assert!(futures_util::poll!(&mut close).is_pending());
+            other.apply(WorkspaceAction::Refresh).await?;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    assert_eq!(windows(&other).len(), 2);
+    other
+        .apply(WorkspaceAction::Layout(LayoutAction::MovePane {
+            window_id: second.clone(),
+            block_id: moving.clone(),
+            destination: Some(kept.clone()),
+        }))
+        .await?;
+    other
+        .apply(WorkspaceAction::Split {
+            block_id: anchor.clone(),
+            direction: Direction::Right,
+        })
+        .await?;
+    let tab = windows(&other)
+        .iter()
+        .find(|w| w.window_id == second)
+        .context("second tab")?;
+    let added = panes(tab)
+        .into_iter()
+        .find(|id| *id != anchor)
+        .context("new pane")?
+        .to_owned();
+    close.await?;
+    assert_eq!(order(&app), [&second, &kept]);
+    assert_eq!(panes(&windows(&app)[0]), [&added]);
+    assert!(panes(&windows(&app)[1]).contains(&moving.as_str()));
+    other.close().await?;
+    app.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn undo_holds_survive_session_switches_until_the_last_restore() -> Result<()> {
+    let server = Server::start()?;
+    let mut app = Workspace::open(&server.socket, None).await?;
+    if !app.state().server.supports_undo_close() {
+        return Ok(());
+    }
+    app.apply(WorkspaceAction::NewSession).await?;
+    let other = app
+        .state()
+        .view
+        .as_ref()
+        .context("first session")?
+        .session_id
+        .clone();
+    let session = three_tabs_with_middle_split(&mut app).await?;
+    let first = windows(&app)[0].window_id.clone();
+    let second = windows(&app)[1].window_id.clone();
+    app.apply(WorkspaceAction::Layout(LayoutAction::Tabs {
+        session: session.clone(),
+        windows: vec![first.clone(), second.clone()],
+        operation: TabOperation::Close(None),
+    }))
+    .await?;
+    // Group closes target individual panes, so each Undo restores one pane.
+    for expected in 1..=3 {
+        app.apply(WorkspaceAction::SelectSession(other.clone()))
+            .await?;
+        assert!(attached(&server, &session)?);
+        app.apply(WorkspaceAction::UndoClose).await?;
+        assert_eq!(windows(&app).iter().flat_map(panes).count(), expected + 1);
+    }
+    assert_eq!(order(&app)[..2], [&first, &second]);
+    let approved = panes(&windows(&app)[1])
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    app.apply(WorkspaceAction::SelectSession(other)).await?;
+    assert!(!attached(&server, &session)?);
+    app.apply(WorkspaceAction::Layout(LayoutAction::Tabs {
+        session,
+        windows: vec![second],
+        operation: TabOperation::Close(Some(approved)),
+    }))
+    .await?;
+    app.apply(WorkspaceAction::UndoClose).await?;
+    assert_eq!(panes(&windows(&app)[1]).len(), 1);
+    app.apply(WorkspaceAction::UndoClose).await?;
+    assert_eq!(panes(&windows(&app)[1]).len(), 2);
+    app.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn switching_releases_live_terminal_ownership_without_losing_tab_undo() -> Result<()> {
+    use rex_api::connection::Input;
+
+    let server = Server::start()?;
+    let mut app = Workspace::open(&server.socket, None).await?;
+    if !app.state().server.supports_undo_close() {
+        return Ok(());
+    }
+    let session = three_tabs_with_middle_split(&mut app).await?;
+    let live = panes(&windows(&app)[2])[0].to_owned();
+    let owner = || -> Result<serde_json::Value> {
+        let size: serde_json::Value = serde_json::from_str(&server.rex(&[
+            "api",
+            "call",
+            "-s",
+            &session,
+            "com.superlogical.terminal.size",
+            &serde_json::json!({"block_id":live, "args":{}}).to_string(),
+        ])?)?;
+        Ok(size["owner"].clone())
+    };
+    let mut data = app.open_terminal(&session, &live).await?;
+    app.terminal_input(
+        &session,
+        &live,
+        Input::Resize {
+            cols: 80,
+            rows: 24,
+            cell_width_px: 9,
+            cell_height_px: 18,
+        },
+    )
+    .await?;
+    assert!(owner()?.is_string());
+    let tab = &windows(&app)[1];
+    let split = tab.layers[0].layout.clone();
+    app.apply(WorkspaceAction::Layout(LayoutAction::Tabs {
+        session: session.clone(),
+        windows: vec![tab.window_id.clone()],
+        operation: TabOperation::Close(None),
+    }))
+    .await?;
+    app.apply(WorkspaceAction::NewSession).await?;
+    data.close().await?;
+    app.release_terminal(&session, &live).await?;
+    assert!(owner()?.is_null());
+    app.apply(WorkspaceAction::UndoClose).await?;
+    assert_eq!(windows(&app)[1].layers[0].layout, split);
     app.close().await?;
     Ok(())
 }

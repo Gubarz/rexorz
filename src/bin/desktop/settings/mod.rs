@@ -603,13 +603,27 @@ impl Settings {
         cx.notify();
     }
 
+    fn persist_preference(change: Change, cx: &App) -> impl Future<Output = Result<()>> + use<> {
+        let queued = cx.global::<Preferences>().set_persisted(change);
+        async move {
+            use anyhow::Context as _;
+            queued?.await.context("Preference writer stopped")?
+        }
+    }
+
     fn change(&mut self, change: Change, cx: &mut Context<Self>) {
-        self.error = cx
-            .global::<Preferences>()
-            .set(change)
-            .err()
-            .map(|err| format!("{err:#}"));
+        let save = Self::persist_preference(change, cx);
+        self.error = None;
         cx.notify();
+        cx.spawn(async move |view, cx| {
+            if let Err(error) = save.await {
+                let _ = view.update(cx, |settings, cx| {
+                    settings.error = Some(format!("Could not save setting. {error:#}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn options_list(
@@ -932,7 +946,9 @@ impl Settings {
                     prefs.appearance == mode,
                     c,
                     cx,
-                    move |view, cx| view.change(Change::Appearance(mode), cx),
+                    move |view, cx| {
+                        view.change(Change::Appearance(mode, cx.window_appearance()), cx)
+                    },
                 )
                 .px(px(2.))
                 .py(px(10.))

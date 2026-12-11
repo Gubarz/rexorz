@@ -288,7 +288,7 @@ impl Activity {
             });
             let enabled = status_option(&record.state).is_some_and(|id| prefs.flag(id));
             let ledger_key = format!("{}:{}", row.target.block, record.id);
-            let unseen = prefs.seen_activity.get(&ledger_key) != Some(&record.updated_at);
+            let unseen = prefs.activity_unseen(&ledger_key, &record.updated_at);
             let active = Some(&row.target.tab) == seen.as_ref();
             if active && unseen && record.state != "working" {
                 effects.seen.push((ledger_key, record.updated_at.clone()));
@@ -335,10 +335,10 @@ impl Activity {
             && status_option(&row.record.state).map_or_else(
                 || {
                     prefs.flag(opt::IDLE)
-                        || prefs
-                            .seen_activity
-                            .get(&format!("{}:{}", row.target.block, row.record.id))
-                            != Some(&row.record.updated_at)
+                        || prefs.activity_unseen(
+                            &format!("{}:{}", row.target.block, row.record.id),
+                            &row.record.updated_at,
+                        )
                 },
                 |id| prefs.flag(id),
             )

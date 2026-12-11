@@ -645,6 +645,24 @@ impl Drop for Preopened {
     }
 }
 
+struct OrderedScript {
+    id: u64,
+    action: String,
+    deadline: time::Instant,
+}
+
+async fn next_script(
+    scripts: &mut FuturesUnordered<impl Future<Output = Command>>,
+    ordered: Option<&OrderedScript>,
+) -> Result<Option<Command>> {
+    match ordered {
+        Some(script) => time::timeout_at(script.deadline, scripts.next())
+            .await
+            .context("timed out waiting for client.action"),
+        None => Ok(scripts.next().await),
+    }
+}
+
 async fn follow_workspace(
     workspace: &mut Workspace,
     preferred_session: &mut Option<String>,
@@ -746,7 +764,7 @@ async fn follow_workspace(
         let mut scripts = FuturesUnordered::new();
         let mut input_replies = FuturesUnordered::new();
         let mut focus_replies = FuturesOrdered::new();
-        let mut ordered_script = None::<(u64, String)>;
+        let mut ordered_script = None;
         let mut draining = false;
         let mut deferred = None;
         let mut geometry_receipts = Vec::new();
@@ -782,7 +800,7 @@ async fn follow_workspace(
                     draining = true;
                     continue;
                 }
-                script = scripts.next(), if !scripts.is_empty() => script,
+                script = next_script(&mut scripts, ordered_script.as_ref()), if !scripts.is_empty() => script?,
                 Some(opened) = openings.join_next(), if !openings.is_empty() => Some(opened?),
                 Some(capture) = custom.captures.join_next(), if !custom.captures.is_empty() => {
                     capture?;
@@ -804,7 +822,7 @@ async fn follow_workspace(
                     continue;
                 }
                 Some(name) = yielded.recv() => {
-                    if ordered_script.as_ref().is_some_and(|(_,action)| name.is_empty() || action==&name) {
+                    if ordered_script.as_ref().is_some_and(|script| name.is_empty() || script.action == name) {
                         ordered_script = None;
                     }
                     continue;
@@ -981,7 +999,11 @@ async fn follow_workspace(
                             )?;
                             // Preserve normal ordering until this action ends or Rex shows its
                             // prompt. A yielded action can finish after later command replies.
-                            ordered_script = Some((id, action));
+                            ordered_script = Some(OrderedScript {
+                                id,
+                                action,
+                                deadline: time::Instant::now() + Duration::from_secs(35),
+                            });
                             scripts.push(async move {
                                 let result = reply
                                     .await
@@ -1017,7 +1039,7 @@ async fn follow_workspace(
                     } => {
                         if ordered_script
                             .as_ref()
-                            .is_some_and(|(waiting, _)| *waiting == id)
+                            .is_some_and(|script| script.id == id)
                         {
                             ordered_script = None;
                         }
@@ -1805,6 +1827,44 @@ mod tests {
         split.close().await?;
         commands.release_terminal(&session, &sibling).await?;
         time::timeout(Duration::from_secs(2), commands.closed()).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unanswered_action_times_out_only_while_blocking_the_queue() -> Result<()> {
+        let ordered = OrderedScript {
+            id: 1,
+            action: "asking".into(),
+            deadline: time::Instant::now(),
+        };
+        let (respond, reply) = oneshot::channel();
+        let mut scripts = FuturesUnordered::new();
+        scripts.push(async move {
+            super::Command::ScriptFinished {
+                id: 1,
+                call_id: None,
+                result: reply.await.map_err(ApiError::from),
+            }
+        });
+        let expired = time::timeout(
+            Duration::from_secs(1),
+            next_script(&mut scripts, Some(&ordered)),
+        )
+        .await?;
+        assert!(matches!(expired, Err(error) if error.is::<time::error::Elapsed>()));
+
+        let yielded = next_script(&mut scripts, None);
+        tokio::pin!(yielded);
+        assert!(time::timeout(Duration::ZERO, &mut yielded).await.is_err());
+        respond.send(serde_json::Value::Null).unwrap();
+        assert!(matches!(
+            yielded.await?,
+            Some(super::Command::ScriptFinished {
+                id: 1,
+                result: Ok(_),
+                ..
+            })
+        ));
         Ok(())
     }
 

@@ -168,8 +168,19 @@ impl WorkspaceUi {
             cx.notify()
         })
         .detach();
-        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
-            .detach();
+        let mut system_dark = Appearance::System.is_dark(window.appearance());
+        cx.observe_window_appearance(window, move |_, window, cx| {
+            let dark = Appearance::System.is_dark(window.appearance());
+            let prefs = cx.global::<Preferences>();
+            if std::mem::replace(&mut system_dark, dark) != dark
+                && prefs.appearance == Appearance::System
+                && let Err(error) = prefs.set(Change::SystemAppearance(dark))
+            {
+                eprintln!("Could not apply theme appearance: {error:#}");
+            }
+            cx.notify()
+        })
+        .detach();
         cx.observe_global::<crate::workspace::hosts::RemoteHosts>(|ui, cx| {
             if ui.sidebar {
                 cx.notify();
@@ -644,17 +655,10 @@ impl WorkspaceUi {
             .filter(|b| b.creator_name == "com.superlogical.terminal")
             .map(|b| b.block_id.as_str())
             .collect();
-        if let (Some(session), Some(state)) = (&session, &self.connection.session.state) {
+        if let Some(state) = &self.connection.session.state {
             self.connection
                 .pane_registry
-                .output_watches
-                .retain(|id, watches| {
-                    if id == session {
-                        watches.retain(|block, _| live.contains(block.as_str()));
-                    }
-                    state.sessions.iter().any(|entry| entry.session_id == *id)
-                        && !watches.is_empty()
-                });
+                .prune_output_watches(state, |block| live.contains(block));
         }
         use reconciliation::PaneAction;
         let plan = reconciliation::plan_panes(

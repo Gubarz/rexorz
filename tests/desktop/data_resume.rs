@@ -148,10 +148,11 @@ async fn relay(
     listener: UnixListener,
     upstream: PathBuf,
     data_sockets: mpsc::UnboundedSender<AbortHandle>,
-    mut hold_first_data: Option<tokio::sync::oneshot::Receiver<()>>,
-    first_data_outage: Option<Duration>,
+    mut hold_data: Option<(usize, oneshot::Receiver<()>)>,
+    outage: Option<Duration>,
 ) -> Result<()> {
     let mut outage_until = None;
+    let mut data_count = 0;
     loop {
         let (mut client, _) = listener.accept().await?;
         let mut server = UnixStream::connect(&upstream).await?;
@@ -160,13 +161,18 @@ async fn relay(
             line.push(client.read_u8().await?);
         }
         let is_data = line.starts_with(b"GET /api/data ");
-        let hold = is_data.then(|| hold_first_data.take()).flatten();
+        let mut hold = None;
         if is_data {
             if outage_until.is_some_and(|until| time::Instant::now() < until) {
                 continue;
             }
-            if hold.is_some() {
-                outage_until = first_data_outage.map(|duration| time::Instant::now() + duration);
+            data_count += 1;
+            if hold_data
+                .as_ref()
+                .is_some_and(|(nth, _)| *nth == data_count)
+            {
+                hold = hold_data.take().map(|(_, signal)| signal);
+                outage_until = outage.map(|duration| time::Instant::now() + duration);
             }
         }
         let proxy = tokio::spawn(async move {
@@ -354,7 +360,7 @@ async fn recover_workspace_pane(remote: bool) -> Result<()> {
         listener,
         server.socket.clone(),
         sender,
-        remote.then_some(held),
+        remote.then_some((1, held)),
         remote.then_some(Duration::from_millis(2400)),
     ));
     let result = time::timeout(Duration::from_secs(15), exercise(&socket, receiver, remote)).await;
@@ -386,7 +392,7 @@ async fn split_pane_gets_its_snapshot_while_the_focused_stream_is_opening() -> R
         listener,
         server.socket.clone(),
         sender,
-        Some(held),
+        Some((1, held)),
         None,
     ));
     let result = time::timeout(Duration::from_secs(5), async {
@@ -448,6 +454,94 @@ async fn split_pane_gets_its_snapshot_while_the_focused_stream_is_opening() -> R
         let (mut first, ()) = tokio::try_join!(biased; focused, other)?;
         first.close().await?;
         commands.release_terminal(&view.session_id, focus).await?;
+        anyhow::Ok(())
+    })
+    .await;
+    proxy.abort();
+    result?
+}
+
+#[tokio::test]
+async fn shutdown_during_resume_releases_the_terminal_for_reopening() -> Result<()> {
+    Box::pin(interrupted_resume(true)).await
+}
+
+#[tokio::test]
+async fn fresh_snapshot_restores_the_active_search() -> Result<()> {
+    Box::pin(interrupted_resume(false)).await
+}
+
+async fn interrupted_resume(shutdown: bool) -> Result<()> {
+    let Some(server) = start_server()? else {
+        return Ok(());
+    };
+    server.rex(&[
+        "new",
+        "--shell=none",
+        "interrupted",
+        "--",
+        "/bin/sh",
+        "-c",
+        "echo first-marker; echo second-marker; exec sleep 30",
+    ])?;
+    let directory = tempfile::tempdir()?;
+    let socket = directory.path().join("relay.sock");
+    let listener = UnixListener::bind(&socket)?;
+    let (sender, mut sockets) = mpsc::unbounded_channel();
+    let (_release, held) = oneshot::channel();
+    let proxy = tokio::spawn(relay(
+        listener,
+        server.socket.clone(),
+        sender,
+        Some((2, held)),
+        None,
+    ));
+    let result = time::timeout(Duration::from_secs(10), async {
+        let (_workspace, updates) =
+            WorkspaceWorker::start(socket, None, false, WorkspaceLaunch::default())?;
+        let WorkspaceUpdate::Connected { state, commands } = updates.recv().await? else {
+            anyhow::bail!("workspace did not connect");
+        };
+        let view = state.view.context("missing session")?;
+        let session = view.session_id;
+        let block = view.windows[0]
+            .focused_block_id
+            .clone()
+            .context("missing terminal")?;
+        let (mut worker, inputs, mut frames) = Worker::start(
+            PaneTarget::Workspace {
+                connection: commands.clone(),
+                session: session.clone(),
+                block: block.clone(),
+            },
+            false,
+        )?;
+        inputs.send(Command::Find(Some("marker".into())))?;
+        while !matches!(frames.recv().await?, Update::Frame(frame) if frame.find.count == 2) {}
+        sockets.recv().await.context("initial data socket")?.abort();
+        let resume = sockets.recv().await.context("resume attempt")?;
+        if shutdown {
+            worker.shutdown();
+            let mut data = commands
+                .open_terminal(session.clone(), block.clone())
+                .await?;
+            data.close().await?;
+            commands.release_terminal(&session, &block).await?;
+        } else {
+            resume.abort();
+            sockets.recv().await.context("replacement data socket")?;
+            let Update::Frame(frame) = frames.recv().await? else {
+                anyhow::bail!("missing replacement frame");
+            };
+            assert_eq!(frame.find.count, 2);
+            let first = frame.find.selected.context("missing selected match")?;
+            inputs.send(Command::FindNext { previous: false })?;
+            let Update::Frame(next) = frames.recv().await? else {
+                anyhow::bail!("missing next match");
+            };
+            assert_ne!(next.find.selected.context("missing next match")?, first);
+        }
+        tokio::task::spawn_blocking(move || worker.close()).await??;
         anyhow::Ok(())
     })
     .await;

@@ -219,6 +219,13 @@ pub(super) enum Draft {
 }
 
 impl Draft {
+    fn snapshot(&self, cx: &App) -> (Option<usize>, String) {
+        match self {
+            Self::Choices { selected, .. } => (*selected, String::new()),
+            Self::Text { input, .. } => (None, input.read(cx).value().to_owned()),
+        }
+    }
+
     fn enum_choices<T: Copy + Default>(
         items: &[(&str, T)],
         current: T,
@@ -692,31 +699,48 @@ impl Settings {
         let Some(dialog) = self.dialog.as_mut() else {
             return;
         };
-        let result = dialog.change(cx).and_then(|change| match change {
-            Some(SettingChange::Preference(change)) => cx.global::<Preferences>().set(change),
-            Some(SettingChange::BarsPreset(preset)) => {
-                self.apply_bar_preset(preset, cx);
-                Ok(())
+        match dialog.change(cx) {
+            Ok(Some(SettingChange::Preference(change))) => {
+                let save = Self::persist_preference(change, cx);
+                let focus = dialog.focus.clone();
+                let submitted = dialog.draft.snapshot(cx);
+                cx.spawn_in(window, async move |view, cx| {
+                    let result = save.await;
+                    let _ = view.update_in(cx, |settings, window, cx| {
+                        let Some(dialog) = settings.dialog.as_mut() else {
+                            return;
+                        };
+                        // A slow write may finish after another edit or a new dialog.
+                        if dialog.focus != focus || dialog.draft.snapshot(cx) != submitted {
+                            return;
+                        }
+                        match result {
+                            Ok(()) => settings.dismiss_preference(window, cx),
+                            Err(error) => {
+                                dialog.error = Some(format!("Could not save setting. {error:#}"));
+                                cx.notify();
+                            }
+                        }
+                    });
+                })
+                .detach();
+                return;
             }
-            Some(SettingChange::Plugin(plugin, value)) => {
-                self.set_plugin_value(plugin, value, cx);
-                Ok(())
+            Ok(Some(SettingChange::BarsPreset(preset))) => self.apply_bar_preset(preset, cx),
+            Ok(Some(SettingChange::Plugin(plugin, value))) => {
+                self.set_plugin_value(plugin, value, cx)
             }
-            Some(SettingChange::CustomAction(action)) => {
-                self.custom_action_control(action, window, cx);
-                Ok(())
+            Ok(Some(SettingChange::CustomAction(action))) => {
+                self.custom_action_control(action, window, cx)
             }
-            None => Ok(()),
-        });
-        match result {
-            Ok(()) => self.dismiss_preference(window, cx),
+            Ok(None) => {}
             Err(error) => {
-                if let Some(dialog) = self.dialog.as_mut() {
-                    dialog.error = Some(format!("{error:#}"));
-                }
+                dialog.error = Some(format!("{error:#}"));
                 cx.notify();
+                return;
             }
         }
+        self.dismiss_preference(window, cx);
     }
 
     pub(super) fn preference_key(
@@ -1134,6 +1158,7 @@ impl Settings {
                                 .child(body)
                                 .children(dialog.error.as_ref().map(|error| {
                                     div()
+                                        .min_h(px(52.))
                                         .pt(px(8.))
                                         .text_size(px(13.))
                                         .text_color(rgb(if dark { 0xffafa5 } else { 0x9e2b20 }))

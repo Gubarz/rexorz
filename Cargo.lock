@@ -7932,7 +7932,6 @@ name = "zed-async-tar"
 version = "0.5.0-zed"
 dependencies = [
  "async-std",
- "filetime",
  "libc",
  "pin-project",
  "redox_syscall 0.2.16",

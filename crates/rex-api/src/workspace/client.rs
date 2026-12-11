@@ -47,7 +47,7 @@ pub struct Workspace {
     client_actions: Vec<(String, Value)>,
     requested_ownership: HashSet<String>,
     undo_close_seconds: u64,
-    undo_attachments: HashMap<String, Instant>,
+    undo_attachments: HashMap<String, HashMap<String, Instant>>,
     history_walk: Option<Walk>,
     pub(super) track_session_selection: bool,
     bootstrap_pending: bool,
@@ -614,7 +614,11 @@ impl Workspace {
     /// Wait for the next observable change. Call refresh to install the resulting snapshots.
     /// This method can be used as a cancellable branch in an event loop.
     pub async fn wait_for_change(&mut self) -> Result<()> {
-        let undo_expiry = self.undo_attachments.values().copied().min();
+        let undo_expiry = self
+            .undo_attachments
+            .values()
+            .map(|held| held.values().copied().min().unwrap_or_else(Instant::now))
+            .min();
         while self.pending.notifications.is_empty()
             && self.pending.block_events.is_empty()
             && self.pending.terminal_exits.is_empty()
@@ -660,12 +664,11 @@ impl Workspace {
         let view: SessionView = serde_json::from_value(attached["view"].take())
             .context("invalid Rex session attachment")?;
         ensure!(view.session_id == id, "wrong session in Rex attachment");
-        self.undo_attachments.remove(id);
         if let Some(old) = self.state.view.replace(view)
             && old.session_id != id
         {
+            self.release_session(&old.session_id).await?;
             self.requested_ownership.clear();
-            self.detach_session(&old.session_id).await?;
         }
         Ok(())
     }
@@ -1477,18 +1480,26 @@ impl Workspace {
             args["undoable"] = json!(true);
             DEFAULT_UNDO_CLOSE_SECS
         };
+        let target = args["block_id"]
+            .as_str()
+            .or_else(|| args["window_id"].as_str())
+            .map(str::to_owned);
         let closed = self.rpc(method, args).await;
-        if inactive && closed.is_ok() && method != "session.destroy" {
+        if closed.is_ok()
+            && let Some(target) = target
+        {
             // Leave time for an undo sent just before the server's deadline.
             let deadline = Instant::now() + Duration::from_secs(seconds + 5);
-            let held = self.undo_attachments.entry(session).or_insert(deadline);
-            *held = (*held).max(deadline);
+            self.undo_attachments
+                .entry(session)
+                .or_default()
+                .insert(target, deadline);
             return Ok(());
         }
         if attached_for_close {
-            let detached = self.detach_session(&session).await;
+            let detached = self.release_session(&session).await;
             if detached.is_err() {
-                self.undo_attachments.insert(session, Instant::now());
+                self.undo_attachments.entry(session).or_default();
             }
             closed?;
             return detached;
@@ -1496,11 +1507,19 @@ impl Workspace {
         closed.map(|_| ())
     }
 
-    async fn detach_session(&mut self, session: &str) -> Result<()> {
-        match self
-            .rpc("session.detach", json!({"session_id":session}))
-            .await
+    async fn release_session(&mut self, session: &str) -> Result<()> {
+        // Detaching frees the client's undoable panes. While those are held,
+        // give up ownership of all blocks so other viewers can resize them.
+        let method = if self
+            .undo_attachments
+            .get(session)
+            .is_some_and(|held| !held.is_empty())
         {
+            "session.disown_block"
+        } else {
+            "session.detach"
+        };
+        match self.rpc(method, json!({"session_id":session})).await {
             Ok(_) => Ok(()),
             Err(error)
                 if matches!(
@@ -1515,19 +1534,24 @@ impl Workspace {
     }
 
     async fn expire_undo_attachments(&mut self) -> Result<()> {
-        self.undo_attachments.retain(|id, _| {
-            self.state
-                .sessions
-                .iter()
-                .any(|session| &session.session_id == id)
-        });
         let now = Instant::now();
+        for held in self.undo_attachments.values_mut() {
+            held.retain(|_, deadline| *deadline > now);
+        }
         while let Some(session) = self
             .undo_attachments
             .iter()
-            .find_map(|(id, &deadline)| (deadline <= now).then(|| id.clone()))
+            .find_map(|(id, held)| held.is_empty().then(|| id.clone()))
         {
-            self.detach_session(&session).await?;
+            if self
+                .state
+                .view
+                .as_ref()
+                .is_none_or(|view| view.session_id != session)
+                && self.state.sessions.iter().any(|s| s.session_id == session)
+            {
+                self.release_session(&session).await?;
+            }
             self.undo_attachments.remove(&session);
         }
         Ok(())
@@ -1545,6 +1569,14 @@ impl Workspace {
         let session = result["session_id"]
             .as_str()
             .context("Rex did not return the reopened session")?;
+        if let Some(held) = self.undo_attachments.get_mut(session) {
+            for id in ["window_id", "block_id"]
+                .into_iter()
+                .filter_map(|key| result[key].as_str())
+            {
+                held.remove(id);
+            }
+        }
         if self
             .state
             .view
