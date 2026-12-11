@@ -162,6 +162,13 @@ impl TerminalMirror {
             terminal.scroll_viewport(ScrollViewport::Delta(delta));
         }
     }
+    /// Show the oldest retained scrollback.
+    pub fn scroll_to_top(&mut self) {
+        if let Some(terminal) = self.terminal.as_mut() {
+            terminal.scroll_viewport(ScrollViewport::Top);
+        }
+    }
+
     /// Rejoin the live screen after browsing local scrollback.
     pub fn scroll_to_bottom(&mut self) {
         if let Some(terminal) = self.terminal.as_mut() {

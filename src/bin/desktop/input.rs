@@ -59,6 +59,14 @@ fn single_char(s: &str) -> Option<char> {
     chars.next().is_none().then_some(ch)
 }
 
+fn paste_needs_confirmation(text: &str, bracketed: bool) -> bool {
+    text.chars().any(|ch| match ch {
+        '\r' | '\n' => !bracketed,
+        '\t' => false,
+        _ => ch.is_control(),
+    })
+}
+
 // GPUI exposes the logical key and typed text. Only a standard US layout has a
 // known ASCII-to-physical mapping. Other layouts still supply text for Rex bindings.
 pub(super) fn us_base(ch: char) -> char {
@@ -434,7 +442,7 @@ impl TerminalPane {
         let mods = stroke.modifiers;
         if stroke.key == "insert" && mods == Modifiers::shift() && self.preedit.is_empty() {
             if !event.is_held {
-                self.paste_primary(cx);
+                self.paste_primary(window, cx);
             }
             return;
         }
@@ -506,9 +514,52 @@ impl TerminalPane {
                 gpui::ClipboardEntry::String(value) => text.push_str(value.text()),
             }
         }
-        if !text.is_empty() {
-            self.send(Input::Paste(text), cx);
+        self.paste_text(text, window, cx);
+    }
+
+    fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if text.is_empty() || self.paste_pending {
+            return;
         }
+        let bracketed = self
+            .frame
+            .as_ref()
+            .is_some_and(|frame| frame.bracketed_paste);
+        if !cx
+            .global::<crate::Preferences>()
+            .flag(crate::options::terminal::WARN_BEFORE_PASTING)
+            || !paste_needs_confirmation(&text, bracketed)
+        {
+            self.send(Input::Paste(text), cx);
+            return;
+        }
+
+        let preview: String = text.chars().take(160).collect();
+        let suffix = if preview.len() < text.len() {
+            "…"
+        } else {
+            ""
+        };
+        let detail =
+            format!("This text may run commands as soon as it is pasted.\n\n{preview:?}{suffix}");
+        self.paste_pending = true;
+        let choice = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Paste into terminal?",
+            Some(&detail),
+            &["Cancel", "Paste"],
+            cx,
+        );
+        cx.spawn_in(window, async move |pane, cx| {
+            let paste = choice.await == Ok(1);
+            let _ = pane.update_in(cx, |pane, _, cx| {
+                pane.paste_pending = false;
+                if paste && pane.visible {
+                    pane.send(Input::Paste(text), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn forward_sequence(
@@ -745,22 +796,22 @@ impl TerminalPane {
             }
             cx.notify();
         } else if event.button == MouseButton::Middle {
-            self.paste_primary(cx);
+            self.paste_primary(window, cx);
         }
     }
 
     #[cfg(target_os = "linux")]
-    fn paste_primary(&mut self, cx: &mut Context<Self>) {
+    fn paste_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.read_only
             && !self.copy_input
             && let Some(text) = cx.read_from_primary().and_then(|item| item.text())
         {
-            self.send(Input::Paste(text), cx);
+            self.paste_text(text, window, cx);
         }
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn paste_primary(&mut self, _: &mut Context<Self>) {}
+    fn paste_primary(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 
     pub(super) fn copy_mouse_selection(&mut self, text: String, cx: &mut Context<Self>) {
         if cx
@@ -1232,6 +1283,22 @@ impl EntityInputHandler for TerminalPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_risky_terminal_text_requires_paste_confirmation() {
+        for text in ["", "git status", "café\tΩ"] {
+            assert!(!paste_needs_confirmation(text, false));
+            assert!(!paste_needs_confirmation(text, true));
+        }
+        for text in ["first\nsecond", "command\n", "command\r", "first\r\nsecond"] {
+            assert!(paste_needs_confirmation(text, false));
+            assert!(!paste_needs_confirmation(text, true));
+        }
+        for text in ["\x03", "\x1b", "\u{0085}"] {
+            assert!(paste_needs_confirmation(text, false));
+            assert!(paste_needs_confirmation(text, true));
+        }
+    }
 
     #[test]
     fn a_focus_press_does_not_start_a_selection_click_chain() {

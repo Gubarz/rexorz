@@ -270,6 +270,31 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
         flush=True,
     )
 
+    if not remote:
+
+        def backdrop():
+            image = ImageGrab.grab(
+                bbox=(45, 475, 46, 476), xdisplay=os.environ["DISPLAY"]
+            )
+            return image.getpixel((0, 0))
+
+        undimmed = backdrop()
+        risky = "paste with a control character\x07"
+        external_clip(risky.encode(), "UTF8_STRING")
+        until("clipboard contains risky text", lambda: copied("clipboard") == risky)
+        key("Control_L", "v")
+        until("unsafe paste prompt opened", lambda: backdrop() != undimmed)
+        assert received.read_bytes() == expected
+        key("Return")
+        until("default Cancel closed the paste prompt", lambda: backdrop() == undimmed)
+        assert received.read_bytes() == expected
+
+        external_clip(external.encode(), "UTF8_STRING")
+        until("safe clipboard restored", lambda: copied("clipboard") == external)
+        key("Control_L", "v")
+        expect_paste(external)
+        print("PASS risky paste canceled and paste shortcut worked again", flush=True)
+
     click(90, 118)
     until("image target shell focused", lambda: focused() == source)
     source_image = Image.new("RGB", (3, 2), "#3169d2")

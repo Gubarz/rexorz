@@ -40,7 +40,7 @@ pub use session_layout::{
     SessionLayoutTemplate, SplitDirection, TabTemplate, validate_terminal_env,
 };
 mod scratchpads;
-pub use scratchpads::{Scratchpad, ScratchpadRequest, valid_scratchpad_name};
+pub use scratchpads::{Scratchpad, ScratchpadKind, ScratchpadRequest, valid_scratchpad_name};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkspaceState {

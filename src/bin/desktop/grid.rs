@@ -561,6 +561,7 @@ impl GridRenderer {
             mouse_reporting: terminal.is_mouse_tracking()?,
             mouse_motion,
             mouse_drag: mouse_motion || terminal.mode(Mode::BUTTON_MOUSE)?,
+            bracketed_paste: terminal.mode(Mode::BRACKETED_PASTE)?,
             alternate_screen: terminal.active_screen()? == Screen::Alternate,
             alternate_scroll: terminal.active_screen()? == Screen::Alternate
                 && terminal.mode(Mode::ALT_SCROLL)?,
@@ -584,6 +585,7 @@ pub struct GridFrame {
     pub mouse_reporting: bool,
     pub mouse_motion: bool,
     pub mouse_drag: bool,
+    pub(super) bracketed_paste: bool,
     pub alternate_scroll: bool,
     pub(super) alternate_screen: bool,
     /// The IME anchor stays valid when an application hides the painted cursor.

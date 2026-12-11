@@ -4,8 +4,8 @@ use futures::channel::oneshot;
 
 use crate::{
     AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, PromptButton, PromptLevel, Render,
-    StatefulInteractiveElement, Styled, div, opaque_grey, white,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PromptButton, PromptLevel,
+    Render, StatefulInteractiveElement, Styled, div, opaque_grey, white,
 };
 
 use super::Window;
@@ -84,6 +84,10 @@ pub fn fallback_prompt_renderer(
         message: message.to_string(),
         detail: detail.map(ToString::to_string),
         actions: actions.to_vec(),
+        selected: actions
+            .iter()
+            .position(PromptButton::is_cancel)
+            .unwrap_or(0),
         focus: cx.focus_handle(),
     });
 
@@ -96,6 +100,7 @@ pub struct FallbackPromptRenderer {
     message: String,
     detail: Option<String>,
     actions: Vec<PromptButton>,
+    selected: usize,
     focus: FocusHandle,
 }
 
@@ -109,6 +114,30 @@ impl Render for FallbackPromptRenderer {
             .rounded_lg()
             .overflow_hidden()
             .p_3()
+            .on_key_down(cx.listener(|prompt, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                let count = prompt.actions.len();
+                match key.key.as_str() {
+                    "escape" => {
+                        if let Some(cancel) =
+                            prompt.actions.iter().position(PromptButton::is_cancel)
+                        {
+                            cx.emit(PromptResponse(cancel));
+                        }
+                    }
+                    "enter" | "return" | "space" if count > 0 => {
+                        cx.emit(PromptResponse(prompt.selected));
+                    }
+                    "tab" | "up" | "down" if count > 1 => {
+                        let backward = key.modifiers.shift || key.key == "up";
+                        let step = if backward { count - 1 } else { 1 };
+                        prompt.selected = (prompt.selected + step) % count;
+                        cx.notify();
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .child(
                 div()
                     .w_full()
@@ -117,23 +146,26 @@ impl Render for FallbackPromptRenderer {
                     .justify_around()
                     .child(div().overflow_hidden().child(self.message.clone())),
             )
-            .children(self.detail.clone().map(|detail| {
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .justify_around()
-                    .text_sm()
-                    .mb_2()
-                    .child(div().child(detail))
-            }))
+            .children(
+                self.detail
+                    .clone()
+                    .map(|detail| div().w_full().min_w_0().text_sm().mb_2().child(detail)),
+            )
             .children(self.actions.iter().enumerate().map(|(ix, action)| {
                 div()
                     .flex()
                     .flex_row()
                     .justify_around()
                     .border_1()
-                    .border_color(opaque_grey(0.2, 0.5))
+                    .border_color(opaque_grey(
+                        0.2,
+                        if ix == self.selected { 1.0 } else { 0.5 },
+                    ))
+                    .bg(if ix == self.selected {
+                        opaque_grey(0.2, 0.10)
+                    } else {
+                        white()
+                    })
                     .mt_1()
                     .rounded_xs()
                     .cursor_pointer()

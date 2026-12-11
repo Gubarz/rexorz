@@ -27,6 +27,7 @@ terminal_settings! {
     SMOOTH_SCROLL, "client.setting.terminal.scrolling.smooth", "Smooth Scrolling", Bool(false);
     SMOOTH_RESIZE, "client.setting.terminal.resizing.smooth", "Smooth Terminal Resizing", Bool(false);
     COPY_ON_SELECT, "client.setting.terminal.selection.copy_on_select", "Copy on Selection", Bool(true);
+    WARN_BEFORE_PASTING, "client.setting.terminal.selection.warn_before_pasting", "Warn Before Pasting", Bool(true);
     COPY_ANIMATION, "client.setting.terminal.selection.play_animation_on_copy", "Play Animation on Copy", Bool(false);
     SELECTION_FG, "client.setting.terminal.selection.foreground", "Selection Foreground", Color("");
     SELECTION_BG, "client.setting.terminal.selection.background", "Selection Background", Color("");

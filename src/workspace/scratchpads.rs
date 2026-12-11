@@ -5,13 +5,30 @@ use anyhow::Result;
 use serde_json::json;
 
 const LABEL_PREFIX: &str = "Scratchpad · ";
+const QUICK_TERMINAL_LABEL: &str = "Quick Terminal";
+const FLOAT_BOUNDS: [f32; 4] = [0.12, 0.14, 0.76, 0.68];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScratchpadRequest {
     pub session: String,
     pub window: String,
-    pub name: String,
-    pub create_only: bool,
+    pub kind: ScratchpadKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScratchpadKind {
+    Named { name: String, create_only: bool },
+    QuickTerminal,
+}
+
+impl WorkspaceLayer {
+    pub fn is_quick_terminal(&self) -> bool {
+        self.kind == "floating"
+            && self.blocks.iter().any(|block| {
+                block.creator_name == "com.superlogical.terminal"
+                    && block.label == QUICK_TERMINAL_LABEL
+            })
+    }
 }
 
 pub struct Scratchpad<'a> {
@@ -72,11 +89,11 @@ impl Workspace {
         let ScratchpadRequest {
             session,
             window,
-            name,
-            create_only,
+            kind,
         } = request;
-        let name = name.trim();
-        if !valid_scratchpad_name(name) {
+        if let ScratchpadKind::Named { name, .. } = &kind
+            && !valid_scratchpad_name(name)
+        {
             return Err(RequestRejected::local(
                 "invalid_name",
                 "Enter a name that fits a Rex pane label",
@@ -98,39 +115,55 @@ impl Workspace {
             .rpc("session.view", json!({"session_id":session}))
             .await?;
         let view: SessionView = serde_json::from_value(snapshot)?;
-        if !view.windows.iter().any(|tab| tab.window_id == window) {
+        let Some(tab) = view.windows.iter().find(|tab| tab.window_id == window) else {
             return Err(
                 RequestRejected::local("stale_target", "The selected tab has closed").into(),
             );
-        }
-        let mut matches = view
-            .scratchpads()
-            .filter(|scratchpad| scratchpad.name == name);
-        if let Some(scratchpad) = matches.next() {
-            if create_only || matches.next().is_some() {
-                return Err(RequestRejected::local(
-                    "conflict",
-                    "A scratchpad with that name already exists",
+        };
+        let (existing, label) = match kind {
+            ScratchpadKind::Named { name, create_only } => {
+                let name = name.trim();
+                let mut matches = view
+                    .scratchpads()
+                    .filter(|scratchpad| scratchpad.name == name);
+                let existing = matches.next();
+                if existing.is_some() && (create_only || matches.next().is_some()) {
+                    return Err(RequestRejected::local(
+                        "conflict",
+                        "A scratchpad with that name already exists",
+                    )
+                    .into());
+                }
+                (
+                    existing.map(|scratchpad| (scratchpad.layer, scratchpad.is_active(&view))),
+                    format!("{LABEL_PREFIX}{name}"),
                 )
-                .into());
             }
-            let hide = scratchpad.is_active(&view);
+            ScratchpadKind::QuickTerminal => (
+                tab.layers
+                    .iter()
+                    .find(|layer| layer.is_quick_terminal())
+                    .map(|layer| (layer, layer.state.as_deref() != Some("minimized"))),
+                QUICK_TERMINAL_LABEL.to_owned(),
+            ),
+        };
+        if let Some((layer, hide)) = existing {
             self.rpc(
                 "session.set_layer_state",
                 json!({
-                    "session_id":session, "layer_id":scratchpad.layer.layer_id,
+                    "session_id":session, "layer_id":layer.layer_id,
                     "state": if hide { "minimized" } else { "normal" }, "focus":!hide
                 }),
             )
             .await?;
         } else {
             let mut layout = terminal_layout(startup)?;
-            layout["block"]["label"] = json!(format!("{LABEL_PREFIX}{name}"));
+            layout["block"]["label"] = json!(label);
             self.rpc(
                 "session.new_layer",
                 json!({
                     "session_id":session, "window_id":window, "layout":layout,
-                    "bounds":[0.12,0.14,0.76,0.68], "focus":true
+                    "bounds":FLOAT_BOUNDS, "focus":true
                 }),
             )
             .await?;
