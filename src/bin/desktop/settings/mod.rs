@@ -1273,7 +1273,10 @@ impl Render for Settings {
             px(576.)
         };
         let mut column = div().w_full().max_w(max_width).min_w_0().child(body);
-        if !editing_layout && let Some(error) = &self.error {
+        if !editing_layout
+            && self.page != Page::Shortcuts
+            && let Some(error) = &self.error
+        {
             column = column.child(
                 div()
                     .pt(px(12.))

@@ -22,6 +22,7 @@ action	app	-	client.update.set_automation	-	-	cstring	registered	updates	tests/d
 action	app	-	client.update.set_channel	-	-	cstring	registered	updates	tests/desktop/updates.py
 action	app	-	client.notice.dismiss	-	-	cstring	registered	activity	tests/desktop/workspace.py
 action	app	-	client.shortcuts.edit	-	-	cstring	registered	app-config	tests/desktop/setup_actions.py
+linux-action	app	-	client.shortcuts.copy_as_lua	-	-	unresolved	registered	app-config	tests/desktop/agent_settings.py
 action	app	-	client.agents.setup	-	-	cstring	registered	app-config	tests/desktop/setup_actions.py
 action	app	-	client.server.restart	-	-	cstring	registered	hosts	tests/desktop/host_actions.py
 action	session	-	session.new	-	-	bytes	registered	layout	tests/desktop/workspace.py

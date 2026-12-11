@@ -602,6 +602,16 @@ impl Settings {
                         .map(|(filter, label)| {
                             (label.into(), shortcuts::ShortcutControl::Filter(filter))
                         })
+                        .chain([
+                            (
+                                "Copy Shortcuts as Lua".into(),
+                                shortcuts::ShortcutControl::CopyAsLua,
+                            ),
+                            (
+                                "Copy Config Path".into(),
+                                shortcuts::ShortcutControl::CopyConfigPath,
+                            ),
+                        ])
                         .chain(reset)
                         .chain(
                             self.shortcut_rows(prefs, cx)
@@ -609,6 +619,11 @@ impl Settings {
                                 .flat_map(shortcuts::ShortcutAction::accessible_actions),
                         ),
                 ));
+                if let Some(error) = &self.error {
+                    let mut alert = Node::new(Role::Alert);
+                    alert.set_label(error.clone());
+                    nodes.push((node_id("shortcut-error", "", 0), alert, None));
+                }
             }
             Page::Layouts => nodes.extend(self.layout_accessibility(cx)),
             Page::CustomActions => {

@@ -65,6 +65,7 @@ const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("client.version.copy", "Copy Version Info", &[]),
     ("client.debug.copy", "Copy Debug Info", &[]),
     ("client.notice.dismiss", "Dismiss Notice", &["shift+cmd+."]),
+    ("client.shortcuts.copy_as_lua", "Copy Shortcuts as Lua", &[]),
     ("client.config.copy_path", "Copy Config File Path", &[]),
     ("client.config.reload", "Reload Config", &[]),
     (

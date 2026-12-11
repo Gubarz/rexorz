@@ -340,6 +340,23 @@ impl Settings {
                 },
             ));
         }
+        filters = filters
+            .child(Self::button(
+                "shortcuts-copy-lua",
+                "Copy Shortcuts as Lua",
+                false,
+                c,
+                cx,
+                Self::copy_shortcuts_as_lua,
+            ))
+            .child(Self::button(
+                "shortcuts-copy-path",
+                "Copy Config Path",
+                false,
+                c,
+                cx,
+                Self::copy_shortcut_config_path,
+            ));
         if has_overrides(cx) {
             filters = filters.child(Self::button(
                 "shortcuts-reset-all",
@@ -368,7 +385,8 @@ impl Settings {
                     .flex_col()
                     .gap(px(8.))
                     .child(search)
-                    .child(filters),
+                    .child(filters)
+                    .children(self.error.clone()),
             );
         if rows.is_empty() {
             page = page.child(
@@ -403,6 +421,32 @@ impl Settings {
             }
         }
         page
+    }
+
+    fn copy_shortcuts_as_lua(&mut self, cx: &mut Context<Self>) {
+        self.error = bindings::copy_as_lua(cx)
+            .err()
+            .map(|error| format!("{error:#}"));
+        cx.notify();
+    }
+
+    fn copy_shortcut_config_path(&mut self, cx: &mut Context<Self>) {
+        let keymap = KeymapSnapshot::current(
+            self.server.target.source,
+            cx.global::<Preferences>().keybind_preset,
+            cx,
+        );
+        self.error = match keymap["config"]["path"]
+            .as_str()
+            .filter(|path| !path.is_empty())
+        {
+            Some(path) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.to_owned()));
+                None
+            }
+            None => Some("The config path is unavailable.".into()),
+        };
+        cx.notify();
     }
 
     fn shortcut_row(
@@ -829,6 +873,8 @@ impl ShortcutAction {
 pub(super) enum ShortcutControl {
     Search,
     Filter(Filter),
+    CopyAsLua,
+    CopyConfigPath,
     Record(ShortcutAction, Option<Vec<String>>),
     Unbind(ShortcutAction, Vec<String>),
     Reset(ShortcutAction),
@@ -852,6 +898,8 @@ impl Settings {
                 .focus_handle()
                 .focus(window),
             ShortcutControl::Filter(filter) => self.shortcuts.filter = filter,
+            ShortcutControl::CopyAsLua => self.copy_shortcuts_as_lua(cx),
+            ShortcutControl::CopyConfigPath => self.copy_shortcut_config_path(cx),
             ShortcutControl::Record(action, previous) => {
                 self.start_recording(action, previous, window, cx)
             }
