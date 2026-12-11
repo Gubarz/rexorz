@@ -931,6 +931,8 @@ impl WorkspaceUi {
         let show_buttons =
             (selected || prefs.inactive_pane_buttons) && !self.connection.identity.read_only;
         let compact = prefs.text(opt::DENSITY) == "compact";
+        let pane_radius = super::appearance::pane_radius(compact);
+        let inner_radius = pane_radius - px(1.);
         let header_height = px(if compact { 24. } else { 34. });
         let header_mode = prefs.text(opt::HEADERS);
         let hover_area = match header_mode {
@@ -1117,6 +1119,7 @@ impl WorkspaceUi {
             header = header.child(controls);
         }
         let header = header
+            .rounded_t(inner_radius)
             .bg(gpui::rgba((header_color << 8) | u32::from(header_alpha)))
             .when(fade_surface, |header| header.opacity(0.7))
             .when_some(progress.filter(|_| dock_header), |header, progress| {
@@ -1146,12 +1149,17 @@ impl WorkspaceUi {
         } else {
             (None, None)
         };
+        let pane_footers =
+            self.render_pane_plugin_slot(crate::plugins::manifest::Slot::PaneFooter, block, c, cx);
+        let has_footer = !pane_footers.is_empty();
+        let body_top_radius = if dock_header { px(0.) } else { inner_radius };
+        let body_bottom_radius = if has_footer { px(0.) } else { inner_radius };
         let content = div()
             .size_full()
             .relative()
             .flex()
             .flex_col()
-            .rounded(px(if compact { 3. } else { 10. }))
+            .rounded(pane_radius)
             .overflow_hidden()
             .border_1()
             .border_color(rgb(c.line))
@@ -1166,7 +1174,11 @@ impl WorkspaceUi {
             .overflow_hidden()
             .when(
                 !self.connection.pane_registry.terminals.contains_key(&id),
-                |body| body.bg(gpui::rgba((header_color << 8) | u32::from(header_alpha))),
+                |body| {
+                    body.rounded_t(body_top_radius)
+                        .rounded_b(body_bottom_radius)
+                        .bg(gpui::rgba((header_color << 8) | u32::from(header_alpha)))
+                },
             );
         if block.creator_name == "com.superlogical.onboarding" {
             body = body.child(self.onboarding_pane(block, c, cx));
@@ -1202,6 +1214,61 @@ impl WorkspaceUi {
             } else {
                 view.cached(gpui::StyleRefinement::default().size_full())
             };
+            let paint_padding = canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let x = px(padding_x).min(bounds.size.width / 2.);
+                    let top =
+                        if dock_header { px(0.) } else { px(padding_y) }.min(bounds.size.height);
+                    let bottom = px(padding_y).min(bounds.size.height - top);
+                    let middle_top = bounds.top() + top;
+                    let middle_bottom = bounds.bottom() - bottom;
+                    let rect = |left, top, right, bottom| {
+                        Bounds::from_corners(point(left, top), point(right, bottom))
+                    };
+                    let regions = [
+                        rect(bounds.left(), middle_top, bounds.left() + x, middle_bottom),
+                        rect(
+                            bounds.right() - x,
+                            middle_top,
+                            bounds.right(),
+                            middle_bottom,
+                        ),
+                        rect(bounds.left(), bounds.top(), bounds.right(), middle_top),
+                        rect(
+                            bounds.left(),
+                            middle_bottom,
+                            bounds.right(),
+                            bounds.bottom(),
+                        ),
+                    ];
+                    let radii = gpui::Corners {
+                        top_left: body_top_radius,
+                        top_right: body_top_radius,
+                        bottom_left: body_bottom_radius,
+                        bottom_right: body_bottom_radius,
+                    }
+                    .clamp_radii_for_quad_size(bounds.size);
+                    for (region, color) in regions.into_iter().zip(edges) {
+                        if !region.is_empty() {
+                            window.with_content_mask(
+                                Some(gpui::ContentMask { bounds: region }),
+                                |window| {
+                                    window.paint_quad(
+                                        gpui::fill(
+                                            bounds,
+                                            gpui::rgba((color << 8) | u32::from(pane_alpha)),
+                                        )
+                                        .corner_radii(radii),
+                                    );
+                                },
+                            );
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0();
             body = body.child(
                 div()
                     .min_h_0()
@@ -1209,26 +1276,17 @@ impl WorkspaceUi {
                     .flex_1()
                     .flex()
                     .flex_col()
+                    .relative()
+                    .child(paint_padding)
                     .when(!dock_header, |s| {
-                        s.child(
-                            div()
-                                .h(px(padding_y))
-                                .bg(gpui::rgba((edges[2] << 8) | u32::from(pane_alpha)))
-                                .flex_shrink_0(),
-                        )
+                        s.child(div().h(px(padding_y)).flex_shrink_0())
                     })
                     .child(
                         div()
                             .flex()
                             .flex_1()
                             .min_h_0()
-                            .child(
-                                div()
-                                    .w(px(padding_x))
-                                    .h_full()
-                                    .bg(gpui::rgba((edges[0] << 8) | u32::from(pane_alpha)))
-                                    .flex_shrink_0(),
-                            )
+                            .child(div().w(px(padding_x)).h_full().flex_shrink_0())
                             .child(
                                 div()
                                     .id("grid")
@@ -1249,21 +1307,9 @@ impl WorkspaceUi {
                                         )
                                     }),
                             )
-                            .child(
-                                div()
-                                    .w(px(padding_x))
-                                    .h_full()
-                                    .bg(gpui::rgba((edges[1] << 8) | u32::from(pane_alpha)))
-                                    .flex_shrink_0(),
-                            ),
+                            .child(div().w(px(padding_x)).h_full().flex_shrink_0()),
                     )
-                    .child(
-                        div()
-                            .h(px(padding_y))
-                            .bg(gpui::rgba((edges[3] << 8) | u32::from(pane_alpha)))
-                            .flex_shrink_0(),
-                    )
-                    .rounded_b(px(if compact { 2. } else { 9. }))
+                    .child(div().h(px(padding_y)).flex_shrink_0())
                     .overflow_hidden(),
             );
         } else if let Some(view) = self
@@ -1321,8 +1367,6 @@ impl WorkspaceUi {
                 .unwrap_or_else(|| format!("Unsupported block · {}", block.creator_name));
             body = body.child(div().p_2().text_color(rgb(c.muted)).child(message));
         }
-        let pane_footers =
-            self.render_pane_plugin_slot(crate::plugins::manifest::Slot::PaneFooter, block, c, cx);
         let pane_overlays =
             self.render_pane_plugin_slot(crate::plugins::manifest::Slot::PaneOverlay, block, c, cx);
         if !pane_overlays.is_empty() {
@@ -1355,12 +1399,13 @@ impl WorkspaceUi {
                     ),
             );
         }
-        let content = content.child(body).when(!pane_footers.is_empty(), |card| {
+        let content = content.child(body).when(has_footer, |card| {
             card.child(
                 div()
                     .px(px(8.))
                     .py(px(3.))
                     .flex_shrink_0()
+                    .rounded_b(inner_radius)
                     .border_t_1()
                     .border_color(rgb(c.line))
                     .bg(rgb(c.panel))

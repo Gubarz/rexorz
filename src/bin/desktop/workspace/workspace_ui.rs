@@ -1275,17 +1275,12 @@ impl Render for WorkspaceUi {
             .iter()
             .map(|(block, rect)| self.appearance.panes.visual(&block.block_id, *rect).rect)
             .collect();
-        let inset = px(
-            if cx
-                .global::<Preferences>()
-                .text(crate::settings::options::appearance::DENSITY)
-                == "compact"
-            {
-                1.
-            } else {
-                4.
-            },
-        );
+        let compact = cx
+            .global::<Preferences>()
+            .text(crate::settings::options::appearance::DENSITY)
+            == "compact";
+        let inset = px(if compact { 1. } else { 4. });
+        let pane_radius = appearance::pane_radius(compact);
         if blocks.is_empty() {
             let connected = self.connection.session.commands.is_some();
             let (text, action) = if self
@@ -1551,11 +1546,16 @@ impl Render for WorkspaceUi {
                                                 let Some(panels) = panel_bounds.get() else {
                                                     return;
                                                 };
+                                                let scale = window.scale_factor();
                                                 let mut covers: Vec<_> = covers
                                                     .iter()
-                                                    .map(|&rect| {
-                                                        appearance::pane_bounds(panels, rect)
-                                                            .inset(inset)
+                                                    .flat_map(|&rect| {
+                                                        appearance::rounded_pane_cover(
+                                                            appearance::pane_bounds(panels, rect)
+                                                                .inset(inset),
+                                                            pane_radius,
+                                                            scale,
+                                                        )
                                                     })
                                                     .collect();
                                                 if sidebar_width > 0. {
