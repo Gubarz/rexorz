@@ -1112,13 +1112,23 @@ impl WorkspaceUi {
         }
     }
 
-    fn sidebar_hosts(&self) -> Vec<&HostConnection> {
+    fn sidebar_hosts(&self, cx: &App) -> Vec<&HostConnection> {
         let mut hosts: Vec<_> = self.host_connections().collect();
-        hosts.sort_unstable_by_key(|host| host.identity.id.0);
+        let catalog = cx.global::<crate::workspace::hosts::RemoteHosts>();
+        hosts.sort_by_key(|host| {
+            let rank = catalog
+                .saved_host(&host.identity.canonical_key)
+                .and_then(|saved| catalog.saved.iter().position(|entry| entry.id == saved.id));
+            (
+                !host.identity.is_local(),
+                rank.unwrap_or(usize::MAX),
+                host.identity.id.0,
+            )
+        });
         hosts
     }
 
-    pub(super) fn tab_destinations(&self, across: bool) -> Vec<(HostId, &str, &str)> {
+    pub(super) fn tab_destinations(&self, across: bool, cx: &App) -> Vec<(HostId, &str, &str)> {
         let mut tabs = Vec::new();
         if !across {
             if let Some(view) = self
@@ -1138,7 +1148,7 @@ impl WorkspaceUi {
             }
             return tabs;
         }
-        for host in self.sidebar_hosts() {
+        for host in self.sidebar_hosts(cx) {
             if host.collapsed
                 || host.session.commands.is_none()
                 || (self.external_call.is_some() && host.identity.id != self.connection.identity.id)
@@ -1378,7 +1388,7 @@ impl WorkspaceUi {
                     .state
                     .as_ref()
                     .is_some_and(|state| state.sessions.len() > 1);
-            for host in self.sidebar_hosts() {
+            for host in self.sidebar_hosts(cx) {
                 let status = Self::session_status(host, cx.global::<Preferences>(), now);
                 let host_id = host.identity.id;
                 let active = self.connection.identity.id == host_id;

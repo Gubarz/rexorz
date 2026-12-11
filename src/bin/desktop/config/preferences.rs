@@ -142,6 +142,7 @@ pub(crate) struct Preferences {
     pub keybind_preset: KeybindPreset,
     pub server_release_channel: Channel,
     pub remote_hosts: Vec<String>,
+    pub host_order: Vec<String>,
     pub(crate) options: Map<String, Value>,
     #[serde(skip)]
     pub(crate) render: std::sync::OnceLock<std::sync::Arc<crate::terminal::grid::RenderConfig>>,
@@ -184,6 +185,7 @@ impl Default for Preferences {
             keybind_preset: KeybindPreset::Default,
             server_release_channel: Channel::default(),
             remote_hosts: Vec::new(),
+            host_order: Vec::new(),
             options: Map::new(),
             render: Default::default(),
             recent_paths: Default::default(),
@@ -226,6 +228,7 @@ pub(crate) enum Change {
     ServerReleaseChannel(Channel),
     RememberHost(String),
     ForgetHost(String),
+    HostOrder(Vec<String>),
 }
 
 pub(crate) fn config_path() -> Result<PathBuf> {
@@ -839,6 +842,7 @@ impl Preferences {
             Change::CursorBlink(v) => ("cursor_blink", serde_json::to_value(v)?),
             Change::CursorInterval(v) => ("cursor_interval_ms", v.into()),
             Change::KeybindPreset(v) => ("keybind_preset", serde_json::to_value(v)?),
+            Change::HostOrder(ids) => ("host_order", serde_json::to_value(ids)?),
             Change::RememberHost(ref host) | Change::ForgetHost(ref host) => {
                 let mut hosts = Self::decode(object)?.remote_hosts;
                 hosts.retain(|entry| entry != host);
@@ -1045,6 +1049,21 @@ mod tests {
         assert!(!prefs.sidebar_visible);
         assert_eq!(prefs.font_size, 12.);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn saved_host_order_persists_independently_from_recent_hosts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("preferences.json");
+        let mut prefs = Preferences::read_at(&path)?;
+        assert!(prefs.host_order.is_empty());
+        let order = vec!["id-b".to_owned(), "id-a".to_owned()];
+        prefs.set_at(&path, Change::HostOrder(order.clone()))?;
+        prefs.set_at(&path, Change::RememberHost("ssh://recent".into()))?;
+        let prefs = Preferences::read_at(&path)?;
+        assert_eq!(prefs.remote_hosts, ["ssh://recent"]);
+        assert_eq!(prefs.host_order, order);
+        Ok(())
     }
 
     #[test]

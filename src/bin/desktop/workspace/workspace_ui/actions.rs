@@ -161,6 +161,9 @@ impl WorkspaceUi {
             | "client.host.switch"
             | "client.host.connect"
             | "client.host.open_in_new_window"
+            | "client.host.edit"
+            | "client.host.move_up"
+            | "client.host.move_down"
             | "client.host.remove"
             | "client.theme.change"
             | "client.appearance.switch_mode"
@@ -442,7 +445,7 @@ impl WorkspaceUi {
                         || !cx
                             .global::<Preferences>()
                             .flag(crate::settings::options::appearance::GO_TO_TAB_CURRENT_SESSION));
-                let tabs = self.tab_destinations(across);
+                let tabs = self.tab_destinations(across, cx);
                 let previous = action == "client.tab.previous";
                 let index = if action == "client.tab.goto" {
                     match args["index"].as_i64() {
@@ -653,6 +656,15 @@ impl WorkspaceUi {
                     };
                     self.open_sheet(sheet, String::new(), window, cx);
                 }
+                return;
+            }
+            "client.host.edit" | "client.host.move_up" | "client.host.move_down" => {
+                let kind = match action {
+                    "client.host.edit" => Sheet::EditHost,
+                    "client.host.move_down" => Sheet::MoveHost(true),
+                    _ => Sheet::MoveHost(false),
+                };
+                self.open_sheet(kind, String::new(), window, cx);
                 return;
             }
             "client.host.remove" => {

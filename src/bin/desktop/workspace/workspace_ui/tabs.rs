@@ -135,17 +135,20 @@ impl Global for ActiveSessionDrag {}
 
 impl Render for SessionDrag {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = Chrome::appearance(window, cx);
-        div()
-            .rounded(px(5.))
-            .px_2()
-            .py_1()
-            .bg(rgb(c.selected))
-            .text_color(rgb(c.text))
-            .text_size(px(13.))
-            .shadow_sm()
-            .child(self.title.clone())
+        drag_label(self.title.clone(), Chrome::appearance(window, cx))
     }
+}
+
+pub(super) fn drag_label(title: String, c: Chrome) -> impl IntoElement {
+    div()
+        .rounded(px(5.))
+        .px_2()
+        .py_1()
+        .bg(rgb(c.selected))
+        .text_color(rgb(c.text))
+        .text_size(px(13.))
+        .shadow_sm()
+        .child(title)
 }
 
 pub(super) fn session_drag_active(cx: &App) -> bool {

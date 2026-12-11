@@ -451,6 +451,69 @@ def check_pane_fonts(w, original):
     w.until("original grid restored after split", lambda: sizes(w, first) == original)
 
 
+def check_saved_hosts(w):
+    middle = w.window.get_geometry().width // 2
+    picker = (middle - 225, 48, middle + 225, 200)
+
+    def catalog():
+        hosts = json.loads(w.rex("hosts", "--json")).get("hosts") or []
+        return {row["host"]["label"]: row["host"] for row in hosts}
+
+    def enter_address(address):
+        for char in address:
+            if char == ":":
+                w.key("Shift_L", "semicolon")
+            else:
+                w.key({"/": "slash", ".": "period"}.get(char, char))
+        w.key("Return")
+
+    def select_host(action, label):
+        w.action(action)
+        w.until(
+            f"{label} listed for {action}",
+            lambda: any(text == label for text, _, _ in words(picker, psm=11)),
+        )
+        w.text(label)
+        w.key("Return")
+
+    # A bare host triggers network discovery before the name prompt.
+    w.action("client.host.add")
+    enter_address("ssh://127.0.0.1:1")
+    w.until(
+        "host name prompt",
+        lambda: any(text == "rename" for text, _, _ in words(picker, psm=11)),
+    )
+    w.replace("testhost")
+    saved = w.until("host saved to private server", lambda: catalog().get("testhost"))
+    assert saved["endpoints"] == ["ssh://127.0.0.1:1"]
+    w.passed("client.host.add")
+
+    select_host("client.host.edit", "testhost")
+    w.replace("buildlab")
+    w.key("Control_L", "a")
+    enter_address("ssh://127.0.0.1:2")
+    w.text("cloud")
+    w.key("Return")
+    edited = w.until("saved host renamed", lambda: catalog().get("buildlab"))
+    assert edited["id"] == saved["id"]
+    assert edited["endpoints"] == ["ssh://127.0.0.1:2"]
+    assert edited["icon"] == "cloud"
+    w.passed("client.host.edit")
+
+    w.rex("hosts", "add", "--", "starbase", "ssh://127.0.0.1:3")
+    first, second = catalog().values()
+    order = [first["id"], second["id"]]
+    select_host("client.host.move_up", second["label"])
+    w.until("host moved up", lambda: w.prefs().get("host_order") == order[::-1])
+    select_host("client.host.move_down", second["label"])
+    w.until("host moved down", lambda: w.prefs().get("host_order") == order)
+    w.passed("client.host.move_up", "client.host.move_down")
+
+    select_host("client.host.remove", "buildlab")
+    w.until("removed only the selected host", lambda: set(catalog()) == {"starbase"})
+    w.passed("client.host.remove")
+
+
 def ui(w):
     # REX_RUNTIME_DIR is the private server directory for both the client and
     # rex hosts, which resolves the personal server independently of --server.
@@ -610,34 +673,7 @@ def ui(w):
     w.window.set_input_focus(X.RevertToParent, X.CurrentTime)
     w.display.sync()
 
-    w.action("client.host.add")
-    for c in "127.0.0.1":
-        w.key("period" if c == "." else c)
-    w.key("Shift_L", "semicolon")
-    w.key("1")
-    w.key("Return")
-    w.replace("testhost")
-
-    def catalog():
-        return [
-            row["host"]
-            for row in json.loads(w.rex("hosts", "--json")).get("hosts") or []
-        ]
-
-    w.until(
-        "host saved to private server",
-        lambda: any(r["label"] == "testhost" for r in catalog()),
-    )
-    w.passed("client.host.add")
-    w.action("client.host.remove")
-    time.sleep(0.3)
-    w.text("testhost")
-    w.key("Return")
-    w.until(
-        "removed saved host from private server",
-        lambda: not any(r["label"] == "testhost" for r in catalog()),
-    )
-    w.passed("client.host.remove")
+    check_saved_hosts(w)
     w.action("client.host.switch")
     w.text("local")
     w.key("Return")

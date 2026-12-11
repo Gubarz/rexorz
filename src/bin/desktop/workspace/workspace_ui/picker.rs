@@ -5,6 +5,7 @@ use rex_client::remote::{
     operations::SessionForward,
 };
 mod field;
+mod host_edit;
 mod interface_setting;
 mod listening_ports;
 mod palette;
@@ -35,6 +36,10 @@ pub(super) enum Sheet {
     SshHost,
     DiscoverHost,
     HostLabel,
+    EditHost,
+    EditAddress,
+    EditIcon,
+    MoveHost(bool),
     Hosts,
     ConnectHost,
     HostsNewWindow,
@@ -86,6 +91,7 @@ pub(super) struct Picker {
     target_id: Option<String>,
     field_layout: Option<field::FieldLayout>,
     host_address: Option<String>,
+    host_edit: Option<host_edit::HostEdit>,
     host_lookup: Option<gpui::Task<()>>,
     host_progress: Option<String>,
     catalog: Vec<SavedHost>,
@@ -209,6 +215,17 @@ impl WorkspaceUi {
                 ));
                 rows
             }
+            Sheet::EditHost | Sheet::MoveHost(_) => picker
+                .catalog
+                .iter()
+                .filter(|host| host.desktop_endpoints().next().is_some())
+                .map(|host| Choice {
+                    title: host.label.clone(),
+                    action: String::new(),
+                    args: json!({"saved_host":host}),
+                })
+                .collect(),
+            Sheet::EditIcon => host_edit::icons(picker),
             Sheet::ActivityFilter => self.activity_tab_rows(cx),
             Sheet::Navigate | Sheet::NavigateSession => self.navigation_rows(picker, cx),
             Sheet::Projects => self.project_settings_rows(picker),
@@ -683,6 +700,7 @@ impl WorkspaceUi {
                 .then(|| gpui::ListState::new(0, gpui::ListAlignment::Top, px(70.))),
             field_layout: None,
             host_address: None,
+            host_edit: None,
             host_lookup: None,
             host_progress: None,
             catalog: Vec::new(),
@@ -693,6 +711,8 @@ impl WorkspaceUi {
                     | Sheet::ConnectHost
                     | Sheet::HostsNewWindow
                     | Sheet::NewSessionHost
+                    | Sheet::EditHost
+                    | Sheet::MoveHost(_)
                     | Sheet::RemoveHost
             ),
             dragging: false,
@@ -707,14 +727,11 @@ impl WorkspaceUi {
         {
             self.load_projects(window, cx);
         }
-        if matches!(
-            kind,
-            Sheet::Hosts
-                | Sheet::ConnectHost
-                | Sheet::HostsNewWindow
-                | Sheet::NewSessionHost
-                | Sheet::RemoveHost
-        ) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.loading_hosts)
+        {
             let load = cx.background_spawn(async { saved_hosts() });
             cx.spawn_in(window, async move |view, cx| {
                 let result = load.await;
@@ -726,7 +743,11 @@ impl WorkspaceUi {
                     p.loading_hosts = false;
                     match result {
                         Ok(table) => {
-                            p.catalog = table.hosts;
+                            crate::workspace::hosts::update_saved_hosts(table.hosts, cx);
+                            p.catalog = cx
+                                .global::<crate::workspace::hosts::RemoteHosts>()
+                                .saved
+                                .clone();
                             if !table.warnings.is_empty() {
                                 ui.connection.session.notice = Some(table.warnings.join("\n"));
                             }
@@ -989,6 +1010,10 @@ impl WorkspaceUi {
                 }
                 return;
             }
+            Sheet::HostLabel | Sheet::EditAddress if picker.host_edit.is_some() => {
+                self.advance_host_edit(new_label, window, cx);
+                return;
+            }
             Sheet::HostLabel => {
                 if !new_label.is_empty()
                     && let Some(address) = picker.host_address.clone()
@@ -1047,6 +1072,10 @@ impl WorkspaceUi {
 
     fn choose_row(&mut self, row: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let kind = self.picker.as_ref().map(|p| p.kind);
+        if kind == Some(Sheet::EditIcon) {
+            self.commit_host_edit(row, window, cx);
+            return;
+        }
         if kind == Some(Sheet::SessionMenu) && row.args["menu_host"].is_object() {
             self.choose_session_menu_row(&row, window, cx);
             return;
@@ -1198,6 +1227,8 @@ impl WorkspaceUi {
             .and_then(|h| serde_json::from_value::<SavedHost>(h.clone()).ok())
         {
             match kind {
+                Some(Sheet::EditHost) => self.edit_saved_host(host, window, cx),
+                Some(Sheet::MoveHost(down)) => self.move_saved_host(&host.id, down, cx),
                 Some(Sheet::RemoveHost) => crate::workspace::hosts::remove_host(host, window, cx),
                 Some(Sheet::NewSessionHost) => self.act(&row.action, &row.args, window, cx),
                 Some(Sheet::Hosts | Sheet::ConnectHost | Sheet::HostsNewWindow) => {
@@ -1616,6 +1647,11 @@ impl WorkspaceUi {
             Sheet::SshHost => "Rex host name, ssh://host or HTTP(S) address",
             Sheet::DiscoverHost => "Rex host name or account@host…",
             Sheet::HostLabel => "Name for this host",
+            Sheet::EditHost => "Edit Host…",
+            Sheet::MoveHost(false) => "Move Host Up",
+            Sheet::MoveHost(true) => "Move Host Down",
+            Sheet::EditAddress => "Host address",
+            Sheet::EditIcon => "Choose a host icon to save changes",
             Sheet::RemoveHost => "Remove Host…",
             Sheet::Prompt
             | Sheet::ConfirmClose
@@ -1711,6 +1747,9 @@ impl WorkspaceUi {
                 | Sheet::ActivityStatus(_)
                 | Sheet::ForwardPort
                 | Sheet::ListeningPorts
+                | Sheet::EditHost
+                | Sheet::MoveHost(_)
+                | Sheet::EditIcon
                 | Sheet::RemoveHost
                 | Sheet::Themes(_)
                 | Sheet::MovePaneToTab
@@ -1839,6 +1878,8 @@ impl WorkspaceUi {
                             "Discover"
                         } else if picker.kind == Sheet::SendKey {
                             "Send"
+                        } else if picker.host_edit.is_some() {
+                            "Next"
                         } else {
                             "Rename"
                         })

@@ -6,11 +6,13 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::process::Stdio;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct SavedHost {
     pub id: String,
     pub label: String,
     pub endpoints: Vec<String>,
+    #[serde(default)]
+    pub icon: String,
 }
 
 impl SavedHost {
@@ -173,6 +175,59 @@ pub fn add_desktop_host(label: &str, address: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
+pub fn edit_saved_host(expected: &SavedHost, label: &str, address: &str, icon: &str) -> Result<()> {
+    let address = desktop_address(address)?;
+    let args = edit_arguments(expected, label, &address, icon)?;
+    if args.is_empty() {
+        return Ok(());
+    }
+    ensure!(
+        saved_hosts()?.hosts.contains(expected),
+        "The saved host changed. Open Edit Host again."
+    );
+    command(&args, SshPromptMode::Graphical)?;
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+fn edit_arguments<'a>(
+    host: &'a SavedHost,
+    label: &'a str,
+    address: &'a str,
+    icon: &'a str,
+) -> Result<Vec<&'a str>> {
+    let mut args = vec!["edit"];
+    if label != host.label {
+        args.extend(["--label", label]);
+    }
+    if icon != host.icon {
+        args.extend(["--icon", icon]);
+    }
+    let primary = host
+        .desktop_endpoints()
+        .next()
+        .context("No desktop endpoint")?;
+    if desktop_address(primary)? != address {
+        // --endpoint replaces the entire list. Dropping a pair:// entry would unpair the host.
+        let mut replace = Some(primary);
+        for endpoint in &host.endpoints {
+            let value = if replace == Some(endpoint) {
+                replace = None;
+                address
+            } else {
+                endpoint
+            };
+            args.extend(["--endpoint", value]);
+        }
+    }
+    if args.len() == 1 {
+        return Ok(Vec::new());
+    }
+    args.extend(["--", &host.label]);
+    Ok(args)
+}
+
 pub fn remove_saved_host(expected: &SavedHost) -> Result<()> {
     // CLI removal is by label. Refuse a stale selection if another device
     // replaced the host while the picker was open.
@@ -185,4 +240,56 @@ pub fn remove_saved_host(expected: &SavedHost) -> Result<()> {
     );
     command(&["remove", "--", &expected.label], SshPromptMode::Automatic)?;
     Ok(())
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn saved_host_keeps_its_icon_in_picker_actions() -> Result<()> {
+        let row = json!({
+            "id": "host:lab",
+            "label": "Lab",
+            "endpoints": ["ssh://lab"],
+            "icon": "cloud",
+        });
+        let saved: SavedHost = serde_json::from_value(row.clone())?;
+        assert_eq!(serde_json::to_value(saved)?, row);
+        Ok(())
+    }
+
+    #[test]
+    fn edits_only_the_primary_desktop_endpoint() -> Result<()> {
+        let host: SavedHost = serde_json::from_value(json!({
+            "id": "host:lab",
+            "label": "Lab",
+            "endpoints": ["pair://example", "https://old.example", "ssh://backup"],
+        }))?;
+        assert_eq!(
+            edit_arguments(&host, "Work", "ssh://new", "cloud")?,
+            [
+                "edit",
+                "--label",
+                "Work",
+                "--icon",
+                "cloud",
+                "--endpoint",
+                "pair://example",
+                "--endpoint",
+                "ssh://new",
+                "--endpoint",
+                "ssh://backup",
+                "--",
+                "Lab",
+            ]
+        );
+        assert_eq!(
+            edit_arguments(&host, "Work", "https://old.example/", "")?,
+            ["edit", "--label", "Work", "--", "Lab"]
+        );
+        assert!(edit_arguments(&host, "Lab", "https://old.example/", "")?.is_empty());
+        Ok(())
+    }
 }

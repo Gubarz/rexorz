@@ -1,6 +1,8 @@
-use super::chrome::{ACTION_HEIGHT, ACTION_WIDTH};
+use super::chrome::{ACTION_HEIGHT, ACTION_WIDTH, line_icon};
 use super::*;
+use crate::workspace::hosts::RemoteHosts;
 use gpui::Div;
+use rex_client::remote::hosts::SavedHost;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum SidebarHostAction {
@@ -34,6 +36,92 @@ pub(super) fn host_icon(local: bool) -> gpui::AnyElement {
             &[(2, 9), (14, 9), (14, 13), (2, 13), (2, 9)],
         ]
     })
+}
+
+fn saved_host_icon(icon: &str) -> gpui::AnyElement {
+    match icon {
+        "globe" => line_icon(&[
+            &[
+                (1, 8),
+                (2, 4),
+                (5, 2),
+                (8, 1),
+                (11, 2),
+                (14, 4),
+                (15, 8),
+                (14, 12),
+                (11, 14),
+                (8, 15),
+                (5, 14),
+                (2, 12),
+                (1, 8),
+            ],
+            &[(8, 1), (5, 5), (5, 11), (8, 15), (11, 11), (11, 5), (8, 1)],
+            &[(1, 8), (15, 8)],
+        ]),
+        "cloud" => line_icon(&[&[
+            (4, 13),
+            (1, 11),
+            (1, 8),
+            (3, 6),
+            (5, 6),
+            (6, 4),
+            (8, 3),
+            (11, 3),
+            (13, 5),
+            (13, 7),
+            (15, 9),
+            (15, 11),
+            (13, 13),
+            (4, 13),
+        ]]),
+        "macbook" => line_icon(&[
+            &[(3, 11), (3, 3), (13, 3), (13, 11)],
+            &[(1, 11), (15, 11), (13, 13), (3, 13), (1, 11)],
+        ]),
+        "mac-mini" => line_icon(&[
+            &[
+                (1, 7),
+                (4, 4),
+                (12, 4),
+                (15, 7),
+                (15, 12),
+                (1, 12),
+                (1, 7),
+                (15, 7),
+            ],
+            &[(11, 10), (12, 10)],
+        ]),
+        "mac-studio" => line_icon(&[
+            &[
+                (2, 5),
+                (4, 3),
+                (12, 3),
+                (14, 5),
+                (14, 13),
+                (2, 13),
+                (2, 5),
+                (14, 5),
+            ],
+            &[(4, 10), (5, 10)],
+            &[(8, 10), (11, 10)],
+        ]),
+        "desktop" => host_icon(true),
+        _ => host_icon(false),
+    }
+}
+
+#[derive(Clone)]
+struct SavedHostDrag {
+    id: String,
+    label: String,
+    index: usize,
+}
+
+impl Render for SavedHostDrag {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        super::tabs::drag_label(self.label.clone(), Chrome::appearance(window, cx))
+    }
 }
 
 impl WorkspaceUi {
@@ -107,10 +195,15 @@ impl WorkspaceUi {
         let id = host.identity.id;
         let active = self.connection.identity.id == id;
         let ready = host.session.commands.is_some();
-        let name = if host.identity.is_local() {
-            "Local".into()
+        let (name, icon) = if host.identity.is_local() {
+            ("Local".into(), host_icon(true))
+        } else if let Some(saved) = cx
+            .global::<RemoteHosts>()
+            .saved_host(&host.identity.canonical_key)
+        {
+            (saved.label.clone(), saved_host_icon(&saved.icon))
         } else {
-            host.identity.name.clone()
+            (host.identity.name.clone(), host_icon(false))
         };
         let read_only = host.identity.read_only;
         let mut row = div()
@@ -141,11 +234,7 @@ impl WorkspaceUi {
                         }
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .text_color(rgb(c.muted))
-                            .child(host_icon(host.identity.is_local())),
-                    )
+                    .child(div().text_color(rgb(c.muted)).child(icon))
                     .child(
                         div()
                             .truncate()
@@ -211,10 +300,10 @@ impl WorkspaceUi {
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let hosts = cx.global::<crate::workspace::hosts::RemoteHosts>();
+        let hosts = cx.global::<RemoteHosts>();
         let mut named = HashSet::new();
         let mut rows = Vec::new();
-        for host in &hosts.saved {
+        for (index, host) in hosts.saved.iter().enumerate() {
             let keys: Vec<_> = host
                 .desktop_endpoints()
                 .filter_map(|endpoint| rex_client::remote::hosts::desktop_address(endpoint).ok())
@@ -226,7 +315,7 @@ impl WorkspaceUi {
                 .host_connections()
                 .any(|host| keys.contains(&host.identity.canonical_key))
             {
-                rows.push((host.label.clone(), json!({"saved_host":host})));
+                rows.push((host.label.clone(), json!({"saved_host":host}), Some(index)));
             }
             named.extend(keys);
         }
@@ -237,7 +326,7 @@ impl WorkspaceUi {
                     .any(|host| host.identity.canonical_key == key)
                 && named.insert(key)
             {
-                rows.push((address.clone(), json!({"host":address})));
+                rows.push((address.clone(), json!({"host":address}), None));
             }
         }
         if rows.is_empty() {
@@ -256,11 +345,13 @@ impl WorkspaceUi {
                     .text_color(rgb(c.muted))
                     .child("Saved Hosts"),
             );
-        for (index, (label, args)) in rows.into_iter().enumerate() {
+        for (index, (label, args, saved)) in rows.into_iter().enumerate() {
             let open = args.clone();
             list = list.child(
                 div()
                     .id(("saved-host-attach", index))
+                    .group("saved-host")
+                    .relative()
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -269,6 +360,9 @@ impl WorkspaceUi {
                     .child(
                         div()
                             .id("saved-host-name")
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
                             .flex_1()
                             .min_w_0()
                             .pl_2()
@@ -276,7 +370,23 @@ impl WorkspaceUi {
                             .rounded(px(4.))
                             .cursor_pointer()
                             .hover(move |style| style.bg(rgb(c.hover)))
-                            .child(div().truncate().child(label))
+                            .when_some(saved, |name, position| {
+                                let host = &hosts.saved[position];
+                                name.child(saved_host_icon(&host.icon)).when(
+                                    hosts.saved.len() > 1,
+                                    |name| {
+                                        name.on_drag(
+                                            SavedHostDrag {
+                                                id: host.id.clone(),
+                                                label: host.label.clone(),
+                                                index: position,
+                                            },
+                                            |drag, _, _, cx| cx.new(|_| drag.clone()),
+                                        )
+                                    },
+                                )
+                            })
+                            .child(div().min_w_0().truncate().child(label))
                             .on_click(cx.listener(move |ui, _, window, cx| {
                                 ui.perform("client.host.switch", &args, "click", window, cx)
                             })),
@@ -292,11 +402,85 @@ impl WorkspaceUi {
                                     cx,
                                 )
                             })),
-                    ),
+                    )
+                    .when_some(saved, |row, position| {
+                        let host = &hosts.saved[position];
+                        let id = host.id.clone();
+                        let next = hosts.saved.get(position + 1);
+                        let after = next.map(|next| next.id.clone()).unwrap_or_default();
+                        row.child(saved_host_actions(
+                            host,
+                            position > 0,
+                            next.is_some(),
+                            c,
+                            cx,
+                        ))
+                        .drag_over::<SavedHostDrag>(move |style, drag, _, _| {
+                            let style = style.border_color(rgb(c.accent));
+                            match drag.index.cmp(&position) {
+                                std::cmp::Ordering::Less => style.border_b_1(),
+                                std::cmp::Ordering::Greater => style.border_t_1(),
+                                std::cmp::Ordering::Equal => style,
+                            }
+                        })
+                        .on_drop(cx.listener(
+                            move |ui, drag: &SavedHostDrag, _, cx| {
+                                if drag.id != id {
+                                    let before = if drag.index < position { &after } else { &id };
+                                    ui.move_saved_host_before(&drag.id, before, cx);
+                                }
+                            },
+                        ))
+                    }),
             );
         }
         Some(list.into_any_element())
     }
+}
+
+fn saved_host_actions(
+    host: &SavedHost,
+    up: bool,
+    down: bool,
+    c: Chrome,
+    cx: &Context<WorkspaceUi>,
+) -> Div {
+    let edit = host.clone();
+    let pencil = line_icon(&[
+        &[(2, 14), (3, 10), (11, 2), (14, 5), (6, 13), (2, 14)],
+        &[(9, 4), (12, 7)],
+    ]);
+    let mut actions = div()
+        .absolute()
+        .right(px(ACTION_WIDTH + 4.))
+        .flex()
+        .rounded(px(4.))
+        .bg(rgb(c.panel))
+        .invisible()
+        .group_hover("saved-host", |style| style.visible())
+        .child(
+            host_button("saved-host-edit", pencil, "Edit Host", c).on_click(cx.listener(
+                move |ui, _, window, cx| {
+                    cx.stop_propagation();
+                    ui.edit_saved_host(edit.clone(), window, cx);
+                },
+            )),
+        );
+    for (enabled, down, id, title, icon) in [
+        (up, false, "saved-host-up", "Move Host Up", "↑"),
+        (down, true, "saved-host-down", "Move Host Down", "↓"),
+    ] {
+        if enabled {
+            let host_id = host.id.clone();
+            actions = actions.child(host_button(id, icon, title, c).on_click(cx.listener(
+                move |ui, _, _, cx| {
+                    cx.stop_propagation();
+                    ui.move_saved_host(&host_id, down, cx);
+                },
+            )));
+        }
+    }
+    actions
 }
 
 fn host_button(
