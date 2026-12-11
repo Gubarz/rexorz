@@ -486,6 +486,36 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let WorkspaceUpdate::Snapshot(next) = &update
+            && self.pinned_tab.is_none()
+            && cx
+                .global::<Preferences>()
+                .text(crate::settings::options::appearance::LAST_TAB)
+                == "close_session"
+            && let Some(host) = self.host_connection_mut(id)
+            && !host.identity.read_only
+            && let (Some(previous), Some(commands)) = (&host.session.state, &host.session.commands)
+        {
+            for session in &next.sessions {
+                let id = &session.session_id;
+                if next
+                    .session_view(id)
+                    .is_some_and(|view| view.windows.is_empty())
+                    && previous
+                        .session_view(id)
+                        .is_some_and(|view| !view.windows.is_empty())
+                {
+                    // Recheck the empty pane set on the worker in case a new tab arrived.
+                    let close = rex_api::workspace::LayoutAction::CloseSession {
+                        session: id.clone(),
+                        confirmed: Some(HashSet::new()),
+                    };
+                    if let Err(error) = commands.send(WorkspaceAction::Layout(close)) {
+                        host.session.notice = Some(error.to_string());
+                    }
+                }
+            }
+        }
         if self.connection.identity.id == id {
             self.apply_host_update(update, window, cx);
             return;
