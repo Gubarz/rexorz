@@ -69,3 +69,67 @@ def check_restore(rex, original, workspace, close_window, client_id, until):
     print(
         "PASS restored window size, selected session, deleted session fallback and explicit override"
     )
+
+    def check_last_tab(trigger):
+        session = json.loads(rex("new", trigger, "--json", "--", "/bin/sh"))[
+            "session_id"
+        ]
+        process, window = open_session(session, "--session", session)
+        client = client_id(process.pid)
+        setting = "client.setting.interface.tab_closing.last_tab"
+
+        def action(name, **args):
+            return rex(
+                "-C", client, "do", "-s", session, name, "--args", json.dumps(args)
+            )
+
+        def close_last():
+            if trigger == "shell-exit":
+                rex(
+                    "send",
+                    "-s",
+                    session,
+                    "-b",
+                    active_pane(session),
+                    "--submit",
+                    "exit",
+                )
+            else:
+                action("client.tab.close")
+
+        def windows():
+            return api(session, "session.view").get("windows", [])
+
+        if trigger == "tab-close":
+            values = json.loads(action("client.settings.get"))["values"]
+            assert (
+                values.get(setting) == "keep_session"
+            ), f"expected {setting} to default to keep_session"
+        else:
+            action(setting, value="keep_session")
+        close_last()
+        until(f"{trigger} keeps the empty session", lambda: not windows())
+        action("client.tab.new")
+        tabs = until("new tab in the same session", windows)
+        assert len(tabs) == 1
+        block = tabs[0]["focused_block_id"]
+        until(
+            "replacement terminal is active",
+            lambda: terminal_size(session, block)["owner"] == client,
+        )
+
+        action(setting, value="close_session")
+        close_last()
+        until(
+            f"{trigger} removes the empty session",
+            lambda: session
+            not in {
+                s["session_id"] for s in json.loads(rex("ls", "--json"))["sessions"]
+            },
+        )
+        assert api(original, "session.view")["windows"]
+        close_window(process, window)
+
+    check_last_tab("tab-close")
+    check_last_tab("shell-exit")
+    print("PASS last-tab policy for closing a tab and exiting its shell")

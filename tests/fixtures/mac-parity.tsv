@@ -169,6 +169,7 @@ linux-action	settings	-	client.setting.interface.appearance.blur	-	-	-	registere
 action	settings	-	client.setting.interface.toolbar.layout	-	-	unresolved	registered	appearance	tests/desktop/prior_settings.py
 action	settings	-	client.setting.interface.toolbar.auto_hide_toolbar	-	-	unresolved	registered	appearance	tests/desktop/appearance_options.py
 action	settings	-	client.setting.interface.tab_behavior.fill	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
+action	settings	-	client.setting.interface.tab_closing.last_tab	-	-	unresolved	registered	appearance	tests/desktop/restore.py
 action	settings	-	client.setting.interface.tabs.color	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
 action	settings	-	client.setting.interface.tabs.shell_icon_theme	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
 action	settings	-	client.setting.interface.tabs.count	-	-	unresolved	registered	appearance	tests/desktop/render_options.py
@@ -194,6 +195,7 @@ action	settings	-	client.setting.interface.animation.style	-	-	unresolved	regist
 action	settings	-	client.setting.interface.app_icon.selection	-	-	unresolved	registered	desktop	tests/desktop/presence.py
 action	settings	-	client.setting.interface.app_icon.show_app_icon	-	-	unresolved	registered	desktop	tests/desktop/presence.py
 action	settings	-	client.setting.interface.launch.show_window	-	-	unresolved	registered	desktop	tests/desktop/presence.py
+linux-action	settings	-	client.setting.interface.launch.restore_windows	-	-	unresolved	registered	desktop	tests/desktop/restore.py
 action	settings	-	client.setting.themes.light.palette	-	-	unresolved	registered	appearance	tests/desktop/prior_settings.py
 action	settings	-	client.setting.themes.light.extended_palette	-	-	unresolved	registered	appearance	tests/desktop/appearance.py
 action	settings	-	client.setting.themes.dark.palette	-	-	unresolved	registered	appearance	tests/desktop/prior_settings.py

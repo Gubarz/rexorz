@@ -55,7 +55,14 @@ const SECTIONS: &[(&str, &[Row])] = &[
         ],
     ),
     ("Floating Windows", &[Row::Edit(Edit::MinimizedCorner)]),
-    ("Tabs", &[Row::Option(FILL), Row::Option(ICON_COUNT)]),
+    (
+        "Tabs",
+        &[
+            Row::Option(FILL),
+            Row::Option(ICON_COUNT),
+            Row::Option(LAST_TAB),
+        ],
+    ),
     (
         "Undo Close",
         &[
