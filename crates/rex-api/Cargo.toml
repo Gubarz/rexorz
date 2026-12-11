@@ -9,23 +9,23 @@ publish = false
 workspace = true
 
 [dependencies]
-anyhow = "1"
-base64 = "0.23.1"
-futures-util = { version = "0.3", features = ["sink"] }
-percent-encoding = "2"
-serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
-tempfile = "3"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-uuid = { version = "1", features = ["v4"] }
+anyhow.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+percent-encoding.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tokio-tungstenite.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 flate2 = "1"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix.workspace = true
 yawc = { version = "=0.5.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Security", "Win32_Security_Authorization", "Win32_System_Registry", "Win32_System_Threading"] }

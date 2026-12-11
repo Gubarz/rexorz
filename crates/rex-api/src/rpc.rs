@@ -6,6 +6,7 @@ use tokio::time::timeout;
 
 pub async fn request_value(
     path: &Path,
+    client_name: &str,
     method: &str,
     session: Option<&str>,
     mut args: Value,
@@ -17,8 +18,7 @@ pub async fn request_value(
         _ => 5,
     };
     timeout(Duration::from_secs(limit), async {
-        let (mut socket, revision) =
-            control_socket_with_revision(path, "cli", "rexorz-plugin").await?;
+        let (mut socket, revision) = control_socket_with_revision(path, "cli", client_name).await?;
         if let Some(session_id) = session {
             args["session_id"] = json!(session_id);
         }
