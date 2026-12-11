@@ -1,11 +1,12 @@
 use super::*;
 use anyhow::{Context, Result, bail, ensure};
+use rex_api::server_executable::{private_root, root, selected};
 use ring::digest;
 use rustix::fs::{FlockOperation, flock};
 use std::{
     fs::{DirBuilder, File, OpenOptions},
     io::{Read, Write, copy},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     process::Stdio,
     time::Duration,
 };

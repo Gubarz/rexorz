@@ -27,8 +27,8 @@ pub(crate) fn current_sid() -> io::Result<OsString> {
     account_sid(unsafe { GetCurrentProcess() })
 }
 
-#[cfg(feature = "desktop")]
-pub(crate) fn private_pipe(
+/// Create a local named pipe accessible to the current Windows account.
+pub fn private_pipe(
     path: &std::path::Path,
     first: bool,
 ) -> anyhow::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
@@ -140,7 +140,7 @@ pub(crate) fn rex_pipe_pid(pipe: &impl AsRawHandle) -> Option<u64> {
     let executable = PathBuf::from(OsString::from_wide(name.get(..length as usize)?))
         .canonicalize()
         .ok()?;
-    if !crate::server_install::path_executables().any(|path| path == executable) {
+    if !crate::server_executable::path_executables().any(|path| path == executable) {
         return None;
     }
     let mut latest = 0;

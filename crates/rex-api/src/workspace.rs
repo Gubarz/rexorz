@@ -129,8 +129,8 @@ fn same_account_rex_server(peer: Option<LocalPeer>, reported: Option<u64>) -> bo
         .skip(1)
         .take(2)
         .eq([b"server".as_slice(), b"run".as_slice()])
-        && (crate::server_install::is_managed(executable)
-            || crate::server_install::path_executables().any(|path| path == executable))
+        && (crate::server_executable::is_managed(executable)
+            || crate::server_executable::path_executables().any(|path| path == executable))
 }
 
 #[cfg(windows)]

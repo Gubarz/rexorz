@@ -1,4 +1,6 @@
-use anyhow::{Context, Result, ensure};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 #[cfg(unix)]
 use percent_encoding::percent_decode;
 use std::env;
@@ -6,8 +8,6 @@ use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-
-pub use crate::server_install::start_personal_server;
 
 /// Resolve a personal Rex endpoint without starting a server.
 pub fn local_socket(explicit: Option<&Path>) -> Result<PathBuf> {

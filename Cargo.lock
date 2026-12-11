@@ -4916,6 +4916,22 @@ dependencies = [
 [[package]]
 name = "rex-api"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "flate2",
+ "futures-util",
+ "percent-encoding",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+ "windows-sys 0.61.2",
+ "yawc",
+]
 
 [[package]]
 name = "rexorz"
@@ -4929,7 +4945,6 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "embed-resource",
- "flate2",
  "futures-util",
  "ghostty-vt",
  "gpui",
@@ -4943,6 +4958,7 @@ dependencies = [
  "plist",
  "qrcodegen",
  "raw-window-handle",
+ "rex-api",
  "ring",
  "rustix 1.1.6",
  "rustls-native-certs",
@@ -4962,7 +4978,6 @@ dependencies = [
  "vte",
  "windows-sys 0.61.2",
  "x11rb",
- "yawc",
  "zbus 6.5.0",
 ]
 
