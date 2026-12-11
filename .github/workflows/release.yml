@@ -37,7 +37,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.LINUX_CACHE_PATHS }}
-          key: rexorz-ubuntu24-x64-rust1.99.0-zig0.17.0-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'compat/**', 'vendor/**') }}
+          key: rexorz-ubuntu24-x64-rust1.99.0-zig0.17.0-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'compat/**', 'crates/rex-api/**', 'vendor/**') }}
           restore-keys: rexorz-ubuntu24-x64-rust1.99.0-zig0.17.0-v1-
 
       - name: Install build dependencies
@@ -123,7 +123,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.WINDOWS_CACHE_PATHS }}
-          key: rexorz-ubuntu24-windows-gnu-x64-rust1.99.0-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'compat/**', 'vendor/**') }}
+          key: rexorz-ubuntu24-windows-gnu-x64-rust1.99.0-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'compat/**', 'crates/rex-api/**', 'vendor/**') }}
           restore-keys: rexorz-ubuntu24-windows-gnu-x64-rust1.99.0-v1-
 
       - name: Install cross-compiler
@@ -184,7 +184,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.MACOS_CACHE_PATHS }}
-          key: rexorz-ubuntu24-macos-arm64-rust1.99.0-sdk15.5-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'compat/**', 'vendor/**', 'packaging/macos-toolchain.sh') }}
+          key: rexorz-ubuntu24-macos-arm64-rust1.99.0-sdk15.5-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'compat/**', 'crates/rex-api/**', 'vendor/**', 'packaging/macos-toolchain.sh') }}
           restore-keys: rexorz-ubuntu24-macos-arm64-rust1.99.0-sdk15.5-v1-
 
       - name: Install cross-compiler and SDK
