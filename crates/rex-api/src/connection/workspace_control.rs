@@ -499,7 +499,7 @@ impl Prompts {
             match parse_response(frame.clone(), id, "client.reply") {
                 Ok(_) => self.end(call_id.into(), "answered"),
                 Err(error) => match error.downcast_ref::<RequestRejected>() {
-                    Some(rejected) if rejected.code() == Some("not_found") => {
+                    Some(rejected) if rejected.code() == "not_found" => {
                         self.end(call_id.into(), "ended")
                     }
                     Some(_) if self.deadlines.contains_key(call_id) => {
@@ -730,7 +730,7 @@ mod tests {
         assert_eq!(
             error
                 .downcast_ref::<RequestRejected>()
-                .and_then(RequestRejected::code),
+                .map(RequestRejected::code),
             Some("revision_too_low")
         );
 
@@ -1007,7 +1007,7 @@ mod tests {
             assert_eq!(
                 rejected
                     .downcast_ref::<RequestRejected>()
-                    .and_then(RequestRejected::code),
+                    .map(RequestRejected::code),
                 Some("block_not_found")
             );
             assert_eq!(control.next_event().await?["seq"], 6);

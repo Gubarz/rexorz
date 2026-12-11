@@ -188,10 +188,7 @@ async fn openssh_workspace_and_pane() -> Result<()> {
             app.terminal_input(
                 &id,
                 &block,
-                Input::DirectKey(serde_json::json!({
-                    "key":"enter", "text":"", "unshifted_codepoint":0,
-                    "mods":"", "consumed_mods":"", "action":"press", "composing":false,
-                })),
+                Input::DirectKey(rex_api::connection::KeyInput::press("enter")),
             )
             .await?;
             while !mirror

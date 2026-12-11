@@ -181,11 +181,8 @@ impl Workspace {
             let (method, args) = Input::Paste(text).into_request(session, block)?;
             self.rpc(method, args).await?;
             if submit {
-                let (method, args) = Input::DirectKey(json!({
-                    "key":"enter", "text":"", "unshifted_codepoint":0, "mods":"",
-                    "consumed_mods":"", "action":"press", "composing":false
-                }))
-                .into_request(session, block)?;
+                let (method, args) = Input::DirectKey(crate::connection::KeyInput::press("enter"))
+                    .into_request(session, block)?;
                 self.rpc(method, args).await?;
             }
         }

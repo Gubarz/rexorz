@@ -118,7 +118,7 @@ impl Workspace {
             {
                 Err(e)
                     if e.downcast_ref::<RequestRejected>()
-                        .and_then(RequestRejected::code)
+                        .map(RequestRejected::code)
                         == Some("session_not_found") =>
                 {
                     continue;

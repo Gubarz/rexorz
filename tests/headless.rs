@@ -152,7 +152,10 @@ fn workflow_check_compiles_without_running_the_script() -> Result<()> {
 
 #[tokio::test]
 async fn interactive_controls() -> Result<()> {
-    use rex_api::connection::{Attachment, Input, RequestRejected};
+    use rex_api::connection::{
+        Attachment, Input, KeyInput, MouseAction, MouseButton, MouseInput, RequestRejected,
+        WheelDeltaMode, WheelInput,
+    };
     use rex_client::terminal::TerminalMirror;
     use serde_json::json;
 
@@ -216,13 +219,19 @@ async fn interactive_controls() -> Result<()> {
     })
     .await??;
     let key = |physical, text, code| {
-        Input::Key(json!({
-            "key": physical, "text": text, "unshifted_codepoint": code,
-            "mods": "", "consumed_mods": "", "action":"press", "composing":false
-        }))
+        Input::Key(KeyInput {
+            text: String::from(text),
+            unshifted_codepoint: code,
+            ..KeyInput::press(physical)
+        })
     };
     let rejection = second
-        .input(Input::Key(json!("wrong type")))
+        .input(Input::Resize {
+            cols: 0,
+            rows: 1,
+            cell_width_px: 8,
+            cell_height_px: 16,
+        })
         .await
         .unwrap_err();
     assert!(rejection.is::<RequestRejected>(), "{rejection:#}");
@@ -231,14 +240,27 @@ async fn interactive_controls() -> Result<()> {
     second.input(Input::Paste("-pasted".into())).await?;
     second.input(key("enter", "", 0)).await?;
     second
-        .input(Input::Mouse(
-            json!({"action":"motion","button":"unknown","buttons":null,
-        "x":1,"y":1,"pixel":null,"mods":""}),
-        ))
+        .input(Input::Mouse(MouseInput {
+            action: MouseAction::Motion,
+            button: MouseButton::Unknown,
+            buttons: None,
+            mods: String::new(),
+            x: 1,
+            y: 1,
+            pixel: None,
+        }))
         .await?;
     second
-        .input(Input::Wheel(json!({"x":1,"y":1,"pixel":null,"mods":"",
-        "delta_x":0,"delta_y":1,"delta_z":0,"delta_mode":"line"})))
+        .input(Input::Wheel(WheelInput {
+            mods: String::new(),
+            delta_x: 0.,
+            delta_y: 1.,
+            delta_z: 0.,
+            delta_mode: WheelDeltaMode::Line,
+            x: 1,
+            y: 1,
+            pixel: None,
+        }))
         .await?;
     second.input(Input::Focus(false)).await?;
     tokio::time::timeout(Duration::from_secs(5), async {

@@ -209,7 +209,7 @@ fn source_missing(error: &anyhow::Error) -> bool {
     error.downcast_ref::<RequestRejected>().is_some_and(|err| {
         matches!(
             err.code(),
-            Some("not_found" | "block_not_found" | "session_not_found")
+            "not_found" | "block_not_found" | "session_not_found"
         )
     })
 }

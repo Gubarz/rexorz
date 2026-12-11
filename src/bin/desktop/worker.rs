@@ -1169,7 +1169,7 @@ async fn follow(
                             .then_some((*cols, *rows, *cell_width_px, *cell_height_px));
                     }
                     let return_to_live = scrolled && (matches!(&event, Input::Paste(_))
-                        || matches!(&event, Input::Key(key) | Input::DirectKey(key) | Input::KeySequence { key, .. } if key["action"] != "release"));
+                        || matches!(&event, Input::Key(key) | Input::DirectKey(key) | Input::KeySequence { key, .. } if key.action != rex_api::connection::KeyAction::Release));
                     let sent = attachment.begin_input(event).await;
                     if sent.is_ok() && return_to_live {
                         mirror.scroll_to_bottom();

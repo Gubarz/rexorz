@@ -1712,7 +1712,16 @@ mod tests {
             .await?;
         assert_eq!(size()?["owner"], gui_clients[0]["client_id"]);
         let rejected = commands
-            .terminal_input(&session, &block, Input::Key(json!("invalid key")))
+            .terminal_input(
+                &session,
+                &block,
+                Input::Resize {
+                    cols: 0,
+                    rows: 24,
+                    cell_width_px: 9,
+                    cell_height_px: 18,
+                },
+            )
             .await
             .unwrap_err();
         assert!(rejected.is::<RequestRejected>());

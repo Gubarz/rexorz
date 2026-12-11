@@ -1,5 +1,6 @@
 use crate::preferences::Preferences;
 use gpui::{App, Window};
+use rex_api::connection::{TerminalTheme, ThemeScheme};
 use serde::{Deserialize, Serialize};
 pub(super) mod appearance;
 pub(super) mod import;
@@ -209,7 +210,7 @@ impl Theme {
         self.palette[1..6].iter().copied()
     }
 
-    pub fn wire(&self, extended: bool) -> Value {
+    pub fn wire(&self, extended: bool) -> TerminalTheme {
         let standard = ghostty_vt::style::Palette::default();
         let palette: Vec<_> = self
             .palette
@@ -224,9 +225,17 @@ impl Theme {
                 }
             })
             .collect();
-        json!({"foreground":format!("#{:06x}", self.foreground),
-            "background":format!("#{:06x}", self.background),"cursor":format!("#{:06x}", self.cursor),
-            "scheme":if self.dark {"dark"} else {"light"},"palette":palette})
+        TerminalTheme {
+            foreground: format!("#{:06x}", self.foreground),
+            background: format!("#{:06x}", self.background),
+            cursor: format!("#{:06x}", self.cursor),
+            scheme: if self.dark {
+                ThemeScheme::Dark
+            } else {
+                ThemeScheme::Light
+            },
+            palette,
+        }
     }
 
     pub fn foreground_color(&self) -> u32 {
@@ -412,11 +421,8 @@ mod tests {
             let theme = all().iter().find(|t| t.id == id).unwrap();
             let extended = theme.wire(true);
             let basic = theme.wire(false);
-            let palette = basic["palette"].as_array().unwrap();
-            assert_eq!(
-                &palette[..16],
-                &extended["palette"].as_array().unwrap()[..16]
-            );
+            let palette = &basic.palette;
+            assert_eq!(&palette[..16], &extended.palette[..16]);
             for (index, value) in [
                 (16, "000000"),
                 (17, "00005f"),
@@ -427,8 +433,8 @@ mod tests {
             ] {
                 assert_eq!(palette[index], format!("{index}=#{value}"));
             }
-            assert_ne!(palette[18], extended["palette"][18]);
-            assert_eq!(basic["background"], extended["background"]);
+            assert_ne!(palette[18], extended.palette[18]);
+            assert_eq!(basic.background, extended.background);
         }
     }
 
@@ -438,10 +444,10 @@ mod tests {
         for theme in all() {
             assert!(ids.insert(&theme.id));
             let colors = theme.wire(true);
-            let entries = colors["palette"].as_array().unwrap();
+            let entries = &colors.palette;
             assert_eq!(entries.len(), 256);
             for entry in entries {
-                ghostty_vt::style::Palette::parse_palette_entry(entry.as_str().unwrap()).unwrap();
+                ghostty_vt::style::Palette::parse_palette_entry(entry).unwrap();
             }
             assert_ne!(theme.selection().0, theme.selection().1);
             theme.cursor_text();

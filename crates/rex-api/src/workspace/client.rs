@@ -423,7 +423,7 @@ impl Workspace {
             Err(error)
                 if error
                     .downcast_ref::<RequestRejected>()
-                    .and_then(RequestRejected::code)
+                    .map(RequestRejected::code)
                     .is_some_and(|c| {
                         matches!(c, "not_found" | "block_not_found" | "session_not_found")
                     }) => {}
@@ -453,7 +453,7 @@ impl Workspace {
             Err(error)
                 if error
                     .downcast_ref::<RequestRejected>()
-                    .and_then(RequestRejected::code)
+                    .map(RequestRejected::code)
                     == Some("method_not_found") =>
             {
                 false
@@ -560,7 +560,7 @@ impl Workspace {
                 }
                 Err(e)
                     if e.downcast_ref::<RequestRejected>()
-                        .and_then(RequestRejected::code)
+                        .map(RequestRejected::code)
                         == Some("session_not_found") =>
                 {
                     workspace.state.sessions.retain(|s| s.session_id != id);
@@ -717,7 +717,7 @@ impl Workspace {
             if let Err(error) = view_result {
                 if error
                     .downcast_ref::<RequestRejected>()
-                    .and_then(RequestRejected::code)
+                    .map(RequestRejected::code)
                     == Some("session_not_found")
                 {
                     if pass == 3 {
@@ -762,7 +762,7 @@ impl Workspace {
                         if pass < 3
                             && error
                                 .downcast_ref::<RequestRejected>()
-                                .and_then(RequestRejected::code)
+                                .map(RequestRejected::code)
                                 == Some("session_not_found") =>
                     {
                         list = true;
@@ -1518,7 +1518,7 @@ impl Workspace {
                 if matches!(
                     error
                         .downcast_ref::<RequestRejected>()
-                        .and_then(RequestRejected::code),
+                        .map(RequestRejected::code),
                     Some("not_found" | "session_not_found")
                 ) =>
             {

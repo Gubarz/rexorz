@@ -216,7 +216,7 @@ mod tests {
             assert_eq!(
                 error
                     .downcast_ref::<RequestRejected>()
-                    .and_then(RequestRejected::code),
+                    .map(RequestRejected::code),
                 Some("revision_too_low"),
                 "{method}"
             );

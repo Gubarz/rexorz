@@ -638,7 +638,11 @@ pub async fn change_directory(socket: &Path, session: &str, block: &str, path: &
     let mut command = String::from("cd ");
     command.push_str(&shell_word(&chosen)?);
     files.input(Input::Paste(command)).await?;
-    files.input(Input::DirectKey(json!({"key":"enter","text":"","unshifted_codepoint":0,"mods":"","consumed_mods":"","action":"press","composing":false}))).await
+    files
+        .input(Input::DirectKey(crate::connection::KeyInput::press(
+            "enter",
+        )))
+        .await
 }
 
 #[cfg(test)]

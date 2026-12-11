@@ -618,7 +618,7 @@ impl TerminalPane {
             return;
         }
         if matches!(&input, Input::Paste(_))
-            || matches!(&input,Input::Key(key)|Input::DirectKey(key)|Input::KeySequence{key,..} if key["action"]!="release")
+            || matches!(&input,Input::Key(key)|Input::DirectKey(key)|Input::KeySequence{key,..} if key.action != rex_api::connection::KeyAction::Release)
         {
             self.clear_all_selection(cx);
         }
@@ -635,7 +635,7 @@ impl TerminalPane {
             if let Some(presentation) = &mut self.input_presentation
                 && self.visible
                 && self.last_focus == Some(true)
-                && matches!(&input, Input::Key(key) | Input::KeySequence {key, ..} if key["action"] == "press")
+                && matches!(&input, Input::Key(key) | Input::KeySequence {key, ..} if key.action == rex_api::connection::KeyAction::Press)
             {
                 presentation.queued = Some(Instant::now());
             }

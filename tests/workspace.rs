@@ -694,10 +694,7 @@ async fn terminal_streams_share_workspace_owner() -> Result<()> {
         .terminal_input(
             sid,
             second,
-            Input::Key(json!({
-                "key":"enter","text":"","unshifted_codepoint":0,"mods":"","consumed_mods":"",
-                "action":"press","composing":false,
-            })),
+            Input::Key(rex_api::connection::KeyInput::press("enter")),
         )
         .await?;
     tokio::time::timeout(Duration::from_secs(5), async {
