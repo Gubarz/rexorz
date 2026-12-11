@@ -40,6 +40,9 @@ action	session	-	session.collapse_others	-	-	cstring	registered	activity	tests/d
 action	host	-	client.host.switch	-	-	cstring	registered	hosts	tests/desktop/prior_settings.py
 action	host	-	client.host.add	-	-	bytes	registered	hosts	tests/desktop/prior_settings.py
 action	host	-	client.host.remove	-	-	cstring	registered	hosts	tests/desktop/prior_settings.py
+linux-action	host	-	client.host.edit	-	-	unresolved	registered	hosts	tests/desktop/prior_settings.py
+linux-action	host	-	client.host.move_up	-	-	unresolved	registered	hosts	tests/desktop/prior_settings.py
+linux-action	host	-	client.host.move_down	-	-	unresolved	registered	hosts	tests/desktop/prior_settings.py
 action	host	-	client.host.disconnect	-	-	unresolved	registered	hosts	tests/desktop/saved_host_picker.py
 action	host	-	client.host.connect	-	-	unresolved	registered	hosts	tests/desktop/saved_host_picker.py
 action	host	-	client.host.forward_port	-	-	cstring	registered	hosts	tests/desktop/host_actions.py

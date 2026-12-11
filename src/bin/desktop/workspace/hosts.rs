@@ -418,15 +418,24 @@ pub(crate) fn remove_host(host: SavedHost, window: &mut Window, cx: &mut Context
     .detach();
 }
 
+pub(crate) fn update_saved_hosts(mut saved: Vec<SavedHost>, cx: &mut App) {
+    let order = &cx.global::<Preferences>().host_order;
+    saved.sort_by_key(|host| {
+        order
+            .iter()
+            .position(|id| id == &host.id)
+            .unwrap_or(usize::MAX)
+    });
+    cx.update_global::<RemoteHosts, _>(|hosts, _| hosts.saved = saved);
+}
+
 pub(crate) fn refresh_saved_hosts(cx: &mut App) {
     let task = cx
         .background_executor()
         .spawn(async { rex_client::remote::hosts::saved_hosts() });
     cx.spawn(async move |cx| {
         if let Ok(catalog) = task.await {
-            let _ = cx.update(|cx| {
-                cx.update_global::<RemoteHosts, _>(|hosts, _| hosts.saved = catalog.hosts)
-            });
+            let _ = cx.update(|cx| update_saved_hosts(catalog.hosts, cx));
         }
     })
     .detach();
