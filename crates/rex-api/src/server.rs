@@ -3,9 +3,12 @@
 use crate::Result;
 use crate::error::{Context, ensure};
 use crate::{connection::revision, rpc::request_value};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
+
+mod device_policy;
+pub use device_policy::{DevicePolicy, PolicyDecision, PolicyItem, PolicyStore, WebsocketOrigins};
 
 #[derive(Default)]
 enum ReportedRevision {
@@ -22,6 +25,7 @@ pub struct ServerStatus {
     pub started_at: Option<String>,
     pub pairing_available: bool,
     pub tailscale: TailscaleStatus,
+    pub device_policy: Option<DevicePolicy>,
 }
 
 impl ServerStatus {
@@ -39,6 +43,9 @@ impl ServerStatus {
             started_at: text(&status["started_at"]),
             pairing_available: status.get("pairing").is_some(),
             tailscale: TailscaleStatus::from_json(&status["tailscale"]),
+            device_policy: status
+                .get("device_policy")
+                .and_then(|report| DevicePolicy::deserialize(report).ok()),
         }
     }
 
@@ -218,13 +225,48 @@ mod tests {
             (24, true, false),
             (31, true, false),
             (32, true, true),
-            (38, true, true),
+            (41, true, true),
         ] {
             let status = ServerStatus::from_json(&json!({"api_revision": revision}));
             assert_eq!(status.api_revision(), Some(revision));
             assert_eq!(status.supports_resume_rules(), resume);
             assert_eq!(status.supports_tailscale_outbound(), outbound);
         }
+    }
+
+    #[test]
+    fn reads_the_running_servers_device_policy() -> Result<()> {
+        let status = ServerStatus::from_json(&json!({
+            "api_revision": 41,
+            "device_policy": {
+                "managed": true,
+                "managed_by": "Example IT",
+                "remote_access": {"allowed": true},
+                "tailscale": {"allowed": false, "cause": "key", "key": "allow_tailscale"},
+                "anonymous": {"allowed": true},
+                "pairing": {"allowed": true},
+                "websocket_origins": {"any": false, "patterns": null},
+                "warnings": null,
+                "disabled": null,
+                "restart_required": [
+                    {"setting": "allow_tailscale", "name": "--tailscale"}
+                ]
+            }
+        }));
+        let policy = status.device_policy.context("device policy")?;
+        assert_eq!(policy.managed_by.as_deref(), Some("Example IT"));
+        assert!(!policy.tailscale.allowed);
+        assert!(policy.websocket_origins.patterns.is_none());
+        assert_eq!(
+            policy.restart_required.context("pending policy change")?[0].name,
+            "--tailscale"
+        );
+        assert!(
+            ServerStatus::from_json(&json!({"api_revision": 31}))
+                .device_policy
+                .is_none()
+        );
+        Ok(())
     }
 
     #[test]

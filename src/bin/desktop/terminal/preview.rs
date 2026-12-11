@@ -263,7 +263,7 @@ fn web(url: &Url, source: &Source) -> Result<Content> {
             &source.session,
             &link.target,
             Some(url),
-            Some(0),
+            crate::workspace::forwards::LocalBind::Port(Some(0)),
         )?)
     } else {
         None

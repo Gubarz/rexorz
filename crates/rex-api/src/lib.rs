@@ -1,5 +1,6 @@
 //! Rex protocol client library.
 
+pub mod audio;
 pub mod connection;
 pub mod endpoint;
 mod error;

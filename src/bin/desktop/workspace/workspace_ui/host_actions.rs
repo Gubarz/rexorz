@@ -454,7 +454,11 @@ impl WorkspaceUi {
         let task = cx.background_spawn(async move {
             let session = session.context("Select a session for the forward")?;
             let target = target.context("Choose a target port or host:port")?;
-            endpoint.open(session, &target, port?)
+            endpoint.open(
+                session,
+                &target,
+                crate::workspace::forwards::LocalBind::Port(port?),
+            )
         });
         let handle = window.window_handle();
         cx.spawn(async move |_, cx| {

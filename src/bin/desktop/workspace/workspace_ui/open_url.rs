@@ -7,7 +7,14 @@ use crate::{
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{PromptLevel, Task};
 use rex_api::prompt::PerformRequest;
+use serde::Deserialize;
 use url::Url;
+
+#[derive(Deserialize)]
+struct CallbackForward {
+    host: String,
+    port: u16,
+}
 
 fn parse_url(args: &Value) -> Result<Url> {
     let text = args["url"].as_str().context("Expected a URL")?;
@@ -73,19 +80,40 @@ impl WorkspaceUi {
         let result = (|| -> Result<Task<Result<()>>> {
             let url = parse_url(args)?;
             let confirm = confirm_open(&url, cx.global::<Preferences>().text(LINKS), trusted)?;
-            let forward = (!local)
-                .then(|| ForwardLink::for_requested_url(&url))
-                .flatten();
+            let callback = if local {
+                None
+            } else {
+                args.get("forward")
+                    .map(CallbackForward::deserialize)
+                    .transpose()?
+            };
+            let forward = if let Some(callback) = &callback {
+                ensure!(
+                    matches!(url.scheme(), "http" | "https"),
+                    "Invalid sign-in URL"
+                );
+                Some(ForwardLink::callback(&callback.host, callback.port)?)
+            } else if local {
+                None
+            } else {
+                ForwardLink::for_requested_url(&url)
+            };
             let source = if url.scheme() == "file" || forward.is_some() {
                 Some(self.open_source(request, local)?)
             } else {
                 None
             };
             let answer = confirm.then(|| {
+                let mut message = format!("{}\n{}", self.connection.identity.name, url);
+                if let Some(link) = &forward
+                    && link.callback_bind.is_some()
+                {
+                    message.push_str(&format!("\n\nForward sign-in callback at {}", link.target));
+                }
                 window.prompt(
                     PromptLevel::Info,
                     "Open this link in another app?",
-                    Some(&format!("{}\n{}", self.connection.identity.name, url)),
+                    Some(&message),
                     &["Cancel", "Open"],
                     cx,
                 )
@@ -97,14 +125,19 @@ impl WorkspaceUi {
                 }
                 if let Some(source) = source {
                     if let Some(link) = forward {
-                        let url = cx
+                        let forwarded_url = cx
                             .update(|_, cx| {
                                 forwards.update(cx, |forwards, cx| {
                                     forwards.link_url(source.session, source.block, link, cx)
                                 })
                             })?
                             .await?;
-                        cx.update(|_, cx| cx.open_url(&url))?;
+                        let opened = if callback.is_some() {
+                            url.as_str()
+                        } else {
+                            &forwarded_url
+                        };
+                        cx.update(|_, cx| cx.open_url(opened))?;
                     } else {
                         cx.update(|window, cx| {
                             crate::terminal::preview::open_requested_file(source, &url, window, cx)

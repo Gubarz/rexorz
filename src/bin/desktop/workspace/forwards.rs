@@ -9,7 +9,7 @@ use rex_client::remote::{operations::PortForward, reconnect::WorkspaceTunnel};
 use rustix::net::{AddressFamily, SocketFlags, SocketType, bind, socket_with};
 use std::{
     collections::{HashMap, HashSet},
-    net::{Ipv6Addr, SocketAddrV6},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -33,20 +33,29 @@ pub(crate) enum ForwardEndpoint {
     Ssh(Arc<WorkspaceTunnel>),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum LocalBind {
+    Port(Option<u16>),
+    Callback(SocketAddr),
+}
+
 impl ForwardEndpoint {
-    pub(crate) fn open(self, session: String, target: &str, port: Option<u16>) -> Result<Entry> {
-        let socket = match &self {
-            Self::Local(path) => path.as_path(),
+    fn socket(&self) -> &Path {
+        match self {
+            Self::Local(path) => path,
             Self::Ssh(tunnel) => tunnel.socket(),
-        };
+        }
+    }
+
+    pub(crate) fn open(self, session: String, target: &str, bind: LocalBind) -> Result<Entry> {
         let destination = forward_destination(target);
-        let requested = match self {
+        let bind = match (&self, bind) {
             // A local forward to its own port would feed traffic back into itself.
-            Self::Local(_) => Some(port.unwrap_or(0)),
-            Self::Ssh(_) => port,
+            (Self::Local(_), LocalBind::Port(port)) => LocalBind::Port(Some(port.unwrap_or(0))),
+            (_, bind) => bind,
         };
         let (forward, localhost_v6) =
-            open_listener(socket, &session, target, destination.as_ref(), requested)?;
+            open_listener(self.socket(), &session, target, destination.as_ref(), bind)?;
         Ok(Entry {
             session,
             manual: true,
@@ -77,9 +86,9 @@ impl Entry {
     }
 
     fn watch_source(&mut self, block: String, link: &ForwardLink, cx: &mut Context<Forwards>) {
-        let ForwardEndpoint::Ssh(tunnel) = &self._endpoint else {
+        if link.callback_bind.is_none() && matches!(self._endpoint, ForwardEndpoint::Local(_)) {
             return;
-        };
+        }
         if self.manual || self.watches.get(&block).is_some_and(Option::is_some) {
             return;
         }
@@ -100,7 +109,7 @@ impl Entry {
             _ => None,
         };
         let listener = watch::Listener { address, port };
-        let socket = tunnel.socket().to_owned();
+        let socket = self._endpoint.socket().to_owned();
         let session = self.session.clone();
         let source = block.clone();
         let watch = runtime
@@ -280,10 +289,16 @@ impl Forwards {
     ) -> Task<Result<String>> {
         self.prune();
         if let Some(entry) = self.listener(&session, &link.target) {
-            entry.watch_source(block, &link, cx);
-            return Task::ready(link.local_url(&entry.forward.url));
+            let url = link.local_url(&entry.forward.url);
+            if url.is_ok() {
+                entry.watch_source(block, &link, cx);
+            }
+            return Task::ready(url);
         }
-        let opening = self.acquire_listener((session, link.target.clone()), cx);
+        let bind = link
+            .callback_bind
+            .map_or(LocalBind::Port(None), LocalBind::Callback);
+        let opening = self.acquire_listener((session, link.target.clone()), bind, cx);
         let (result, receipt) = tokio::sync::oneshot::channel();
         opening.links.push(LinkRequest {
             block,
@@ -310,7 +325,11 @@ impl Forwards {
             entry.readers.insert(reader);
             return Task::ready(Ok(entry.forward.url.clone())).shared();
         }
-        let opening = self.acquire_listener((session.to_owned(), link.target.clone()), cx);
+        let opening = self.acquire_listener(
+            (session.to_owned(), link.target.clone()),
+            LocalBind::Port(None),
+            cx,
+        );
         opening.readers.insert(reader);
         opening.task.clone()
     }
@@ -367,12 +386,17 @@ impl Forwards {
         }
     }
 
-    fn acquire_listener(&mut self, key: (String, String), cx: &mut Context<Self>) -> &mut Opening {
+    fn acquire_listener(
+        &mut self,
+        key: (String, String),
+        bind: LocalBind,
+        cx: &mut Context<Self>,
+    ) -> &mut Opening {
         let endpoint = self.endpoint.clone();
         let pending_key = key.clone();
         self.pending.entry(key).or_insert_with(|| {
             let (session, target) = pending_key.clone();
-            let open = cx.background_spawn(async move { endpoint.open(session, &target, None) });
+            let open = cx.background_spawn(async move { endpoint.open(session, &target, bind) });
             let task = cx
                 .spawn(async move |registry, cx| {
                     let mut result = open.await.map_err(|error| format!("{error:#}"));
@@ -388,11 +412,15 @@ impl Forwards {
                                 for request in opening.links {
                                     let url = match &mut result {
                                         Ok(entry) => {
-                                            entry.watch_source(request.block, &request.link, cx);
-                                            request
-                                                .link
-                                                .local_url(&entry.forward.url)
-                                                .map_err(|error| error.to_string())
+                                            let url = request.link.local_url(&entry.forward.url);
+                                            if url.is_ok() {
+                                                entry.watch_source(
+                                                    request.block,
+                                                    &request.link,
+                                                    cx,
+                                                );
+                                            }
+                                            url.map_err(|error| error.to_string())
                                         }
                                         Err(error) => Err(error.clone()),
                                     };
@@ -456,23 +484,28 @@ pub(crate) fn open_listener(
     session: &str,
     target: &str,
     destination: Option<&Url>,
-    requested_port: Option<u16>,
+    bind: LocalBind,
 ) -> Result<(PortForward, Option<LoopbackGuard>)> {
+    let (address, requested_port) = match bind {
+        LocalBind::Port(port) => (Ipv4Addr::LOCALHOST.into(), port),
+        LocalBind::Callback(address) => (address.ip(), Some(address.port())),
+    };
     let mut port = requested_port
         .or_else(|| destination.and_then(Url::port_or_known_default))
         .unwrap_or(0);
     let hostname = destination.and_then(Url::host_str);
     let mut ipv6_collisions = 0;
     loop {
-        let mut forward = match PortForward::open(socket, session, target, port) {
-            Err(error)
-                if requested_port.is_none() && port != 0 && unavailable_local_port(&error) =>
-            {
-                port = 0;
-                continue;
-            }
-            result => result?,
-        };
+        let mut forward =
+            match PortForward::open(socket, session, target, SocketAddr::new(address, port)) {
+                Err(error)
+                    if requested_port.is_none() && port != 0 && unavailable_local_port(&error) =>
+                {
+                    port = 0;
+                    continue;
+                }
+                result => result?,
+            };
         if !matches!(hostname, Some("localhost" | "localhost.")) {
             return Ok((forward, None));
         }
@@ -493,7 +526,8 @@ pub(crate) fn open_listener(
                 port = 0;
                 continue;
             }
-            _ => return Ok((forward, None)),
+            Err(error) if matches!(bind, LocalBind::Callback(_)) => return Err(error.into()),
+            Err(_) => return Ok((forward, None)),
         };
         url.set_host(hostname)?;
         forward.url = url.into();
