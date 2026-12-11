@@ -55,12 +55,10 @@ pub async fn open_local_folders(
     let creator = match LocalSessionCreator::connect(path).await {
         Err(error)
             if autostart
-                && error.downcast_ref::<io::Error>().is_some_and(|error| {
-                    matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                    )
-                }) =>
+                && matches!(
+                    error.io_kind(),
+                    Some(io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+                ) =>
         {
             let server = path.to_owned();
             spawn_blocking(move || start_personal_server(&server)).await??;
@@ -68,5 +66,5 @@ pub async fn open_local_folders(
         }
         outcome => outcome?,
     };
-    creator.create(&spec, startup).await
+    Ok(creator.create(&spec, startup).await?)
 }

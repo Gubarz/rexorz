@@ -1,5 +1,6 @@
 use super::RequestRejected;
-use anyhow::{Context, Result, ensure};
+use crate::Result;
+use crate::error::{Context, ensure};
 use serde::de::{MapAccess, SeqAccess, Visitor, value};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -139,7 +140,7 @@ pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Resul
 
 pub(crate) fn deserialize_rect<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<[f32; 4], D::Error> {
+) -> std::result::Result<[f32; 4], D::Error> {
     struct Rect;
     impl<'de> Visitor<'de> for Rect {
         type Value = [f32; 4];
@@ -148,11 +149,17 @@ pub(crate) fn deserialize_rect<'de, D: Deserializer<'de>>(
             f.write_str("four rectangle coordinates")
         }
 
-        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        fn visit_seq<A: SeqAccess<'de>>(
+            self,
+            seq: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
             Deserialize::deserialize(value::SeqAccessDeserializer::new(seq))
         }
 
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
             #[derive(Deserialize)]
             struct Named {
                 x: f32,
@@ -214,9 +221,7 @@ mod tests {
             let mut payload = json!({});
             let error = prepare(minimum - 1, method, &mut payload).unwrap_err();
             assert_eq!(
-                error
-                    .downcast_ref::<RequestRejected>()
-                    .and_then(RequestRejected::code),
+                error.rejection().map(RequestRejected::code),
                 Some("revision_too_low"),
                 "{method}"
             );

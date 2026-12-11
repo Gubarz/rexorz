@@ -1,8 +1,8 @@
 //! Follow the remote terminal that printed a browser link.
+use crate::Result;
 use crate::connection::{
-    RequestRejected, Socket, control_socket_with_revision, read_json, request_with_events, revision,
+    Socket, control_socket_with_revision, read_json, request_with_events, revision,
 };
-use anyhow::Result;
 use serde_json::{Value, json};
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
@@ -205,11 +205,11 @@ impl Watch<'_> {
     }
 }
 
-fn source_missing(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<RequestRejected>().is_some_and(|err| {
+fn source_missing(error: &crate::ApiError) -> bool {
+    error.rejection().is_some_and(|err| {
         matches!(
             err.code(),
-            Some("not_found" | "block_not_found" | "session_not_found")
+            "not_found" | "block_not_found" | "session_not_found"
         )
     })
 }
@@ -229,7 +229,7 @@ pub async fn until_closed(path: &Path, session: &str, block: &str, listener: Lis
         match watch.follow(path, startup_until).await {
             Ok(ended) => return ended,
             Err(error) if source_missing(&error) => return watch.owned,
-            Err(error) if error.is::<RequestRejected>() => return false,
+            Err(error) if error.rejection().is_some() => return false,
             Err(_) if !watch.owned && Instant::now() >= startup_until => return false,
             Err(_) => {
                 watch.failures += 1;

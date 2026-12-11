@@ -2,6 +2,8 @@
 
 pub mod connection;
 pub mod endpoint;
+mod error;
+pub use error::{ApiError, Result};
 pub mod files;
 pub mod history;
 pub mod ports;

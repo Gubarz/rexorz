@@ -6,7 +6,7 @@ mod control;
 use anyhow::{Result, bail, ensure};
 use control::Message;
 use futures_util::{SinkExt, StreamExt};
-use rex_api::{connection::RequestRejected, workspace::Workspace};
+use rex_api::workspace::Workspace;
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 use tokio::{net::UnixListener, task::JoinHandle, time::timeout};
@@ -176,7 +176,7 @@ async fn other_keymap_rejections_remain_errors() -> Result<()> {
         Err(error) => error,
         Ok(_) => bail!("forbidden keymap was accepted"),
     };
-    assert!(error.is::<RequestRejected>());
+    assert!(error.rejection().is_some());
     assert!(error.to_string().contains("forbidden"));
     let calls = timeout(Duration::from_secs(3), server.task).await???;
     assert_eq!(

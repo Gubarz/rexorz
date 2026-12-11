@@ -62,7 +62,8 @@ async fn startup_command_preserves_exact_arguments_for_new_sessions_tabs_and_spl
         })
         .await??;
     }
-    app.close().await
+    app.close().await?;
+    anyhow::Ok(())
 }
 
 fn active_tab(workspace: &Workspace) -> Result<&WorkspaceWindow> {
@@ -160,7 +161,8 @@ async fn splits_follow_the_anchor_directory_after_cd_without_shell_integration()
         assert_ne!(block, anchor);
         assert_eq!(process_directory(&server, &session, block)?, directory);
     }
-    app.close().await
+    app.close().await?;
+    anyhow::Ok(())
 }
 
 #[tokio::test]
@@ -244,5 +246,6 @@ async fn new_tabs_floats_and_sessions_take_the_source_terminal_directory() -> Re
         Path::new(&process_directory(&server, session, block)?),
         explicit
     );
-    app.close().await
+    app.close().await?;
+    anyhow::Ok(())
 }

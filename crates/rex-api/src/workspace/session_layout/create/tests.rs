@@ -109,7 +109,7 @@ fn rejects_out_of_range_geometry_and_more_than_32_panes() -> Result<()> {
     if let LayoutNodeTemplate::Split { ratio, .. } = &mut bad_ratio.tabs[0].root {
         *ratio = 0.01;
     } else {
-        anyhow::bail!("Expected a split");
+        crate::error::bail!("Expected a split");
     }
     assert!(bad_ratio.validate().is_err());
     let mut bad_float = template.clone();
@@ -166,7 +166,9 @@ impl LayoutSession for FakeSession {
     async fn create(&mut self, _: &CreateRequest<'_>) -> Result<CreatedSession> {
         self.calls.push(Call::Create);
         match self.fault {
-            Fault::LostReply => anyhow::bail!("The connection closed before the create reply"),
+            Fault::LostReply => {
+                crate::error::bail!("The connection closed before the create reply")
+            }
             Fault::CreateDeadline => return std::future::pending().await,
             Fault::MissingId => return CreatedSession::from_reply(json!({})),
             Fault::MissingWindows => {
@@ -313,7 +315,7 @@ async fn second_layer_rejection_rolls_back_only_the_new_session_and_restores_sel
     let (result, calls) = run(Fault::RejectSecondLayer, Some("previous"), DEADLINES).await?;
     assert_eq!(calls, attached_rollback_calls());
     let error = result.expect_err("second layer was rejected");
-    assert!(error.is::<RequestRejected>());
+    assert!(error.rejection().is_some());
     assert!(error.to_string().contains("Second layer rejected"));
     Ok(())
 }
@@ -412,7 +414,7 @@ async fn setup_connection_handles_a_late_layer_reply_during_rollback() -> Result
             }
             socket.send(reply).await?;
         }
-        anyhow::Ok(())
+        Ok::<_, crate::ApiError>(())
     });
     let spec = fixture()?;
     let plan = SessionPlan::prepare(&spec, None, &HashSet::new(), true, false)?;
@@ -453,7 +455,8 @@ async fn a_create_rejection_remains_definitive() -> Result<()> {
     assert!(
         result
             .expect_err("creation was rejected")
-            .is::<RequestRejected>()
+            .rejection()
+            .is_some()
     );
     Ok(())
 }

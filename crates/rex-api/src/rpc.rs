@@ -1,5 +1,6 @@
+use crate::Result;
 use crate::connection::{control_socket_with_revision, request_with_events, revision};
-use anyhow::{Context, Result, ensure};
+use crate::error::{Context, ensure};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use tokio::time::timeout;

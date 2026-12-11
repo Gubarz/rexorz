@@ -1,7 +1,8 @@
 //! Server status and Tailscale control.
 
+use crate::Result;
+use crate::error::{Context, ensure};
 use crate::{connection::revision, rpc::request_value};
-use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::Path;

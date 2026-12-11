@@ -96,11 +96,11 @@ impl WorkspaceUi {
     }
 
     fn capture_layout(&self, include_cwd: bool) -> Result<SessionLayoutTemplate> {
-        SessionLayoutTemplate::from_view(
+        Ok(SessionLayoutTemplate::from_view(
             crate::config::layouts::id(),
             self.state.as_ref().context("Connect to a Rex workspace")?,
             include_cwd,
-        )
+        )?)
     }
 
     pub(crate) fn capture_settings_layout(

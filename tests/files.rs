@@ -160,10 +160,7 @@ async fn selected_terminal_lists_enters_and_transfers_real_files() -> Result<()>
     )
     .await;
     assert_eq!(
-        result
-            .unwrap_err()
-            .downcast_ref::<std::io::Error>()
-            .map(|error| error.kind()),
+        result.unwrap_err().io_kind(),
         Some(std::io::ErrorKind::AlreadyExists)
     );
     assert_eq!(fs::read(&collision)?, b"existing file");
@@ -188,7 +185,10 @@ async fn selected_terminal_lists_enters_and_transfers_real_files() -> Result<()>
         },
     )
     .await;
-    assert!(result.unwrap_err().is::<files::DownloadCancelled>());
+    assert!(matches!(
+        result.unwrap_err().without_context(),
+        rex_api::ApiError::DownloadCancelled
+    ));
     assert!(!partial.exists());
     assert_eq!(fs::read_dir(root)?.count(), before);
     interrupted_download(root, socket, sid, bid).await?;
@@ -270,7 +270,10 @@ async fn interrupted_download(
         .err()
         .context("Interrupted download unexpectedly succeeded")?;
     assert!(interrupted);
-    assert!(!error.is::<files::DownloadCancelled>());
+    assert!(!matches!(
+        error.without_context(),
+        rex_api::ApiError::DownloadCancelled
+    ));
     assert!(!destination.exists());
     assert_eq!(fs::read_dir(root)?.count(), before);
     Ok(())

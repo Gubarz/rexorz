@@ -1,6 +1,7 @@
 use super::{SessionView, Workspace};
+use crate::Result;
 use crate::connection::RequestRejected;
-use anyhow::{Context, Result};
+use crate::error::Context;
 use serde_json::json;
 
 impl Workspace {
@@ -116,11 +117,7 @@ impl Workspace {
                 .rpc("session.view", json!({"session_id":session}))
                 .await
             {
-                Err(e)
-                    if e.downcast_ref::<RequestRejected>()
-                        .and_then(RequestRejected::code)
-                        == Some("session_not_found") =>
-                {
+                Err(e) if e.rejection().map(RequestRejected::code) == Some("session_not_found") => {
                     continue;
                 }
                 reply => reply?,

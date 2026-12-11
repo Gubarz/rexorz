@@ -48,5 +48,6 @@ async fn onboarding_uses_a_persistent_native_block_and_closes_only_the_selected_
     .await?;
     assert_eq!(app.state().sessions.len(), 1);
     assert_eq!(app.state().view.as_ref().unwrap().session_id, initial);
-    app.close().await
+    app.close().await?;
+    anyhow::Ok(())
 }

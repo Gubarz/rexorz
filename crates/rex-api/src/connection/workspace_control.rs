@@ -1,9 +1,10 @@
 use super::{
-    RequestRejected, ResumeReply, Socket, close_socket, parse_response, read_json_text,
-    resume_frame_header, revision,
+    ResumeReply, Socket, close_socket, parse_response, read_json_text, resume_frame_header,
+    revision,
 };
+use crate::Result;
+use crate::error::{Context, bail, ensure};
 use crate::prompt::{PerformRequest, PromptAnswer, PromptEvent, PromptRequest};
-use anyhow::{Context, Result, bail, ensure};
 use futures_util::{FutureExt, SinkExt, StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
@@ -73,13 +74,17 @@ impl PromptResponder {
             .upgrade()
             .context("workspace connection closed")?
             .send(Outgoing::Flush(reply))
-            .map_err(|_| anyhow::anyhow!("workspace connection closed"))?;
+            .map_err(|_| crate::error::protocol_error!("workspace connection closed"))?;
         written
             .await
             .context("workspace connection closed before reply")
     }
 
-    pub fn performed(&self, call_id: String, outcome: Result<Value, (&str, &str)>) -> Result<()> {
+    pub fn performed(
+        &self,
+        call_id: String,
+        outcome: std::result::Result<Value, (&str, &str)>,
+    ) -> Result<()> {
         let payload = match outcome {
             Ok(result) => json!({"call_id":call_id,"result":result}),
             Err((code, message)) => {
@@ -90,7 +95,7 @@ impl PromptResponder {
             .upgrade()
             .context("workspace connection closed")?
             .send(Outgoing::Performed(call_id, payload))
-            .map_err(|_| anyhow::anyhow!("workspace connection closed"))
+            .map_err(|_| crate::error::protocol_error!("workspace connection closed"))
     }
 
     pub fn reply(&self, call_id: String, answer: PromptAnswer) -> Result<()> {
@@ -98,7 +103,7 @@ impl PromptResponder {
             .upgrade()
             .context("prompt connection closed")?
             .send(Outgoing::Answer(call_id, answer))
-            .map_err(|_| anyhow::anyhow!("prompt connection closed"))
+            .map_err(|_| crate::error::protocol_error!("prompt connection closed"))
     }
 }
 
@@ -166,7 +171,7 @@ pub(crate) struct WorkspaceControl {
     revision: u64,
     send: mpsc::UnboundedSender<Outgoing>,
     recv: mpsc::UnboundedReceiver<Result<Incoming>>,
-    pending_error: Option<anyhow::Error>,
+    pending_error: Option<crate::ApiError>,
     showing_prompts: bool,
     pub(crate) clipboard: TerminalClipboardEvents,
 }
@@ -202,7 +207,7 @@ impl WorkspaceControl {
         let (tx, rx) = mpsc::unbounded_channel();
         self.send
             .send(Outgoing::Listen(tx))
-            .map_err(|_| anyhow::anyhow!("workspace closed"))?;
+            .map_err(|_| crate::error::protocol_error!("workspace closed"))?;
         Ok((PromptResponder(self.send.downgrade()), rx))
     }
 
@@ -212,7 +217,7 @@ impl WorkspaceControl {
         let (tx, rx) = mpsc::unbounded_channel();
         self.send
             .send(Outgoing::ListenPerform(tx))
-            .map_err(|_| anyhow::anyhow!("workspace closed"))?;
+            .map_err(|_| crate::error::protocol_error!("workspace closed"))?;
         Ok((PromptResponder(self.send.downgrade()), rx))
     }
 
@@ -230,7 +235,7 @@ impl WorkspaceControl {
                 hosts,
                 result,
             })
-            .map_err(|_| anyhow::anyhow!("workspace closed"))?;
+            .map_err(|_| crate::error::protocol_error!("workspace closed"))?;
         Ok(completed)
     }
 
@@ -248,7 +253,7 @@ impl WorkspaceControl {
                 payload,
                 result: TrackedReply::Payload(result),
             })
-            .map_err(|_| anyhow::anyhow!("workspace closed"))?;
+            .map_err(|_| crate::error::protocol_error!("workspace closed"))?;
         Ok(completed)
     }
 
@@ -268,7 +273,7 @@ impl WorkspaceControl {
                 payload,
                 result: TrackedReply::Snapshot(result),
             })
-            .map_err(|_| anyhow::anyhow!("workspace closed"))?;
+            .map_err(|_| crate::error::protocol_error!("workspace closed"))?;
         let deadline = Instant::now() + Duration::from_secs(10);
         Ok(async move {
             time::timeout_at(deadline, receipt)
@@ -317,7 +322,7 @@ impl WorkspaceControl {
         Ok(self.accept(incoming))
     }
 
-    async fn connection_error(&mut self, on_event: &mut impl FnMut(&Value)) -> anyhow::Error {
+    async fn connection_error(&mut self, on_event: &mut impl FnMut(&Value)) -> crate::ApiError {
         loop {
             match self.receive().await {
                 Ok(Some(frame)) => on_event(&frame),
@@ -498,8 +503,8 @@ impl Prompts {
             );
             match parse_response(frame.clone(), id, "client.reply") {
                 Ok(_) => self.end(call_id.into(), "answered"),
-                Err(error) => match error.downcast_ref::<RequestRejected>() {
-                    Some(rejected) if rejected.code() == Some("not_found") => {
+                Err(error) => match error.rejection() {
+                    Some(rejected) if rejected.code() == "not_found" => {
                         self.end(call_id.into(), "ended")
                     }
                     Some(_) if self.deadlines.contains_key(call_id) => {
@@ -605,7 +610,7 @@ async fn run(
                     if method == "client.action" { routes.end(id); }
                     let id=id.to_owned();
                     let result=parse_response(frame, &id, method);
-                    if let Err(error)=&result && !error.is::<RequestRejected>() { bail!("{error:#}"); }
+                    if let Err(error)=&result && !error.rejection().is_some() { bail!("{error:#}"); }
                     reply.send(result);
                     continue;
                 }
@@ -728,9 +733,7 @@ mod tests {
             .await?
             .unwrap_err();
         assert_eq!(
-            error
-                .downcast_ref::<RequestRejected>()
-                .and_then(RequestRejected::code),
+            error.rejection().map(|rejected| rejected.code()),
             Some("revision_too_low")
         );
 
@@ -841,7 +844,7 @@ mod tests {
             let reply =
                 json!({"type":"response","id":retry["id"],"seq":7,"payload":{"session_id":"new"}});
             server.send(Message::text(reply.to_string())).await?;
-            anyhow::Ok(())
+            Ok::<_, crate::ApiError>(())
         };
         let ((_, reply), ()) = time::timeout(Duration::from_secs(9), async {
             tokio::try_join!(create, peer)
@@ -886,7 +889,7 @@ mod tests {
                             tokio::task::yield_now().await;
                         }
                         incoming
-                            .send(Err(anyhow::anyhow!("socket read failed")))
+                            .send(Err(crate::error::protocol_error!("socket read failed")))
                             .unwrap();
                     }
                 )
@@ -919,7 +922,13 @@ mod tests {
         }}});
         assert!(prompts.intercept(&mut socket, &frame).await?);
         assert!(prompts.intercept(&mut socket, &frame).await?);
-        assert_eq!(received.try_recv()?.call_id, "call");
+        assert_eq!(
+            received
+                .try_recv()
+                .map_err(|_| crate::ApiError::Closed)?
+                .call_id,
+            "call"
+        );
         assert!(received.try_recv().is_err());
         assert!(prompts.requested_perform.contains_key("call"));
         assert!(!prompts.replying.contains("call"));
@@ -943,7 +952,7 @@ mod tests {
             }
             assert!(control.next_event().await.is_err());
             assert!(control.start_snapshot(3, "title", json!({})).is_err());
-            anyhow::Ok(())
+            Ok::<_, crate::ApiError>(())
         })
         .await?
     }
@@ -969,7 +978,7 @@ mod tests {
                 ] {
                     server.send(Message::text(frame.to_string())).await?;
                 }
-                anyhow::Ok(())
+                Ok::<_, crate::ApiError>(())
             };
             let mut events = Vec::new();
             let reply = control.request("second".into(), "view", json!({}), |event| {
@@ -978,7 +987,7 @@ mod tests {
             let (_, reply) = tokio::try_join!(fixture, reply)?;
             assert_eq!(reply, (3, json!({"ready":true})));
             assert_eq!(events, [json!(2)]);
-            anyhow::Ok(())
+            Ok::<_, crate::ApiError>(())
         })
         .await?
     }
@@ -1005,13 +1014,11 @@ mod tests {
             assert_eq!(first.await?, (7, json!({"title":"kept"})));
             let rejected = second.await.unwrap_err();
             assert_eq!(
-                rejected
-                    .downcast_ref::<RequestRejected>()
-                    .and_then(RequestRejected::code),
+                rejected.rejection().map(|rejected| rejected.code()),
                 Some("block_not_found")
             );
             assert_eq!(control.next_event().await?["seq"], 6);
-            anyhow::Ok(())
+            Ok::<_, crate::ApiError>(())
         })
         .await?
     }
@@ -1037,8 +1044,8 @@ mod tests {
             let error = json!({"type":"response","id":press["id"],"seq":3,
                 "error":{"code":"denied","message":"rejected","status":409}});
             server.send(Message::text(error.to_string())).await?;
-            assert!(pressed.await.unwrap_err().is::<RequestRejected>());
-            anyhow::Ok(())
+            assert!(pressed.await.unwrap_err().rejection().is_some());
+            Ok::<_, crate::ApiError>(())
         })
         .await?
     }

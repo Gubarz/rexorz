@@ -31,7 +31,7 @@ pub(crate) fn current_sid() -> io::Result<OsString> {
 pub fn private_pipe(
     path: &std::path::Path,
     first: bool,
-) -> anyhow::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+) -> crate::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
     use std::os::windows::ffi::OsStrExt;
     use tokio::net::windows::named_pipe::ServerOptions;
     use windows_sys::Win32::Security::{
