@@ -101,6 +101,7 @@ impl WindowsWindowInner {
             WM_DEADCHAR => self.handle_dead_char_msg(wparam),
             WM_IME_STARTCOMPOSITION => self.handle_ime_position(handle),
             WM_IME_COMPOSITION => self.handle_ime_composition(handle, lparam),
+            WM_IME_ENDCOMPOSITION => self.handle_ime_end_composition(),
             WM_SETCURSOR => self.handle_set_cursor(handle, lparam),
             WM_SETTINGCHANGE => self.handle_system_settings_changed(handle, wparam, lparam),
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
@@ -370,6 +371,22 @@ impl WindowsWindowInner {
     // It's a known bug that you can't trigger `ctrl-shift-0`. See:
     // https://superuser.com/questions/1455762/ctrl-shift-number-key-combination-has-stopped-working-for-a-few-numbers
     fn handle_keydown_msg(&self, handle: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        let virtual_key = VIRTUAL_KEY(wparam.loword());
+        let has_input_handler = self.state.borrow().input_handler.is_some();
+        let is_composing = self
+            .with_input_handler(|input_handler| input_handler.marked_text_range())
+            .flatten()
+            .is_some();
+        let modifiers = if virtual_key == VK_PROCESSKEY {
+            current_modifiers()
+        } else {
+            Modifiers::none()
+        };
+        if should_translate_ime_keydown(virtual_key, is_composing, has_input_handler, modifiers) {
+            translate_message(handle, wparam, lparam);
+            return Some(0);
+        }
+
         let mut lock = self.state.borrow_mut();
         let Some(input) = handle_key_event(handle, wparam, lparam, &mut lock, |keystroke| {
             PlatformInput::KeyDown(KeyDownEvent {
@@ -380,15 +397,6 @@ impl WindowsWindowInner {
             return Some(1);
         };
         drop(lock);
-
-        let is_composing = self
-            .with_input_handler(|input_handler| input_handler.marked_text_range())
-            .flatten()
-            .is_some();
-        if is_composing {
-            translate_message(handle, wparam, lparam);
-            return Some(0);
-        }
 
         let Some(mut func) = self.state.borrow_mut().callbacks.input.take() else {
             return Some(1);
@@ -654,6 +662,19 @@ impl WindowsWindowInner {
         }
     }
 
+    fn handle_ime_end_composition(&self) -> Option<isize> {
+        // Microsoft's Korean IME can send WM_IME_ENDCOMPOSITION before the final
+        // committed text. Removing any still-marked preedit (instead of only
+        // unmarking it) avoids duplicating the syllable on commit and also drops
+        // canceled preedit text when no commit follows.
+        self.with_input_handler(|input_handler| {
+            if input_handler.marked_text_range().is_some() {
+                input_handler.replace_text_in_range(None, "");
+            }
+        });
+        None
+    }
+
     fn handle_ime_composition(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         let ctx = unsafe { ImmGetContext(handle) };
         let result = self.handle_ime_composition_inner(ctx, lparam);
@@ -667,10 +688,23 @@ impl WindowsWindowInner {
             // Japanese IME may send this message with lparam = 0, which indicates that
             // there is no composition string.
             self.with_input_handler(|input_handler| {
-                input_handler.replace_text_in_range(None, "");
+                if input_handler.marked_text_range().is_some() {
+                    input_handler.replace_text_in_range(None, "");
+                }
             })?;
             Some(0)
         } else {
+            let mut handled = false;
+            // Process committed text before any new composition string so IMEs that
+            // emit both in a single WM_IME_COMPOSITION (e.g. Korean Hangul) do not
+            // have the new preedit wiped by the commit.
+            if lparam & GCS_RESULTSTR.0 > 0 {
+                let comp_result = parse_ime_composition_string(ctx, GCS_RESULTSTR)?;
+                self.with_input_handler(|input_handler| {
+                    input_handler.replace_text_in_range(None, &comp_result);
+                })?;
+                handled = true;
+            }
             if lparam & GCS_COMPSTR.0 > 0 {
                 let comp_string = parse_ime_composition_string(ctx, GCS_COMPSTR)?;
                 let caret_pos =
@@ -682,16 +716,13 @@ impl WindowsWindowInner {
                     input_handler.replace_and_mark_text_in_range(None, &comp_string, caret_pos);
                 })?;
             }
-            if lparam & GCS_RESULTSTR.0 > 0 {
-                let comp_result = parse_ime_composition_string(ctx, GCS_RESULTSTR)?;
-                self.with_input_handler(|input_handler| {
-                    input_handler.replace_text_in_range(None, &comp_result);
-                })?;
-                return Some(0);
-            }
 
-            // currently, we don't care other stuff
-            None
+            if handled {
+                Some(0)
+            } else {
+                // currently, we don't care other stuff
+                None
+            }
         }
     }
 
@@ -1296,6 +1327,50 @@ fn translate_message(handle: HWND, wparam: WPARAM, lparam: LPARAM) {
     unsafe { TranslateMessage(&msg).ok().log_err() };
 }
 
+fn is_ime_control_key(vkey: VIRTUAL_KEY) -> bool {
+    matches!(
+        vkey,
+        VK_HANGUL
+            | VK_IME_ON
+            | VK_JUNJA
+            | VK_FINAL
+            | VK_HANJA
+            | VK_IME_OFF
+            | VK_CONVERT
+            | VK_NONCONVERT
+            | VK_ACCEPT
+            | VK_MODECHANGE
+            | VK_OEM_AUTO
+            | VK_OEM_ENLW
+    )
+}
+
+fn is_modifier_key(vkey: VIRTUAL_KEY) -> bool {
+    matches!(
+        vkey,
+        VK_SHIFT | VK_CONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN | VK_CAPITAL
+    )
+}
+
+fn should_translate_ime_keydown(
+    vkey: VIRTUAL_KEY,
+    is_composing: bool,
+    has_input_handler: bool,
+    modifiers: Modifiers,
+) -> bool {
+    if is_ime_control_key(vkey) {
+        return true;
+    }
+    if is_composing && !is_modifier_key(vkey) {
+        return true;
+    }
+    vkey == VK_PROCESSKEY
+        && has_input_handler
+        && !modifiers.control
+        && !modifiers.alt
+        && !modifiers.platform
+}
+
 fn handle_key_event<F>(
     handle: HWND,
     wparam: WPARAM,
@@ -1422,17 +1497,23 @@ fn parse_normal_key(
     mut modifiers: Modifiers,
 ) -> Option<Keystroke> {
     let mut key_char = None;
-    let key = parse_immutable(vkey).or_else(|| {
-        let scan_code = lparam.hiword() & 0xFF;
-        key_char = generate_key_char(
-            vkey,
-            scan_code as u32,
-            modifiers.control,
-            modifiers.shift,
-            modifiers.alt,
-        );
-        get_keystroke_key(vkey, scan_code as u32, &mut modifiers)
-    })?;
+    let key = parse_immutable(vkey)
+        .inspect(|_| {
+            if vkey == VK_SPACE && !modifiers.control && !modifiers.alt && !modifiers.platform {
+                key_char = Some(" ".to_string());
+            }
+        })
+        .or_else(|| {
+            let scan_code = lparam.hiword() & 0xFF;
+            key_char = generate_key_char(
+                vkey,
+                scan_code as u32,
+                modifiers.control,
+                modifiers.shift,
+                modifiers.alt,
+            );
+            get_keystroke_key(vkey, scan_code as u32, &mut modifiers)
+        })?;
     let extended = lparam.hiword() & 0x100 != 0;
     let is_keypad = match vkey {
         VK_RETURN => extended,
@@ -1579,5 +1660,108 @@ fn notify_frame_changed(handle: HWND) {
                 | SWP_NOZORDER,
         )
         .log_err();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ime_keydown_routing_handles_toggle_composition_and_shortcuts() {
+        let none = Modifiers::none();
+        let shift = Modifiers::shift();
+        let ctrl = Modifiers::control();
+        let alt = Modifiers::alt();
+        let platform = Modifiers::windows();
+
+        // IME control/toggle keys always reach TranslateMessage.
+        for vkey in [
+            VK_HANGUL,
+            VK_HANJA,
+            VK_IME_ON,
+            VK_IME_OFF,
+            VK_CONVERT,
+            VK_NONCONVERT,
+            VK_OEM_AUTO,
+            VK_OEM_ENLW,
+        ] {
+            assert!(should_translate_ime_keydown(vkey, false, false, none));
+            assert!(should_translate_ime_keydown(vkey, false, true, none));
+        }
+
+        // Plain and shifted VK_PROCESSKEY reach the IME when an input handler is focused.
+        assert!(should_translate_ime_keydown(
+            VK_PROCESSKEY,
+            false,
+            true,
+            none
+        ));
+        assert!(should_translate_ime_keydown(
+            VK_PROCESSKEY,
+            false,
+            true,
+            shift
+        ));
+
+        // Shortcuts and non-input focus keep going through GPUI's keymap first.
+        assert!(!should_translate_ime_keydown(
+            VK_PROCESSKEY,
+            false,
+            true,
+            ctrl
+        ));
+        assert!(!should_translate_ime_keydown(
+            VK_PROCESSKEY,
+            false,
+            true,
+            alt
+        ));
+        assert!(!should_translate_ime_keydown(
+            VK_PROCESSKEY,
+            false,
+            true,
+            platform
+        ));
+        assert!(!should_translate_ime_keydown(
+            VK_PROCESSKEY,
+            false,
+            false,
+            none
+        ));
+
+        // While actively composing, non-modifier keys go to the IME, but modifier keys still update GPUI.
+        assert!(should_translate_ime_keydown(VK_BACK, true, true, none));
+        assert!(should_translate_ime_keydown(VK_RETURN, true, true, none));
+        assert!(should_translate_ime_keydown(VK_ESCAPE, true, true, none));
+        assert!(should_translate_ime_keydown(
+            VK_PROCESSKEY,
+            true,
+            true,
+            ctrl
+        ));
+        assert!(!should_translate_ime_keydown(VK_SHIFT, true, true, shift));
+        assert!(!should_translate_ime_keydown(VK_CONTROL, true, true, ctrl));
+
+        // Normal non-IME keys while idle stay on GPUI's normal keydown path.
+        assert!(!should_translate_ime_keydown(VK_SPACE, false, true, none));
+        assert!(!should_translate_ime_keydown(VK_A, false, true, none));
+    }
+
+    #[test]
+    fn space_key_char_matches_modifiers() {
+        let plain = parse_normal_key(VK_SPACE, LPARAM(0), Modifiers::none()).unwrap();
+        assert_eq!(plain.key, "space");
+        assert_eq!(plain.key_char.as_deref(), Some(" "));
+
+        let shifted = parse_normal_key(VK_SPACE, LPARAM(0), Modifiers::shift()).unwrap();
+        assert_eq!(shifted.key, "space");
+        assert_eq!(shifted.key_char.as_deref(), Some(" "));
+
+        for mods in [Modifiers::control(), Modifiers::alt(), Modifiers::windows()] {
+            let modified = parse_normal_key(VK_SPACE, LPARAM(0), mods).unwrap();
+            assert_eq!(modified.key, "space");
+            assert_eq!(modified.key_char, None);
+        }
     }
 }

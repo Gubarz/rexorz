@@ -210,6 +210,7 @@ fn key_event(
     // physical key is unavailable. GPUI filters control bytes from key_char.
     let text = match stroke.key_char.as_deref() {
         Some(s) => s,
+        None if code == "space" && !mods.control && !mods.alt && !mods.platform => " ",
         None if code == "unidentified"
             && mods.control
             && single_char(&stroke.key).is_some_and(|ch| ch.is_ascii_graphic()) =>
@@ -1524,6 +1525,30 @@ mod tests {
         assert_eq!(key.key, "unidentified");
         assert_eq!(key.text, "ą");
         assert_eq!(key.unshifted_codepoint, u32::from('ą'));
+    }
+
+    #[test]
+    fn space_reports_space_text_without_shortcut_modifiers() {
+        let none = Modifiers::default();
+        let shift = Modifiers::shift();
+        for (mods, key_char, action, expected_text, expected_consumed) in [
+            (none, Some(" "), KeyAction::Press, " ", ""),
+            (none, None, KeyAction::Press, " ", ""),
+            (none, None, KeyAction::Repeat, " ", ""),
+            (none, Some(" "), KeyAction::Release, "", ""),
+            (none, None, KeyAction::Release, "", ""),
+            (shift, Some(" "), KeyAction::Press, " ", "shift"),
+            (shift, None, KeyAction::Press, " ", ""),
+            (Modifiers::control(), None, KeyAction::Press, "", ""),
+            (Modifiers::alt(), None, KeyAction::Press, "", ""),
+            (Modifiers::command(), None, KeyAction::Press, "", ""),
+        ] {
+            let key = key_event(&stroke("space", key_char, mods), mods, false, true, action);
+            assert_eq!(key.key, "space");
+            assert_eq!(key.text, expected_text);
+            assert_eq!(key.consumed_mods, expected_consumed);
+            assert_eq!(key.unshifted_codepoint, u32::from(' '));
+        }
     }
 
     #[test]
