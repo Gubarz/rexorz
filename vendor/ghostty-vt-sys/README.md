@@ -7,8 +7,8 @@ This crate is currently developed primarily for
 [`gpui-cn`](https://github.com/prabirshrestha/gpui-cn).
 
 The crate version normally follows gpui-cn and records its libghostty-vt
-release as build metadata. For example, `0.9.0+ghostty-vt.1.0.2` uses the
-libghostty-vt `vt-1.0.2` release.
+release as build metadata. For example, `0.9.0+ghostty-vt.1.1.0` uses the
+libghostty-vt `vt-1.1.0` release.
 
 On macOS, iOS and Windows GNU, the build script downloads the release's
 prebuilt library, checks its sha256 against `GHOSTTY.lock`, and links it.
