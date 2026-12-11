@@ -2,11 +2,12 @@ use super::{
     LayoutNodeTemplate, SHELL_FLAVOR, SessionLayoutSpec, SplitDirection, flavor_names,
     supports_terminal_env,
 };
+use crate::Result;
+use crate::error::{Context, ensure};
 use crate::{
     connection::{RequestRejected, Socket, WorkspaceControl},
     workspace::{FocusTarget, Workspace, sessions::terminal_command},
 };
-use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{collections::HashSet, future::Future, time::Duration};
@@ -250,8 +251,8 @@ impl<'a> SessionPlan<'a> {
         )
         .await
         {
-            Err(error) if !error.is::<RequestRejected>() => {
-                return Err(error.context(UNKNOWN_OUTCOME));
+            Err(error) if !error.rejection().is_some() => {
+                return Err(error.with_context(UNKNOWN_OUTCOME));
             }
             result => result?,
         };
@@ -347,9 +348,9 @@ async fn rollback(
     session: &mut impl LayoutSession,
     id: &str,
     previous: Option<&str>,
-    failure: anyhow::Error,
+    failure: crate::ApiError,
     deadline: Duration,
-) -> anyhow::Error {
+) -> crate::ApiError {
     let destroyed = within(deadline, "destroying the new session", session.destroy(id)).await;
     let restored = within(deadline, "restoring the workspace selection", async {
         if let Some(previous) = previous {
@@ -361,14 +362,14 @@ async fn rollback(
     match (destroyed, restored) {
         (Ok(()), Ok(())) => failure,
         (Err(destroy), Ok(())) => {
-            anyhow!(
+            crate::error::protocol_error!(
                 "Could not roll back Rex session {id}: {destroy:#}. Creation failed: {failure:#}"
             )
         }
-        (Ok(()), Err(restore)) => anyhow!(
+        (Ok(()), Err(restore)) => crate::error::protocol_error!(
             "Rolled back Rex session {id}, but could not restore the workspace selection: {restore:#}. Creation failed: {failure:#}"
         ),
-        (Err(destroy), Err(restore)) => anyhow!(
+        (Err(destroy), Err(restore)) => crate::error::protocol_error!(
             "Could not roll back Rex session {id}: {destroy:#}. Could not restore the workspace selection: {restore:#}. Creation failed: {failure:#}"
         ),
     }

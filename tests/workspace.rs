@@ -38,7 +38,8 @@ async fn program_resume_hydrates_redacted_records_and_tracks_live_changes() -> R
         assert!(workspace.state().view.is_some());
         assert!(!workspace.state().server.supports_program_resume());
         assert_eq!(workspace.state().resume_counts(), (0, 0));
-        return workspace.close().await;
+        workspace.close().await?;
+        return Ok(());
     }
     let status: Value = serde_json::from_str(&server.rex(&["api", "call", "server.status"])?)?;
     let pid = status["pid"].as_u64().context("fixture server PID")?;
@@ -145,7 +146,8 @@ async fn program_resume_hydrates_redacted_records_and_tracks_live_changes() -> R
     wait_until(&mut workspace, |state| state.resume_counts() == (1, 0)).await?;
     std::fs::write(control, "exit")?;
     wait_until(&mut workspace, |state| state.pane_resume(block).is_none()).await?;
-    workspace.close().await
+    workspace.close().await?;
+    anyhow::Ok(())
 }
 
 #[tokio::test]
@@ -192,7 +194,8 @@ async fn terminal_stream_ends_cleanly_when_the_workspace_detaches() -> Result<()
         );
         workspace.close().await?;
         while data.next_chunk().await?.is_some() {}
-        data.close().await
+        data.close().await?;
+        anyhow::Ok(())
     })
     .await?
 }
@@ -290,7 +293,7 @@ async fn reload_uses_the_selected_servers_config_and_keeps_last_good_bindings() 
         .apply(WorkspaceAction::ReloadConfig)
         .await
         .unwrap_err();
-    assert!(error.is::<rex_api::connection::RequestRejected>());
+    assert!(error.rejection().is_some());
     assert_eq!(workspace.state().keymap["bindings"], good_bindings);
     assert!(
         workspace.state().keymap["config"]["generation"]
@@ -298,7 +301,8 @@ async fn reload_uses_the_selected_servers_config_and_keeps_last_good_bindings() 
             .unwrap()
             > generation
     );
-    workspace.close().await
+    workspace.close().await?;
+    anyhow::Ok(())
 }
 
 async fn wait_until(
@@ -396,7 +400,8 @@ async fn blocked_question_ages_independently_of_work_and_resets_on_explicit_clea
         records.len() == 1 && records[0].state == "working"
     })
     .await?;
-    workspace.close().await
+    workspace.close().await?;
+    anyhow::Ok(())
 }
 
 #[tokio::test]
@@ -710,7 +715,8 @@ async fn terminal_streams_share_workspace_owner() -> Result<()> {
             .contains("one two")
     );
     b.close().await?;
-    workspace.close().await
+    workspace.close().await?;
+    anyhow::Ok(())
 }
 
 #[tokio::test]
@@ -822,7 +828,8 @@ async fn saved_layout_sets_terminal_environment_or_rejects_before_creating_a_ses
             serde_json::from_str(&server.rex(&["api", "call", "session.list"])?)?;
         assert!(sessions["sessions"].as_array().is_none_or(Vec::is_empty));
     }
-    workspace.close().await
+    workspace.close().await?;
+    anyhow::Ok(())
 }
 
 #[tokio::test]

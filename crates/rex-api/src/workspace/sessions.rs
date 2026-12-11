@@ -1,11 +1,12 @@
 //! Session creation and one-shot session requests.
 
 use super::{SHELL_FLAVOR, SessionInfo, SessionLayoutSpec, SessionView, session_layout};
+use crate::Result;
+use crate::error::{Context, ensure};
 use crate::{
     connection::{LocalPeer, Socket, control_socket_with_revision, local_peer},
     rpc::request_value,
 };
-use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 #[cfg(unix)]
 use std::{

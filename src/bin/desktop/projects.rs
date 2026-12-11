@@ -270,7 +270,7 @@ pub(super) fn open_session(
         &config_file::path("projects.json")?,
         host,
         &dir,
-        || runtime.block_on(list_sessions(socket)),
+        || Ok(runtime.block_on(list_sessions(socket))?),
         || {
             if local {
                 local_directory(&dir)?;

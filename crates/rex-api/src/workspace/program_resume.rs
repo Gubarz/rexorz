@@ -161,11 +161,11 @@ impl ResumeChange {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Context;
+    use crate::error::Context;
     use serde_json::json;
 
     #[test]
-    fn resume_records_discard_environment_values_before_exposing_client_state() -> anyhow::Result<()>
+    fn resume_records_discard_environment_values_before_exposing_client_state() -> crate::Result<()>
     {
         let records: ResumeRecords = serde_json::from_value(json!({
             "records": [{
@@ -186,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn resume_status_explains_each_trust_rule_rejection() -> anyhow::Result<()> {
+    fn resume_status_explains_each_trust_rule_rejection() -> crate::Result<()> {
         for (reason, message) in [
             ("no_rule", "no matching trust rule"),
             ("program_differs", "running program differs"),
@@ -215,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn resume_status_distinguishes_rejected_reports_from_untrusted_records() -> anyhow::Result<()> {
+    fn resume_status_distinguishes_rejected_reports_from_untrusted_records() -> crate::Result<()> {
         for (event, message) in [
             (
                 json!({"reason":"rejected"}),
@@ -272,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn detection_events_show_the_chosen_record_source_and_clear_it_on_exit() -> anyhow::Result<()> {
+    fn detection_events_show_the_chosen_record_source_and_clear_it_on_exit() -> crate::Result<()> {
         for (source, detected) in [("detected", true), ("future_source", false)] {
             let change: ResumeChange = serde_json::from_value(json!({
                 "reason":"detected",

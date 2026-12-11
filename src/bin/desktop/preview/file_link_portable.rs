@@ -79,7 +79,7 @@ pub(crate) fn open_requested_file(
                 )
             })?;
             if answer.await != Ok(1) {
-                return Err(files::DownloadCancelled.into());
+                return Err(rex_api::ApiError::DownloadCancelled.into());
             }
         }
         crate::runtime::shared()?

@@ -128,7 +128,10 @@ fn resolve(source: &Source, operands: &[(String, Option<u32>)]) -> Result<Resolv
         &source.session,
         &source.block,
         &paths,
-        |process| verify_source(source, process),
+        |process| {
+            verify_source(source, process)
+                .map_err(|error| rex_api::ApiError::Protocol(format!("{error:#}")))
+        },
     ))?;
     if source.local {
         ensure!(
@@ -353,9 +356,7 @@ pub(crate) fn open(
     let result = open_operands(operands(&source, links), source, forwards, window, cx);
     window
         .spawn(cx, async move |cx| {
-            if let Err(error) = result.await
-                && !error.is::<files::DownloadCancelled>()
-            {
+            if let Err(error) = result.await {
                 let _ = cx.update(|window, cx| show_file_error(&error, window, cx));
             }
         })
@@ -369,7 +370,16 @@ pub(crate) fn open_requested_file(
     cx: &mut App,
 ) -> gpui::Task<Result<()>> {
     let operand = super::file_url_operand(url, source.local).map(|path| vec![(path, None)]);
-    open_operands(operand, source, None, window, cx)
+    let opened = open_operands(operand, source, None, window, cx);
+    window.spawn(cx, async move |_| match opened.await? {
+        OpenOutcome::Opened => Ok(()),
+        OpenOutcome::Cancelled => Err(rex_api::ApiError::DownloadCancelled.into()),
+    })
+}
+
+enum OpenOutcome {
+    Opened,
+    Cancelled,
 }
 
 fn open_operands(
@@ -378,14 +388,15 @@ fn open_operands(
     forwards: Option<Entity<crate::forwards::Forwards>>,
     window: &mut Window,
     cx: &mut App,
-) -> gpui::Task<Result<()>> {
+) -> gpui::Task<Result<OpenOutcome>> {
     let prepared = {
         let source = source.clone();
         cx.background_spawn(async move { prepare(&source, &operands?) })
     };
     window.spawn(cx, async move |cx| match prepared.await? {
         Prepared::RemoteFolder(path) => {
-            cx.update(|_, cx| super::open(source, vec![path], 0, forwards, cx))?
+            cx.update(|_, cx| super::open(source, vec![path], 0, forwards, cx))??;
+            Ok(OpenOutcome::Opened)
         }
         Prepared::File {
             path,
@@ -403,7 +414,7 @@ fn open_operands(
                     )
                 })?;
                 if answer.await != Ok(1) {
-                    return Err(files::DownloadCancelled.into());
+                    return Ok(OpenOutcome::Cancelled);
                 }
             }
             launch(path, file).await
@@ -411,21 +422,21 @@ fn open_operands(
     })
 }
 
-async fn launch(path: PathBuf, file: File) -> Result<()> {
+async fn launch(path: PathBuf, file: File) -> Result<OpenOutcome> {
     match OpenFileRequest::default()
         .writable(true)
         .send_file(&file)
         .await
     {
         Ok(request) => match request.response() {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(OpenOutcome::Opened),
             Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
-                return Err(files::DownloadCancelled.into());
+                return Ok(OpenOutcome::Cancelled);
             }
             Err(error) => return Err(error.into()),
         },
         Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
-            return Err(files::DownloadCancelled.into());
+            return Ok(OpenOutcome::Cancelled);
         }
         Err(error @ ashpd::Error::Response(_)) => return Err(error.into()),
         Err(_) => {}
@@ -438,7 +449,7 @@ async fn launch(path: PathBuf, file: File) -> Result<()> {
         "{}",
         String::from_utf8_lossy(&result.stderr).trim()
     );
-    Ok(())
+    Ok(OpenOutcome::Opened)
 }
 
 #[cfg(test)]

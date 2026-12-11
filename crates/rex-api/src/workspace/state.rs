@@ -425,12 +425,12 @@ impl WorkspaceState {
     pub(super) fn apply_property(
         &mut self,
         pending: &mut Pending,
-        id: String,
+        id: &str,
         property: Property,
         seq: u64,
-        result: Value,
+        result: &Value,
     ) -> Result<(), serde_json::Error> {
-        let metadata = self.metadata.entry(id.clone()).or_default();
+        let metadata = self.metadata.entry(id.to_owned()).or_default();
         match property {
             Property::OnboardingStep => {
                 metadata.onboarding_step = result["step"].as_str().unwrap_or("").into()
@@ -457,9 +457,9 @@ impl WorkspaceState {
                     result["records"].clone(),
                 )?
                 .unwrap_or_default();
-                if let Some(status) = pending.program_status.get_mut(&id) {
+                if let Some(status) = pending.program_status.get_mut(id) {
                     if status.reconcile(seq, &metadata.activity, &mut snapshot) {
-                        pending.program_status.remove(&id);
+                        pending.program_status.remove(id);
                     }
                 } else {
                     program_status::retain_times(&metadata.activity, &mut snapshot);

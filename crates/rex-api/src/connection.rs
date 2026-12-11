@@ -1,6 +1,7 @@
+use crate::Result;
+use crate::error::{Context, bail, ensure};
 use crate::rpc::request_value;
 use crate::workspace::{SessionView, program_resume::ResumeRecords};
-use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -379,35 +380,6 @@ pub(crate) fn ticket_args(session: &str, block: &str) -> Value {
     json!({"session_id":session,"block_id":block,"data_ref_id":"terminal","subprotocol":TERMINAL})
 }
 
-/// A failure on the terminal data connection. Its workspace control socket remains usable.
-#[derive(Debug)]
-pub struct TerminalDataError;
-
-impl fmt::Display for TerminalDataError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("opening Rex terminal data stream")
-    }
-}
-
-impl std::error::Error for TerminalDataError {}
-
-impl TerminalDataError {
-    pub fn can_retry(error: &anyhow::Error) -> bool {
-        use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
-
-        error.is::<Self>()
-            && (error.is::<std::io::Error>()
-                || error.is::<tokio::time::error::Elapsed>()
-                || error.is::<DataInterruption>()
-                || matches!(
-                    error.downcast_ref::<Error>(),
-                    Some(
-                        Error::Io(_) | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)
-                    )
-                ))
-    }
-}
-
 /// One terminal replica's data stream. Input and session membership belong to the control client.
 pub struct TerminalData {
     socket: TerminalSocket,
@@ -457,7 +429,7 @@ impl TerminalData {
         .await
         .context("timed out opening terminal data stream")
         .and_then(|result| result)
-        .context(TerminalDataError)
+        .map_err(|error| crate::ApiError::TerminalData(Box::new(error)))
     }
 
     async fn handshake(path: &Path, compression: bool, message: Vec<u8>) -> Result<Self> {
@@ -743,8 +715,8 @@ struct ResumeFrameHeader<'a> {
     id: Option<&'a str>,
 }
 
-fn malformed_resume_frame() -> anyhow::Error {
-    anyhow::anyhow!("invalid Rex control response during resume hydration")
+fn malformed_resume_frame() -> crate::ApiError {
+    crate::error::protocol_error!("invalid Rex control response during resume hydration")
 }
 
 fn resume_frame_header(text: &str) -> Result<ResumeFrameHeader<'_>> {
@@ -959,7 +931,7 @@ mod tests {
             let mut socket = accept_hdr_async(stream, TerminalUpgrade).await?;
             upgraded
                 .send(())
-                .map_err(|()| anyhow::anyhow!("ticket request dropped"))?;
+                .map_err(|()| crate::error::protocol_error!("ticket request dropped"))?;
             let hello = next_message(&mut socket)
                 .await?
                 .context("missing data hello")?;
@@ -970,7 +942,7 @@ mod tests {
             socket
                 .send(Message::Binary(welcome.to_vec().into()))
                 .await?;
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, crate::ApiError>(())
         };
         let connect = TerminalData::connect(&path, false, async {
             waiting.await?;
@@ -1037,7 +1009,7 @@ mod tests {
         let acknowledge = async move {
             let reply = timeout(Duration::from_secs(1), peer.next()).await?;
             assert_eq!(reply.transpose()?, Some(message));
-            anyhow::Ok(())
+            Ok::<_, crate::ApiError>(())
         };
         tokio::try_join!(close_socket(&mut socket), acknowledge)?;
         Ok(())
@@ -1072,9 +1044,7 @@ mod tests {
         )
         .err()
         .context("expected a rejected request")?;
-        let rejected = error
-            .downcast_ref::<RequestRejected>()
-            .context("expected a typed rejection")?;
+        let rejected = error.rejection().context("expected a typed rejection")?;
         assert_eq!(rejected.method(), "block.event");
         assert_eq!(rejected.code(), "not_found");
         assert_eq!(rejected.message(), "Unknown pane");
@@ -1087,7 +1057,7 @@ mod tests {
         )
         .err()
         .context("expected an invalid error response")?;
-        assert!(!malformed.is::<RequestRejected>());
+        assert!(!malformed.rejection().is_some());
         Ok(())
     }
 

@@ -1,6 +1,7 @@
 use super::{LayoutNode, SessionView, Workspace, WorkspaceBlock, WorkspaceWindow};
+use crate::Result;
 use crate::connection::RequestRejected;
-use anyhow::{Context, Result};
+use crate::error::Context;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -497,7 +498,7 @@ impl Workspace {
                 // Remove only that block, including after a definitive move rejection.
                 // A failed transport can have an unknown result; do not replay the move.
                 if new_tab
-                    && (result.is_ok() || result.as_ref().is_err_and(|e| e.is::<RequestRejected>()))
+                    && (result.is_ok() || result.as_ref().is_err_and(|e| e.rejection().is_some()))
                 {
                     self.rpc(
                         "block.close",

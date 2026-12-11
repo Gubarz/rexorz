@@ -122,7 +122,7 @@ impl Pairing {
             run_file_task(async move {
                 if let Some(action) = action {
                     let update = api::perform(&socket, action).await?;
-                    Ok((Some(update.pairing), update.link))
+                    Ok::<_, rex_api::ApiError>((Some(update.pairing), update.link))
                 } else {
                     Ok((api::status(&socket).await?, None))
                 }

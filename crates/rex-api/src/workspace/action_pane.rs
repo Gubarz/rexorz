@@ -1,6 +1,7 @@
 use super::{SHELL_FLAVOR, SessionView, SplitDirection, Workspace};
+use crate::Result;
 use crate::connection::{Input, revision};
-use anyhow::{Context, Result};
+use crate::error::Context;
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,7 +144,7 @@ impl Workspace {
         submit: bool,
     ) -> Result<()> {
         let view = self.action_session(session).await?;
-        anyhow::ensure!(
+        crate::error::ensure!(
             view.windows
                 .iter()
                 .flat_map(|tab| &tab.layers)

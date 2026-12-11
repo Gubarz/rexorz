@@ -153,8 +153,8 @@ fn workflow_check_compiles_without_running_the_script() -> Result<()> {
 #[tokio::test]
 async fn interactive_controls() -> Result<()> {
     use rex_api::connection::{
-        Attachment, Input, KeyInput, MouseAction, MouseButton, MouseInput, RequestRejected,
-        WheelDeltaMode, WheelInput,
+        Attachment, Input, KeyInput, MouseAction, MouseButton, MouseInput, WheelDeltaMode,
+        WheelInput,
     };
     use rex_client::terminal::TerminalMirror;
     use serde_json::json;
@@ -234,7 +234,7 @@ async fn interactive_controls() -> Result<()> {
         })
         .await
         .unwrap_err();
-    assert!(rejection.is::<RequestRejected>(), "{rejection:#}");
+    assert!(rejection.rejection().is_some(), "{rejection:#}");
     second.input(Input::Focus(true)).await?;
     second.input(key("key_k", "k", 107)).await?;
     second.input(Input::Paste("-pasted".into())).await?;
@@ -278,5 +278,6 @@ async fn interactive_controls() -> Result<()> {
         anyhow::Ok(())
     })
     .await??;
-    second.close().await
+    second.close().await?;
+    anyhow::Ok(())
 }

@@ -136,7 +136,8 @@ async fn pinned_pane_shows_ordered_output_while_its_input_receipts_are_outstandi
         resize.await?;
         first.await?;
         second.await?;
-        pane.close().await
+        pane.close().await?;
+        anyhow::Ok(())
     })
     .await?
 }
@@ -417,7 +418,13 @@ async fn split_pane_gets_its_snapshot_while_the_focused_stream_is_opening() -> R
             .recv()
             .await
             .context("missing focused pane prefetch")?;
-        let focused = commands.open_terminal(view.session_id.clone(), focus.clone());
+        let focused = async {
+            anyhow::Ok(
+                commands
+                    .open_terminal(view.session_id.clone(), focus.clone())
+                    .await?,
+            )
+        };
         let other = async {
             let mut data = commands
                 .open_terminal(view.session_id.clone(), sibling.block_id.clone())
@@ -435,11 +442,13 @@ async fn split_pane_gets_its_snapshot_while_the_focused_stream_is_opening() -> R
             data.close().await?;
             commands
                 .release_terminal(&view.session_id, &sibling.block_id)
-                .await
+                .await?;
+            anyhow::Ok(())
         };
         let (mut first, ()) = tokio::try_join!(biased; focused, other)?;
         first.close().await?;
-        commands.release_terminal(&view.session_id, focus).await
+        commands.release_terminal(&view.session_id, focus).await?;
+        anyhow::Ok(())
     })
     .await;
     proxy.abort();

@@ -64,7 +64,7 @@ mod web {
                     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
                     let listener = runtime.block_on(async {
                         endpoint.probe().await?;
-                        private_pipe(&path, true)
+                        Ok::<_, anyhow::Error>(private_pipe(&path, true)?)
                     })?;
                     Ok((runtime, listener))
                 };

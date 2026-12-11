@@ -1,5 +1,6 @@
 use super::DataInterruption;
-use anyhow::{Context, Result, bail};
+use crate::Result;
+use crate::error::bail;
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio::time::timeout;
@@ -31,8 +32,12 @@ where
             Some(Ok(Message::Ping(_))) => {
                 timeout(FLUSH_TIMEOUT, socket.flush())
                     .await
-                    .context(DataInterruption::Resume)?
-                    .context(DataInterruption::Resume)?;
+                    .map_err(|error| {
+                        crate::ApiError::from(error).interrupted(DataInterruption::Resume)
+                    })?
+                    .map_err(|error| {
+                        crate::ApiError::from(error).interrupted(DataInterruption::Resume)
+                    })?;
             }
             Some(Ok(Message::Pong(_))) => (),
             Some(Ok(message)) => return Ok(Some(message)),
@@ -41,7 +46,7 @@ where
                 error @ (Error::Io(_)
                 | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)),
             )) => {
-                return Err(anyhow::Error::new(error).context(DataInterruption::Resume));
+                return Err(crate::ApiError::from(error).interrupted(DataInterruption::Resume));
             }
             Some(Err(error)) => return Err(error.into()),
         }

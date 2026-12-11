@@ -7,6 +7,8 @@ use super::{
     sessions::{same_account_rex_server, sessions, terminal_layout},
     state::{Pending, Property},
 };
+use crate::Result;
+use crate::error::{Context, ensure};
 use crate::{
     connection::{
         Input, LocalPeer, PromptResponder, RequestRejected, TerminalData, WorkspaceControl,
@@ -15,7 +17,6 @@ use crate::{
     history::{HistoryAction, Reversal, Walk},
     prompt::PromptEvent,
 };
-use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
@@ -172,7 +173,7 @@ impl Workspace {
             |workspace, version, result| {
                 let (_, value) = match result {
                     Ok(response) => response,
-                    Err(error) if error.is::<RequestRejected>() => return Ok(()),
+                    Err(error) if error.rejection().is_some() => return Ok(()),
                     Err(error) => return Err(error),
                 };
                 if version {
@@ -422,7 +423,7 @@ impl Workspace {
             Ok(_) => (),
             Err(error)
                 if error
-                    .downcast_ref::<RequestRejected>()
+                    .rejection()
                     .map(RequestRejected::code)
                     .is_some_and(|c| {
                         matches!(c, "not_found" | "block_not_found" | "session_not_found")
@@ -451,10 +452,7 @@ impl Workspace {
         let supported = match reply {
             Ok(_) => true,
             Err(error)
-                if error
-                    .downcast_ref::<RequestRejected>()
-                    .map(RequestRejected::code)
-                    == Some("method_not_found") =>
+                if error.rejection().map(RequestRejected::code) == Some("method_not_found") =>
             {
                 false
             }
@@ -558,11 +556,7 @@ impl Workspace {
                     );
                     workspace.state.other_views.insert(id, view);
                 }
-                Err(e)
-                    if e.downcast_ref::<RequestRejected>()
-                        .map(RequestRejected::code)
-                        == Some("session_not_found") =>
-                {
+                Err(e) if e.rejection().map(RequestRejected::code) == Some("session_not_found") => {
                     workspace.state.sessions.retain(|s| s.session_id != id);
                     workspace.state.other_views.remove(&id);
                 }
@@ -715,11 +709,7 @@ impl Workspace {
                 Ok(())
             };
             if let Err(error) = view_result {
-                if error
-                    .downcast_ref::<RequestRejected>()
-                    .map(RequestRejected::code)
-                    == Some("session_not_found")
-                {
+                if error.rejection().map(RequestRejected::code) == Some("session_not_found") {
                     if pass == 3 {
                         return Err(error);
                     }
@@ -760,9 +750,7 @@ impl Workspace {
                     }
                     Err(error)
                         if pass < 3
-                            && error
-                                .downcast_ref::<RequestRejected>()
-                                .map(RequestRejected::code)
+                            && error.rejection().map(RequestRejected::code)
                                 == Some("session_not_found") =>
                     {
                         list = true;
@@ -868,7 +856,7 @@ impl Workspace {
                     *at = Some(seq);
                     (seq, reply)
                 }
-                Err(error) if error.is::<RequestRejected>() => {
+                Err(error) if error.rejection().is_some() => {
                     *at = Some(dirty_seq);
                     return Ok(());
                 }
@@ -876,7 +864,7 @@ impl Workspace {
             };
             workspace
                 .state
-                .apply_property(&mut workspace.pending, id, property, seq, result)?;
+                .apply_property(&mut workspace.pending, &id, property, seq, &result)?;
             Ok(())
         })
         .await?;
@@ -946,7 +934,7 @@ impl Workspace {
                         .and_then(|records| records.summary(None));
                     workspace.set_pane_resume(id, seq, summary);
                 }
-                Err(error) if error.is::<RequestRejected>() => {
+                Err(error) if error.rejection().is_some() => {
                     workspace.set_pane_resume(id, 0, None);
                 }
                 Err(error) => return Err(error),
@@ -1163,7 +1151,7 @@ impl Workspace {
             .await
         {
             Ok((_, process)) => process,
-            Err(error) if error.is::<RequestRejected>() => return Ok(layout),
+            Err(error) if error.rejection().is_some() => return Ok(layout),
             Err(error) => return Err(error),
         };
         if let Some(cwd) = ["foreground", "child"]
@@ -1516,9 +1504,7 @@ impl Workspace {
             Ok(_) => Ok(()),
             Err(error)
                 if matches!(
-                    error
-                        .downcast_ref::<RequestRejected>()
-                        .map(RequestRejected::code),
+                    error.rejection().map(RequestRejected::code),
                     Some("not_found" | "session_not_found")
                 ) =>
             {

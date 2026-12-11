@@ -7,8 +7,11 @@ use rex_api::files;
 use std::{future::Future, path::Path};
 use tokio::sync::{oneshot, watch};
 
-pub(crate) fn run_file_task<T>(task: impl Future<Output = Result<T>>) -> Result<T> {
-    crate::runtime::shared()?.block_on(task)
+pub(crate) fn run_file_task<T, E>(task: impl Future<Output = Result<T, E>>) -> Result<T>
+where
+    E: Into<anyhow::Error>,
+{
+    crate::runtime::shared()?.block_on(task).map_err(Into::into)
 }
 
 #[derive(Clone)]
@@ -30,17 +33,12 @@ impl Completion {
                 .map(|(r, c)| (c, r.call_id)),
         )
     }
-    fn finish(mut self, result: Result<()>) -> Option<String> {
-        let error = result.err();
-        let code = if error
-            .as_ref()
-            .is_some_and(|e| e.is::<files::DownloadCancelled>())
-        {
-            "cancelled"
-        } else {
-            "failed"
-        };
-        let error = error.map(|e| format!("{e:#}"));
+    fn finish(self, result: Result<()>) -> Option<String> {
+        self.finish_with_code("failed", result)
+    }
+
+    fn finish_with_code(mut self, code: &str, result: Result<()>) -> Option<String> {
+        let error = result.err().map(|e| format!("{e:#}"));
         if let Some((c, id)) = self.0.take() {
             let outcome = match &error {
                 Some(message) => Err((code, message.as_str())),
@@ -554,7 +552,8 @@ impl WorkspaceUi {
         });
         let saved = destination.display().to_string();
         let task = cx.background_spawn(async move {
-            run_file_task(files::download_new_file(
+            let runtime = crate::runtime::shared()?;
+            Ok::<_, anyhow::Error>(runtime.block_on(files::download_new_file(
                 &target.socket,
                 &target.session,
                 &target.block,
@@ -564,11 +563,19 @@ impl WorkspaceUi {
                 |progress| {
                     update.send_replace(progress);
                 },
-            ))
+            )))
         });
         cx.spawn_in(window, async move |view, cx| {
+            let outcome = task.await;
+            let code = if matches!(&outcome, Ok(Err(error)) if matches!(
+                error.without_context(), rex_api::ApiError::DownloadCancelled
+            )) {
+                "cancelled"
+            } else {
+                "failed"
+            };
             let message = pending
-                .finish(task.await)
+                .finish_with_code(code, outcome.and_then(|result| result.map_err(Into::into)))
                 .unwrap_or_else(|| format!("Saved {saved}"));
             let _ = view.update_in(cx, |ui, window, cx| {
                 ui.finish_download(id, message, window, cx);

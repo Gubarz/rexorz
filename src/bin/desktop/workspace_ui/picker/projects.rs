@@ -61,7 +61,8 @@ impl ProjectHost {
                 .take(DISCOVERY_LIMIT)
                 .collect()
         } else {
-            run_file_task(async { Ok(self.remote_children(roots).await) }).unwrap_or_default()
+            run_file_task(async { anyhow::Ok(self.remote_children(roots).await) })
+                .unwrap_or_default()
         };
         (self.key, children)
     }

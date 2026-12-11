@@ -1,7 +1,7 @@
 //! Terminal input and presentation messages sent over the Rex control connection.
 
 use super::RequestRejected;
-use anyhow::Result;
+use crate::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

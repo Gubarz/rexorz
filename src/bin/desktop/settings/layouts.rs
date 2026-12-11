@@ -434,7 +434,7 @@ impl Settings {
                 }),
         };
         editor.error = result
-            .and_then(|()| editor.template.validate())
+            .and_then(|()| Ok(editor.template.validate()?))
             .err()
             .map(|error| error.to_string());
         cx.notify();

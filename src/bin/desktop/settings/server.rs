@@ -322,7 +322,7 @@ impl Settings {
                     Some(action) => Some(tailscale_action(&socket, action).await),
                     None => None,
                 };
-                Ok((result, server_status(&socket).await?))
+                Ok::<_, rex_api::ApiError>((result, server_status(&socket).await?))
             })?;
             let rules = if inspect_config && status.supports_resume_rules() {
                 Some(

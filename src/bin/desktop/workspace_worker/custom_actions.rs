@@ -419,7 +419,7 @@ impl Completion {
             Ok(view) if contains(&view, &self.pending.pane.block) => view,
             result => {
                 self.pending.cleanup(workspace, result.as_ref().ok());
-                return result.map(|_| None);
+                return Ok(result.map(|_| None)?);
             }
         };
         let sending = self.sending();
@@ -439,11 +439,10 @@ impl Completion {
                 Capture::OutputFile => {
                     file.unwrap_or_else(|| Err(anyhow::anyhow!("Action output was not captured")))
                 }
-                Capture::ScreenOutput | Capture::VisibleScreen => {
-                    workspace
-                        .capture_action_pane(&pane, spec.capture == Capture::VisibleScreen)
-                        .await
-                }
+                Capture::ScreenOutput | Capture::VisibleScreen => workspace
+                    .capture_action_pane(&pane, spec.capture == Capture::VisibleScreen)
+                    .await
+                    .map_err(Into::into),
                 Capture::StaticTemplate | Capture::None => Ok(String::new()),
             }
         } else {
