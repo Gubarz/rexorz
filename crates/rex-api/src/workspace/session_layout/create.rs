@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     connection::{RequestRejected, Socket, WorkspaceControl},
-    workspace::{FocusTarget, Workspace, terminal_command},
+    workspace::{FocusTarget, Workspace, sessions::terminal_command},
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};

@@ -1,5 +1,5 @@
 //! Scratchpads use ordinary Rex floating layers and survive client disconnects.
-use super::{SessionView, Workspace, WorkspaceLayer, WorkspaceWindow, terminal_layout};
+use super::{SessionView, Workspace, WorkspaceLayer, WorkspaceWindow, sessions::terminal_layout};
 use crate::connection::RequestRejected;
 use anyhow::Result;
 use serde_json::json;
