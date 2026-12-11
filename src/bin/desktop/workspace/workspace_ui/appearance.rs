@@ -267,6 +267,51 @@ pub(super) fn pane_bounds(workspace: Bounds<Pixels>, [x, y, w, h]: [f32; 4]) -> 
     )
 }
 
+pub(super) fn pane_radius(compact: bool) -> Pixels {
+    px(if compact { 3. } else { 10. })
+}
+
+pub(super) fn rounded_pane_cover(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    scale: f32,
+) -> impl Iterator<Item = Bounds<Pixels>> {
+    let radius = f32::from(
+        radius
+            .min(bounds.size.width / 2.)
+            .min(bounds.size.height / 2.)
+            .max(px(0.)),
+    );
+    let rows = ((radius * scale).ceil() as u32).max(1);
+    let row_height = radius / rows as f32;
+    let band = move |top, bottom, inset| {
+        Bounds::from_corners(
+            gpui::point(bounds.left() + inset, top),
+            gpui::point(bounds.right() - inset, bottom),
+        )
+    };
+    let middle = band(
+        bounds.top() + px(radius),
+        bounds.bottom() - px(radius),
+        px(0.),
+    );
+    // Leave the backdrop beneath the antialiased edge, and exclude the pane interior
+    // so translucent panes retain their own opacity.
+    std::iter::once(middle).chain((0..rows).flat_map(move |row| {
+        let start = row as f32 * row_height;
+        let end = (row + 1) as f32 * row_height;
+        let inset = px(radius - (radius.powi(2) - (radius - start).powi(2)).sqrt());
+        [
+            band(bounds.top() + px(start), bounds.top() + px(end), inset),
+            band(
+                bounds.bottom() - px(end),
+                bounds.bottom() - px(start),
+                inset,
+            ),
+        ]
+    }))
+}
+
 pub(super) fn uncovered_bounds(
     bounds: Bounds<Pixels>,
     covers: &[Bounds<Pixels>],
@@ -1207,6 +1252,28 @@ fn pinch_toggles_zoom(scale: f32, zoomed: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pane_backdrop_covers_rounded_corners_and_leaves_the_pane_interior_clear() {
+        let bounds =
+            Bounds::from_corners(gpui::point(px(0.), px(0.)), gpui::point(px(80.), px(50.)));
+        for scale in [1., 1.25, 2.] {
+            let cover: Vec<_> = rounded_pane_cover(bounds, pane_radius(false), scale).collect();
+            let backdrop = uncovered_bounds(bounds, &cover);
+            let paints = |x, y| {
+                backdrop
+                    .iter()
+                    .any(|band| band.contains(&gpui::point(px(x), px(y))))
+            };
+            for (x, y) in [(0.5, 0.5), (79.5, 0.5), (0.5, 49.5), (79.5, 49.5)] {
+                assert!(paints(x, y));
+            }
+            for (x, y) in [(10.5, 0.5), (0.5, 10.5), (5.5, 5.5), (40., 25.)] {
+                assert!(!paints(x, y));
+            }
+        }
+    }
+
     #[test]
     fn sidebar_swipes_match_the_selected_modifier_edge_and_gesture_switch() {
         let mut swipe = SidebarSwipe::default();

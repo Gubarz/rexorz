@@ -1151,7 +1151,7 @@ impl WorkspaceUi {
             .relative()
             .flex()
             .flex_col()
-            .rounded(px(if compact { 3. } else { 10. }))
+            .rounded(super::appearance::pane_radius(compact))
             .overflow_hidden()
             .border_1()
             .border_color(rgb(c.line))
