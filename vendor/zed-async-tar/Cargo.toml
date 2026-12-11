@@ -51,10 +51,7 @@ path = "src/lib.rs"
 
 [dependencies.async-std]
 version = "1.12.0"
-features = ["unstable"]
-
-[dependencies.filetime]
-version = "0.2.8"
+features = ["unstable", "io_safety"]
 
 [dependencies.pin-project]
 version = "1.0.8"
