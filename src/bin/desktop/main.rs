@@ -1145,7 +1145,7 @@ fn main() -> Result<()> {
     } else {
         shell_integration::prepare();
         Some(
-            runtime::shared()?.block_on(rex_client::workspace::open_local_folders(
+            runtime::shared()?.block_on(rex_client::folder_open::open_local_folders(
                 &socket,
                 args.open_folders,
                 autostart,

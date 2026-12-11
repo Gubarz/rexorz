@@ -1,6 +1,6 @@
 //! A local Rex workspace and its server-ordered sessions, windows and layers.
 use crate::connection::{
-    Input, LocalPeer, PromptResponder, RequestRejected, TerminalData, WorkspaceControl,
+    Input, LocalPeer, PromptResponder, RequestRejected, Socket, TerminalData, WorkspaceControl,
     control_socket_with_revision, local_peer, ownership_args, revision, ticket_args,
 };
 use crate::history::{HistoryAction, Reversal, Walk};
@@ -23,8 +23,6 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 mod action_pane;
 pub use action_pane::{ActionPane, ActionPlacement, TerminalExit};
-mod folder_open;
-pub use folder_open::open_local_folders;
 mod layout;
 mod tiled;
 pub use tiled::TileEdit;
@@ -157,6 +155,54 @@ fn terminal_layout(startup: Option<&[String]>) -> Result<Value> {
         layout["block"]["options"] = json!({"shell":"none","command":argv});
     }
     Ok(layout)
+}
+
+pub struct LocalSessionCreator {
+    socket: Socket,
+    revision: u64,
+}
+
+impl LocalSessionCreator {
+    pub async fn connect(path: &Path) -> Result<Self> {
+        let (socket, revision) = timeout(
+            Duration::from_secs(10),
+            control_socket_with_revision(path, "cli", "rexorz"),
+        )
+        .await
+        .context("Timed out connecting to Rex")??;
+        Ok(Self { socket, revision })
+    }
+
+    pub async fn create(
+        self,
+        spec: &SessionLayoutSpec,
+        startup: Option<&[String]>,
+    ) -> Result<String> {
+        let Self {
+            mut socket,
+            revision,
+        } = self;
+        let (_, status) = timeout(
+            Duration::from_secs(10),
+            crate::connection::request_with_events(
+                &mut socket,
+                "status",
+                "server.status",
+                json!({}),
+                |_| {},
+            ),
+        )
+        .await
+        .context("Timed out verifying the local Rex server")??;
+        let peer = local_peer(&socket);
+        let pid = status["pid"].as_u64();
+        ensure!(
+            tokio::task::spawn_blocking(move || same_account_rex_server(peer, pid)).await?,
+            "Opening local folders requires a personal Rex server on this machine"
+        );
+        let mut session = session_layout::RexLayoutSession::setup(socket, revision);
+        session_layout::create_session(&mut session, spec, startup).await
+    }
 }
 
 /// Create the first terminal for a host chosen before a workspace window is open.

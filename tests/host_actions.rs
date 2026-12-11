@@ -13,7 +13,7 @@ use std::{
 
 #[tokio::test]
 async fn local_folders_open_in_order_without_forwarding_local_paths() -> Result<()> {
-    use rex_client::workspace::open_local_folders;
+    use rex_client::folder_open::open_local_folders;
     use tokio::net::{UnixListener, UnixStream};
 
     let server = Server::start()?;

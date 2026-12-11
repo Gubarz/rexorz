@@ -5,6 +5,7 @@ pub const BUILD_VERSION: &str = env!("REXORZ_BUILD_VERSION");
 pub mod connection;
 pub mod endpoint;
 pub mod files;
+pub mod folder_open;
 pub mod history;
 pub mod prompt;
 pub mod remote;

@@ -1,19 +1,16 @@
-use super::{
-    LayoutNodeTemplate, PaneTemplate, SessionLayoutSpec, SessionLayoutTemplate, TabTemplate,
-    same_account_rex_server, session_layout,
-};
 use crate::{
-    connection::{control_socket_with_revision, local_peer, request_with_events},
-    endpoint::start_personal_server,
+    server_install::start_personal_server,
+    workspace::{
+        LayoutNodeTemplate, LocalSessionCreator, PaneTemplate, SessionLayoutSpec,
+        SessionLayoutTemplate, TabTemplate,
+    },
 };
 use anyhow::{Context, Result, ensure};
-use serde_json::json;
 use std::{
     io,
     path::{Path, PathBuf},
-    time::Duration,
 };
-use tokio::{task::spawn_blocking, time::timeout};
+use tokio::task::spawn_blocking;
 
 fn folder_layout(folders: Vec<PathBuf>) -> Result<SessionLayoutSpec> {
     let tabs = folders
@@ -57,13 +54,7 @@ pub async fn open_local_folders(
     startup: Option<&[String]>,
 ) -> Result<String> {
     let spec = spawn_blocking(move || folder_layout(folders)).await??;
-    let connect = || {
-        timeout(
-            Duration::from_secs(10),
-            control_socket_with_revision(path, "cli", "rexorz"),
-        )
-    };
-    let (mut socket, revision) = match connect().await.context("Timed out connecting to Rex")? {
+    let creator = match LocalSessionCreator::connect(path).await {
         Err(error)
             if autostart
                 && error.downcast_ref::<io::Error>().is_some_and(|error| {
@@ -73,24 +64,11 @@ pub async fn open_local_folders(
                     )
                 }) =>
         {
-            let path = path.to_owned();
-            spawn_blocking(move || start_personal_server(&path)).await??;
-            connect().await.context("Timed out connecting to Rex")??
+            let server = path.to_owned();
+            spawn_blocking(move || start_personal_server(&server)).await??;
+            LocalSessionCreator::connect(path).await?
         }
         outcome => outcome?,
     };
-    let (_, status) = timeout(
-        Duration::from_secs(10),
-        request_with_events(&mut socket, "status", "server.status", json!({}), |_| {}),
-    )
-    .await
-    .context("Timed out verifying the local Rex server")??;
-    let peer = local_peer(&socket);
-    let pid = status["pid"].as_u64();
-    ensure!(
-        spawn_blocking(move || same_account_rex_server(peer, pid)).await?,
-        "Opening local folders requires a personal Rex server on this machine"
-    );
-    let mut session = session_layout::RexLayoutSession::setup(socket, revision);
-    session_layout::create_session(&mut session, &spec, startup).await
+    creator.create(&spec, startup).await
 }
