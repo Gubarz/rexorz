@@ -128,7 +128,7 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         if self.pinned_tab.is_some()
-            || self.read_only
+            || self.connection.read_only
             || !cx
                 .global::<Preferences>()
                 .flag(crate::options::appearance::NAVIGATION_BUTTONS)
@@ -202,7 +202,7 @@ impl WorkspaceUi {
     }
 
     fn navigation_place(&self) -> Option<Place> {
-        let view = self.state.as_ref()?.view.as_ref()?;
+        let view = self.connection.state.as_ref()?.view.as_ref()?;
         let tab = view
             .windows
             .iter()
@@ -214,7 +214,7 @@ impl WorkspaceUi {
             block: tab.focused_block_id.clone()?,
             zoomed: tab.zoomed_block_id.clone(),
             tiled_zoomed: tab.tiled_zoomed_block_id.clone(),
-            activity: self.activity.filter(),
+            activity: self.connection.activity.filter(),
         })
     }
 
@@ -225,7 +225,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn navigation_destination(&self, forward: bool) -> Option<(usize, &Place)> {
-        if self.pinned_tab.is_some() || self.read_only {
+        if self.pinned_tab.is_some() || self.connection.read_only {
             return None;
         }
         self.navigation_history
@@ -257,7 +257,10 @@ impl WorkspaceUi {
         let token = self.navigation_history.begin(index, place.host);
         if place.host != self.connection.id {
             super::host_actions::reply(
-                self.commands.clone().zip(self.external_call.take()),
+                self.connection
+                    .commands
+                    .clone()
+                    .zip(self.external_call.take()),
                 &Ok(()),
                 Value::Null,
             );
@@ -270,7 +273,7 @@ impl WorkspaceUi {
         self.connection.activity.restore_filter(place.activity);
         self.update_activity(window, cx);
         let request = self.external_call.take();
-        if self.commands.as_ref().is_none_or(|commands| {
+        if self.connection.commands.as_ref().is_none_or(|commands| {
             commands
                 .restore_navigation(
                     WorkspaceAction::Layout(rex_api::workspace::LayoutAction::RestoreNavigation {
@@ -285,10 +288,10 @@ impl WorkspaceUi {
                 )
                 .is_err()
         }) {
-            self.notice = Some("Rex disconnected".into());
+            self.connection.notice = Some("Rex disconnected".into());
             self.navigation_history.cancel_step();
         } else {
-            self.notice = None;
+            self.connection.notice = None;
         }
         cx.notify();
     }

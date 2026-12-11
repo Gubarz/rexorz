@@ -71,12 +71,14 @@ impl WorkspaceUi {
             || tab.is_none_or(|tab| {
                 Self::blocks(tab).into_iter().all(|(block, _)| {
                     block.creator_name != "com.superlogical.terminal"
-                        || self.pane_errors.contains_key(&block.block_id)
+                        || self.connection.pane_errors.contains_key(&block.block_id)
                         || self
+                            .connection
                             .panes
                             .get(&block.block_id)
                             .is_some_and(|pane| pane.read(cx).displayed_frame().is_some())
                         || self
+                            .connection
                             .saved_screens
                             .iter()
                             .any(|(id, _)| id == &block.block_id)

@@ -8,11 +8,12 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(commands) = self.commands.clone() else {
+        let Some(commands) = self.connection.commands.clone() else {
             return;
         };
         let action = &request.action;
         let current_session = self
+            .connection
             .state
             .as_ref()
             .and_then(|s| s.view.as_ref())
@@ -22,9 +23,10 @@ impl WorkspaceUi {
         #[cfg(windows)]
         let effective_uid = u32::MAX;
         let local_server = cfg!(unix)
-            && self.local_connection
+            && self.connection.local_connection
             && (action != crate::custom_actions::ACTION
                 || self
+                    .connection
                     .state
                     .as_ref()
                     .is_some_and(|state| state.server.same_account_server_peer));

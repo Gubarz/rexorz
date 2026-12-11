@@ -3,7 +3,12 @@ use rex_api::workspace::{ScratchpadKind, ScratchpadRequest, valid_scratchpad_nam
 
 impl WorkspaceUi {
     pub(super) fn scratchpad_rows(&self, query: &str) -> Vec<Choice> {
-        let Some(view) = self.state.as_ref().and_then(|state| state.view.as_ref()) else {
+        let Some(view) = self
+            .connection
+            .state
+            .as_ref()
+            .and_then(|state| state.view.as_ref())
+        else {
             return Vec::new();
         };
         let query = query.trim();
@@ -37,7 +42,10 @@ impl WorkspaceUi {
 
     pub(super) fn toggle_quick_terminal(&mut self, cx: &mut Context<Self>) {
         let (Some(view), Some(tab)) = (
-            self.state.as_ref().and_then(|state| state.view.as_ref()),
+            self.connection
+                .state
+                .as_ref()
+                .and_then(|state| state.view.as_ref()),
             self.tab(),
         ) else {
             return;
@@ -63,7 +71,10 @@ impl WorkspaceUi {
             return;
         };
         let (Some(view), Some(tab)) = (
-            self.state.as_ref().and_then(|state| state.view.as_ref()),
+            self.connection
+                .state
+                .as_ref()
+                .and_then(|state| state.view.as_ref()),
             self.tab(),
         ) else {
             return;
@@ -71,7 +82,12 @@ impl WorkspaceUi {
         let show_in = view
             .scratchpads()
             .find(|scratchpad| scratchpad.name == name.trim() && !scratchpad.is_active(view))
-            .and_then(|scratchpad| self.detached.get(&scratchpad.window.window_id).copied());
+            .and_then(|scratchpad| {
+                self.connection
+                    .detached
+                    .get(&scratchpad.window.window_id)
+                    .copied()
+            });
         let action = WorkspaceAction::ToggleScratchpad(ScratchpadRequest {
             session: view.session_id.clone(),
             window: tab.window_id.clone(),

@@ -291,7 +291,7 @@ impl WorkspaceUi {
             return false;
         }
         let request = self.external_call.take();
-        let commands = self.commands.clone();
+        let commands = self.connection.commands.clone();
         let action = action.to_owned();
         let args = args.clone();
         let work = cx.background_spawn(async move {

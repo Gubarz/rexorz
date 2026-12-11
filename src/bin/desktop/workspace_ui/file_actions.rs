@@ -26,7 +26,7 @@ impl Completion {
         Self(
             ui.external_call
                 .take()
-                .zip(ui.commands.clone())
+                .zip(ui.connection.commands.clone())
                 .map(|(r, c)| (c, r.call_id)),
         )
     }
@@ -199,25 +199,27 @@ impl Browser {
 
 impl WorkspaceUi {
     fn file_target(&self, cx: &gpui::App) -> Option<Target> {
-        let state = self.state.as_ref()?.view.as_ref()?;
+        let state = self.connection.state.as_ref()?.view.as_ref()?;
         let block = self.active_id()?;
-        self.panes.contains_key(block).then(|| Target {
+        self.connection.panes.contains_key(block).then(|| Target {
             origin: self.connection.id,
-            socket: self.socket.clone(),
+            socket: self.connection.socket.clone(),
             session: state.session_id.clone(),
             block: block.to_owned(),
             host: cx
                 .global::<crate::hosts::RemoteHosts>()
-                .lease(&self.socket)
+                .lease(&self.connection.socket)
                 .map_or_else(
-                    || self.socket.to_string_lossy().into_owned(),
+                    || self.connection.socket.to_string_lossy().into_owned(),
                     |h| h.endpoint().to_owned(),
                 ),
         })
     }
 
     pub(super) fn can_file_action(&self, action: &str) -> Option<bool> {
-        let terminal = self.active_id().is_some_and(|b| self.panes.contains_key(b));
+        let terminal = self
+            .active_id()
+            .is_some_and(|b| self.connection.panes.contains_key(b));
         match action {
             "client.quick_look" => Some(terminal),
             "pane.insert_file"
@@ -225,7 +227,10 @@ impl WorkspaceUi {
             | "pane.insert_path"
             | "pane.download"
             | "pane.go_to_directory" => Some(
-                terminal && self.commands.is_some() && !self.read_only && self.copy_input.is_none(),
+                terminal
+                    && self.connection.commands.is_some()
+                    && !self.connection.read_only
+                    && self.copy_input.is_none(),
             ),
             _ => None,
         }
@@ -252,11 +257,12 @@ impl WorkspaceUi {
                     .into_iter()
                     .find(|(b, _)| b.block_id == target.block)
             })
-            .and_then(|(b, _)| self.state.as_ref()?.pane_cwd(b))
+            .and_then(|(b, _)| self.connection.state.as_ref()?.pane_cwd(b))
             .map(str::to_string);
         if action == "client.quick_look" {
             let outcome = (|| {
                 let pane = self
+                    .connection
                     .panes
                     .get(&target.block)
                     .context("No terminal selected")?
@@ -363,7 +369,7 @@ impl WorkspaceUi {
                             && ui.file_target(cx).is_some_and(|t| {
                                 t.session == target.session && t.block == target.block
                             })
-                            && !ui.read_only =>
+                            && !ui.connection.read_only =>
                     {
                         ui.upload_selected(target, paths, photos, pending, window, cx)
                     }

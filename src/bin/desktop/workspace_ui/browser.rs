@@ -541,7 +541,7 @@ async fn fetch_navigation(
 
 impl WorkspaceUi {
     pub(super) fn clear_browsers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for (_, pane) in self.browsers.drain() {
+        for (_, pane) in self.connection.browsers.drain() {
             pane.update(cx, |pane, cx| pane.retire(Some(window), cx));
         }
     }
@@ -553,7 +553,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.browsers.retain(|id, pane| {
+        self.connection.browsers.retain(|id, pane| {
             if visible.contains(id) {
                 return true;
             }
@@ -584,20 +584,25 @@ impl WorkspaceUi {
         let Some(session) = session else { return };
         let origin = self.connection.id;
         for id in visible {
-            if self.browsers.contains_key(&id) {
+            if self.connection.browsers.contains_key(&id) {
                 continue;
             }
             let source = Source {
-                socket: self.socket.clone(),
+                socket: self.connection.socket.clone(),
                 session: session.to_owned(),
                 block: id.clone(),
-                read_only: self.read_only,
-                remote: !self.local_connection,
+                read_only: self.connection.read_only,
+                remote: !self.connection.local_connection,
             };
             let pane = cx.new(|cx| {
-                BrowserPane::new(source, self.port_forwards.clone(), self.focus.clone(), cx)
+                BrowserPane::new(
+                    source,
+                    self.connection.port_forwards.clone(),
+                    self.focus.clone(),
+                    cx,
+                )
             });
-            self.browsers.insert(id.clone(), pane.clone());
+            self.connection.browsers.insert(id.clone(), pane.clone());
             cx.observe(&pane, move |ui, pane, cx| {
                 let Some(host) = ui.host_connection_mut(origin) else {
                     return;
@@ -622,7 +627,7 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         for event in events {
-            if let Some(pane) = self.browsers.get(&event.block) {
+            if let Some(pane) = self.connection.browsers.get(&event.block) {
                 pane.update(cx, |pane, cx| pane.event(event, window, cx));
             }
         }

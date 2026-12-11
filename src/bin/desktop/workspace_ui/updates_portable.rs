@@ -53,7 +53,7 @@ impl WorkspaceUi {
             return false;
         }
         if let Some(request) = self.external_call.take()
-            && let Some(commands) = &self.commands
+            && let Some(commands) = &self.connection.commands
         {
             let _ = commands.reply_perform(
                 request.call_id,

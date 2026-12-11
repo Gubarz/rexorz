@@ -216,9 +216,11 @@ impl WorkspaceUi {
             Sheet::Projects => self.project_settings_rows(picker),
             Sheet::NavigationHistory(forward) => self.history_rows(forward, cx),
             Sheet::TransferTab => {
-                let (Some(state), Some(session), Some(tab)) =
-                    (&self.state, &picker.target_session, &picker.target_id)
-                else {
+                let (Some(state), Some(session), Some(tab)) = (
+                    &self.connection.state,
+                    &picker.target_session,
+                    &picker.target_id,
+                ) else {
                     return vec![];
                 };
                 state.sessions.iter().enumerate().filter(|(_, other)| other.session_id != *session).map(|(index, other)| Choice {
@@ -250,6 +252,7 @@ impl WorkspaceUi {
             Sheet::SessionMenu => self.session_menu_rows(),
             Sheet::Sessions => {
                 let mut rows: Vec<_> = self
+                    .connection
                     .state
                     .iter()
                     .flat_map(|s| &s.sessions)
@@ -378,7 +381,7 @@ impl WorkspaceUi {
                     action: "client.host.forward_port".into(),
                     args: json!({"new":true}),
                 }];
-                if let Some(state) = &self.state {
+                if let Some(state) = &self.connection.state {
                     let windows_server = state
                         .server
                         .build
@@ -406,13 +409,18 @@ impl WorkspaceUi {
                         }
                     }
                 }
-                rows.extend(self.port_forwards.read(cx).session_forwards.iter().map(
-                    |(id, (label, _))| Choice {
-                        title: format!("Stop forwarding {label}"),
-                        action: String::new(),
-                        args: json!({"stop_session_forward": id.to_string()}),
-                    },
-                ));
+                rows.extend(
+                    self.connection
+                        .port_forwards
+                        .read(cx)
+                        .session_forwards
+                        .iter()
+                        .map(|(id, (label, _))| Choice {
+                            title: format!("Stop forwarding {label}"),
+                            action: String::new(),
+                            args: json!({"stop_session_forward": id.to_string()}),
+                        }),
+                );
                 if self.listening_ports_available(None) {
                     rows.push(Choice {
                         title: "Show Listening Ports…".into(),
@@ -420,11 +428,17 @@ impl WorkspaceUi {
                         args: Value::Null,
                     });
                 }
-                rows.extend(self.port_forwards.read(cx).iter().map(|forward| Choice {
-                    title: format!("Stop forwarding {} to {}", forward.url, forward.target),
-                    action: "client.host.forward_port".into(),
-                    args: json!({"close":forward.url}),
-                }));
+                rows.extend(
+                    self.connection
+                        .port_forwards
+                        .read(cx)
+                        .iter()
+                        .map(|forward| Choice {
+                            title: format!("Stop forwarding {} to {}", forward.url, forward.target),
+                            action: "client.host.forward_port".into(),
+                            args: json!({"close":forward.url}),
+                        }),
+                );
                 rows
             }
             Sheet::MovePaneToTab => {
@@ -522,7 +536,7 @@ impl WorkspaceUi {
                     }),
             );
         }
-        if picker.kind == Sheet::Commands && !self.read_only {
+        if picker.kind == Sheet::Commands && !self.connection.read_only {
             for action in self.extra_actions() {
                 if let (Some(name), Some(title)) =
                     (action["name"].as_str(), action["title"].as_str())
@@ -592,7 +606,7 @@ impl WorkspaceUi {
         };
         if self.prompt.is_some() && kind != Sheet::Prompt {
             if let (Some(request), Some(commands)) =
-                (self.external_call.take(), self.commands.as_ref())
+                (self.external_call.take(), self.connection.commands.as_ref())
             {
                 let _ = commands.reply_perform(
                     request.call_id,
@@ -601,9 +615,10 @@ impl WorkspaceUi {
             }
             return;
         }
-        self.keys.reset();
+        self.connection.keys.reset();
         let all = 0..initial.encode_utf16().count();
         let target_session = self
+            .connection
             .state
             .as_ref()
             .and_then(|s| s.view.as_ref())
@@ -682,7 +697,7 @@ impl WorkspaceUi {
         if matches!(
             kind,
             Sheet::Sessions | Sheet::SessionMenu | Sheet::Navigate | Sheet::Projects
-        ) && !self.read_only
+        ) && !self.connection.read_only
         {
             self.load_projects(window, cx);
         }
@@ -707,10 +722,10 @@ impl WorkspaceUi {
                         Ok(table) => {
                             p.catalog = table.hosts;
                             if !table.warnings.is_empty() {
-                                ui.notice = Some(table.warnings.join("\n"));
+                                ui.connection.notice = Some(table.warnings.join("\n"));
                             }
                         }
-                        Err(e) => ui.notice = Some(format!("{e:#}")),
+                        Err(e) => ui.connection.notice = Some(format!("{e:#}")),
                     }
                     cx.notify();
                 });
@@ -736,12 +751,12 @@ impl WorkspaceUi {
                 .picker
                 .as_ref()
                 .and_then(|p| p.target_id.as_ref())
-                .and_then(|id| self.panes.get(id))
+                .and_then(|id| self.connection.panes.get(id))
         {
             pane.update(cx, |p, cx| p.find_text(None, cx));
         }
         self.picker = None;
-        self.keys.reset();
+        self.connection.keys.reset();
         self.focus_terminal(window, cx);
         cx.notify();
     }
@@ -750,7 +765,7 @@ impl WorkspaceUi {
         let Some(p) = self.picker.as_ref() else {
             return;
         };
-        let session = self.state.as_ref().and_then(|s| s.view.as_ref());
+        let session = self.connection.state.as_ref().and_then(|s| s.view.as_ref());
         let gone = match p.kind {
             Sheet::ListeningPorts => p
                 .ports
@@ -787,12 +802,14 @@ impl WorkspaceUi {
                 }),
             Sheet::Find | Sheet::SendKey => p.target_id.as_deref() != self.active_id(),
             Sheet::RenameSession => p.target_session.as_ref().is_none_or(|id| {
-                self.state
+                self.connection
+                    .state
                     .as_ref()
                     .is_none_or(|state| !state.sessions.iter().any(|s| &s.session_id == id))
             }),
             Sheet::RenameTab => p.target_session.as_ref().is_none_or(|id| {
-                self.state
+                self.connection
+                    .state
                     .as_ref()
                     .and_then(|state| state.session_view(id))
                     .is_none_or(|view| {
@@ -915,7 +932,7 @@ impl WorkspaceUi {
                     .target_id
                     .as_deref()
                     .filter(|id| Some(*id) == self.active_id())
-                    .and_then(|id| self.panes.get(id));
+                    .and_then(|id| self.connection.panes.get(id));
                 let Some(pane) = pane else {
                     self.close_sheet(window, cx);
                     return;
@@ -963,7 +980,13 @@ impl WorkspaceUi {
                     && let Some(address) = picker.host_address.clone()
                 {
                     self.close_sheet(window, cx);
-                    crate::hosts::add_host(new_label, address, self.read_only, window, cx);
+                    crate::hosts::add_host(
+                        new_label,
+                        address,
+                        self.connection.read_only,
+                        window,
+                        cx,
+                    );
                 }
                 return;
             }
@@ -1038,7 +1061,7 @@ impl WorkspaceUi {
                 .and_then(|id| uuid::Uuid::parse_str(id).ok())
             {
                 self.close_sheet(window, cx);
-                self.port_forwards.update(cx, |forwards, cx| {
+                self.connection.port_forwards.update(cx, |forwards, cx| {
                     forwards.session_forwards.remove(&id);
                     cx.notify();
                 });
@@ -1104,7 +1127,14 @@ impl WorkspaceUi {
             let mutation = self.picker.as_ref().and_then(|p| {
                 use rex_api::workspace::LayoutAction;
 
-                let session = self.state.as_ref()?.view.as_ref()?.session_id.as_str();
+                let session = self
+                    .connection
+                    .state
+                    .as_ref()?
+                    .view
+                    .as_ref()?
+                    .session_id
+                    .as_str();
                 let block_id = p.target_id.as_ref()?;
                 let tab = self.tab()?;
                 let to_session = row.args["session_id"].as_str()?;
@@ -1293,7 +1323,7 @@ impl WorkspaceUi {
             .as_ref()
             .is_some_and(|p| p.kind == Sheet::Find && p.marked.is_none())
         {
-            let shortcut = self.keys.resolve(
+            let shortcut = self.connection.keys.resolve(
                 event,
                 window.modifiers().shift,
                 cx.keyboard_layout().name() == "English (US)",
@@ -1334,7 +1364,12 @@ impl WorkspaceUi {
                 cx.notify();
             }
             "enter" if picker.kind == Sheet::Find => {
-                if let Some(pane) = self.focused.as_ref().and_then(|id| self.panes.get(id)) {
+                if let Some(pane) = self
+                    .connection
+                    .focused
+                    .as_ref()
+                    .and_then(|id| self.connection.panes.get(id))
+                {
                     pane.update(cx, |p, cx| p.find_next(mods.shift, cx));
                 }
             }
@@ -1744,9 +1779,10 @@ impl WorkspaceUi {
             );
         } else if picker.kind == Sheet::Find {
             let count = self
+                .connection
                 .focused
                 .as_ref()
-                .and_then(|id| self.panes.get(id))
+                .and_then(|id| self.connection.panes.get(id))
                 .map_or(0, |p| p.read(cx).find_count);
             menu = menu.child(
                 div()

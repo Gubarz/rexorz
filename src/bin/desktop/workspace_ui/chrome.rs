@@ -607,9 +607,12 @@ impl WorkspaceUi {
                                 .child(tab_text),
                         )
                         .children(activity)
-                        .when(current_host && self.detached.contains_key(&id), |pill| {
-                            pill.tooltip(|window, cx| hint("Show Detached Window", window, cx))
-                        })
+                        .when(
+                            current_host && self.connection.detached.contains_key(&id),
+                            |pill| {
+                                pill.tooltip(|window, cx| hint("Show Detached Window", window, cx))
+                            },
+                        )
                         .when(current_host, |pill| {
                             let pill = self.draggable_tab(
                                 pill,
@@ -686,6 +689,7 @@ impl WorkspaceUi {
                                     return;
                                 }
                                 if ui
+                                    .connection
                                     .state
                                     .as_ref()
                                     .and_then(|state| state.view.as_ref())
@@ -849,7 +853,7 @@ impl WorkspaceUi {
                                         .text_size(px(10.))
                                         .line_height(px(12.))
                                         .text_color(rgb(c.muted))
-                                        .child(self.host.clone()),
+                                        .child(self.connection.host.clone()),
                                 ),
                         )
                     })
@@ -906,7 +910,7 @@ impl WorkspaceUi {
         let rect = visual.rect;
         let (padding_x, padding_y) = (f32::from(prefs.padding_x), f32::from(prefs.padding_y));
         let selected = self.active_id() == Some(block.block_id.as_str());
-        let show_buttons = (selected || prefs.inactive_pane_buttons) && !self.read_only;
+        let show_buttons = (selected || prefs.inactive_pane_buttons) && !self.connection.read_only;
         let compact = prefs.text(opt::DENSITY) == "compact";
         let header_height = px(if compact { 24. } else { 34. });
         let header_mode = prefs.text(opt::HEADERS);
@@ -933,7 +937,11 @@ impl WorkspaceUi {
         let fade_surface = inactive && matches!(prefs.text(opt::FADE), "both" | "surface");
         let fade_content = inactive && matches!(prefs.text(opt::FADE), "both" | "content");
         let fill = prefs.text(opt::PADDING_COLOR);
-        let pane = self.panes.get(&block.block_id).map(|p| p.read(cx));
+        let pane = self
+            .connection
+            .panes
+            .get(&block.block_id)
+            .map(|p| p.read(cx));
         let frame = pane.and_then(TerminalPane::displayed_frame);
         let progress = pane.and_then(TerminalPane::progress);
         let colors = frame.and_then(|frame| frame.program_edge_colors(fill));
@@ -960,10 +968,11 @@ impl WorkspaceUi {
         let id = block.block_id.clone();
         let hover_id = id.clone();
         let title = self
+            .connection
             .browser_title(block)
             .map(str::to_owned)
             .or_else(|| {
-                self.state.as_ref().map(|s| {
+                self.connection.state.as_ref().map(|s| {
                     s.display_title(
                         block,
                         prefs.flag(crate::options::terminal::PREFER_GENERATED),
@@ -971,8 +980,16 @@ impl WorkspaceUi {
                 })
             })
             .unwrap_or_else(|| label(&block.label, "Terminal"));
-        let cwd = self.state.as_ref().and_then(|s| s.pane_cwd_label(block));
-        let status = self.state.as_ref().and_then(|s| s.pane_status(block));
+        let cwd = self
+            .connection
+            .state
+            .as_ref()
+            .and_then(|s| s.pane_cwd_label(block));
+        let status = self
+            .connection
+            .state
+            .as_ref()
+            .and_then(|s| s.pane_status(block));
         let mut header = div()
             .h(header_height)
             .pl(px(11.))
@@ -981,7 +998,12 @@ impl WorkspaceUi {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .child(program_icon(Some(block), self.state.as_ref(), c.dark, 15.))
+            .child(program_icon(
+                Some(block),
+                self.connection.state.as_ref(),
+                c.dark,
+                15.,
+            ))
             .child(
                 div()
                     .truncate()
@@ -1000,6 +1022,7 @@ impl WorkspaceUi {
             );
         }
         if let Some(resume) = self
+            .connection
             .state
             .as_ref()
             .and_then(|state| state.pane_resume(&block.block_id))
@@ -1036,7 +1059,7 @@ impl WorkspaceUi {
         });
         let can_toggle_zoom =
             zoomable_tab.is_some() || tab.is_some_and(|tab| tab.zoomed_block_id.is_some());
-        if !self.read_only && self.commands.is_some() && can_toggle_zoom {
+        if !self.connection.read_only && self.connection.commands.is_some() && can_toggle_zoom {
             let target = block.block_id.clone();
             header = header.on_click(cx.listener(move |ui, event: &gpui::ClickEvent, _, cx| {
                 if event.click_count() == 2 {
@@ -1114,27 +1137,31 @@ impl WorkspaceUi {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .when(!self.panes.contains_key(&id), |body| {
+            .when(!self.connection.panes.contains_key(&id), |body| {
                 body.bg(gpui::rgba((header_color << 8) | u32::from(header_alpha)))
             });
         if block.creator_name == "com.superlogical.onboarding" {
             body = body.child(self.onboarding_pane(block, c, cx));
         } else if block.creator_name == "com.superlogical.tunnel"
-            && let Some(view) = self.state.as_ref().and_then(|state| state.view.as_ref())
+            && let Some(view) = self
+                .connection
+                .state
+                .as_ref()
+                .and_then(|state| state.view.as_ref())
         {
             let key = gpui::SharedString::from(format!("tunnel-{}", block.block_id));
             let card = window.use_keyed_state(key, cx, |_, cx| {
                 super::tunnel::TunnelPane::new(
-                    self.socket.clone(),
+                    self.connection.socket.clone(),
                     view.session_id.clone(),
                     block.block_id.clone(),
                     cx,
                 )
             });
             body = body.child(card);
-        } else if let Some(browser) = self.browsers.get(&id) {
+        } else if let Some(browser) = self.connection.browsers.get(&id) {
             body = body.child(browser.clone());
-        } else if let Some(pane) = self.panes.get(&id) {
+        } else if let Some(pane) = self.connection.panes.get(&id) {
             let defer = visual.moving || self.appearance.sidebar_motion.is_some();
             let deferred = pane.read(cx).defer_resize;
             if deferred != defer {
@@ -1210,7 +1237,11 @@ impl WorkspaceUi {
                     .rounded_b(px(if compact { 2. } else { 9. }))
                     .overflow_hidden(),
             );
-        } else if let Some(view) = self.state.as_ref().and_then(|state| state.view.as_ref())
+        } else if let Some(view) = self
+            .connection
+            .state
+            .as_ref()
+            .and_then(|state| state.view.as_ref())
             && let target = (crate::plugins::protocol::BlockTarget {
                 block_id: block.block_id.clone(),
                 session_id: view.session_id.clone(),
@@ -1252,6 +1283,7 @@ impl WorkspaceUi {
             );
         } else {
             let message = self
+                .connection
                 .pane_errors
                 .get(&id)
                 .cloned()
@@ -1368,10 +1400,14 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         if event.button == MouseButton::Right
-            && let Some(view) = self.state.as_ref().and_then(|state| state.view.as_ref())
+            && let Some(view) = self
+                .connection
+                .state
+                .as_ref()
+                .and_then(|state| state.view.as_ref())
             && (over_header
                 || event.modifiers.shift
-                || !self.panes.get(id).is_some_and(|pane| {
+                || !self.connection.panes.get(id).is_some_and(|pane| {
                     let pane = pane.read(cx);
                     pane.bounds.contains(&event.position)
                         && pane
@@ -1391,7 +1427,7 @@ impl WorkspaceUi {
             return;
         }
         if !over_header
-            && let Some(pane) = self.panes.get(id)
+            && let Some(pane) = self.connection.panes.get(id)
             && pane.read(cx).bounds.contains(&event.position)
         {
             pane.update(cx, |pane, _| pane.capture_pointer_focus(window));

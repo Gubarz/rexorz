@@ -40,7 +40,8 @@ fn applies_to_creator(action: &Value, creator: Option<&str>) -> bool {
 
 impl WorkspaceUi {
     pub(super) fn extra_actions(&self) -> impl Iterator<Item = &Value> {
-        self.state
+        self.connection
+            .state
             .iter()
             .filter_map(|s| s.keymap["actions"].as_array())
             .flatten()
@@ -84,12 +85,12 @@ impl WorkspaceUi {
         if let Some(available) = self.can_float_action(action, args) {
             return available;
         }
-        let connected = self.commands.is_some();
-        let editable = connected && !self.read_only;
+        let connected = self.connection.commands.is_some();
+        let editable = connected && !self.connection.read_only;
         let tab = self.tab().is_some();
         let active = self.active_id();
         let pane = active.is_some();
-        let terminal = active.is_some_and(|id| self.panes.contains_key(id));
+        let terminal = active.is_some_and(|id| self.connection.panes.contains_key(id));
         if let Some(id) = action.strip_prefix("pane.copy_mode.") {
             return self.can_copy(id, args);
         }
@@ -132,18 +133,20 @@ impl WorkspaceUi {
                 editable
                     && pane
                     && self
+                        .connection
                         .state
                         .as_ref()
                         .is_some_and(|state| state.block_flavors.contains(super::browser::FLAVOR))
             }
             "client.config.copy_path" => self
+                .connection
                 .state
                 .as_ref()
                 .and_then(|s| s.keymap["config"]["path"].as_str())
                 .is_some(),
             "client.config.reload" => editable,
             "client.diagnostics" | "client.version.copy" | "client.debug.copy" => true,
-            "client.notice.dismiss" => self.notice.is_some(),
+            "client.notice.dismiss" => self.connection.notice.is_some(),
             action if action.starts_with("client.setting.") => picker::setting(action).is_some(),
             "client.window.close"
             | "client.window.new"
@@ -164,11 +167,17 @@ impl WorkspaceUi {
             "session.refresh" => connected,
             "session.new" | "session.new.with_layout" => editable,
             "session.layout.save_current" => self
+                .connection
                 .state
                 .as_ref()
                 .is_some_and(|state| state.view.is_some()),
             "session.rename" | "client.tab.new" => {
-                editable && self.state.as_ref().is_some_and(|s| s.view.is_some())
+                editable
+                    && self
+                        .connection
+                        .state
+                        .as_ref()
+                        .is_some_and(|s| s.view.is_some())
             }
             "client.tab.goto" | "client.tab.previous" | "client.tab.next" => tab,
             "client.tab.rename" | "client.tab.close" => editable && tab,
@@ -184,7 +193,7 @@ impl WorkspaceUi {
             | "pane.focus.down" | "pane.split" | "pane.split.left" | "pane.split.right"
             | "pane.split.up" | "pane.split.down" | "pane.split.auto" | "pane.zoom"
             | "pane.close" | "pane.rename" => editable && pane,
-            "client.close" => self.read_only || editable || !tab,
+            "client.close" => self.connection.read_only || editable || !tab,
             _ => {
                 let creator = self.tab().and_then(|tab| {
                     tab.layers
@@ -276,7 +285,7 @@ impl WorkspaceUi {
             return;
         }
         if action == "pane.select_all" {
-            if let Some(pane) = self.panes.get(&pane_id) {
+            if let Some(pane) = self.connection.panes.get(&pane_id) {
                 pane.update(cx, |p, cx| {
                     p.all_selected = true;
                     p.selection = None;
@@ -303,7 +312,7 @@ impl WorkspaceUi {
                     Err(error) => {
                         let message = error.to_string();
                         if let (Some(request), Some(commands)) =
-                            (self.external_call.take(), &self.commands)
+                            (self.external_call.take(), &self.connection.commands)
                         {
                             let _ = commands
                                 .reply_perform(request.call_id, Err(("invalid_args", &message)));
@@ -322,7 +331,7 @@ impl WorkspaceUi {
                 return;
             }
             "client.prompt.previous" | "client.prompt.next" => {
-                if let Some(pane) = self.panes.get(&pane_id) {
+                if let Some(pane) = self.connection.panes.get(&pane_id) {
                     pane.update(cx, |pane, cx| {
                         pane.jump_prompt(action.ends_with(".previous"), cx)
                     });
@@ -334,12 +343,16 @@ impl WorkspaceUi {
                     self.open_sheet(Sheet::SendKey, String::new(), window, cx);
                     return;
                 }
-                let caller = self.external_call.take().zip(self.commands.clone());
+                let caller = self
+                    .external_call
+                    .take()
+                    .zip(self.connection.commands.clone());
                 let result = args["key"]
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("Expected a key chord"))
                     .and_then(|key| {
-                        self.panes
+                        self.connection
+                            .panes
                             .get(&pane_id)
                             .ok_or_else(|| anyhow::anyhow!("No terminal selected"))?
                             .update(cx, |pane, cx| pane.send_chord(key, cx))
@@ -377,6 +390,7 @@ impl WorkspaceUi {
             }
             "client.config.copy_path" => {
                 if let Some(path) = self
+                    .connection
                     .state
                     .as_ref()
                     .and_then(|s| s.keymap["config"]["path"].as_str())
@@ -394,7 +408,9 @@ impl WorkspaceUi {
                 WorkspaceAction::SelectSession(id.to_owned())
             }
             "session.next" | "session.previous" => {
-                let Some(state) = &self.state else { return };
+                let Some(state) = &self.connection.state else {
+                    return;
+                };
                 let active = state.view.as_ref().map(|v| &v.session_id);
                 let index = state
                     .sessions
@@ -409,7 +425,7 @@ impl WorkspaceUi {
             }
             "client.tab.new" => WorkspaceAction::NewWindow,
             "client.tab.close" => WorkspaceAction::CloseWindow(tab_id),
-            "client.close" if self.read_only || tab_id.is_empty() => {
+            "client.close" if self.connection.read_only || tab_id.is_empty() => {
                 window.remove_window();
                 return;
             }
@@ -417,7 +433,8 @@ impl WorkspaceUi {
             "client.close" | "pane.close" => WorkspaceAction::CloseBlock(pane_id),
             "pane.zoom" => WorkspaceAction::ZoomBlock(pane_id),
             "client.tab.next" | "client.tab.previous" | "client.tab.goto" => {
-                let Some(view) = self.state.as_ref().and_then(|s| s.view.as_ref()) else {
+                let Some(view) = self.connection.state.as_ref().and_then(|s| s.view.as_ref())
+                else {
                     return;
                 };
                 let index = if action == "client.tab.goto" {
@@ -470,7 +487,7 @@ impl WorkspaceUi {
                     Some("down" | "vertical") => Direction::Down,
                     Some("up") => Direction::Up,
                     Some("auto" | "split") => {
-                        if self.panes.get(&pane_id).is_some_and(|p| {
+                        if self.connection.panes.get(&pane_id).is_some_and(|p| {
                             p.read(cx).bounds.size.width < p.read(cx).bounds.size.height * 1.4
                         }) {
                             Direction::Down
@@ -498,7 +515,8 @@ impl WorkspaceUi {
                     "session.switch" => (Sheet::Sessions, String::new()),
                     "session.rename" => (
                         Sheet::RenameSession,
-                        self.state
+                        self.connection
+                            .state
                             .as_ref()
                             .and_then(|s| s.view.as_ref())
                             .map(|v| v.label.clone())
@@ -534,14 +552,18 @@ impl WorkspaceUi {
             }
             "client.window.new" => {
                 let session = self
+                    .connection
                     .state
                     .as_ref()
                     .and_then(|s| s.view.as_ref())
                     .map(|v| v.session_id.clone());
-                if let Err(error) =
-                    crate::open_workspace_window(self.socket.clone(), session, self.read_only, cx)
-                {
-                    self.notice = Some(format!("{error:#}"));
+                if let Err(error) = crate::open_workspace_window(
+                    self.connection.socket.clone(),
+                    session,
+                    self.connection.read_only,
+                    cx,
+                ) {
+                    self.connection.notice = Some(format!("{error:#}"));
                     cx.notify();
                 }
                 return;
@@ -556,9 +578,15 @@ impl WorkspaceUi {
             }
             "client.host.switch" | "client.host.connect" | "client.host.open_in_new_window" => {
                 let new_window = action == "client.host.open_in_new_window";
-                let read_only = args["read_only"].as_bool().unwrap_or(self.read_only);
+                let read_only = args["read_only"]
+                    .as_bool()
+                    .unwrap_or(self.connection.read_only);
                 if args["local"] == true {
-                    let pending = self.commands.clone().zip(self.external_call.take());
+                    let pending = self
+                        .connection
+                        .commands
+                        .clone()
+                        .zip(self.external_call.take());
                     let socket = self
                         .host_connections()
                         .find(|host| host.local_connection)
@@ -642,7 +670,7 @@ impl WorkspaceUi {
                 return;
             }
             "client.find.next" | "client.find.previous" => {
-                if let Some(pane) = self.panes.get(&pane_id) {
+                if let Some(pane) = self.connection.panes.get(&pane_id) {
                     pane.update(cx, |pane, cx| {
                         pane.find_next(action.ends_with("previous"), cx)
                     });
@@ -655,7 +683,7 @@ impl WorkspaceUi {
             | "client.scroll.bottom"
             | "client.scroll.lines"
             | "client.scroll.pages" => {
-                if let Some(pane) = self.panes.get(&pane_id) {
+                if let Some(pane) = self.connection.panes.get(&pane_id) {
                     pane.update(cx, |pane, cx| match action {
                         "client.scroll.page_up" => pane.scroll_pages(-1.0, cx),
                         "client.scroll.page_down" => pane.scroll_pages(1.0, cx),
@@ -683,7 +711,7 @@ impl WorkspaceUi {
                 return;
             }
             "pane.copy" | "pane.paste" => {
-                if let Some(pane) = self.panes.get(&pane_id) {
+                if let Some(pane) = self.connection.panes.get(&pane_id) {
                     pane.update(cx, |pane, cx| {
                         if action == "pane.copy" {
                             pane.copy_selection(cx)
@@ -776,29 +804,30 @@ impl WorkspaceUi {
         crate::settings::ServerTarget {
             source: cx.entity_id(),
             workspace: cx.weak_entity(),
-            name: self.host.clone(),
-            socket: self.socket.clone(),
+            name: self.connection.host.clone(),
+            socket: self.connection.socket.clone(),
             writable: self.can_configure_server(),
             personal: self.can_setup_personal_server(),
         }
     }
 
     pub(super) fn can_setup_personal_server(&self) -> bool {
-        !self.read_only
-            && self.local_connection
-            && rex_api::endpoint::is_personal_server_socket(&self.socket)
+        !self.connection.read_only
+            && self.connection.local_connection
+            && rex_api::endpoint::is_personal_server_socket(&self.connection.socket)
     }
 
     pub(crate) fn server_resume_state(&self, socket: &std::path::Path) -> Option<&WorkspaceState> {
-        (self.socket == socket)
-            .then_some(self.state.as_ref())
+        (self.connection.socket == socket)
+            .then_some(self.connection.state.as_ref())
             .flatten()
     }
 
     pub(super) fn can_configure_server(&self) -> bool {
-        !self.read_only
-            && self.local_connection
+        !self.connection.read_only
+            && self.connection.local_connection
             && self
+                .connection
                 .state
                 .as_ref()
                 .is_some_and(|state| state.server.same_account_server_peer)
@@ -807,7 +836,9 @@ impl WorkspaceUi {
     pub(super) fn save_preference(&mut self, change: Change, cx: &mut Context<Self>) {
         if let Err(error) = self.write_preference(change, cx) {
             let message = format!("{error:#}");
-            if let (Some(request), Some(commands)) = (self.external_call.take(), &self.commands) {
+            if let (Some(request), Some(commands)) =
+                (self.external_call.take(), &self.connection.commands)
+            {
                 let _ = commands.reply_perform(request.call_id, Err(("failed", &message)));
             }
             self.connection_notice(Some(message), cx);
@@ -819,7 +850,10 @@ impl WorkspaceUi {
         change: Change,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let Some((request, commands)) = self.external_call.as_ref().zip(self.commands.clone())
+        let Some((request, commands)) = self
+            .external_call
+            .as_ref()
+            .zip(self.connection.commands.clone())
         else {
             return cx.global::<Preferences>().set(change);
         };
@@ -849,8 +883,9 @@ impl WorkspaceUi {
     fn lua_hosts(&self, window: &Window, cx: &gpui::App) -> Vec<rex_api::connection::ScriptHost> {
         use rex_api::connection::ScriptHost;
         use std::collections::HashMap;
-        if !self.local_connection
+        if !self.connection.local_connection
             || !self
+                .connection
                 .state
                 .as_ref()
                 .is_some_and(|state| state.server.same_account_server_peer)

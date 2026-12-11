@@ -211,7 +211,7 @@ impl WorkspaceUi {
     }
 
     fn floating_tab_eligible(&self, drag: &Drag, tab: &WorkspaceWindow) -> bool {
-        !self.read_only
+        !self.connection.read_only
             && self.pinned_tab.is_none()
             && drag.edges == [0, 0]
             && drag.block.as_ref().is_some_and(|id| {
@@ -249,7 +249,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn minimize_floating_pane(&self, block: &str) -> Option<WorkspaceAction> {
-        if self.read_only || self.commands.is_none() {
+        if self.connection.read_only || self.connection.commands.is_none() {
             return None;
         }
         let tab = self.tab()?;
@@ -267,7 +267,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn floating_toggle(&self, block: &str) -> Option<(&'static str, WorkspaceAction)> {
-        if self.read_only || self.commands.is_none() {
+        if self.connection.read_only || self.connection.commands.is_none() {
             return None;
         }
         let tab = self.tab()?;
@@ -406,7 +406,7 @@ impl WorkspaceUi {
         ) {
             return None;
         }
-        if self.read_only || self.commands.is_none() {
+        if self.connection.read_only || self.connection.commands.is_none() {
             return Some(false);
         }
         let Some(tab) = self.tab() else {
@@ -560,7 +560,7 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let Some(tab) = self.tab().filter(|t| {
-            !self.read_only
+            !self.connection.read_only
                 && t.zoomed_block_id
                     .as_ref()
                     .is_none_or(|zoomed| zoomed == &block.block_id)
@@ -717,7 +717,8 @@ impl WorkspaceUi {
         let initial_size = [initial[2], initial[3]];
         let restore_size = (edges == [0, 0])
             .then(|| {
-                self.floating_restore
+                self.connection
+                    .floating_restore
                     .get(layer)
                     .filter(|restore| restore.snapped == initial)
                     .map_or(initial_size, |restore| restore.size)
@@ -983,11 +984,14 @@ impl WorkspaceUi {
         }
         if done {
             if self
+                .connection
                 .floating_restore
                 .get(&drag.placement.layer)
                 .is_some_and(|restore| restore.snapped != rect)
             {
-                self.floating_restore.remove(&drag.placement.layer);
+                self.connection
+                    .floating_restore
+                    .remove(&drag.placement.layer);
             }
             if let Some(receipt) = drag.receipt {
                 self.floating_pending.push(Pending {
@@ -1038,7 +1042,7 @@ impl WorkspaceUi {
                 .blocks
                 .first()
                 .and_then(|b| {
-                    self.state.as_ref().map(|s| {
+                    self.connection.state.as_ref().map(|s| {
                         s.display_title(
                             b,
                             cx.global::<Preferences>()
@@ -1067,7 +1071,7 @@ impl WorkspaceUi {
                     .truncate()
                     .shadow_sm()
                     .child(title)
-                    .when(!self.read_only, |d| {
+                    .when(!self.connection.read_only, |d| {
                         d.cursor_grab()
                             .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                             .on_click(cx.listener(move |ui, _, _, cx| {
@@ -1084,7 +1088,7 @@ impl WorkspaceUi {
             );
         }
         let panels = panels.child(dock);
-        if self.read_only {
+        if self.connection.read_only {
             return panels;
         }
         let bounds = std::rc::Rc::new(std::cell::Cell::new(None));

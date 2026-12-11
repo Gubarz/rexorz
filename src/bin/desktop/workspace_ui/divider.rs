@@ -427,7 +427,7 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let Some(tab) = self.tab() else { return vec![] };
-        if self.read_only
+        if self.connection.read_only
             || tab.zoomed_block_id.is_some()
             || layer.kind == "tiled" && tab.tiled_zoomed_block_id.is_some()
         {

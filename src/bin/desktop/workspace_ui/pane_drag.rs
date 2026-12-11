@@ -130,8 +130,8 @@ impl Zone {
 impl WorkspaceUi {
     fn tiled_pane_tab(&self, block: &str) -> Option<&WorkspaceWindow> {
         let tab = self.tab()?;
-        (!self.read_only
-            && self.commands.is_some()
+        (!self.connection.read_only
+            && self.connection.commands.is_some()
             && tab.zoomed_block_id.is_none()
             && tab.layers.iter().any(|layer| {
                 layer.kind == "tiled" && layer.blocks.iter().any(|b| b.block_id == block)
@@ -149,11 +149,11 @@ impl WorkspaceUi {
         let Some(tab) = self.tiled_pane_tab(block) else {
             return header;
         };
-        let Some(view) = self.state.as_ref().and_then(|s| s.view.as_ref()) else {
+        let Some(view) = self.connection.state.as_ref().and_then(|s| s.view.as_ref()) else {
             return header;
         };
         let drag = PaneDrag {
-            socket: self.socket.clone(),
+            socket: self.connection.socket.clone(),
             session: view.session_id.clone(),
             window: tab.window_id.clone(),
             block: block.to_owned(),
@@ -303,7 +303,12 @@ impl WorkspaceUi {
                 else {
                     return;
                 };
-                let Some(view) = ui.state.as_ref().and_then(|state| state.view.as_ref()) else {
+                let Some(view) = ui
+                    .connection
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.view.as_ref())
+                else {
                     return;
                 };
                 let edge = match zone {
@@ -335,9 +340,9 @@ impl WorkspaceUi {
     }
 
     fn accepts_pane_drop(&self, drag: &PaneDrag, anchor: &str) -> bool {
-        self.socket == drag.socket
+        self.connection.socket == drag.socket
             && drag.block != anchor
-            && self.state.as_ref().is_some_and(|state| {
+            && self.connection.state.as_ref().is_some_and(|state| {
                 state.view.as_ref().is_some_and(|view| {
                     view.session_id == drag.session || state.server.supports_window_transfer()
                 })

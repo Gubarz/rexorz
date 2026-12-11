@@ -3,12 +3,7 @@ use crate::hosts::{RemoteHost, RemoteHosts};
 use gpui::{App, Task};
 use rex_api::prompt::{PromptAnswer, PromptEvent};
 use rex_client::remote::hosts::desktop_address;
-use std::{
-    ops::{Deref, DerefMut},
-    path::Path,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{path::Path, rc::Rc, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct HostId(pub u64);
@@ -217,19 +212,6 @@ impl HostConnection {
     }
 }
 
-impl Deref for WorkspaceUi {
-    type Target = HostConnection;
-    fn deref(&self) -> &Self::Target {
-        &self.connection
-    }
-}
-
-impl DerefMut for WorkspaceUi {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.connection
-    }
-}
-
 impl WorkspaceUi {
     pub(super) fn host_connections(&self) -> impl Iterator<Item = &HostConnection> {
         std::iter::once(&self.connection).chain(&self.hosts)
@@ -273,7 +255,7 @@ impl WorkspaceUi {
         if let Some(id) = existing {
             self.select_attached_host(id, window, cx);
             if let Some(session) = session {
-                if self.commands.is_some() {
+                if self.connection.commands.is_some() {
                     self.send(WorkspaceAction::SelectSession(session), cx);
                 } else {
                     self.connection.select_on_connect = Some(session);
@@ -359,7 +341,7 @@ impl WorkspaceUi {
         self.appearance.last_tab_in_strip = None;
         self.appearance.tab_scroll.set_offset(Default::default());
         crate::shortcuts::KeymapSnapshot::remove(cx.entity_id(), cx);
-        if let Some(snapshot) = self.keys.snapshot() {
+        if let Some(snapshot) = self.connection.keys.snapshot() {
             crate::shortcuts::KeymapSnapshot::publish(cx.entity_id(), snapshot.clone(), cx);
         }
         crate::settings::update_workspace_target(self.settings_target(cx), cx);
@@ -385,12 +367,12 @@ impl WorkspaceUi {
     ) -> anyhow::Result<()> {
         self.navigation_history.cancel_step();
         if self.hosts.is_empty() {
-            if id != self.connection.id || self.local_connection {
+            if id != self.connection.id || self.connection.local_connection {
                 return Ok(());
             }
             let local = rex_api::endpoint::local_socket(None)
                 .ok()
-                .filter(|socket| *socket != self.socket);
+                .filter(|socket| *socket != self.connection.socket);
             let Some(local) = local.filter(|_| self.pinned_tab.is_none()) else {
                 window.remove_window();
                 return Ok(());

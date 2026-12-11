@@ -23,21 +23,29 @@ pub(super) fn reply<T>(request: Pending, result: &Result<T>, success: Value) {
 
 impl WorkspaceUi {
     pub(super) fn can_host_action(&self, action: &str, _args: &Value) -> Option<bool> {
-        let writable = !self.read_only && self.commands.is_some();
+        let writable = !self.connection.read_only && self.connection.commands.is_some();
         Some(match action {
             "client.server.restart" => {
                 cfg!(target_os = "linux")
                     && writable
-                    && self.local_connection
-                    && self.state.as_ref()?.server.pid.is_some()
+                    && self.connection.local_connection
+                    && self.connection.state.as_ref()?.server.pid.is_some()
             }
             "client.pair_device" => {
-                writable && self.state.as_ref()?.server.supports_device_pairing()
+                writable
+                    && self
+                        .connection
+                        .state
+                        .as_ref()?
+                        .server
+                        .supports_device_pairing()
             }
-            "client.host.forward_port" => writable && self.state.as_ref()?.view.is_some(),
+            "client.host.forward_port" => {
+                writable && self.connection.state.as_ref()?.view.is_some()
+            }
             "client.host.listening_ports" => self.listening_ports_available(None),
             "client.host.disconnect" => self.host_connections().any(|host| !host.local_connection),
-            "session.new.on_host" => !self.read_only,
+            "session.new.on_host" => !self.connection.read_only,
             _ => return None,
         })
     }
@@ -58,7 +66,11 @@ impl WorkspaceUi {
                 let address = args["host"].as_str();
                 let key = address
                     .and_then(|value| rex_client::remote::hosts::desktop_address(value).ok());
-                let pending = self.commands.clone().zip(self.external_call.take());
+                let pending = self
+                    .connection
+                    .commands
+                    .clone()
+                    .zip(self.external_call.take());
                 let target = self
                     .host_connections()
                     .find(|host| {
@@ -93,14 +105,18 @@ impl WorkspaceUi {
                 self.forward_port(args, window, cx)
             }
             "client.host.forward_port" => {
-                self.port_forwards
+                self.connection
+                    .port_forwards
                     .update(cx, |forwards, _| forwards.prune());
                 self.open_sheet(Sheet::ForwardPort, String::new(), window, cx)
             }
             "client.pair_device" => {
-                let result = crate::pairing::open(self.socket.clone(), cx);
+                let result = crate::pairing::open(self.connection.socket.clone(), cx);
                 reply(
-                    self.commands.clone().zip(self.external_call.take()),
+                    self.connection
+                        .commands
+                        .clone()
+                        .zip(self.external_call.take()),
                     &result,
                     Value::Null,
                 );
@@ -109,13 +125,13 @@ impl WorkspaceUi {
                 }
             }
             "client.server.restart" => {
-                let Some(state) = self.state.as_ref() else {
+                let Some(state) = self.connection.state.as_ref() else {
                     return true;
                 };
                 let Some(pid) = state.server.pid else {
                     return true;
                 };
-                let socket = self.socket.clone();
+                let socket = self.connection.socket.clone();
                 let mut detail =
                     "Restarting stops terminal programs.\nSaved sessions restore if enabled."
                         .to_owned();
@@ -167,7 +183,11 @@ impl WorkspaceUi {
     }
 
     fn new_host_session(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let request = self.commands.clone().zip(self.external_call.take());
+        let request = self
+            .connection
+            .commands
+            .clone()
+            .zip(self.external_call.take());
         let local = args["local"] == true;
         let local_socket = self
             .host_connections()
@@ -178,7 +198,7 @@ impl WorkspaceUi {
         let layout = args["layout"].as_str().map(str::to_owned);
         let cwd = self.layout_cwd();
         let source = self.connection.canonical_key.clone();
-        let source_local = self.local_connection;
+        let source_local = self.connection.local_connection;
         let endpoint = (|| -> Result<(String, Vec<String>)> {
             if local {
                 return Ok(("Local".into(), Vec::new()));
@@ -324,10 +344,15 @@ impl WorkspaceUi {
         mut forward: operations::SessionForward,
         cx: &mut Context<Self>,
     ) {
-        let Some(view) = self.state.as_ref().and_then(|state| state.view.as_ref()) else {
+        let Some(view) = self
+            .connection
+            .state
+            .as_ref()
+            .and_then(|state| state.view.as_ref())
+        else {
             return;
         };
-        if self.read_only || self.commands.is_none() {
+        if self.connection.read_only || self.connection.commands.is_none() {
             return;
         }
         let session = view.session_id.clone();
@@ -338,7 +363,7 @@ impl WorkspaceUi {
             SessionForward::SshAgent(_) => "SSH agent".to_owned(),
         };
         let label = format!("{label} ({})", super::label(&view.label, &session));
-        let socket = self.socket.clone();
+        let socket = self.connection.socket.clone();
         let preferences = cx.global::<Preferences>().clone();
         let run = cx.background_spawn(async move {
             if let SessionForward::SshAgent(agent) = &mut forward {
@@ -363,17 +388,22 @@ impl WorkspaceUi {
                 }
             });
         });
-        self.port_forwards.update(cx, |forwards, cx| {
+        self.connection.port_forwards.update(cx, |forwards, cx| {
             forwards.session_forwards.insert(id, (label, watch));
             cx.notify();
         });
     }
 
     fn forward_port(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let request = self.commands.clone().zip(self.external_call.take());
+        let request = self
+            .connection
+            .commands
+            .clone()
+            .zip(self.external_call.take());
         if let Some(close) = args.get("close") {
             let Some(forward) = close.as_str().and_then(|url| {
-                self.port_forwards
+                self.connection
+                    .port_forwards
                     .update(cx, |forwards, _| forwards.remove(url))
             }) else {
                 let result: Result<()> =
@@ -390,13 +420,14 @@ impl WorkspaceUi {
             return;
         }
         let session = self
+            .connection
             .state
             .as_ref()
             .and_then(|s| s.view.as_ref())
             .map(|v| v.session_id.clone());
-        let forwards = self.port_forwards.downgrade();
+        let forwards = self.connection.port_forwards.downgrade();
         let origin = self.connection.id;
-        let endpoint = self.port_forwards.read(cx).endpoint.clone();
+        let endpoint = self.connection.port_forwards.read(cx).endpoint.clone();
         let target = args
             .get("target")
             .and_then(Value::as_str)

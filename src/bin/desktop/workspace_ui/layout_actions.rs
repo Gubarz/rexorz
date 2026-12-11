@@ -45,10 +45,10 @@ impl WorkspaceUi {
         self.pinned_tab
             .as_deref()
             .is_none_or(|pinned| pinned == tab)
-            && !self.read_only
-            && self.commands.is_some()
-            && !self.detached.contains_key(tab)
-            && self.state.as_ref().is_some_and(|state| {
+            && !self.connection.read_only
+            && self.connection.commands.is_some()
+            && !self.connection.detached.contains_key(tab)
+            && self.connection.state.as_ref().is_some_and(|state| {
                 state.server.supports_window_transfer()
                     && state
                         .sessions
@@ -68,7 +68,7 @@ impl WorkspaceUi {
         &'a self,
         window: &'a str,
     ) -> impl Iterator<Item = (&'a SessionInfo, &'a WorkspaceWindow)> + 'a {
-        self.state.iter().flat_map(move |state| {
+        self.connection.state.iter().flat_map(move |state| {
             let active = state.view.as_ref().map(|view| view.session_id.as_str());
             state
                 .sessions
@@ -99,6 +99,7 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         let empty = self
+            .connection
             .state
             .as_ref()
             .and_then(|state| state.session_view(&session))
@@ -280,7 +281,7 @@ impl WorkspaceUi {
                 .as_ref()
                 .is_none_or(|commands| commands.send(WorkspaceAction::Layout(action)).is_err())
             {
-                self.notice = Some("Rex disconnected".into());
+                self.connection.notice = Some("Rex disconnected".into());
             } else if clear_selection {
                 host.tab_selection.clear();
             }
@@ -360,14 +361,14 @@ impl WorkspaceUi {
                         .commands
                         .reply_perform(request.call_id, Err(("refused", "Rex disconnected")));
                 }
-                self.notice = Some("Rex disconnected".into());
+                self.connection.notice = Some("Rex disconnected".into());
                 cx.notify();
             }
         }
     }
 
     pub(super) fn can_layout_action(&self, action: &str, args: &Value) -> Option<bool> {
-        let editable = self.commands.is_some() && !self.read_only;
+        let editable = self.connection.commands.is_some() && !self.connection.read_only;
         if editable
             && self.external_call.is_none()
             && let Some(position) = tab_position(action, args)
@@ -380,12 +381,13 @@ impl WorkspaceUi {
         }
         match action {
             "client.onboarding" | "client.shortcuts.edit" => return Some(editable),
-            "client.agents.setup" => return Some(!self.read_only),
+            "client.agents.setup" => return Some(!self.connection.read_only),
             "session.undo_close" => {
                 return Some(
                     editable
                         && self.pinned_tab.is_none()
                         && self
+                            .connection
                             .state
                             .as_ref()
                             .is_some_and(|state| state.server.supports_undo_close()),
@@ -397,7 +399,14 @@ impl WorkspaceUi {
                 }));
             }
             "session.close" | "pane.go_to" => {
-                return Some(editable && self.state.as_ref().is_some_and(|s| s.view.is_some()));
+                return Some(
+                    editable
+                        && self
+                            .connection
+                            .state
+                            .as_ref()
+                            .is_some_and(|s| s.view.is_some()),
+                );
             }
             "client.tab.move_to_new_window" => {
                 return Some(editable && self.pinned_tab.is_none() && self.tab().is_some());
@@ -405,11 +414,11 @@ impl WorkspaceUi {
             _ => {}
         }
         let available = || {
-            if self.read_only || self.commands.is_none() {
+            if self.connection.read_only || self.connection.commands.is_none() {
                 return None;
             }
             let tab = self.tab()?;
-            let view = self.state.as_ref()?.view.as_ref()?;
+            let view = self.connection.state.as_ref()?.view.as_ref()?;
             let active = self.active_id();
             let count = view.windows.len();
             Some(match action {
@@ -519,7 +528,7 @@ impl WorkspaceUi {
                 return true;
             }
             "session.close" => {
-                if let Some(view) = self.state.as_ref().and_then(|s| s.view.as_ref()) {
+                if let Some(view) = self.connection.state.as_ref().and_then(|s| s.view.as_ref()) {
                     self.close_session(view.session_id.clone(), false, window, cx);
                 }
                 return true;
@@ -589,7 +598,7 @@ impl WorkspaceUi {
         if let Some(session) = args["session_id"].as_str() {
             return Some((session, args["window_id"].as_str()?));
         }
-        let view = self.state.as_ref()?.view.as_ref()?;
+        let view = self.connection.state.as_ref()?.view.as_ref()?;
         let tab = args["window_id"]
             .as_str()
             .or_else(|| self.tab().map(|tab| tab.window_id.as_str()))?;

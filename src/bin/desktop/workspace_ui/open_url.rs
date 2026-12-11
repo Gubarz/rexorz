@@ -32,16 +32,22 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pending = self.commands.clone().zip(self.external_call.take());
+        let pending = self
+            .connection
+            .commands
+            .clone()
+            .zip(self.external_call.take());
         let request = pending.as_ref().map(|(_, request)| request);
         // A user-supplied Unix socket can also be an SSH relay. On Linux,
         // verify the server process before treating its files and ports as local.
-        let verified_local = self.local_connection
+        let verified_local = self.connection.local_connection
             && self
+                .connection
                 .state
                 .as_ref()
                 .is_some_and(|state| state.server.same_account_server_peer);
-        let local = verified_local || (self.local_connection && !cfg!(target_os = "linux"));
+        let local =
+            verified_local || (self.connection.local_connection && !cfg!(target_os = "linux"));
         let trusted = if let Some(request) = request {
             #[cfg(unix)]
             {
@@ -74,12 +80,12 @@ impl WorkspaceUi {
                 window.prompt(
                     PromptLevel::Info,
                     "Open this link in another app?",
-                    Some(&format!("{}\n{}", self.host, url)),
+                    Some(&format!("{}\n{}", self.connection.host, url)),
                     &["Cancel", "Open"],
                     cx,
                 )
             });
-            let forwards = self.port_forwards.clone();
+            let forwards = self.connection.port_forwards.clone();
             Ok(window.spawn(cx, async move |cx| {
                 if let Some(answer) = answer {
                     ensure!(answer.await == Ok(1), "Opening the link was cancelled");
@@ -127,6 +133,7 @@ impl WorkspaceUi {
 
     fn open_source(&self, request: Option<&PerformRequest>, local: bool) -> Result<Source> {
         let state = self
+            .connection
             .state
             .as_ref()
             .context("Wait for the terminal to connect")?;
@@ -155,12 +162,12 @@ impl WorkspaceUi {
             "The requested terminal is unavailable"
         );
         Ok(Source {
-            socket: self.socket.clone(),
+            socket: self.connection.socket.clone(),
             session: view.session_id.clone(),
             block: block.to_owned(),
-            host: self.canonical_key.clone(),
+            host: self.connection.canonical_key.clone(),
             local,
-            read_only: self.read_only,
+            read_only: self.connection.read_only,
         })
     }
 }

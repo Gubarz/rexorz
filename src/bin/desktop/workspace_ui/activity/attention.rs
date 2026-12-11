@@ -61,7 +61,7 @@ impl WorkspaceUi {
         let peers = peers.iter().map(|(handle, ui)| {
             (
                 ActivityDestination::Window(*handle, ui.connection.id),
-                &ui.activity,
+                &ui.connection.activity,
             )
         });
         let next = attached

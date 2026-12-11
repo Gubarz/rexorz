@@ -53,7 +53,7 @@ impl WorkspaceUi {
         let mut rows = Vec::new();
         self.connection
             .append_navigation_rows(&mut rows, picker, unified, now, None);
-        if picker.kind == Sheet::Navigate && !self.read_only {
+        if picker.kind == Sheet::Navigate && !self.connection.read_only {
             for host in &self.hosts {
                 if !host.read_only && host.commands.is_some() {
                     host.append_navigation_rows(
@@ -66,8 +66,8 @@ impl WorkspaceUi {
                 }
             }
             for (handle, host) in self.connected_host_windows(picker.origin, cx) {
-                if !host.read_only {
-                    host.append_navigation_rows(
+                if !host.connection.read_only {
+                    host.connection.append_navigation_rows(
                         &mut rows,
                         picker,
                         unified,
@@ -81,7 +81,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn shortcut_rows(&self, picker: &Picker) -> Vec<Choice> {
-        let Some(state) = self.state.as_ref() else {
+        let Some(state) = self.connection.state.as_ref() else {
             return vec![];
         };
         let bindings = state.keymap["bindings"]
@@ -231,7 +231,7 @@ impl WorkspaceUi {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.connection.read_only {
             return;
         }
         let origin = window.window_handle().downcast::<Self>();
@@ -255,8 +255,9 @@ impl WorkspaceUi {
                     .filter_map(|window| window.downcast::<Self>())
                     .find(|window| {
                         window.read(cx).is_ok_and(|ui| {
-                            ui.matches_host(&host.socket, false)
+                            ui.matches_host(&host.connection.socket, false)
                                 && ui
+                                    .connection
                                     .state
                                     .as_ref()
                                     .and_then(|s| s.view.as_ref())
@@ -270,7 +271,10 @@ impl WorkspaceUi {
                 .and_then(|handle| {
                     handle
                         .update(cx, |ui, window, cx| {
-                            if ui.commands.is_none() || ui.read_only || ui.pinned_tab.is_some() {
+                            if ui.connection.commands.is_none()
+                                || ui.connection.read_only
+                                || ui.pinned_tab.is_some()
+                            {
                                 return false;
                             }
                             window.activate_window();

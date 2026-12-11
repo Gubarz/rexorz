@@ -440,7 +440,7 @@ impl WorkspaceUi {
             picker.kind,
             Sheet::Commands | Sheet::SessionMenu | Sheet::Sessions
         )
-        .then(|| self.keys.command_shortcuts());
+        .then(|| self.connection.keys.command_shortcuts());
         let mut previous = None;
         for (i, row) in rows.iter().enumerate() {
             let section = section(picker.kind, row);
@@ -475,7 +475,7 @@ impl WorkspaceUi {
         if scroll.item_count() != rows.len() {
             scroll.reset(rows.len());
         }
-        let shortcuts = self.keys.command_shortcuts();
+        let shortcuts = self.connection.keys.command_shortcuts();
         let labels: Vec<_> = rows
             .iter()
             .map(|row| shortcuts.label(&row.action, &row.args))
@@ -525,6 +525,7 @@ impl WorkspaceUi {
             || picker.kind == Sheet::Sessions
                 && row.action == "session.select"
                 && self
+                    .connection
                     .state
                     .as_ref()
                     .and_then(|state| state.view.as_ref())
