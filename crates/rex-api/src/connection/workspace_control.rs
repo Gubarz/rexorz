@@ -116,8 +116,14 @@ enum Incoming {
 pub struct TerminalClipboardWrite {
     pub session: String,
     pub block: String,
-    pub text: String,
-    pub received: std::time::Instant,
+    content: ClipboardContent,
+    received: std::time::Instant,
+}
+
+#[derive(Debug)]
+enum ClipboardContent {
+    Inline(String),
+    Stored { id: u64, bytes: usize },
 }
 
 impl TerminalClipboardWrite {
@@ -136,19 +142,31 @@ impl TerminalClipboardWrite {
             return None;
         }
         let data = &block["payload"];
-        let text = data["text"].as_str()?;
-        // An invalid UTF-8 payload can be replaced or truncated by the JSON encoder.
-        if text.len() > 1024 * 1024
-            || data
-                .get("bytes")
-                .is_some_and(|len| len.as_u64() != Some(text.len() as u64))
-        {
-            return None;
-        }
+        let content = match data.get("text") {
+            Some(text) => {
+                let text = text.as_str()?;
+                if text.len() > 1024 * 1024
+                    || data
+                        .get("bytes")
+                        .is_some_and(|len| len.as_u64() != Some(text.len() as u64))
+                {
+                    return None;
+                }
+                ClipboardContent::Inline(text.to_owned())
+            }
+            None => {
+                let id = data["id"].as_u64().filter(|&id| id != 0)?;
+                let bytes = usize::try_from(data["bytes"].as_u64()?).ok()?;
+                if !(1..=8 * 1024 * 1024).contains(&bytes) {
+                    return None;
+                }
+                ClipboardContent::Stored { id, bytes }
+            }
+        };
         Some(Self {
             session: session["session_id"].as_str()?.to_owned(),
             block: block["block_id"].as_str()?.to_owned(),
-            text: text.to_owned(),
+            content,
             received: std::time::Instant::now(),
         })
     }
@@ -157,11 +175,70 @@ impl TerminalClipboardWrite {
 /// Subscriptions start at the next live write. Connecting, switching tabs and
 /// restoring terminal scrollback must never replay the old clipboard.
 #[derive(Clone)]
-pub struct TerminalClipboardEvents(broadcast::Sender<Arc<TerminalClipboardWrite>>);
+pub struct TerminalClipboardEvents {
+    writes: broadcast::Sender<Arc<TerminalClipboardWrite>>,
+    requests: mpsc::WeakUnboundedSender<Outgoing>,
+}
 
 impl TerminalClipboardEvents {
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<TerminalClipboardWrite>> {
-        self.0.subscribe()
+        self.writes.subscribe()
+    }
+
+    pub async fn read(
+        &self,
+        write: Arc<TerminalClipboardWrite>,
+    ) -> Option<(String, std::time::Instant)> {
+        let text = match &write.content {
+            ClipboardContent::Inline(text) => text.clone(),
+            ClipboardContent::Stored { id, bytes } => time::timeout(
+                Duration::from_secs(10),
+                self.read_stored(&write, *id, *bytes),
+            )
+            .await
+            .ok()??,
+        };
+        Some((text, write.received))
+    }
+
+    async fn read_stored(
+        &self,
+        write: &TerminalClipboardWrite,
+        id: u64,
+        bytes: usize,
+    ) -> Option<String> {
+        let mut text = String::new();
+        loop {
+            let (result, reply) = oneshot::channel();
+            self.requests
+                .upgrade()?
+                .send(Outgoing::TrackedRequest {
+                    id: format!("clipboard-{}", uuid::Uuid::new_v4()),
+                    method: "com.superlogical.terminal.clipboard_read",
+                    payload: json!({
+                        "session_id": write.session, "block_id": write.block,
+                        "args": {"id":id, "offset":text.len(), "max_bytes": 256 * 1024},
+                    }),
+                    result: TrackedReply::Payload(result),
+                })
+                .ok()?;
+            let chunk = reply.await.ok()?.ok()?;
+            let part = chunk["data"].as_str()?;
+            if chunk["id"] != id
+                || chunk["total"] != bytes
+                || part.is_empty()
+                || part.len() > bytes - text.len()
+            {
+                return None;
+            }
+            text.push_str(part);
+            if chunk["eof"].as_bool()? != (text.len() == bytes) {
+                return None;
+            }
+            if text.len() == bytes {
+                return Some(text);
+            }
+        }
     }
 }
 
@@ -181,7 +258,10 @@ impl WorkspaceControl {
         let (send, outgoing) = mpsc::unbounded_channel();
         let (incoming, recv) = mpsc::unbounded_channel();
         let (writes, _) = broadcast::channel(4);
-        let clipboard = TerminalClipboardEvents(writes.clone());
+        let clipboard = TerminalClipboardEvents {
+            writes: writes.clone(),
+            requests: send.downgrade(),
+        };
         tokio::spawn(async move {
             if let Err(error) = run(&mut socket, revision, outgoing, &incoming, writes).await {
                 let _ = incoming.send(Err(error));
@@ -726,6 +806,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stored_clipboard_requires_the_complete_original_write() -> Result<()> {
+        let (control, mut server) = socket_pair(revision::MAX).await?;
+        let mut writes = control.clipboard.subscribe();
+        let event = json!({
+            "type":"event","payload":{"type":"session_event","payload":{
+                "session_id":"s","event":{"type":"block_event","payload":{
+                    "creator_name":"com.superlogical.terminal","block_id":"b",
+                    "name":"clipboard_written","payload":{"id":7,"bytes":3}
+                }}
+            }}
+        });
+        server.send(Message::text(event.to_string())).await?;
+        let write = time::timeout(Duration::from_secs(2), writes.recv())
+            .await?
+            .unwrap();
+        for (last, expected) in [
+            (json!({"id":7,"total":3,"data":"x","eof":true}), Some("λx")),
+            (json!({"id":8,"total":3,"data":"x","eof":true}), None),
+            (json!({"id":7,"total":4,"data":"x","eof":true}), None),
+            (json!({"id":7,"total":3,"data":"","eof":false}), None),
+            (json!({"id":7,"total":3,"data":"xy","eof":true}), None),
+            (json!({"id":7,"total":3,"data":"x","eof":false}), None),
+        ] {
+            let peer = async {
+                for (offset, chunk) in [
+                    (0, json!({"id":7,"total":3,"data":"λ","eof":false})),
+                    (2, last),
+                ] {
+                    let request = read_json(&mut server).await?;
+                    assert_eq!(
+                        request["method"],
+                        "com.superlogical.terminal.clipboard_read"
+                    );
+                    let payload = &request["payload"];
+                    assert_eq!(payload["session_id"], "s");
+                    assert_eq!(payload["block_id"], "b");
+                    assert_eq!(payload["args"]["id"], 7);
+                    assert_eq!(payload["args"]["offset"], offset);
+                    let frame =
+                        json!({"type":"response","id":request["id"],"seq":1,"payload":chunk});
+                    server.send(Message::text(frame.to_string())).await?;
+                }
+                Ok::<_, crate::ApiError>(())
+            };
+            let (result, served) = time::timeout(Duration::from_secs(2), async {
+                tokio::join!(control.clipboard.read(write.clone()), peer)
+            })
+            .await?;
+            served?;
+            assert_eq!(result.as_ref().map(|(text, _)| text.as_str()), expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn revision_zero_rejects_an_unsupported_request_without_closing_control() -> Result<()> {
         let (control, mut server) = socket_pair(0).await?;
         let rejected = control.start_snapshot(1, "com.superlogical.terminal.input", json!({}))?;
@@ -860,12 +995,15 @@ mod tests {
             let (send, mut outgoing) = mpsc::unbounded_channel();
             let (incoming, recv) = mpsc::unbounded_channel();
             let mut control = WorkspaceControl {
+                clipboard: TerminalClipboardEvents {
+                    writes: broadcast::channel(4).0,
+                    requests: send.downgrade(),
+                },
                 send,
                 recv,
                 revision: revision::MAX,
                 pending_error: None,
                 showing_prompts: false,
-                clipboard: TerminalClipboardEvents(broadcast::channel(4).0),
             };
             let event = json!({"type":"event","seq":1});
             let (reply, ()) = time::timeout(Duration::from_secs(2), async {

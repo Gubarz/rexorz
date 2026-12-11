@@ -250,13 +250,15 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
             "PASS remapped Copy reaches the terminal without opening a tab", flush=True
         )
 
-    def tui_copy(text, stamp):
+    def tui_copy(text, stamp, repeat=1):
         # Remote TUIs such as OpenCode write OSC 52 to their PTY. No text is
         # selected in the terminal emulator during this test.
         finished = directory / stamp
         send(
             source,
-            shlex.join([sys.executable, str(script), "--osc", text, str(finished)])
+            shlex.join(
+                [sys.executable, str(script), "--osc", text, str(finished), str(repeat)]
+            )
             + "\n",
         )
         until("clipboard sequence emitted by TUI", finished.exists)
@@ -266,6 +268,12 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
     assert focused() == destination and copied("clipboard") == external
     click(90, 65)
     until("copying TUI in foreground", lambda: focused() == source)
+    fragment = 'λ"\n🙂'
+    tui_copy(fragment, "large-copy", repeat=65536)
+    until(
+        "large OSC 52 write reached the system clipboard intact",
+        lambda: copied("clipboard") == fragment * 65536,
+    )
     tui_text = "Copied from the TUI: café λ\nsecond line"
     tui_copy(tui_text, "foreground-copy")
     until(
@@ -360,7 +368,7 @@ if __name__ == "__main__":
                 )
             )
     elif sys.argv[1] == "--osc":
-        payload = base64.b64encode(sys.argv[2].encode())
+        payload = base64.b64encode(sys.argv[2].encode() * int(sys.argv[4]))
         os.write(1, b"\x1b[?1049h")
         for part in (b"\x1b]", b"52;c;", payload[:3], payload[3:], b"\x1b", b"\\"):
             os.write(1, part)
