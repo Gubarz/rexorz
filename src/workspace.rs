@@ -1343,10 +1343,10 @@ impl Workspace {
 
     pub fn set_local_keymap_resolver(&mut self, resolve: fn(&Value) -> Value) {
         self.local_keymap = Some(resolve);
-        if self.server_keymap == Some(false) {
-            if let Some(defaults) = &self.key_defaults {
-                self.state.keymap = resolve(defaults);
-            }
+        if self.server_keymap == Some(false)
+            && let Some(defaults) = &self.key_defaults
+        {
+            self.state.keymap = resolve(defaults);
         }
     }
 

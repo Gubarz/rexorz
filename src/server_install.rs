@@ -174,13 +174,14 @@ pub fn managed_executable() -> Option<PathBuf> {
 
 #[cfg(unix)]
 pub fn path_executables() -> impl Iterator<Item = PathBuf> {
-    let candidates: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("rex"))
-        .collect();
+    let mut candidates = Vec::new();
+    candidates.extend(
+        env::split_paths(&env::var_os("PATH").unwrap_or_default())
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("rex")),
+    );
     #[cfg(target_os = "macos")]
-    let candidates = {
-        let mut candidates = candidates;
+    {
         let system = PathBuf::from("/Applications");
         let user = env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications"));
         for directory in user
@@ -196,8 +197,7 @@ pub fn path_executables() -> impl Iterator<Item = PathBuf> {
                 );
             }
         }
-        candidates
-    };
+    }
     candidates
         .into_iter()
         .filter_map(|path| path.canonicalize().ok())

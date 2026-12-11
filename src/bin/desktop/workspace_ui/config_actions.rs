@@ -137,7 +137,7 @@ fn shortcut_edit(
             matching.len() == 1,
             "Use original_keys to identify one copy-mode binding"
         );
-        Some(matching.into_iter().next().unwrap().original)
+        matching.into_iter().next().map(|row| row.original)
     } else {
         None
     };

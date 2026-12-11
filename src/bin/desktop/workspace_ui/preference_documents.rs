@@ -130,6 +130,10 @@ fn action_definitions() -> Value {
     }})
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Each action produces one document that the UI consumes immediately"
+)]
 enum Document {
     Layouts(LayoutCatalog),
     Actions(Catalog),

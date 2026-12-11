@@ -112,6 +112,10 @@ impl Setting {
         }
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "The setting validates the JSON type and range before conversion"
+    )]
     pub(crate) fn change(&self, value: &Value) -> Result<Change> {
         if let (Field::FontSize, Kind::Integer(min, max, _)) = (self.field, self.spec.kind) {
             ensure!(

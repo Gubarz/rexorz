@@ -376,6 +376,10 @@ impl WorkspaceUi {
             self.appearance.theme_id = Some(theme.id.clone());
             if let Some(interface) = &theme.interface {
                 let changed = interface.option_values().iter().any(|(id, value)| {
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "Theme appearance emits IDs from the settings catalog"
+                    )]
                     let current = prefs.options.get(*id).cloned().unwrap_or_else(|| {
                         crate::options::find(id)
                             .expect("theme interface setting")

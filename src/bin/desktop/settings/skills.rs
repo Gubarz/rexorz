@@ -79,6 +79,10 @@ impl Settings {
         c: Colors,
         cx: &mut Context<Self>,
     ) -> Div {
+        #[expect(
+            clippy::expect_used,
+            reason = "The general settings catalog defines this ID"
+        )]
         let spec = crate::options::find(crate::options::general::AGENT_SKILL_ENABLED)
             .expect("agent skill maintenance setting");
         let (enabled, available, status) = self.skills.summary();

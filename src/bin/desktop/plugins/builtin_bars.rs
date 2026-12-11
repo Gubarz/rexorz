@@ -178,7 +178,7 @@ fn bar_container(
             gpui::canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    crate::workspace_ui::paint_window_surface(bounds, rgb(c.panel).into(), window);
+                    crate::workspace_ui::paint_window_surface(bounds, rgb(c.panel), window);
                 },
             )
             .absolute()
