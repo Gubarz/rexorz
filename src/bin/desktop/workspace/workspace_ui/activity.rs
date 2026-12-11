@@ -18,9 +18,9 @@ impl Global for ActivityChanged {}
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Target {
-    session: String,
-    tab: String,
-    block: String,
+    pub(super) session: String,
+    pub(super) tab: String,
+    pub(super) block: String,
 }
 
 pub(crate) struct NotificationTarget {
@@ -481,11 +481,11 @@ impl WorkspaceUi {
             .collect()
     }
 
-    fn open_other_activity(
+    pub(super) fn open_other_activity(
         handle: WindowHandle<Self>,
         host: HostId,
         target: Option<Target>,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
         cx.defer(move |cx| {
             let _ = handle.update(cx, |ui, window, cx| {

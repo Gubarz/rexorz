@@ -74,6 +74,8 @@ fn find_settings(
     for (page, _, _) in navigation::pages() {
         let keywords = if page == Page::CustomActions {
             "commands hotkeys run output actions"
+        } else if page == Page::Section("integrations") {
+            "coding agents claude code codex opencode pi skills hooks automatic session naming"
         } else {
             page.navigation_group()
         };

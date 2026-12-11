@@ -34,6 +34,7 @@ enum Target {
     CopyPluginLog,
     CheckClientUpdates,
     Skill(crate::config::agent_skills::Operation),
+    Integration(crate::config::agent_integrations::Operation),
     CheckNotifications,
     TestNotifications,
     Shortcut(shortcuts::ShortcutControl),
@@ -160,6 +161,7 @@ impl Settings {
                             crate::workspace::workspace_ui::updates::check_now(cx)
                         }
                         Target::Skill(operation) => self.run_skill_operation(operation, cx),
+                        Target::Integration(operation) => self.run_integration(operation, cx),
                         Target::CheckNotifications => crate::platform::notifications::check(cx),
                         Target::TestNotifications => crate::platform::notifications::test(cx),
                         Target::Choice(index) => self.choose_preference(index, window, cx),
@@ -328,22 +330,15 @@ impl Settings {
             nodes.extend(
                 self.settings_search_results(prefs, cx)
                     .into_iter()
-                    .map(|result| {
+                    .enumerate()
+                    .map(|(index, result)| {
                         let mut node = Node::new(Role::Button);
                         node.set_label(result.title.as_ref());
                         if result.row.is_some() {
                             node.set_description(result.page.title());
                         }
                         (
-                            node_id(
-                                "settings-search-match",
-                                &format!(
-                                    "{}:{}",
-                                    result.page.title(),
-                                    result.row.as_ref().map_or("", |row| row.as_ref())
-                                ),
-                                0,
-                            ),
+                            node_id("settings-search-match", &result.title, index),
                             node,
                             Some(Target::SearchResult(result)),
                         )
@@ -484,6 +479,7 @@ impl Settings {
                     }
                 }
             }
+            Page::Section("integrations") => nodes.extend(self.integration_accessibility()),
             Page::Section(_) | Page::Terminal => {
                 if self.page == Page::Terminal {
                     nodes.extend(
@@ -740,6 +736,53 @@ impl Settings {
             }
             Page::PluginInspector => nodes.extend(self.inspector_accessibility(cx)),
             _ => {}
+        }
+        nodes
+    }
+
+    fn integration_accessibility(&self) -> Vec<(NodeId, Node, Option<Target>)> {
+        let mut nodes = Vec::new();
+        if self.skills.integrating {
+            let mut working = Node::new(Role::Label);
+            working.set_value("Working…");
+            nodes.push((node_id("integrations", "working", 0), working, None));
+            return nodes;
+        }
+        let mut refresh = Node::new(Role::Button);
+        refresh.set_label("Refresh Integrations");
+        nodes.push((
+            node_id("integrations", "refresh", 0),
+            refresh,
+            Some(Target::Integration(
+                crate::config::agent_integrations::Operation::Status,
+            )),
+        ));
+        if let Some(error) = &self.skills.integration_error {
+            let mut alert = Node::new(Role::Alert);
+            alert.set_label(error.clone());
+            nodes.push((node_id("integrations", "error", 0), alert, None));
+        }
+        if let Some(notice) = self.skills.shared_notice() {
+            let mut note = Node::new(Role::Label);
+            note.set_value(notice);
+            nodes.push((node_id("integrations", "shared", 0), note, None));
+        }
+        for agent in &self.skills.agents {
+            let mut status = Node::new(Role::Label);
+            status.set_value(skills::integration_label(agent));
+            nodes.push((node_id("agent-status", &agent.id, 0), status, None));
+            for (label, checked, operation) in skills::integration_controls(agent) {
+                let target = Target::Integration(operation);
+                if let Some(enabled) = checked {
+                    let label = format!("{label} for {}", agent.name());
+                    nodes.push(Self::accessible_toggle(&label, &label, enabled, target));
+                } else {
+                    let mut button = Node::new(Role::Button);
+                    let label = format!("{label} {}", agent.name());
+                    button.set_label(&label);
+                    nodes.push((node_id("agent-action", &label, 0), button, Some(target)));
+                }
+            }
         }
         nodes
     }

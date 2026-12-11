@@ -161,6 +161,7 @@ pub(super) struct AppearanceState {
     pub(super) tab_scroll: gpui::ScrollHandle,
     pub(super) last_tab_in_strip: Option<String>,
     hovered_header: Option<(String, &'static str)>,
+    pub(super) preview_header: Option<String>,
     reveal_toolbar: Option<Instant>,
     reveal_header: Option<(String, Instant)>,
     material: Option<WindowBackgroundAppearance>,
@@ -727,6 +728,7 @@ impl WorkspaceUi {
     }
     pub(super) fn header_visible(&self, id: &str, mode: &str) -> bool {
         mode == "always"
+            || self.appearance.preview_header.as_deref() == Some(id)
             || self
                 .appearance
                 .hovered_header

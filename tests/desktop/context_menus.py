@@ -9,7 +9,7 @@ from PIL import ImageGrab
 from Xlib import X, XK
 from Xlib.ext import xtest
 
-from prior_settings import settings_click, settings_words
+from prior_settings import settings_click, settings_words, words
 from tab_controls import tab_close_points
 
 
@@ -73,7 +73,16 @@ def check_context_menus(
 
     def sidebar_row(name):
         return until(
-            f"{name} sidebar row", lambda: word(name, lambda x, y: 42 < x < 245)
+            f"{name} sidebar row",
+            lambda: word(name, lambda x, y: 42 < x < 245)
+            or next(
+                (
+                    (round(x), round(y))
+                    for text, x, y in words((40, 62, 210, 414))
+                    if text == name
+                ),
+                None,
+            ),
         )
 
     def catalog():
@@ -261,11 +270,13 @@ def check_context_menus(
     until("top-toolbar tab can be renamed", lambda: view()["label"] == "harbor")
 
     def strip(name):
-        return until(
-            name + " appears in the tab strip",
-            lambda: word(name, lambda _, y: y < 42)
-            or word(name[1:], lambda _, y: y < 42),
-        )
+        def tab_label():
+            for x, y in tab_close_points(window, display):
+                for label, tx, ty in words((x - 77, y - 12, x - 12, y + 12), psm=7):
+                    if label == name:
+                        return round(tx), round(ty)
+
+        return until(name + " appears in the tab strip", tab_label)
 
     def tab_list():
         return call(first, "session.view")["windows"]
@@ -348,7 +359,7 @@ def check_context_menus(
     super_key = display.keysym_to_keycode(XK.string_to_keysym("Super_L"))
     xtest.fake_input(display, X.KeyPress, super_key)
     try:
-        drag(source, (210, 270))
+        drag(source, (320, 270))
     finally:
         xtest.fake_input(display, X.KeyRelease, super_key)
         display.sync()
@@ -398,26 +409,19 @@ def check_context_menus(
         first, "session.new_window", window_label="Spruce", layout=layout, focus=False
     )["window_id"]
 
-    def spruce_row():
-        return until(
-            "Spruce in the sidebar",
-            lambda: word("spruce", lambda x, _: x < 245)
-            or word("uce", lambda x, _: x < 245),
-        )
-
-    drag(spruce_row(), sidebar_row("outpost"))
+    drag(sidebar_row("spruce"), sidebar_row("outpost"))
     until(
         "drop on another session header moves the tab",
         lambda: spruce in outpost_tabs(),
     )
     assert shown_pane() == original_pane
     assert call(outpost, "session.view")["active_window_id"] == outpost_tab
-    settings_click(display, *spruce_row())
+    settings_click(display, *sidebar_row("spruce"))
     until(
         "clicked the transferred tab in the destination session",
         lambda: call(outpost, "session.view")["active_window_id"] == spruce,
     )
-    drag(sidebar_row("harbor"), spruce_row())
+    drag(sidebar_row("harbor"), sidebar_row("spruce"))
     until(
         "drop from an inactive session onto a tab moves the whole tab",
         lambda: base_tab in outpost_tabs(),

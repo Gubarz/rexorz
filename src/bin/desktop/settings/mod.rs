@@ -113,6 +113,7 @@ impl Page {
             Self::Section("general") => "General",
             Self::Section("notifications") => "Notifications",
             Self::Section("remote_hosts") => "Remote Hosts",
+            Self::Section("integrations") => "Integrations",
             Self::Section("server") => "Server",
             Self::Section("developer") => "Developer",
             Self::Section(_) => "Settings",
@@ -586,6 +587,9 @@ impl Settings {
         }
         if page == Page::Section("general") {
             self.run_skill_operation(crate::config::agent_skills::Operation::Status, cx);
+        }
+        if page == Page::Section("integrations") {
+            self.run_integration(crate::config::agent_integrations::Operation::Status, cx);
         }
         if page == Page::Section("server") {
             self.refresh_server(cx);
@@ -1251,6 +1255,7 @@ impl Render for Settings {
             Page::Section("notifications") => self
                 .options_list("notifications", &prefs, c, cx)
                 .child(self.notification_service_panel(c, cx)),
+            Page::Section("integrations") => self.integrations_panel(c, cx),
             Page::Section(group) => self.options_list(group, &prefs, c, cx),
             Page::Plugins => self.plugins_panel(c, cx),
             Page::PluginInspector => {

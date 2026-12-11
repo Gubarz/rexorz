@@ -11,6 +11,9 @@ from Xlib.display import Display
 from workspace import read_clipboard
 
 REQUIRED_ACTIONS = {
+    "client.skills.status",
+    "client.skills.setup",
+    "client.skills.remove",
     "client.settings.get",
     "client.settings.set",
     "client.layout.list",

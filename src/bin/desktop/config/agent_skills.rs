@@ -1,9 +1,9 @@
+use super::agent_integrations;
 use crate::{
     config::preferences::{Change, Preferences},
     settings::options::general::AGENT_SKILL_ENABLED,
 };
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -128,18 +128,17 @@ pub(crate) fn refresh() -> Result<()> {
 }
 
 fn installed_destinations() -> Result<BTreeSet<PathBuf>> {
-    let report = match rex_client::server_install::command()?
-        .args(["skill", "status", "--json"])
-        .output()
-    {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        result => result.context("Inspect installed Rex skills")?,
+    let report = match agent_integrations::status_output() {
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == ErrorKind::NotFound) =>
+        {
+            return Ok(BTreeSet::new());
+        }
+        result => result?,
     };
-    ensure!(
-        report.status.success(),
-        "Could not inspect installed Rex skills"
-    );
-    destinations(&report.stdout)
+    destinations(&report)
 }
 
 fn status(paths: &BTreeSet<PathBuf>, automatic_update: bool) -> Result<Value> {
@@ -167,25 +166,10 @@ fn status(paths: &BTreeSet<PathBuf>, automatic_update: bool) -> Result<Value> {
 }
 
 fn destinations(report: &[u8]) -> Result<BTreeSet<PathBuf>> {
-    #[derive(Deserialize)]
-    struct Report {
-        harnesses: Vec<Harness>,
-    }
-    #[derive(Deserialize)]
-    struct Harness {
-        items: Vec<Item>,
-    }
-    #[derive(Deserialize)]
-    struct Item {
-        kind: String,
-        state: String,
-        path: Option<PathBuf>,
-    }
-
-    let report: Report = serde_json::from_slice(report)?;
+    let agents = agent_integrations::parse(report)?;
     let mut paths = BTreeSet::new();
-    for item in report.harnesses.into_iter().flat_map(|h| h.items) {
-        if item.kind == "skill" && matches!(item.state.as_str(), "current" | "outdated") {
+    for item in agents.into_iter().flat_map(|agent| agent.items) {
+        if item.kind == "skill" && item.installed() {
             let path = item.path.context("Installed Rex skill has no path")?;
             if path.join("SKILL.md").is_file() {
                 let parent = path.parent().context("Rex skill has no parent directory")?;

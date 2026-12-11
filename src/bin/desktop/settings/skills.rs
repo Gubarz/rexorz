@@ -1,13 +1,30 @@
 use super::*;
+use crate::config::agent_integrations::{self, Agent, Operation as Integration};
 use crate::config::agent_skills::Operation;
 
 #[derive(Default)]
 pub(super) struct State {
     pub(super) report: Option<serde_json::Value>,
     pub(super) busy: bool,
+    pub(super) agents: Vec<Agent>,
+    pub(super) integrating: bool,
+    pub(super) integration_error: Option<String>,
 }
 
 impl State {
+    pub(super) fn shared_notice(&self) -> Option<String> {
+        let names: Vec<_> = self
+            .agents
+            .iter()
+            .filter(|a| a.shared())
+            .map(Agent::name)
+            .collect();
+        (names.len() > 1).then(|| format!(
+            "{} share a skill. Installing or removing it and changing automatic session naming affect all of them.",
+            names.join(", ")
+        ))
+    }
+
     pub(super) fn summary(&self) -> (bool, bool, &'static str) {
         let Some(report) = &self.report else {
             return (
@@ -47,7 +64,151 @@ impl State {
     }
 }
 
+pub(super) fn integration_label(agent: &Agent) -> String {
+    let detection = if agent.detected {
+        ""
+    } else {
+        " (not detected)"
+    };
+    format!("{} — {}{detection}", agent.name(), agent.status())
+}
+
+pub(super) fn integration_controls(
+    agent: &Agent,
+) -> Vec<(&'static str, Option<bool>, Integration)> {
+    let mut controls = Vec::new();
+    let setup = |session_naming| Integration::Setup {
+        id: agent.id.clone(),
+        session_naming,
+    };
+    if agent.can_setup() && agent.detected {
+        if !agent.current() {
+            let label = if agent.installed() {
+                "Update"
+            } else {
+                "Install"
+            };
+            controls.push((label, None, setup(None)));
+        } else if let Some(enabled) = agent.session_naming {
+            controls.push((
+                "Automatic Session Naming",
+                Some(enabled),
+                setup(Some(!enabled)),
+            ));
+        }
+    }
+    if agent.installed() && (agent.detected || !agent.shared()) {
+        controls.push((
+            "Remove",
+            None,
+            Integration::Remove {
+                id: agent.id.clone(),
+            },
+        ));
+    }
+    controls
+}
+
 impl Settings {
+    pub(super) fn run_integration(&mut self, operation: Integration, cx: &mut Context<Self>) {
+        if self.skills.integrating {
+            return;
+        }
+        self.skills.integrating = true;
+        self.skills.integration_error = None;
+        let task = cx.background_spawn(async move {
+            let changing = !matches!(operation, Integration::Status);
+            match agent_integrations::run(&operation) {
+                Ok(agents) => (agents, None),
+                Err(error) => {
+                    // A CLI operation can write the skill before a hook fails.
+                    let agents = if changing {
+                        agent_integrations::run(&Integration::Status).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    (agents, Some(format!("{error:#}")))
+                }
+            }
+        });
+        cx.spawn(async move |view, cx| {
+            let (agents, error) = task.await;
+            let _ = view.update(cx, |view, cx| {
+                view.skills.agents = agents;
+                view.skills.integration_error = error;
+                view.skills.integrating = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn integrations_panel(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+        let mut page = div().flex().flex_col().gap(px(14.));
+        let mut heading = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(Self::heading("Coding Agents"));
+        if self.skills.integrating {
+            heading = heading.child(div().text_color(rgb(c.muted)).child("Working…"));
+        } else {
+            heading = heading.child(Self::button(
+                "refresh-integrations",
+                "Refresh Integrations",
+                false,
+                c,
+                cx,
+                |view, cx| view.run_integration(Integration::Status, cx),
+            ));
+        }
+        page = page
+            .child(heading)
+            .children(self.skills.integration_error.clone())
+            .when_some(self.skills.shared_notice(), |page, notice| {
+                page.child(div().text_color(rgb(c.muted)).text_sm().child(notice))
+            });
+        for agent in &self.skills.agents {
+            let mut buttons = div().flex().items_center().gap(px(6.));
+            let mut naming = None;
+            for (label, checked, operation) in integration_controls(agent) {
+                let id = format!("{}-{label}", agent.id);
+                let activate = move |view: &mut Self, cx: &mut Context<Self>| {
+                    view.run_integration(operation.clone(), cx)
+                };
+                if let Some(enabled) = checked {
+                    naming = Some(Self::list_button(
+                        id,
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(label)
+                            .child(Self::switch(enabled, c)),
+                        c,
+                        cx,
+                        activate,
+                    ));
+                } else {
+                    buttons = buttons.child(Self::button(id, label, false, c, cx, activate));
+                }
+            }
+            let mut rows =
+                Self::list_group(c).child(Self::value_row(integration_label(agent), buttons));
+            if let Some(naming) = naming {
+                rows = rows.child(naming);
+            }
+            page = page.child(
+                div()
+                    .when(self.skills.integrating, |row| row.opacity(0.5))
+                    .child(rows),
+            );
+        }
+        page
+    }
+
     pub(super) fn run_skill_operation(&mut self, operation: Operation, cx: &mut Context<Self>) {
         if self.skills.busy {
             return;
@@ -164,7 +325,7 @@ mod tests {
             let skills: Vec<_> = states.iter().map(|state| json!({"state":state})).collect();
             let state = State {
                 report: Some(json!({"rex_skill_installed":true,"skills":skills})),
-                busy: false,
+                ..Default::default()
             };
             assert_eq!(state.summary(), expected);
         }
