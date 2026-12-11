@@ -30,19 +30,40 @@ impl Workspace {
                 }
             }
             TabOperation::Close(confirmed) => {
-                if let Some(expected) = confirmed {
+                if let Some(expected) = &confirmed {
                     let actual: HashSet<_> = windows
                         .iter()
                         .flat_map(|w| pane_ids(w))
                         .map(str::to_owned)
                         .collect();
-                    if actual != expected {
+                    if actual != *expected {
                         return Err(stale().into());
                     }
                 }
-                for window in windows {
+                if confirmed.is_none()
+                    && let [window] = windows.as_slice()
+                {
                     let args = json!({"session_id":session,"window_id":window.window_id});
                     self.undoable_close("session.close_window", args).await?;
+                } else {
+                    // Rex cannot close a window conditionally. Panes can arrive or
+                    // move while attaching to a session or closing earlier tabs.
+                    let mut closed = false;
+                    for window in windows {
+                        for block in pane_ids(window) {
+                            if closed {
+                                let current = self.layout_view(session).await?;
+                                if !tab(&current, &window.window_id)
+                                    .is_ok_and(|tab| pane_ids(tab).any(|id| id == block))
+                                {
+                                    continue;
+                                }
+                            }
+                            let args = json!({"session_id":session,"block_id":block});
+                            self.undoable_close("block.close", args).await?;
+                            closed = true;
+                        }
+                    }
                 }
             }
             TabOperation::Transfer { to } => {
