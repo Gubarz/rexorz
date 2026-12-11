@@ -27,6 +27,7 @@ pub(crate) struct InputState {
     drag_anchor: Option<SelectionDrag>,
     pub(crate) wheel_remainder: f32,
     alternate_wheel_remainder: f32,
+    font_wheel_remainder: f32,
     ime_selection: Range<usize>,
 }
 
@@ -1109,6 +1110,22 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) {
         if !self.bounds.contains(&event.position) {
+            return;
+        }
+        if event.modifiers.control
+            && cx
+                .global::<crate::config::preferences::Preferences>()
+                .flag(crate::settings::options::terminal::CTRL_SCROLL_FONT)
+        {
+            let rows = scroll_delta_rows(
+                event.delta,
+                self.metrics.height,
+                &mut self.input.font_wheel_remainder,
+            );
+            if rows != 0 {
+                self.adjust_font_size(-rows.signum() as i8, cx);
+            }
+            cx.stop_propagation();
             return;
         }
         let Some(frame) = &self.frame else {

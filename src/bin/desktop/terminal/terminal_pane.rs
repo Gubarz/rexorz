@@ -75,6 +75,33 @@ pub(crate) struct PaneEndpoint {
     pub(crate) remote_forwards: Option<Entity<forwards::Forwards>>,
 }
 
+// Pane replicas can be evicted while their tabs are cold. The block ID survives that eviction.
+#[derive(Default)]
+struct FontScale {
+    zoom: i8,
+    panes: std::collections::HashMap<String, i8>,
+}
+impl Global for FontScale {}
+
+impl FontScale {
+    fn size(block: &str, cx: &App) -> f32 {
+        let base = cx.global::<Preferences>().font_size;
+        let Some(scale) = cx.try_global::<Self>() else {
+            return base;
+        };
+        let pane = scale.panes.get(block).copied().unwrap_or_default();
+        (base + f32::from(pane) + f32::from(scale.zoom)).clamp(6., 96.)
+    }
+
+    fn step(current: i8, delta: i8) -> i8 {
+        if delta == 0 {
+            0
+        } else {
+            (current + delta).clamp(-6, 32)
+        }
+    }
+}
+
 pub(crate) struct FilesDropped;
 impl gpui::EventEmitter<FilesDropped> for TerminalPane {}
 
@@ -135,7 +162,6 @@ pub(crate) struct TerminalPane {
     last_focus: Option<bool>,
     focus_changed_at: std::time::Instant,
     last_theme: Option<(Arc<theme::Theme>, bool)>,
-    base_font_size: f32,
     font: gpui::Font,
     cursor_defaults: (preferences::CursorShape, bool),
     cursor_period: Option<u64>,
@@ -295,15 +321,20 @@ impl TerminalPane {
         self.frame.as_ref().or(self.saved_screen.as_ref())
     }
 
-    pub(crate) fn adjust_font_size(
-        &mut self,
-        delta: i8,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let size = (self.base_font_size + f32::from(delta)).clamp(6., 96.);
-        self.metrics = CellMetrics::for_font(window, size, &self.font, cx.global::<Preferences>());
-        cx.notify();
+    pub(crate) fn adjust_font_size(&self, delta: i8, cx: &mut App) {
+        let offsets = &mut cx.default_global::<FontScale>().panes;
+        let block = &self.endpoint.block;
+        let next = FontScale::step(offsets.get(block).copied().unwrap_or_default(), delta);
+        if next == 0 {
+            offsets.remove(block);
+        } else {
+            offsets.insert(block.clone(), next);
+        }
+    }
+
+    pub(crate) fn adjust_zoom(delta: i8, cx: &mut App) {
+        let scale = cx.default_global::<FontScale>();
+        scale.zoom = FontScale::step(scale.zoom, delta);
     }
 
     pub(crate) fn find_text(&mut self, query: Option<String>, cx: &mut Context<Self>) {
@@ -335,9 +366,9 @@ impl TerminalPane {
         let output_watch = updates.output_watch.clone();
         let focus = cx.focus_handle();
         let prefs = cx.global::<Preferences>();
-        let base_font_size = prefs.font_size;
+        let font_size = FontScale::size(&endpoint.block, cx);
         let font = grid::terminal_font(window, prefs);
-        let metrics = CellMetrics::for_font(window, base_font_size, &font, prefs);
+        let metrics = CellMetrics::for_font(window, font_size, &font, prefs);
         let bottom_anchor = Self::anchors_at_bottom(prefs);
         let cursor_defaults = (
             prefs.cursor_shape,
@@ -353,19 +384,25 @@ impl TerminalPane {
             style: cursor_defaults.0.terminal(),
             blink: cursor_defaults.1,
         });
+        cx.observe_global_in::<FontScale>(window, |pane, window, cx| {
+            let size = FontScale::size(&pane.endpoint.block, cx);
+            if pane.metrics.font_size != size {
+                pane.metrics =
+                    CellMetrics::for_font(window, size, &pane.font, cx.global::<Preferences>());
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_global_in::<Preferences>(window, |pane, window, cx| {
             let prefs = cx.global::<Preferences>();
-            let base = prefs.font_size;
             pane.bottom_anchor = Self::anchors_at_bottom(prefs);
             if !prefs.flag(options::terminal::SMOOTH_SCROLL) && pane.input.wheel_remainder != 0. {
                 pane.input.wheel_remainder = 0.;
                 let _ = pane.commands.send(Command::Scroll(0));
             }
-            let offset = pane.metrics.font_size - pane.base_font_size;
-            pane.base_font_size = base;
+            let size = FontScale::size(&pane.endpoint.block, cx);
             pane.font = grid::terminal_font(window, prefs);
-            pane.metrics =
-                CellMetrics::for_font(window, (base + offset).clamp(6., 96.), &pane.font, prefs);
+            pane.metrics = CellMetrics::for_font(window, size, &pane.font, prefs);
             let next = (
                 prefs.cursor_shape,
                 prefs.cursor_blink != preferences::BlinkSpeed::Off,
@@ -535,7 +572,6 @@ impl TerminalPane {
             last_focus: None,
             focus_changed_at: std::time::Instant::now(),
             last_theme: None,
-            base_font_size,
             all_selected: false,
             copy_input: false,
         }

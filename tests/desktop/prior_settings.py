@@ -9,12 +9,14 @@ import subprocess
 import time
 
 from PIL import ImageGrab, ImageOps
-from Xlib import X
+from Xlib import X, XK
 from Xlib.ext import xtest
 
 
-def sizes(w):
-    reply = w.api("com.superlogical.terminal.size", block_id=w.block(), args={})
+def sizes(w, block=None):
+    reply = w.api(
+        "com.superlogical.terminal.size", block_id=block or w.block(), args={}
+    )
     return reply["columns"], reply["rows"]
 
 
@@ -378,6 +380,77 @@ def settings(w):
     w.passed(icon)
 
 
+def check_pane_fonts(w, original):
+    first = w.block()
+    w.action("pane.split.right")
+    second = w.until(
+        "split focused", lambda: (b if (b := w.block()) != first else None)
+    )
+
+    def split_measured():
+        left, right = sizes(w, first), sizes(w, second)
+        if (
+            left[0] < original[0]
+            and abs(left[0] - right[0]) <= 1
+            and left[1] == right[1]
+        ):
+            return left[1]
+
+    def pane_rows():
+        return sizes(w, first)[1], sizes(w, second)[1]
+
+    rows = w.until("both split terminals measured", split_measured)
+    w.action("client.font.increase")
+    w.until("focused pane fits fewer rows", lambda: sizes(w, second)[1] < rows)
+    enlarged = pane_rows()
+    assert (
+        enlarged[0] == rows
+    ), f"Font change resized the sibling pane from {rows} to {enlarged[0]} rows"
+    w.action("client.zoom.in")
+    w.until(
+        "zoom in affects both panes",
+        lambda: all(a < b for a, b in zip(pane_rows(), enlarged, strict=True)),
+    )
+    w.action("client.zoom.reset")
+    w.until("zoom reset preserves pane font", lambda: pane_rows() == enlarged)
+    w.action("client.zoom.out")
+    w.until(
+        "zoom out affects both panes",
+        lambda: all(a > b for a, b in zip(pane_rows(), enlarged, strict=True)),
+    )
+    w.action("client.zoom.reset")
+    w.until("zoom reset restores both grids", lambda: pane_rows() == enlarged)
+    w.action("client.font.reset")
+    w.until("font reset restores matching grids", lambda: pane_rows() == (rows, rows))
+    w.passed("client.zoom.in", "client.zoom.out", "client.zoom.reset")
+
+    def ctrl_wheel(button):
+        ctrl = w.display.keysym_to_keycode(XK.string_to_keysym("Control_L"))
+        xtest.fake_input(w.display, X.KeyPress, ctrl)
+        try:
+            geometry = w.window.get_geometry()
+            settings_click(w.display, geometry.width // 4, geometry.height // 2, button)
+        finally:
+            xtest.fake_input(w.display, X.KeyRelease, ctrl)
+            w.display.sync()
+
+    scroll = "client.setting.terminal.scrolling.ctrl_scroll_font"
+    ctrl_wheel(4)
+    w.until("Ctrl+Scroll enlarges the hovered pane", lambda: sizes(w, first)[1] < rows)
+    assert sizes(w, second)[1] == rows
+    w.action(scroll, value=False)
+    ctrl_wheel(5)
+    w.focus(first)
+    assert sizes(w, first)[1] < rows, "Disabled Ctrl+Scroll still changed font size"
+    w.action(scroll, value=True)
+    ctrl_wheel(5)
+    w.until("Ctrl+Scroll restores the pane", lambda: pane_rows() == (rows, rows))
+    w.passed(scroll)
+    w.focus(second)
+    w.action("pane.close")
+    w.until("original grid restored after split", lambda: sizes(w, first) == original)
+
+
 def ui(w):
     # REX_RUNTIME_DIR is the private server directory for both the client and
     # rex hosts, which resolves the personal server independently of --server.
@@ -399,6 +472,7 @@ def ui(w):
     w.action("client.font.reset")
     w.until("reset restores grid", lambda: sizes(w) == original)
     w.passed("client.font.increase", "client.font.decrease", "client.font.reset")
+    check_pane_fonts(w, original)
     first_tab = w.view()["window_id"]
     w.api("session.set_window_label", window_id=first_tab, label="Maple")
     w.action("client.tab.new")
@@ -450,6 +524,11 @@ def ui(w):
     w.until(
         "closing the panel restores horizontal layout", lambda: sizes(w) == original
     )
+    w.action("client.sidebar.toggle")
+    w.until(
+        "sessions panel visible before switching tab layout",
+        lambda: w.prefs().get("sidebar_visible") and sizes(w)[0] < original[0],
+    )
     w.action("client.tab_style.toggle")
     docked = w.until(
         "sidebar layout consumes columns",
@@ -492,14 +571,18 @@ def ui(w):
     w.action("client.palette.toggle")
     w.text("new tab")
     middle = w.window.get_geometry().width // 2
-    w.until(
+    shortcut_y = w.until(
         "New Tab shortcut appears on the right in command search",
-        lambda: "".join(
-            text for text, _, _ in words((middle + 115, 91, middle + 187, 121), psm=7)
-        )
-        == "super+t",
+        lambda: next(
+            (
+                y
+                for text, x, y in settings_words(w.window, w.display)
+                if x > middle and text == "super+t"
+            ),
+            None,
+        ),
     )
-    w.key("Return")
+    settings_click(w.display, middle, shortcut_y)
     w.until("palette created tab", lambda: w.view()["window_id"] != prev)
     w.passed("client.palette.toggle")
 
