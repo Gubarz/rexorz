@@ -14,38 +14,47 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(view) = self.state.as_ref().and_then(|s| s.view.as_ref()) else {
+        let Some(view) = self
+            .connection
+            .session
+            .state
+            .as_ref()
+            .and_then(|s| s.view.as_ref())
+        else {
             return;
         };
-        if self.read_only
+        if self.connection.identity.read_only
             || self.pinned_tab.is_some()
-            || self.detached.contains_key(id)
+            || self.connection.pane_registry.detached.contains_key(id)
             || !view.windows.iter().any(|tab| tab.window_id == id)
         {
             return;
         }
         let id = id.to_owned();
-        let origin = self.connection.id;
+        let origin = self.connection.identity.id;
         let Some(original) = window.window_handle().downcast::<Self>() else {
             return;
         };
         match crate::workspace_window(
-            self.socket.clone(),
+            self.connection.identity.socket.clone(),
             Some(view.session_id.clone()),
-            self.read_only,
+            self.connection.identity.read_only,
             Some(id.clone()),
             cx,
         ) {
             Ok(child) => {
-                self.detached.insert(id.clone(), child);
+                self.connection
+                    .pane_registry
+                    .detached
+                    .insert(id.clone(), child);
                 let _ = child.update(cx, move |_, _, cx| {
                     cx.on_release(move |_, cx| {
                         cx.defer(move |cx| {
                             let _ = original.update(cx, |ui, window, cx| {
                                 if let Some(host) = ui.host_connection_mut(origin) {
-                                    host.detached.remove(&id);
+                                    host.pane_registry.detached.remove(&id);
                                 }
-                                if ui.connection.id == origin {
+                                if ui.connection.identity.id == origin {
                                     ui.reconcile(window, cx);
                                     ui.focus_terminal(window, cx);
                                 }
@@ -64,7 +73,7 @@ impl WorkspaceUi {
 
     pub(super) fn install_agent_skill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = self.external_call.take();
-        let commands = self.commands.clone();
+        let commands = self.connection.session.commands.clone();
         let task = cx.background_spawn(async {
             let output = rex_client::server_install::command()?
                 .args(["--color", "never", "skill", "setup"])
@@ -107,6 +116,8 @@ impl WorkspaceUi {
     ) -> gpui::AnyElement {
         let steps = ["welcome", "styling", "integrations", "migrate", "finish"];
         let step = self
+            .connection
+            .session
             .state
             .as_ref()
             .map_or("", |s| s.onboarding_step(&block.block_id));
@@ -163,7 +174,7 @@ impl WorkspaceUi {
                     .text_color(rgb(c.muted))
                     .child(description),
             );
-        if !action.is_empty() && !self.read_only {
+        if !action.is_empty() && !self.connection.identity.read_only {
             card = card.child(div().id("onboarding-primary").cursor_pointer().rounded_md().bg(rgb(c.selected)).px_3().py_2().child(caption)
                 .on_click(cx.listener(move |ui,_,window,cx| {
                     if action == "copy_migration" {
@@ -172,7 +183,7 @@ impl WorkspaceUi {
                 })));
         }
         let mut nav = div().flex().gap(px(8.));
-        if !self.read_only {
+        if !self.connection.identity.read_only {
             for (caption, destination) in [
                 ("Back", index.checked_sub(1)),
                 ("Continue", (index + 1 < steps.len()).then_some(index + 1)),

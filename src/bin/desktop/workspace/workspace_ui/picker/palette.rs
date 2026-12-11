@@ -442,7 +442,7 @@ impl WorkspaceUi {
             picker.kind,
             Sheet::Commands | Sheet::SessionMenu | Sheet::Sessions
         )
-        .then(|| self.keys.command_shortcuts());
+        .then(|| self.connection.session.keys.command_shortcuts());
         let mut previous = None;
         for (i, row) in rows.iter().enumerate() {
             let section = section(picker.kind, row);
@@ -477,7 +477,7 @@ impl WorkspaceUi {
         if scroll.item_count() != rows.len() {
             scroll.reset(rows.len());
         }
-        let shortcuts = self.keys.command_shortcuts();
+        let shortcuts = self.connection.session.keys.command_shortcuts();
         let labels: Vec<_> = rows
             .iter()
             .map(|row| shortcuts.label(&row.action, &row.args))
@@ -527,6 +527,8 @@ impl WorkspaceUi {
             || picker.kind == Sheet::Sessions
                 && row.action == "session.select"
                 && self
+                    .connection
+                    .session
                     .state
                     .as_ref()
                     .and_then(|state| state.view.as_ref())
@@ -581,7 +583,7 @@ impl WorkspaceUi {
             .when_some(
                 row.args["session_id"].as_str().filter(|_| {
                     picker.kind == Sheet::Sessions
-                        || host["id"].as_u64() == Some(self.connection.id.0)
+                        || host["id"].as_u64() == Some(self.connection.identity.id.0)
                 }),
                 |item, id| self.draggable_session(item, id, &row.title, picker.origin, cx),
             )

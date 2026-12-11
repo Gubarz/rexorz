@@ -1,5 +1,6 @@
 //! Translate GPUI events into ordered Rex input and local terminal selection.
-use crate::{TerminalPane, terminal::grid::GridPoint, terminal::worker::Command};
+use super::{PaneUpload, TerminalPane};
+use crate::{terminal::grid::GridPoint, terminal::worker::Command};
 use gpui::{
     Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke,
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
@@ -529,11 +530,11 @@ impl TerminalPane {
             match entry {
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 gpui::ClipboardEntry::Files(paths) => {
-                    self.upload(crate::PaneUpload::Paths(paths), window, cx);
+                    self.upload(PaneUpload::Paths(paths), window, cx);
                     return;
                 }
                 gpui::ClipboardEntry::Image(image) => {
-                    self.upload(crate::PaneUpload::Image(image), window, cx);
+                    self.upload(PaneUpload::Image(image), window, cx);
                     return;
                 }
                 gpui::ClipboardEntry::String(value) => text.push_str(value.text()),

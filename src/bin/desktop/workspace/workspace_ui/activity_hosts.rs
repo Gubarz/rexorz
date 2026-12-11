@@ -43,9 +43,11 @@ impl WorkspaceUi {
         action: SidebarHostAction,
     ) -> bool {
         match action {
-            SidebarHostAction::NewSession => host.commands.is_some() && !host.read_only,
+            SidebarHostAction::NewSession => {
+                host.session.commands.is_some() && !host.identity.read_only
+            }
             SidebarHostAction::OpenWindow => true,
-            SidebarHostAction::Disconnect => !host.local_connection || !self.hosts.is_empty(),
+            SidebarHostAction::Disconnect => !host.identity.is_local() || !self.hosts.is_empty(),
         }
     }
 
@@ -58,27 +60,33 @@ impl WorkspaceUi {
     ) {
         let Some(host) = self
             .host_connections()
-            .find(|host| host.id == id && self.can_use_sidebar_host_action(host, action))
+            .find(|host| host.identity.id == id && self.can_use_sidebar_host_action(host, action))
         else {
             return;
         };
         match action {
             SidebarHostAction::NewSession => {
                 self.select_attached_host(id, window, cx);
-                if self.connection.id == id {
+                if self.connection.identity.id == id {
                     self.perform("session.new", &Value::Null, "click", window, cx);
                 }
             }
             SidebarHostAction::OpenWindow => {
-                let endpoint = host.socket.clone();
+                let endpoint = host.identity.socket.clone();
                 let session = host
+                    .session
                     .state
                     .as_ref()
                     .and_then(|state| state.view.as_ref())
                     .map(|view| view.session_id.clone());
-                if let Err(error) =
-                    self.open_host_here(endpoint, session, host.read_only, true, window, cx)
-                {
+                if let Err(error) = self.open_host_here(
+                    endpoint,
+                    session,
+                    host.identity.read_only,
+                    true,
+                    window,
+                    cx,
+                ) {
                     self.connection_notice(Some(error.to_string()), cx);
                 }
             }
@@ -96,15 +104,15 @@ impl WorkspaceUi {
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let id = host.id;
-        let active = self.connection.id == id;
-        let ready = host.commands.is_some();
-        let name = if host.local_connection {
+        let id = host.identity.id;
+        let active = self.connection.identity.id == id;
+        let ready = host.session.commands.is_some();
+        let name = if host.identity.is_local() {
             "Local".into()
         } else {
-            host.host.clone()
+            host.identity.name.clone()
         };
-        let read_only = host.read_only;
+        let read_only = host.identity.read_only;
         let mut row = div()
             .id(("attached-host", id.0))
             .flex()
@@ -124,9 +132,11 @@ impl WorkspaceUi {
                     .gap(px(6.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |ui, _, _, cx| {
-                        if ui.connection.id == id {
+                        if ui.connection.identity.id == id {
                             ui.connection.collapsed = !ui.connection.collapsed;
-                        } else if let Some(host) = ui.hosts.iter_mut().find(|host| host.id == id) {
+                        } else if let Some(host) =
+                            ui.hosts.iter_mut().find(|host| host.identity.id == id)
+                        {
                             host.collapsed = !host.collapsed;
                         }
                         cx.notify();
@@ -134,7 +144,7 @@ impl WorkspaceUi {
                     .child(
                         div()
                             .text_color(rgb(c.muted))
-                            .child(host_icon(host.local_connection)),
+                            .child(host_icon(host.identity.is_local())),
                     )
                     .child(
                         div()
@@ -175,6 +185,7 @@ impl WorkspaceUi {
         let action = SidebarHostAction::NewSession;
         let has_inline_new_session = !host.collapsed
             && host
+                .session
                 .state
                 .as_ref()
                 .is_some_and(|state| state.sessions.is_empty());
@@ -213,7 +224,7 @@ impl WorkspaceUi {
             }
             if !self
                 .host_connections()
-                .any(|host| keys.contains(&host.canonical_key))
+                .any(|host| keys.contains(&host.identity.canonical_key))
             {
                 rows.push((host.label.clone(), json!({"saved_host":host})));
             }
@@ -223,7 +234,7 @@ impl WorkspaceUi {
             if let Ok(key) = rex_client::remote::hosts::desktop_address(address)
                 && !self
                     .host_connections()
-                    .any(|host| host.canonical_key == key)
+                    .any(|host| host.identity.canonical_key == key)
                 && named.insert(key)
             {
                 rows.push((address.clone(), json!({"host":address})));

@@ -45,10 +45,10 @@ impl WorkspaceUi {
         self.pinned_tab
             .as_deref()
             .is_none_or(|pinned| pinned == tab)
-            && !self.read_only
-            && self.commands.is_some()
-            && !self.detached.contains_key(tab)
-            && self.state.as_ref().is_some_and(|state| {
+            && !self.connection.identity.read_only
+            && self.connection.session.commands.is_some()
+            && !self.connection.pane_registry.detached.contains_key(tab)
+            && self.connection.session.state.as_ref().is_some_and(|state| {
                 state.server.supports_window_transfer()
                     && state
                         .sessions
@@ -68,7 +68,7 @@ impl WorkspaceUi {
         &'a self,
         window: &'a str,
     ) -> impl Iterator<Item = (&'a SessionInfo, &'a WorkspaceWindow)> + 'a {
-        self.state.iter().flat_map(move |state| {
+        self.connection.session.state.iter().flat_map(move |state| {
             let active = state.view.as_ref().map(|view| view.session_id.as_str());
             state
                 .sessions
@@ -99,6 +99,8 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         let empty = self
+            .connection
+            .session
             .state
             .as_ref()
             .and_then(|state| state.session_view(&session))
@@ -119,7 +121,13 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.confirm_close_on(self.connection.id, action, always_confirm, window, cx)
+        self.confirm_close_on(
+            self.connection.identity.id,
+            action,
+            always_confirm,
+            window,
+            cx,
+        )
     }
 
     fn confirm_close_on(
@@ -145,10 +153,13 @@ impl WorkspaceUi {
             LayoutAction::CloseOtherPanes { .. } => ("Close the other panes?", "Close Other Panes"),
             _ => return false,
         };
-        let Some(host) = self.host_connections().find(|host| host.id == host_id) else {
+        let Some(host) = self
+            .host_connections()
+            .find(|host| host.identity.id == host_id)
+        else {
             return false;
         };
-        let Some(state) = host.state.as_ref() else {
+        let Some(state) = host.session.state.as_ref() else {
             return false;
         };
         let view = match action {
@@ -161,12 +172,12 @@ impl WorkspaceUi {
         else {
             return false;
         };
-        let current_host = self.connection.id == host_id;
+        let current_host = self.connection.identity.id == host_id;
         let active = current_host
             .then(|| self.tab())
             .flatten()
             .map(|tab| tab.window_id.as_str());
-        let output = host.output_watches.get(&view.session_id);
+        let output = host.pane_registry.output_watches.get(&view.session_id);
         let activity = targets.iter().find_map(|(tab, block)| {
             let background = active != Some(*tab);
             if matches!(action, LayoutAction::Tabs { .. }) && !background {
@@ -216,7 +227,7 @@ impl WorkspaceUi {
             | LayoutAction::CloseOtherPanes { confirmed, .. } => *confirmed = Some(original),
             _ => return false,
         }
-        let commands = host.commands.clone();
+        let commands = host.session.commands.clone();
         self.open_sheet(Sheet::ConfirmClose, String::new(), window, cx);
         if let Some(picker) = self
             .picker
@@ -243,7 +254,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_tabs_on(self.connection.id, session, windows, window, cx);
+        self.close_tabs_on(self.connection.identity.id, session, windows, window, cx);
     }
 
     pub(super) fn close_tabs_on(
@@ -254,10 +265,11 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self
-            .host_connections()
-            .any(|host| host.id == host_id && host.commands.is_some() && !host.read_only)
-        {
+        if !self.host_connections().any(|host| {
+            host.identity.id == host_id
+                && host.session.commands.is_some()
+                && !host.identity.read_only
+        }) {
             return;
         }
         let action = LayoutAction::Tabs {
@@ -268,21 +280,22 @@ impl WorkspaceUi {
         if self.confirm_close_on(host_id, &action, false, window, cx) {
             return;
         }
-        if host_id == self.connection.id {
+        if host_id == self.connection.identity.id {
             return self.send(WorkspaceAction::Layout(action), cx);
         }
         if let Some(host) = self.host_connection_mut(host_id) {
             let clear_selection = matches!(&action,
-                LayoutAction::Tabs { session, .. } if host.tab_selection.is_session(session)
+                LayoutAction::Tabs { session, .. } if host.session.tab_selection.is_session(session)
             );
             if host
+                .session
                 .commands
                 .as_ref()
                 .is_none_or(|commands| commands.send(WorkspaceAction::Layout(action)).is_err())
             {
-                self.notice = Some("Rex disconnected".into());
+                self.connection.session.notice = Some("Rex disconnected".into());
             } else if clear_selection {
-                host.tab_selection.clear();
+                host.session.tab_selection.clear();
             }
             cx.notify();
         }
@@ -360,14 +373,15 @@ impl WorkspaceUi {
                         .commands
                         .reply_perform(request.call_id, Err(("refused", "Rex disconnected")));
                 }
-                self.notice = Some("Rex disconnected".into());
+                self.connection.session.notice = Some("Rex disconnected".into());
                 cx.notify();
             }
         }
     }
 
     pub(super) fn can_layout_action(&self, action: &str, args: &Value) -> Option<bool> {
-        let editable = self.commands.is_some() && !self.read_only;
+        let editable =
+            self.connection.session.commands.is_some() && !self.connection.identity.read_only;
         if editable
             && self.external_call.is_none()
             && let Some(position) = tab_position(action, args)
@@ -380,12 +394,14 @@ impl WorkspaceUi {
         }
         match action {
             "client.onboarding" | "client.shortcuts.edit" => return Some(editable),
-            "client.agents.setup" => return Some(!self.read_only),
+            "client.agents.setup" => return Some(!self.connection.identity.read_only),
             "session.undo_close" => {
                 return Some(
                     editable
                         && self.pinned_tab.is_none()
                         && self
+                            .connection
+                            .session
                             .state
                             .as_ref()
                             .is_some_and(|state| state.server.supports_undo_close()),
@@ -397,7 +413,15 @@ impl WorkspaceUi {
                 }));
             }
             "session.close" | "pane.go_to" => {
-                return Some(editable && self.state.as_ref().is_some_and(|s| s.view.is_some()));
+                return Some(
+                    editable
+                        && self
+                            .connection
+                            .session
+                            .state
+                            .as_ref()
+                            .is_some_and(|s| s.view.is_some()),
+                );
             }
             "client.tab.move_to_new_window" => {
                 return Some(editable && self.pinned_tab.is_none() && self.tab().is_some());
@@ -405,11 +429,11 @@ impl WorkspaceUi {
             _ => {}
         }
         let available = || {
-            if self.read_only || self.commands.is_none() {
+            if self.connection.identity.read_only || self.connection.session.commands.is_none() {
                 return None;
             }
             let tab = self.tab()?;
-            let view = self.state.as_ref()?.view.as_ref()?;
+            let view = self.connection.session.state.as_ref()?.view.as_ref()?;
             let active = self.active_id();
             let count = view.windows.len();
             Some(match action {
@@ -519,7 +543,13 @@ impl WorkspaceUi {
                 return true;
             }
             "session.close" => {
-                if let Some(view) = self.state.as_ref().and_then(|s| s.view.as_ref()) {
+                if let Some(view) = self
+                    .connection
+                    .session
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.view.as_ref())
+                {
                     self.close_session(view.session_id.clone(), false, window, cx);
                 }
                 return true;
@@ -589,7 +619,7 @@ impl WorkspaceUi {
         if let Some(session) = args["session_id"].as_str() {
             return Some((session, args["window_id"].as_str()?));
         }
-        let view = self.state.as_ref()?.view.as_ref()?;
+        let view = self.connection.session.state.as_ref()?.view.as_ref()?;
         let tab = args["window_id"]
             .as_str()
             .or_else(|| self.tab().map(|tab| tab.window_id.as_str()))?;

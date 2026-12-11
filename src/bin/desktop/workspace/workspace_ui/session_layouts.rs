@@ -16,7 +16,12 @@ impl WorkspaceUi {
             .iter()
             .flat_map(|layer| &layer.blocks)
             .find(|block| block.block_id == id)?;
-        self.state.as_ref()?.pane_cwd(block).map(str::to_owned)
+        self.connection
+            .session
+            .state
+            .as_ref()?
+            .pane_cwd(block)
+            .map(str::to_owned)
     }
 
     pub(super) fn layout_action(
@@ -33,10 +38,17 @@ impl WorkspaceUi {
                 return true;
             }
             "session.new" | "session.new.with_layout" => {
-                let host = cx.global::<RemoteHosts>().lease(&self.socket);
+                let host = cx
+                    .global::<RemoteHosts>()
+                    .lease(&self.connection.identity.socket);
                 let endpoint = host.as_deref().map_or(LOCAL_HOST, |host| host.endpoint());
                 let result = LayoutCatalog::load().and_then(|catalog| {
-                    catalog.resolve(layout, &self.host, endpoint, self.layout_cwd())
+                    catalog.resolve(
+                        layout,
+                        &self.connection.identity.name,
+                        endpoint,
+                        self.layout_cwd(),
+                    )
                 });
                 match result {
                     Ok(spec) => {
@@ -79,7 +91,11 @@ impl WorkspaceUi {
         if let Err(error) = &outcome {
             self.connection_notice(Some(format!("{error:#}")), cx);
         }
-        if let Some((request, commands)) = self.external_call.take().zip(self.commands.as_ref()) {
+        if let Some((request, commands)) = self
+            .external_call
+            .take()
+            .zip(self.connection.session.commands.as_ref())
+        {
             match outcome {
                 Ok(value) => {
                     let _ = commands.reply_perform(request.call_id, Ok(value));
@@ -98,7 +114,11 @@ impl WorkspaceUi {
     fn capture_layout(&self, include_cwd: bool) -> Result<SessionLayoutTemplate> {
         Ok(SessionLayoutTemplate::from_view(
             crate::config::layouts::id(),
-            self.state.as_ref().context("Connect to a Rex workspace")?,
+            self.connection
+                .session
+                .state
+                .as_ref()
+                .context("Connect to a Rex workspace")?,
             include_cwd,
         )?)
     }

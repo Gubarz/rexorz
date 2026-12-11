@@ -56,13 +56,13 @@ impl WorkspaceUi {
     pub(super) fn jump_to_oldest_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let attached = self
             .host_connections()
-            .filter(|host| host.commands.is_some())
-            .map(|host| (ActivityDestination::Host(host.id), &host.activity));
+            .filter(|host| host.session.commands.is_some())
+            .map(|host| (ActivityDestination::Host(host.identity.id), &host.activity));
         let peers = self.connected_host_windows(window.window_handle().window_id(), cx);
         let peers = peers.iter().map(|(handle, ui)| {
             (
-                ActivityDestination::Window(*handle, ui.connection.id),
-                &ui.activity,
+                ActivityDestination::Window(*handle, ui.connection.identity.id),
+                &ui.connection.activity,
             )
         });
         let next = attached
@@ -103,20 +103,20 @@ impl WorkspaceUi {
                     .as_ref()
                     .is_some_and(|tab| *tab != target.tab) =>
             {
-                if let Some(host) = self.host_connections().find(|host| host.id == id) {
+                if let Some(host) = self.host_connections().find(|host| host.identity.id == id) {
                     let note = NotificationTarget {
-                        tab: target.notification_tab(&host.socket),
+                        tab: target.notification_tab(&host.identity.socket),
                         block: target.block,
                         source: window.window_handle(),
-                        read_only: host.read_only,
-                        remote: !host.local_connection,
+                        read_only: host.identity.read_only,
+                        remote: !host.identity.is_local(),
                     };
                     cx.defer(move |cx| open_notification(note, cx));
                 }
             }
             Some(ActivityDestination::Host(id)) => {
                 self.select_attached_host(id, window, cx);
-                if self.connection.id == id {
+                if self.connection.identity.id == id {
                     self.open_activity_target(target, window, cx);
                 }
             }

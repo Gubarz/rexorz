@@ -64,7 +64,9 @@ impl WorkspaceUi {
     }
 
     fn active_accessible_tabs(&self) -> impl Iterator<Item = &WorkspaceWindow> {
-        self.state
+        self.connection
+            .session
+            .state
             .iter()
             .filter_map(|state| state.view.as_ref())
             .flat_map(|view| &view.windows)
@@ -72,7 +74,11 @@ impl WorkspaceUi {
                 self.pinned_tab
                     .as_ref()
                     .is_none_or(|id| id == &tab.window_id)
-                    && !self.detached.contains_key(&tab.window_id)
+                    && !self
+                        .connection
+                        .pane_registry
+                        .detached
+                        .contains_key(&tab.window_id)
             })
     }
 
@@ -111,7 +117,7 @@ impl WorkspaceUi {
         let mut nodes = Vec::new();
         let mut children = Vec::new();
         let mut focus = ROOT;
-        if let Some(state) = self.state.as_ref()
+        if let Some(state) = self.connection.session.state.as_ref()
             && let Some(tab) = self.tab()
         {
             let prefer_generated = cx
@@ -125,7 +131,9 @@ impl WorkspaceUi {
                     let id = node_id("tab", &candidate.window_id, 0);
                     let mut item = Node::new(Role::Tab);
                     item.set_label(label(
-                        &self.tab_display_title(state, candidate, prefer_generated),
+                        &self
+                            .connection
+                            .tab_display_title(state, candidate, prefer_generated),
                         "Tab",
                     ));
                     item.set_selected(candidate.window_id == tab.window_id);
@@ -141,13 +149,20 @@ impl WorkspaceUi {
 
             for (block, _) in Self::blocks(tab) {
                 let id = node_id("pane", &block.block_id, 0);
-                let terminal = self.panes.get(&block.block_id).map(|pane| pane.read(cx));
+                let terminal = self
+                    .connection
+                    .pane_registry
+                    .terminals
+                    .get(&block.block_id)
+                    .map(|pane| pane.read(cx));
                 let mut node = Node::new(if terminal.is_some() {
                     Role::Terminal
                 } else {
                     Role::Pane
                 });
                 let title = self
+                    .connection
+                    .session
                     .state
                     .as_ref()
                     .map(|state| state.pane_title(block))
