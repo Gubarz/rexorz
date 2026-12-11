@@ -1,7 +1,7 @@
 mod common;
 use anyhow::{Context, Result};
 use common::Server;
-use rex_client::{
+use rex_api::{
     prompt::{PromptAnswer, PromptEvent, PromptKind, PromptRequest},
     workspace::{Workspace, WorkspaceAction},
 };
@@ -31,7 +31,7 @@ end }
     let mut workspace = Workspace::open(&source.socket, None).await?;
     let target_workspace = Workspace::open(&target.socket, None).await?;
     assert!(workspace.state().server.same_account_server_peer);
-    let host = rex_client::connection::ScriptHost {
+    let host = rex_api::connection::ScriptHost {
         label: "Lab".into(),
         socket: target.socket.clone(),
     };

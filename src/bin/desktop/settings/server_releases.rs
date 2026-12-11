@@ -181,7 +181,7 @@ impl Settings {
                 let socket = self.server.target.socket.clone();
                 self.server_release_work(
                     move || {
-                        rex_client::endpoint::start_personal_server(&socket)?;
+                        rex_client::server_install::start_personal_server(&socket)?;
                         Ok(Outcome::Activated {
                             installation: releases::installation()
                                 .map_err(|error| format!("{error:#}")),

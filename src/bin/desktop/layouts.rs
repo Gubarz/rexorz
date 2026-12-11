@@ -1,7 +1,7 @@
 use crate::config_file;
 use anyhow::{Context, Result, ensure};
 use gpui::Global;
-use rex_client::workspace::{
+use rex_api::workspace::{
     LayoutNodeTemplate, SessionLayoutSpec, SessionLayoutTemplate, TabTemplate,
 };
 use serde::{Deserialize, Serialize};

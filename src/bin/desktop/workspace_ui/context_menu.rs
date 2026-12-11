@@ -302,7 +302,7 @@ impl WorkspaceUi {
                         if let Some((destination, anchor)) =
                             self.tab_merge_target(&session, &windows)
                         {
-                            let op = rex_client::workspace::TabOperation::Merge {
+                            let op = rex_api::workspace::TabOperation::Merge {
                                 destination: destination.to_owned(),
                                 anchor: anchor.to_owned(),
                                 direction: Direction::Right,
@@ -315,7 +315,7 @@ impl WorkspaceUi {
                             self.send_tabs(
                                 session,
                                 windows,
-                                rex_client::workspace::TabOperation::Reorder(before),
+                                rex_api::workspace::TabOperation::Reorder(before),
                                 cx,
                             );
                         }

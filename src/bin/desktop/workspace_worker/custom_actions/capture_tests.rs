@@ -3,7 +3,7 @@ use crate::custom_actions::Shell;
 use crate::workspace_worker::{
     WorkspaceCommands, WorkspaceLaunch, WorkspaceUpdate, WorkspaceWorker, test_server::Server,
 };
-use rex_client::workspace::{FocusTarget, WorkspaceAction};
+use rex_api::workspace::{FocusTarget, WorkspaceAction};
 use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},

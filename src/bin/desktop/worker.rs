@@ -10,13 +10,11 @@ use ghostty_vt::{
     selection::{SelectLineOptions, SelectWordBetweenOptions, Selection},
     terminal::{CursorStyle, Mode, Point, PointCoordinate, PointSpace},
 };
-use rex_client::{
-    connection::{
-        Attachment, DataInterruption, Input, PaneControl, RequestRejected, TerminalData,
-        TerminalDataError,
-    },
-    terminal::{TerminalMirror, TerminalProgress},
+use rex_api::connection::{
+    Attachment, DataInterruption, Input, PaneControl, RequestRejected, TerminalData,
+    TerminalDataError,
 };
+use rex_client::terminal::{TerminalMirror, TerminalProgress};
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -127,7 +125,7 @@ pub enum Update {
     CopyStopped(Option<String>),
     Clipboard(String),
     MouseClipboard(String),
-    ProgramClipboard(std::sync::Arc<rex_client::connection::TerminalClipboardWrite>),
+    ProgramClipboard(std::sync::Arc<rex_api::connection::TerminalClipboardWrite>),
     Frame(GridFrame),
     Progress(Option<TerminalProgress>),
     Session(String),

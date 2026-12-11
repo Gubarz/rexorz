@@ -103,7 +103,7 @@ async fn local_folders_open_in_order_without_forwarding_local_paths() -> Result<
 
 #[tokio::test]
 async fn host_session_prefers_configured_argv_and_authenticates_the_local_default() -> Result<()> {
-    use rex_client::workspace::create_host_session;
+    use rex_api::workspace::create_host_session;
     use tokio::net::{UnixListener, UnixStream};
 
     let server = Server::start()?;

@@ -6,7 +6,7 @@ use gpui::{
     WindowBounds, WindowOptions, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
-use rex_client::workspace::pairing::{self as api, PairingAction, PairingState, PairingStatus};
+use rex_api::workspace::pairing::{self as api, PairingAction, PairingState, PairingStatus};
 use std::{path::PathBuf, time::Duration};
 
 pub(crate) fn open(socket: PathBuf, cx: &mut App) -> Result<()> {

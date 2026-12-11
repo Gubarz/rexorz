@@ -1,11 +1,9 @@
-use crate::{
-    server_install::start_personal_server,
-    workspace::{
-        LayoutNodeTemplate, LocalSessionCreator, PaneTemplate, SessionLayoutSpec,
-        SessionLayoutTemplate, TabTemplate,
-    },
-};
+use crate::server_install::start_personal_server;
 use anyhow::{Context, Result, ensure};
+use rex_api::workspace::{
+    LayoutNodeTemplate, LocalSessionCreator, PaneTemplate, SessionLayoutSpec,
+    SessionLayoutTemplate, TabTemplate,
+};
 use std::{
     io,
     path::{Path, PathBuf},

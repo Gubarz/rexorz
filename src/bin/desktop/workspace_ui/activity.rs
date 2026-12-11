@@ -2,7 +2,7 @@
 use super::{picker::Choice, *};
 use crate::{notifications, options::activity as opt};
 use gpui::{AnyWindowHandle, App, Global, WindowHandle};
-use rex_client::workspace::ProgramStatus;
+use rex_api::workspace::ProgramStatus;
 use std::{cmp::Reverse, process::Stdio};
 use time::OffsetDateTime;
 
@@ -903,7 +903,7 @@ impl WorkspaceUi {
 
     pub(super) fn notify_terminal_events(
         &mut self,
-        notifications: Vec<rex_client::workspace::DesktopNotification>,
+        notifications: Vec<rex_api::workspace::DesktopNotification>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

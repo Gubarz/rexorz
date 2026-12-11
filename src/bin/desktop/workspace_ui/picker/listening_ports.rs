@@ -1,7 +1,7 @@
 use super::*;
 use crate::{forward_link::ForwardLink, forwards::ForwardEndpoint};
-use rex_client::{
-    remote::listening_ports::{self, ListeningPort, Reports, Status},
+use rex_api::{
+    ports::listening::{self, ListeningPort, Reports, Status},
     workspace::SessionView,
 };
 use tokio::{sync::watch, task::AbortHandle};
@@ -60,7 +60,7 @@ fn targets(view: &SessionView, preferred: Option<&str>) -> Vec<String> {
         ids[..=index].rotate_right(1);
     }
     ids.into_iter()
-        .take(listening_ports::MAX_PANES)
+        .take(listening::MAX_PANES)
         .cloned()
         .collect()
 }
@@ -138,7 +138,7 @@ impl WorkspaceUi {
         };
         let id = picker.id;
         let worker = runtime.spawn(async move {
-            listening_ports::watch(&socket, &watched_session, sources, updates).await
+            listening::watch(&socket, &watched_session, sources, updates).await
         });
         let cancel = Cancel(worker.abort_handle());
         let task = cx.spawn_in(window, async move |view, cx| {
@@ -444,11 +444,9 @@ impl WorkspaceUi {
             .reports
             .values()
             .any(|report| report.status != Status::Complete)
-            || self.listening_ports_scope(ports).is_some_and(|view| {
-                terminal_panes(view)
-                    .nth(listening_ports::MAX_PANES)
-                    .is_some()
-            });
+            || self
+                .listening_ports_scope(ports)
+                .is_some_and(|view| terminal_panes(view).nth(listening::MAX_PANES).is_some());
         div()
             .flex()
             .gap(px(8.))

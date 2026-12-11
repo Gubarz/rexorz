@@ -8,7 +8,7 @@ use super::{
     },
 };
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use rex_client::workspace::BlockEvent;
+use rex_api::workspace::BlockEvent;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},

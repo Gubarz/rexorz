@@ -1,6 +1,6 @@
 use super::*;
-use rex_client::prompt::PerformRequest;
-use rex_client::workspace::{LayoutAction, SessionInfo, TabOperation, TabPosition};
+use rex_api::prompt::PerformRequest;
+use rex_api::workspace::{LayoutAction, SessionInfo, TabOperation, TabPosition};
 
 pub(super) struct CloseConfirmation {
     pub(super) question: &'static str,

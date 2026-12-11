@@ -7,7 +7,7 @@ use gpui::{
     App, BorderStyle, DispatchPhase, Div, DragMoveEvent, Global, HitboxBehavior, MouseUpEvent,
     Stateful, WeakEntity, quad, rgba,
 };
-use rex_client::workspace::LayoutAction;
+use rex_api::workspace::LayoutAction;
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone)]
@@ -273,7 +273,7 @@ impl WorkspaceUi {
                                         ui.send_tabs(
                                             drag.session,
                                             drag.windows,
-                                            rex_client::workspace::TabOperation::Merge {
+                                            rex_api::workspace::TabOperation::Merge {
                                                 destination: merge_tab.clone(),
                                                 anchor: merge_anchor.clone(),
                                                 direction,

@@ -388,7 +388,7 @@ impl WorkspaceUi {
 fn floating_layer<'a>(
     tab: Option<&'a WorkspaceWindow>,
     id: &str,
-) -> Option<&'a rex_client::workspace::WorkspaceLayer> {
+) -> Option<&'a rex_api::workspace::WorkspaceLayer> {
     tab?.layers.iter().find(|layer| {
         layer.kind != "tiled" && layer.blocks.iter().any(|block| block.block_id == id)
     })

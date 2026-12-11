@@ -2,7 +2,7 @@ use super::{Content, PREVIEW_LIMIT, Source, sensitive_name, show_file_error};
 use anyhow::{Context as _, Result, ensure};
 use ashpd::desktop::{ResponseError, open_uri::OpenFileRequest};
 use gpui::{App, AppContext, Entity, PromptLevel, Window};
-use rex_client::files::{self, TerminalPath};
+use rex_api::files::{self, TerminalPath};
 use ring::digest::{Context, SHA256, digest};
 use serde_json::Value;
 use std::{

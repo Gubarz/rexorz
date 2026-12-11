@@ -2,7 +2,7 @@ mod common;
 
 use anyhow::{Context, Result, ensure};
 use common::Server;
-use rex_client::files;
+use rex_api::files;
 use serde_json::Value;
 use std::{
     fs,

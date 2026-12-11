@@ -2,10 +2,8 @@
 use super::*;
 use crate::hosts::{RemoteHosts, ssh_agent};
 use anyhow::{Context as _, Result, anyhow};
-use rex_client::{
-    prompt::PerformRequest,
-    remote::{hosts::SavedHost, operations},
-};
+use rex_api::prompt::PerformRequest;
+use rex_client::remote::{hosts::SavedHost, operations};
 
 type Pending = Option<(WorkspaceCommands, PerformRequest)>;
 
@@ -237,7 +235,7 @@ impl WorkspaceUi {
             let mut tunnel = None;
             let (socket, endpoint) = if local {
                 (
-                    local_socket.map_or_else(|| rex_client::endpoint::local_socket(None), Ok)?,
+                    local_socket.map_or_else(|| rex_api::endpoint::local_socket(None), Ok)?,
                     crate::layouts::LOCAL_HOST.to_owned(),
                 )
             } else if let Some(connection) = connection {
@@ -281,7 +279,7 @@ impl WorkspaceUi {
             } else {
                 None
             };
-            let id = run_file_task(rex_client::workspace::create_host_session(
+            let id = run_file_task(rex_api::workspace::create_host_session(
                 &socket,
                 startup.as_deref(),
                 default.as_deref(),

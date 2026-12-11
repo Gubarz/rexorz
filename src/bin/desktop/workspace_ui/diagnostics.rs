@@ -337,7 +337,7 @@ impl Render for Diagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rex_client::workspace::ServerBuild;
+    use rex_api::workspace::ServerBuild;
 
     #[test]
     fn report_uses_selected_server_and_limits_shared_data() {

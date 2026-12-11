@@ -5,7 +5,7 @@ use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
     Pixels, Point, ScrollDelta, ScrollWheelEvent, UTF16Selection, Window,
 };
-use rex_client::connection::Input;
+use rex_api::connection::Input;
 use serde_json::{Value, json};
 use std::{collections::HashMap, ops::Range};
 

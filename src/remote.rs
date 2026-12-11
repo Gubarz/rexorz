@@ -5,7 +5,6 @@ mod https;
 #[cfg_attr(target_os = "macos", path = "remote/network_path_macos.rs")]
 mod network_path;
 pub mod operations;
-pub use rex_api::ports::{listening as listening_ports, watch as port_watch};
 #[cfg_attr(windows, path = "remote/reconnect_windows.rs")]
 pub mod reconnect;
 #[cfg(any(unix, feature = "desktop"))]

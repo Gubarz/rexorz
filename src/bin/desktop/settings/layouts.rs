@@ -9,10 +9,8 @@ use crate::{
 use anyhow::{Result, ensure};
 use editor::{Diagram, EditLayout};
 use gpui::{MouseButton, relative};
-use rex_client::{
-    remote::hosts::saved_hosts,
-    workspace::{LayoutNodeTemplate, SessionLayoutTemplate, SplitDirection},
-};
+use rex_api::workspace::{LayoutNodeTemplate, SessionLayoutTemplate, SplitDirection};
+use rex_client::remote::hosts::saved_hosts;
 use std::rc::Rc;
 
 #[derive(Default)]

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::workspace_ui::{blend, line_icon};
 use gpui::{AnyElement, CursorStyle, Pixels, canvas};
-use rex_client::workspace::{PaneTemplate, TabTemplate};
+use rex_api::workspace::{PaneTemplate, TabTemplate};
 
 const ADD: &[&[(u8, u8)]] = &[&[(8, 3), (8, 13)], &[(3, 8), (13, 8)]];
 const TERM: &[&[(u8, u8)]] = &[

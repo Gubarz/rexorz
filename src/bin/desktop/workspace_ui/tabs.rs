@@ -2,7 +2,7 @@
 use super::pane_drag::PaneDrag;
 use super::*;
 use gpui::{App, DispatchPhase, Div, Global, MouseUpEvent, Stateful, Task, WeakEntity, WindowId};
-use rex_client::workspace::{LayoutAction, TabOperation};
+use rex_api::workspace::{LayoutAction, TabOperation};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,

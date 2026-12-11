@@ -1,5 +1,8 @@
 //! Host operations use the selected workspace socket, including SSH relays.
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(target_os = "linux")]
+use rex_api::server_executable::{is_managed, managed_executable, path_executables};
+use rex_api::workspace::ServerBuild;
 use serde::Deserialize;
 use serde_json::Value;
 #[cfg(target_os = "linux")]
@@ -65,7 +68,7 @@ pub fn new_session(socket: &Path) -> Result<String> {
         .to_owned())
 }
 
-pub fn server_build(socket: &Path) -> Result<crate::workspace::ServerBuild> {
+pub fn server_build(socket: &Path) -> Result<ServerBuild> {
     let version = call(socket, &["api", "call", "server.version"])?;
     Ok(serde_json::from_value(version)?)
 }
@@ -660,12 +663,12 @@ pub fn restart_local(socket: &Path, expected_pid: u64) -> Result<()> {
         let process = rustix::process::pidfd_open(peer.pid, rustix::process::PidfdFlags::empty())
             .context("Pin the selected server process for restart")?;
         let executable = std::fs::read_link(proc.join("exe"))?;
-        let replacement = if crate::server_install::is_managed(&executable) {
-            crate::server_install::managed_executable()
+        let replacement = if is_managed(&executable) {
+            managed_executable()
                 .context("Select an installed Rex server version before restarting")?
         } else {
             ensure!(
-                crate::server_install::path_executables().next().as_ref() == Some(&executable),
+                path_executables().next().as_ref() == Some(&executable),
                 "Restart this server using the service that launched it."
             );
             executable.clone()
@@ -731,7 +734,7 @@ pub fn restart_local(socket: &Path, expected_pid: u64) -> Result<()> {
                     start.env(key, OsStr::from_bytes(&item[i + 1..]));
                 }
             }
-            if crate::server_install::is_managed(path) {
+            if is_managed(path) {
                 crate::server_install::configure_managed_command(&mut start, path)?;
             }
             Ok(start)

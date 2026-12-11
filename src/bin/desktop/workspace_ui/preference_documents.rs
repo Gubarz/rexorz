@@ -1,7 +1,7 @@
 use super::*;
 use crate::{custom_actions::Catalog, layouts::LayoutCatalog};
 use anyhow::{Context as _, Result, ensure};
-use rex_client::workspace::SessionLayoutTemplate;
+use rex_api::workspace::SessionLayoutTemplate;
 
 pub(crate) const ACTIONS: &[(&str, &str)] = &[
     ("client.layout.list", "List Saved Layouts"),

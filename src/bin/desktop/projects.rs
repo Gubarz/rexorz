@@ -1,10 +1,10 @@
 use crate::config_file;
 use anyhow::{Context, Result, ensure};
+use rex_api::files;
 use rex_api::workspace::{
     LayoutNodeTemplate, SHELL_FLAVOR, SessionInfo, SessionLayoutSpec, SessionView, destroy_session,
     list_sessions, session_view,
 };
-use rex_client::files;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -237,13 +237,9 @@ async fn create_session(
     if !local && let Some((session, block)) = terminal {
         validate_remote_directory(socket, session, block, dir).await?;
     }
-    let id = rex_client::workspace::create_host_session(
-        socket,
-        startup,
-        local_default,
-        Some(&layout(dir)),
-    )
-    .await?;
+    let id =
+        rex_api::workspace::create_host_session(socket, startup, local_default, Some(&layout(dir)))
+            .await?;
     if !local
         && terminal.is_none()
         && let Err(error) = validate_new_terminal(socket, &id, dir).await

@@ -2,7 +2,7 @@ mod common;
 
 use anyhow::{Context, Result};
 use common::Server;
-use rex_client::workspace::{Direction, Workspace, WorkspaceAction::*, WorkspaceWindow};
+use rex_api::workspace::{Direction, Workspace, WorkspaceAction::*, WorkspaceWindow};
 
 #[allow(clippy::expect_used)]
 fn tab(workspace: &Workspace) -> &WorkspaceWindow {

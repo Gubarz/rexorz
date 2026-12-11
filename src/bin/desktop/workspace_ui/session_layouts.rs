@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result};
 use gpui::App;
-use rex_client::workspace::SessionLayoutTemplate;
+use rex_api::workspace::SessionLayoutTemplate;
 
 impl WorkspaceUi {
     pub(super) fn layout_cwd(&self) -> Option<String> {

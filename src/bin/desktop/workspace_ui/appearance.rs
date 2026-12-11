@@ -302,7 +302,7 @@ impl WorkspaceUi {
         if self.connection.manual_splits.is_empty() {
             return;
         }
-        fn collect<'a>(layout: &'a rex_client::workspace::LayoutNode, live: &mut HashSet<&'a str>) {
+        fn collect<'a>(layout: &'a rex_api::workspace::LayoutNode, live: &mut HashSet<&'a str>) {
             if let Some(split) = &layout.split {
                 live.insert(&split.split_id);
                 collect(&split.before, live);
@@ -355,7 +355,7 @@ impl WorkspaceUi {
                 && let Some(commands) = &self.commands
             {
                 let _ = commands.send(WorkspaceAction::Layout(
-                    rex_client::workspace::LayoutAction::AutoBalance {
+                    rex_api::workspace::LayoutAction::AutoBalance {
                         window_id: tab.window_id.clone(),
                         preserved: self.connection.manual_splits.clone(),
                     },

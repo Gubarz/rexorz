@@ -1,6 +1,6 @@
 use super::*;
 use gpui::{Bounds, Pixels, Point};
-use rex_client::workspace::{FloatTemplate, PaneTemplate, TabTemplate};
+use rex_api::workspace::{FloatTemplate, PaneTemplate, TabTemplate};
 use std::cell::Cell;
 
 type Rect = [f32; 4];
@@ -121,7 +121,7 @@ impl LayoutEditor {
 
     pub fn pane_name(&self, path: &PanePath, pane: &PaneTemplate) -> String {
         pane.label.clone().unwrap_or_else(|| {
-            if pane.flavor == rex_client::workspace::SHELL_FLAVOR {
+            if pane.flavor == rex_api::workspace::SHELL_FLAVOR {
                 if path.layer.is_some() {
                     "Floating shell"
                 } else {

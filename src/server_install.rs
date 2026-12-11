@@ -1,8 +1,7 @@
-pub use rex_api::server_executable::path_executables;
-#[cfg(unix)]
-pub use rex_api::server_executable::{is_managed, managed_executable};
+#[cfg(any(feature = "desktop", target_os = "macos", windows))]
+use rex_api::server_executable::path_executables;
 #[cfg(all(unix, not(target_os = "macos")))]
-use rex_api::server_executable::{managed_file, private};
+use rex_api::server_executable::{managed_executable, managed_file, private};
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::fs;
 #[cfg(any(feature = "desktop", all(unix, not(target_os = "macos"))))]
@@ -207,7 +206,7 @@ pub fn start_personal_server(path: &Path) -> anyhow::Result<()> {
     use anyhow::{Context as _, ensure};
 
     let mut command = command()?;
-    if cfg!(unix) || !crate::endpoint::is_personal_server_socket(path) {
+    if cfg!(unix) || !rex_api::endpoint::is_personal_server_socket(path) {
         command.arg("-S").arg(path);
     }
     let output = command

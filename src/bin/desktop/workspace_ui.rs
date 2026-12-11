@@ -8,7 +8,7 @@ use gpui::{
     FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Render, ScrollHandle,
     UTF16Selection, Window, WindowControlArea, canvas, div, prelude::*, px, relative, rgb,
 };
-use rex_client::workspace::{
+use rex_api::workspace::{
     Direction, FocusTarget, LayoutNode, WorkspaceAction, WorkspaceBlock, WorkspaceState,
     WorkspaceWindow,
 };
@@ -96,7 +96,7 @@ pub(super) struct WorkspaceUi {
     tab_presentation: presentation::TabPresentation,
     last_drag_present: Option<Instant>,
     // Read-only viewers navigate locally, keeping the owner's active window and focus intact.
-    external_call: Option<rex_client::prompt::PerformRequest>,
+    external_call: Option<rex_api::prompt::PerformRequest>,
     picker: Option<Picker>,
     downloads: file_actions::PendingDownloads,
     context_menu: Option<context_menu::ContextMenu>,
@@ -817,7 +817,7 @@ impl WorkspaceUi {
     fn send_with_hosts(
         &mut self,
         action: WorkspaceAction,
-        hosts: Vec<rex_client::connection::ScriptHost>,
+        hosts: Vec<rex_api::connection::ScriptHost>,
         cx: &mut Context<Self>,
     ) {
         if self.read_only
@@ -836,7 +836,7 @@ impl WorkspaceUi {
                 | WorkspaceAction::History(_)
                 | WorkspaceAction::FocusDirection(_)
                 | WorkspaceAction::ZoomBlock(_)
-                | WorkspaceAction::Layout(rex_client::workspace::LayoutAction::Navigate { .. })
+                | WorkspaceAction::Layout(rex_api::workspace::LayoutAction::Navigate { .. })
         ) {
             self.navigation_history.cancel_step();
         }
@@ -850,7 +850,7 @@ impl WorkspaceUi {
         .then(|| {
             let view = self.state.as_ref()?.view.as_ref()?;
             let block_id = self.active_id()?;
-            Some(rex_client::workspace::TerminalDirectorySource {
+            Some(rex_api::workspace::TerminalDirectorySource {
                 session_id: view.session_id.clone(),
                 block_id: block_id.to_owned(),
             })
@@ -888,9 +888,9 @@ impl WorkspaceUi {
             None => action,
         };
         let clear_tab_selection = matches!(&action,
-            WorkspaceAction::Layout(rex_client::workspace::LayoutAction::Tabs { session, operation, .. })
+            WorkspaceAction::Layout(rex_api::workspace::LayoutAction::Tabs { session, operation, .. })
                 if self.tab_selection.is_session(session)
-                    && !matches!(operation, rex_client::workspace::TabOperation::Reorder(_))
+                    && !matches!(operation, rex_api::workspace::TabOperation::Reorder(_))
         );
         if self
             .connection

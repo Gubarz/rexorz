@@ -2,7 +2,7 @@
 use super::*;
 use crate::preferences::MinimizedCorner;
 use gpui::{DispatchPhase, MouseMoveEvent, MouseUpEvent};
-use rex_client::workspace::{LayoutAction, TileEdit, WorkspaceLayer};
+use rex_api::workspace::{LayoutAction, TileEdit, WorkspaceLayer};
 use std::time::{Duration, Instant};
 
 #[derive(Clone)]

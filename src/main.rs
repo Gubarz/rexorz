@@ -1,11 +1,9 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use rex_api::{connection::Attachment, endpoint::local_socket};
 #[cfg(unix)]
 use rex_client::remote::{SshPromptMode, reconnect::WorkspaceTunnel};
-use rex_client::{
-    connection::Attachment, endpoint::local_socket, remote::reconnect, terminal::TerminalMirror,
-    workflow,
-};
+use rex_client::{remote::reconnect, terminal::TerminalMirror, workflow};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;

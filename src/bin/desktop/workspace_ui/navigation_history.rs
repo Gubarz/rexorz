@@ -273,15 +273,13 @@ impl WorkspaceUi {
         if self.commands.as_ref().is_none_or(|commands| {
             commands
                 .restore_navigation(
-                    WorkspaceAction::Layout(
-                        rex_client::workspace::LayoutAction::RestoreNavigation {
-                            session: place.session,
-                            window: place.window,
-                            block: place.block,
-                            zoomed: place.zoomed,
-                            tiled_zoomed: place.tiled_zoomed,
-                        },
-                    ),
+                    WorkspaceAction::Layout(rex_api::workspace::LayoutAction::RestoreNavigation {
+                        session: place.session,
+                        window: place.window,
+                        block: place.block,
+                        zoomed: place.zoomed,
+                        tiled_zoomed: place.tiled_zoomed,
+                    }),
                     request,
                     token,
                 )

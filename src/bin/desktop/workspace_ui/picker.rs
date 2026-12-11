@@ -89,7 +89,7 @@ pub(super) struct Picker {
     host_lookup: Option<gpui::Task<()>>,
     host_progress: Option<String>,
     catalog: Vec<SavedHost>,
-    layouts: Vec<rex_client::workspace::SessionLayoutTemplate>,
+    layouts: Vec<rex_api::workspace::SessionLayoutTemplate>,
     loading_hosts: bool,
     dragging: bool,
     reversed: bool,
@@ -1102,7 +1102,7 @@ impl WorkspaceUi {
         }
         if kind == Some(Sheet::MovePaneToTab) {
             let mutation = self.picker.as_ref().and_then(|p| {
-                use rex_client::workspace::LayoutAction;
+                use rex_api::workspace::LayoutAction;
 
                 let session = self.state.as_ref()?.view.as_ref()?.session_id.as_str();
                 let block_id = p.target_id.as_ref()?;

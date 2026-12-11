@@ -3,11 +3,13 @@ mod common;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use common::Server;
-use rex_client::{
+use rex_api::{
     connection::Input,
+    workspace::{Workspace, WorkspaceAction},
+};
+use rex_client::{
     remote::{SshPromptMode, SshTunnel, reconnect::WorkspaceTunnel},
     terminal::TerminalMirror,
-    workspace::{Workspace, WorkspaceAction},
 };
 use std::{
     env, fs,
@@ -74,7 +76,7 @@ async fn openssh_workspace_and_pane() -> Result<()> {
             let destination = dir.path().join("local download");
             let payload: Vec<_> = (0..160_000).map(|b| (b % 251) as u8).collect();
             fs::write(&source, &payload)?;
-            let listing = rex_client::files::list(
+            let listing = rex_api::files::list(
                 tunnel.socket(),
                 &session,
                 block,
@@ -84,7 +86,7 @@ async fn openssh_workspace_and_pane() -> Result<()> {
             )
             .await?;
             assert_eq!(listing.entries[0].path, source.to_str().unwrap());
-            rex_client::files::download(
+            rex_api::files::download(
                 tunnel.socket(),
                 &session,
                 block,
@@ -93,7 +95,7 @@ async fn openssh_workspace_and_pane() -> Result<()> {
             )
             .await?;
             assert_eq!(fs::read(&destination)?, payload);
-            rex_client::files::upload(tunnel.socket(), &session, block, &[destination]).await?;
+            rex_api::files::upload(tunnel.socket(), &session, block, &[destination]).await?;
             workspace.close().await?;
             return Ok(());
         }

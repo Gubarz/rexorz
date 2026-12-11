@@ -380,7 +380,7 @@ pub fn install(release: &Release) -> Result<String> {
 
 pub fn activate(socket: &Path, running: Option<u64>, candidate: &Path) -> Result<()> {
     ensure!(
-        crate::endpoint::is_personal_server_socket(socket),
+        rex_api::endpoint::is_personal_server_socket(socket),
         "Choose your personal Rex server"
     );
     let root = private_root().context("Choose a signed Rex server version first")?;

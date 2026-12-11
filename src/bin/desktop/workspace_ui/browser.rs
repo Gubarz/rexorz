@@ -9,7 +9,7 @@ use gpui::{
     App, AsyncApp, ClickEvent, EntityId, RenderImage, SharedString, StyledText, UnderlineStyle, img,
 };
 use rex_api::connection::call_block_method;
-use rex_client::workspace::BlockEvent;
+use rex_api::workspace::BlockEvent;
 use serde::Deserialize;
 use std::{io::Cursor, rc::Rc, sync::Arc};
 use url::Url;

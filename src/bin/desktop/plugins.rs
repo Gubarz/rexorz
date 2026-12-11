@@ -267,7 +267,7 @@ impl Plugins {
     pub(crate) fn dispatch_block_events(
         &self,
         socket: PathBuf,
-        events: Vec<rex_client::workspace::BlockEvent>,
+        events: Vec<rex_api::workspace::BlockEvent>,
     ) {
         let _ = self
             .commands

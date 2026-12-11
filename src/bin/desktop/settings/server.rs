@@ -7,10 +7,8 @@ use rex_api::server::{
     ServerStatus, TailscaleAction, TailscaleOptions, TailscaleState, server_status,
     tailscale_action,
 };
-use rex_client::{
-    remote::operations::{ResumeRules, resume_rules, server_build},
-    workspace::{ServerBuild, WorkspaceState},
-};
+use rex_api::workspace::{ServerBuild, WorkspaceState};
+use rex_client::remote::operations::{ResumeRules, resume_rules, server_build};
 use std::path::PathBuf;
 
 #[derive(PartialEq, Eq)]

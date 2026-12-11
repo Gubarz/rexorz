@@ -3,7 +3,7 @@ use crate::custom_actions::{
     self, Capture, Cwd, Failure, PasteMode, Placement, Side, Spec, Target,
 };
 use anyhow::{Context, Result, ensure};
-use rex_client::{
+use rex_api::{
     files::download_limited,
     workspace::{
         ActionPane, ActionPlacement, SHELL_FLAVOR, SessionView, TerminalExit, Workspace,

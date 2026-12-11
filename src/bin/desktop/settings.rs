@@ -308,7 +308,7 @@ fn open_settings(
 
 pub(super) fn edit_layout_snapshot(
     target: ServerTarget,
-    template: rex_client::workspace::SessionLayoutTemplate,
+    template: rex_api::workspace::SessionLayoutTemplate,
     include_cwd: bool,
     cx: &mut App,
 ) {

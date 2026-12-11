@@ -2,7 +2,7 @@ mod common;
 
 use anyhow::Result;
 use common::Server;
-use rex_client::workspace::{LayoutAction, Workspace, WorkspaceAction};
+use rex_api::workspace::{LayoutAction, Workspace, WorkspaceAction};
 
 #[tokio::test]
 async fn onboarding_uses_a_persistent_native_block_and_closes_only_the_selected_session()
