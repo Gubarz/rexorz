@@ -2,9 +2,8 @@ mod device_policy;
 
 use super::*;
 use anyhow::{Context as _, ensure};
-use device_policy::DevicePolicy;
 use rex_api::server::{
-    ServerStatus, TailscaleAction, TailscaleOptions, TailscaleState, server_status,
+    DevicePolicy, ServerStatus, TailscaleAction, TailscaleOptions, TailscaleState, server_status,
     tailscale_action,
 };
 use rex_api::workspace::{ServerBuild, WorkspaceState};
@@ -314,7 +313,7 @@ impl Settings {
         let inspect_config = cfg!(target_os = "linux") && self.server.target.writable && refresh;
         let local_policy = self.server.target.writable || self.server.target.personal;
         let inspect_policy = refresh && local_policy;
-        let policy = inspect_policy.then(|| cx.background_spawn(async { DevicePolicy::read() }));
+        let policy = inspect_policy.then(|| cx.background_spawn(async { device_policy::read() }));
         let work = cx.background_spawn(async move {
             let build = refresh.then(|| server_build(&socket).ok());
             let (result, mut status) = crate::workspace::workspace_ui::run_file_task(async {
@@ -616,11 +615,14 @@ impl Settings {
             ));
         }
         panel = panel.child(Self::section("Remote Access").child(address_rows));
-        if (self.server.target.writable || self.server.target.personal)
+        if let Some(policy) = &status.device_policy {
+            panel = panel
+                .child(Self::section("Server Device Policy").child(device_policy::rows(policy, c)));
+        } else if (self.server.target.writable || self.server.target.personal)
             && let Some(policy) = &self.server.device_policy
         {
             panel = panel.child(Self::section("Local Device Policy").child(match policy {
-                Ok(policy) => policy.rows(c),
+                Ok(policy) => device_policy::rows(policy, c),
                 Err(error) => Self::list_group(c).child(div().p(px(14.)).child(error.clone())),
             }));
         }

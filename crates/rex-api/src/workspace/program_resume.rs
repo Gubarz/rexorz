@@ -8,6 +8,8 @@ pub(crate) const EVENT: &str = "program_resume_changed";
 enum Rejection {
     NoRule,
     ProgramDiffers,
+    ProgramNotFound,
+    ProgramInDir,
     Wrapped,
     FlagNotListed,
     FlagValue,
@@ -48,6 +50,8 @@ enum ResumeSource {
 struct ResumeRecord {
     program: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    program_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<ResumeSource>,
     #[serde(default)]
     chosen: bool,
@@ -73,6 +77,7 @@ pub(crate) struct ResumeChange {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProgramResumeSummary {
     pub program: Option<String>,
+    pub program_path: Option<String>,
     pub detected: bool,
     pub ready: bool,
     pub trusted: bool,
@@ -103,6 +108,12 @@ impl ProgramResumeSummary {
         match self.rejection {
             Some(Rejection::NoRule) => "Not eligible: no matching trust rule",
             Some(Rejection::ProgramDiffers) => "Not eligible: running program differs",
+            Some(Rejection::ProgramNotFound) => {
+                "Not eligible: program not found on the launch path"
+            }
+            Some(Rejection::ProgramInDir) => {
+                "Not eligible: program resolves inside the launch directory"
+            }
             Some(Rejection::Wrapped) => "Not eligible: running under a wrapper",
             Some(Rejection::FlagNotListed) => "Not eligible: flag is missing from the trust rule",
             Some(Rejection::FlagValue) => "Not eligible: flag value is outside the trust rule",
@@ -142,6 +153,7 @@ impl ResumeRecords {
                     !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
                 })
                 .cloned(),
+            program_path: record.and_then(|record| record.program_path.clone()),
             detected: record.is_some_and(|record| record.source == Some(ResumeSource::Detected)),
             ready: record.is_some_and(|record| record.chosen && record.trusted),
             trusted: record.is_some_and(|record| record.trusted),
@@ -170,6 +182,7 @@ mod tests {
         let records: ResumeRecords = serde_json::from_value(json!({
             "records": [{
                 "program":"codex", "chosen":true, "trusted":true,
+                "program_path":"/opt/bin/codex",
                 "command":["codex","resume","fixture-private-session"],
                 "env":["CODEX_HOME=/fixture-private-home","TOKEN=fixture-private-token"]
             }]
@@ -181,6 +194,7 @@ mod tests {
         let summary = records.summary(None).context("resume summary")?;
         assert!(summary.ready);
         assert_eq!(summary.program.as_deref(), Some("codex"));
+        assert_eq!(summary.program_path.as_deref(), Some("/opt/bin/codex"));
         assert!(!format!("{summary:?}").contains("fixture-private"));
         Ok(())
     }
@@ -190,6 +204,11 @@ mod tests {
         for (reason, message) in [
             ("no_rule", "no matching trust rule"),
             ("program_differs", "running program differs"),
+            ("program_not_found", "program not found on the launch path"),
+            (
+                "program_in_dir",
+                "program resolves inside the launch directory",
+            ),
             ("wrapped", "running under a wrapper"),
             ("flag_not_listed", "flag is missing from the trust rule"),
             ("flag_value", "flag value is outside the trust rule"),

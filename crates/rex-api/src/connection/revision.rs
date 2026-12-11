@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::fmt;
 
-pub(crate) const MAX: u64 = 37;
+pub(crate) const MAX: u64 = 41;
 pub(crate) const TIMED_UNDO_CLOSE: u64 = 33;
 pub(crate) const TERMINAL_INPUT: u64 = 35;
 pub(crate) const TERMINAL_FORMAT_AREA: u64 = 37;

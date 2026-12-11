@@ -382,9 +382,21 @@ pub(crate) fn keymap_request(preset: KeybindPreset) -> Value {
                 }),
                 vec!["id"],
             )),
-            "client.url.open" => {
-                Some((json!({"url":{"type":"string","minLength":1}}), vec!["url"]))
-            }
+            "client.url.open" => Some((
+                json!({
+                    "url": {"type": "string", "minLength": 1},
+                    "forward": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["host", "port"],
+                        "properties": {
+                            "host": {"type": "string", "minLength": 1},
+                            "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+                        }
+                    }
+                }),
+                vec!["url"],
+            )),
             "pane.send_key" => Some((json!({"key":{"type":"string","minLength":1}}), vec!["key"])),
             "client.scratchpad.toggle" => {
                 Some((json!({"name":{"type":"string","minLength":1}}), vec![]))

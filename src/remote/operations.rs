@@ -14,6 +14,7 @@ use std::{
 };
 use std::{
     io::{BufRead, BufReader, Read},
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio},
     sync::{Arc, Mutex, Weak, mpsc},
@@ -536,22 +537,17 @@ impl PortForward {
     pub fn is_live(&mut self) -> bool {
         matches!(self.process.poll(), Ok(None))
     }
-    pub fn open(socket: &Path, session: &str, target: &str, local_port: u16) -> Result<Self> {
+    pub fn open(socket: &Path, session: &str, target: &str, local: SocketAddr) -> Result<Self> {
         ensure!(
             !target.trim().is_empty(),
             "Enter a port or host:port to forward."
         );
         let mut command = rex(socket)?;
         command
-            .args([
-                "forward",
-                "open",
-                "--no-open",
-                "--bind",
-                "127.0.0.1",
-                "--port",
-            ])
-            .arg(local_port.to_string())
+            .args(["forward", "open", "--no-open", "--bind"])
+            .arg(local.ip().to_string())
+            .arg("--port")
+            .arg(local.port().to_string())
             .args(["-s", session, "--", target]);
         let (process, stdout, stderr) =
             Helper::spawn(command, Some(socket), super::ChildSignal::INT)?;
@@ -593,10 +589,11 @@ impl PortForward {
                 String::from_utf8_lossy(&log).trim()
             );
         }
-        // Rex advertises "localhost" even for its IPv4-only bind. Other
-        // processes may own the same port on ::1.
+        // Rex can advertise "localhost" for a single-address bind.
         let mut listener = url::Url::parse(line.trim()).context("Invalid Rex listener URL")?;
-        listener.set_host(Some("127.0.0.1"))?;
+        listener
+            .set_ip_host(local.ip())
+            .map_err(|_| anyhow::anyhow!("Invalid Rex listener address"))?;
         forward.url = listener.into();
         Ok(forward)
     }

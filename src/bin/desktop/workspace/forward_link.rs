@@ -1,6 +1,6 @@
 //! Browser links to a listener on the selected remote Rex host.
 use anyhow::{Context, Result, ensure};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use url::{Host, Url};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -9,6 +9,7 @@ pub(crate) struct ForwardLink {
     pub(crate) target: String,
     source: Url,
     port: Option<u16>,
+    pub(crate) callback_bind: Option<SocketAddr>,
 }
 
 impl ForwardLink {
@@ -22,6 +23,25 @@ impl ForwardLink {
             return None;
         }
         Self::for_requested_url(&source)
+    }
+
+    pub(crate) fn callback(host: &str, port: u16) -> Result<Self> {
+        ensure!(port != 0, "Invalid callback port");
+        let (host, bind) = if host.eq_ignore_ascii_case("localhost") {
+            ("localhost".to_owned(), IpAddr::V4(Ipv4Addr::LOCALHOST))
+        } else {
+            let ip: IpAddr = host.parse().context("Invalid callback host")?;
+            ensure!(ip.is_loopback(), "Expected a loopback callback host");
+            let host = match ip {
+                IpAddr::V4(ip) => ip.to_string(),
+                IpAddr::V6(ip) => format!("[{ip}]"),
+            };
+            (host, ip)
+        };
+        let source = Url::parse(&format!("http://{host}:{port}"))?;
+        let mut link = Self::for_requested_url(&source).context("Invalid callback address")?;
+        link.callback_bind = Some(SocketAddr::new(bind, port));
+        Ok(link)
     }
 
     pub(crate) fn for_requested_url(source: &Url) -> Option<Self> {
@@ -54,6 +74,7 @@ impl ForwardLink {
             target,
             source: source.clone(),
             port,
+            callback_bind: None,
         })
     }
 
@@ -71,6 +92,14 @@ impl ForwardLink {
             loopback && self.source.scheme() == listener.scheme(),
             "Expected a local Rex port-forward listener"
         );
+        if let Some(bind) = self.callback_bind {
+            ensure!(
+                listener.port_or_known_default() == Some(bind.port())
+                    && listener.host() == self.source.host(),
+                "The sign-in requires the local callback address {}",
+                self.target
+            );
+        }
         let mut url = self.source.clone();
         url.set_host(listener.host_str())?;
         url.set_port(listener.port())
@@ -123,6 +152,26 @@ mod tests {
         assert!(
             ForwardLink::for_requested_url(&Url::parse("file://localhost/p").unwrap()).is_none()
         );
+    }
+
+    #[test]
+    fn callbacks_require_the_original_loopback_address_and_port() -> Result<()> {
+        for (host, listener) in [
+            ("localhost", "http://localhost:45677/"),
+            ("127.0.0.2", "http://127.0.0.2:45677/"),
+            ("::1", "http://[::1]:45677/"),
+        ] {
+            let link = ForwardLink::callback(host, 45677)?;
+            assert_eq!(link.local_url(listener)?, listener);
+            assert!(link.local_url("http://localhost:45678/").is_err());
+        }
+        let localhost = ForwardLink::callback("localhost", 45677)?;
+        assert!(localhost.local_url("http://127.0.0.1:45677/").is_err());
+        for host in ["localhost.example.org", "0.0.0.0", "192.168.0.1", "::"] {
+            assert!(ForwardLink::callback(host, 45677).is_err());
+        }
+        assert!(ForwardLink::callback("localhost", 0).is_err());
+        Ok(())
     }
 
     #[test]

@@ -177,7 +177,12 @@ fn creates_session_and_forwards_bytes_until_closed() -> Result<()> {
         conn.write_all(b"world")?;
         Ok(())
     });
-    let mut forward = PortForward::open(&server.socket, &session, &target, 0)?;
+    let mut forward = PortForward::open(
+        &server.socket,
+        &session,
+        &target,
+        ([127, 0, 0, 1], 0).into(),
+    )?;
     let local = forward
         .url
         .strip_prefix("http://")
