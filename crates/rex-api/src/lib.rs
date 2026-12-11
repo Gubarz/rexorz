@@ -1,0 +1,1 @@
+//! Rex protocol client library.

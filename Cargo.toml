@@ -84,7 +84,7 @@ serde_json = "1"
 workspace = true
 
 [workspace]
-members = ["compat/xim-ctext"]
+members = ["compat/xim-ctext", "crates/rex-api"]
 
 [workspace.lints.clippy]
 await_holding_lock = "warn"

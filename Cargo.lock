@@ -4914,6 +4914,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rex-api"
+version = "0.1.0"
+
+[[package]]
 name = "rexorz"
 version = "0.1.0"
 dependencies = [
