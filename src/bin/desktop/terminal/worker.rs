@@ -174,12 +174,27 @@ impl MouseSelection {
         };
         let (a, b) = ((a.y, a.x), (b.y, b.x));
         let (start, end) = if a <= b { (anchor, end) } else { (end, anchor) };
-        let range = if let Some(unit) = self.unit {
-            let select = |cell: &GridRef<'_>, towards: &GridRef<'_>| match unit {
-                MouseSelectionUnit::Word => term.select_word_between(
-                    SelectWordBetweenOptions::new(cell.clone(), towards.clone()),
-                ),
-                MouseSelectionUnit::Line => term.select_line(SelectLineOptions::new(cell.clone())),
+        let range = if matches!(self.unit, Some(MouseSelectionUnit::Rectangle)) {
+            if a == b {
+                None
+            } else {
+                let point = |x, y| term.grid_ref(Point::Screen(PointCoordinate { x, y }));
+                Some(Selection::new(
+                    point(a.1.min(b.1), a.0.min(b.0))?,
+                    point(a.1.max(b.1), a.0.max(b.0))?,
+                    true,
+                ))
+            }
+        } else if let Some(unit) = self.unit {
+            let select = |cell: &GridRef<'_>, towards: &GridRef<'_>| {
+                if matches!(unit, MouseSelectionUnit::Word) {
+                    term.select_word_between(SelectWordBetweenOptions::new(
+                        cell.clone(),
+                        towards.clone(),
+                    ))
+                } else {
+                    term.select_line(SelectLineOptions::new(cell.clone()))
+                }
             };
             let first = select(&start, &end)?;
             if a == b {
@@ -1351,6 +1366,35 @@ mod data_resume;
 mod tests {
     use super::*;
     use std::{cell::Cell, future::pending};
+
+    #[test]
+    fn rectangular_drag_orders_rows_and_columns_independently() -> Result<()> {
+        let mut term = Terminal::new(ghostty_vt::terminal::Options {
+            cols: 10,
+            rows: 4,
+            ..Default::default()
+        })?;
+        term.vt_write(b"LabcR\r\nLdefR\r\nLghiR");
+        for (row, col) in [(0, 1), (0, 3), (2, 1), (2, 3)] {
+            let mut drag = MouseSelection::new(
+                &term,
+                GridPoint { row, col },
+                Some(MouseSelectionUnit::Rectangle),
+            )?;
+            drag.update(&term)?;
+            assert!(term.selection()?.is_none());
+            drag.end = GridPoint {
+                row: 2 - row,
+                col: 4 - col,
+            };
+            drag.update(&term)?;
+            assert_eq!(
+                crate::terminal::copy_mode::copy_selected(&term)?.as_deref(),
+                Some("abc\ndef\nghi")
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn captures_ghostty_grid_before_the_next_synchronized_redraw() -> Result<()> {

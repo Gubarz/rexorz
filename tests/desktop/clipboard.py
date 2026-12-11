@@ -127,6 +127,29 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
     click(90, 145)
     until("source pane focus", lambda: focused() == source)
 
+    send(
+        source,
+        "printf '\\033[2J\\033[3;1H\\033[48;2;50;90;125mLabcR\\nLdefR\\nLghiR\\033[0m\\n'\n",
+    )
+    left, top, right, bottom = until(
+        "rendered five columns by three rows",
+        lambda: colored_cells((0, 0, 460, 610), (50, 90, 125)),
+    )
+    dx = round((right - left) * 1.5 / 5)
+    dy = round((bottom - top) / 6)
+    alt = x.keysym_to_keycode(XK.string_to_keysym("Alt_L"))
+    xtest.fake_input(x, X.MotionNotify, x=left + dx, y=top + dy)
+    xtest.fake_input(x, X.KeyPress, alt)
+    xtest.fake_input(x, X.ButtonPress, 1)
+    xtest.fake_input(x, X.MotionNotify, x=right - dx, y=bottom - dy)
+    xtest.fake_input(x, X.ButtonRelease, 1)
+    xtest.fake_input(x, X.KeyRelease, alt)
+    x.sync()
+    rectangle = until("Alt-drag copied text", lambda: copied("clipboard"))
+    assert rectangle == "abc\ndef\nghi", repr(rectangle)
+    until("rectangular X11 PRIMARY", lambda: copied("primary") == rectangle)
+    print("PASS Alt-drag copied only the middle three columns", flush=True)
+
     marker = "REX_SELECTION"
     color = (45, 143, 130)
     suffix = " next token " + "wrapped " * 12 + "end"
