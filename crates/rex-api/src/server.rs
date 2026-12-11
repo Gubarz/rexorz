@@ -173,7 +173,7 @@ pub enum TailscaleAction {
 }
 
 pub async fn server_status(socket: &Path) -> Result<ServerStatus> {
-    let reply = request_value(socket, "server.status", None, json!({})).await?;
+    let reply = request_value(socket, "rex-api", "server.status", None, json!({})).await?;
     Ok(ServerStatus::from_json(&reply))
 }
 
@@ -188,7 +188,7 @@ pub async fn tailscale_action(socket: &Path, action: TailscaleAction) -> Result<
         }
         TailscaleAction::Login => ("server.tailscale.login", json!({})),
     };
-    let reply = request_value(socket, method, None, args).await?;
+    let reply = request_value(socket, "rex-api", method, None, args).await?;
     Ok(TailscaleStatus::from_json(&reply["tailscale"]))
 }
 

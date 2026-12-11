@@ -152,6 +152,7 @@ impl Call {
     async fn run(self) -> Result<Value> {
         rex_api::raw::call_api(
             &self.socket,
+            "rexorz-plugin",
             &self.method,
             self.session_id.as_deref(),
             self.payload,

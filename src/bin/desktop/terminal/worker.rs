@@ -2,6 +2,7 @@ use crate::terminal::copy_mode::CopyMode;
 use crate::terminal::grid::{FindMarks, GridFrame, GridPoint, GridRenderer, MouseSelectionUnit};
 use crate::workspace::workspace_worker::{MAX_PENDING_INPUTS, WorkspaceCommands};
 use anyhow::{Context, Result};
+use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, future::Either, stream::FuturesOrdered};
 use ghostty_vt::{
     Terminal,
@@ -30,7 +31,6 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
     time,
 };
-use tokio_tungstenite::tungstenite::Bytes;
 
 mod frame_schedule;
 mod scrollback;

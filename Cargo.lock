@@ -4943,6 +4943,7 @@ dependencies = [
  "ashpd 0.14.3",
  "async-channel 2.5.0",
  "base64 0.23.1",
+ "bytes",
  "clap",
  "embed-resource",
  "futures-util",

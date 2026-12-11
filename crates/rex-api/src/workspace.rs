@@ -538,17 +538,24 @@ pub struct SessionView {
 }
 
 pub async fn list_sessions(socket: &Path) -> Result<Vec<SessionInfo>> {
-    let mut reply = request_value(socket, "session.list", None, json!({})).await?;
+    let mut reply = request_value(socket, "rex-api", "session.list", None, json!({})).await?;
     sessions(&mut reply).context("Read Rex sessions")
 }
 
 pub async fn session_view(socket: &Path, session: &str) -> Result<SessionView> {
-    let reply = request_value(socket, "session.view", Some(session), json!({})).await?;
+    let reply = request_value(socket, "rex-api", "session.view", Some(session), json!({})).await?;
     serde_json::from_value(reply).context("Read Rex session view")
 }
 
 pub async fn destroy_session(socket: &Path, session: &str) -> Result<()> {
-    request_value(socket, "session.destroy", Some(session), json!({})).await?;
+    request_value(
+        socket,
+        "rex-api",
+        "session.destroy",
+        Some(session),
+        json!({}),
+    )
+    .await?;
     Ok(())
 }
 
