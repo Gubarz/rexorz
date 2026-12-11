@@ -60,6 +60,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
         &[
             Row::Option(FILL),
             Row::Option(ICON_COUNT),
+            Row::Option(GO_TO_TAB_CURRENT_SESSION),
             Row::Option(LAST_TAB),
         ],
     ),

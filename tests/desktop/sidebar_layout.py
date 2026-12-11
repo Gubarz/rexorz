@@ -158,11 +158,21 @@ def check_sidebar_layout(directory, rex, workspace, close_window, display, until
     osc_title("Sequoia")
     until("automatic tab name updates live", lambda: names_match("sequoia", "sequoia"))
 
+    def navigate(description, marker, *keys):
+        key(*keys)
+        until(description, lambda: marker in positions()[1])
+
+    navigate("Next Tab reaches Neptune", "neptuneready", "Control_L", "Tab")
+    navigate("Previous Tab reaches Jupiter", "sequoia", "Control_L", "Shift_L", "Tab")
+    navigate("second sidebar tab is in Neptune", "neptuneready", "Super_L", "2")
+    navigate("first sidebar tab is in Jupiter", "sequoia", "Super_L", "1")
+
     def both_program_icons():
         rows, _ = positions()
-        for tab, color in (("sequoia", (83, 137, 87)), ("comet", (80, 126, 154))):
-            if (y := rows.get(tab)) is None:
+        for session, color in (("jupiter", (83, 137, 87)), ("neptune", (80, 126, 154))):
+            if (heading := rows.get(session)) is None:
                 return None
+            y = heading + gap
             x = sidebar_start
             sample = ImageGrab.grab(
                 (x, int(y) - 9, x + 42, int(y) + 10),
@@ -173,12 +183,40 @@ def check_sidebar_layout(directory, rex, workspace, close_window, display, until
         return rows
 
     rows = until("icons for both expanded sessions", both_program_icons)
-    settings_click(display, sidebar_start + 100, rows["comet"])
+    settings_click(display, sidebar_start + 100, rows["neptune"] + gap)
     until(
         "Neptune selected from the Sessions sidebar",
         lambda: "neptuneready" in positions()[1],
     )
     until("both session icons remain after switching", both_program_icons)
+
+    (client,) = json.loads(rex("api", "call", "client.list", '{"kinds":["app"]}'))[
+        "clients"
+    ]
+    rex(
+        "-C",
+        client["client_id"],
+        "do",
+        "-s",
+        neptune,
+        "client.setting.interface.tab_behavior.go_to_tab_current_session",
+        "--args",
+        '{"value":true}',
+    )
+    key("Super_L", "t")
+    until(
+        "second Neptune tab is active",
+        lambda: json.loads(rex("api", "call", "-s", neptune, "session.view"))[
+            "active_window_id"
+        ]
+        != neptune_tab["window_id"]
+        and "neptuneready" not in positions()[1],
+    )
+    navigate("local numbering starts in Neptune", "neptuneready", "Super_L", "1")
+    navigate(
+        "Previous Tab still crosses sessions", "sequoia", "Control_L", "Shift_L", "Tab"
+    )
+    navigate("Next Tab still crosses sessions", "neptuneready", "Control_L", "Tab")
 
     header = until("Sessions header is visible", lambda: positions()[0].get("sessions"))
     sidebar_edge = sidebar_start + width

@@ -16,6 +16,7 @@ appearance_settings! {
     PANE_OPACITY, "appearance.pane_opacity", "Terminal Background Opacity", Integer(0,100,77);
     TOOLBAR, "toolbar.auto_hide_toolbar", "Toolbar Behavior", Choice(&["always", "onHover", "never"], "always");
     FILL, "tab_behavior.fill", "Tabs Fill Available Space", Bool(false);
+    GO_TO_TAB_CURRENT_SESSION, "tab_behavior.go_to_tab_current_session", "Keep Go to Tab in the Current Session", Bool(false);
     LAST_TAB, "tab_closing.last_tab", "Closing Last Tab", Choice(&["close_session", "keep_session"], "keep_session");
     ICON_COLOR, "tabs.color", "Use Color for Tab Icons", Choice(&["always", "activePanes", "activeTabs", "never"], "always");
     SHELL_ICON, "tabs.shell_icon_theme", "Shell Icon Theme", Choice(&["default", "theme", "accent"], "default");
