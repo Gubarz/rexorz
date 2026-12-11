@@ -7,8 +7,8 @@ underlying library from an official libghostty-vt release, prebuilt or
 built from source with Zig 0.17.
 
 The crate version normally follows gpui-cn and records its libghostty-vt
-release as build metadata. For example, `0.9.0+ghostty-vt.1.0.2` uses the
-libghostty-vt `vt-1.0.2` release.
+release as build metadata. For example, `0.9.0+ghostty-vt.1.1.0` uses the
+libghostty-vt `vt-1.1.0` release.
 
 This crate is a fork of [libghostty-vt](https://github.com/Uzaaft/libghostty-rs)
 0.2.2 (MIT OR Apache-2.0, by Uzaaft and pluiedev) pinned to a newer Ghostty
