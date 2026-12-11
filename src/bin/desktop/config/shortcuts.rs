@@ -1,4 +1,7 @@
 //! The user-recorded client.keymap override layer, independent of Rex's Lua configuration.
+mod lua;
+pub(crate) use lua::copy_as_lua;
+
 use crate::{
     config::preferences::KeybindPreset,
     workspace::workspace_keys::{self, Chord},

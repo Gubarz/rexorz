@@ -1,8 +1,14 @@
 """Exercise advertised settings actions through Rex without UI automation."""
 
 import copy
+from contextlib import closing
 import json
+import shutil
 import subprocess
+
+from Xlib.display import Display
+
+from workspace import read_clipboard
 
 REQUIRED_ACTIONS = {
     "client.settings.get",
@@ -103,7 +109,7 @@ def check_agent_settings(directory, perform, advertised):
         == "alwaysClosed"
     )
     check_documents(call, catalog)
-    check_shortcuts(call)
+    check_shortcuts(call, perform)
     check_plugin_configuration(directory, call)
     print(
         "PASS: typed settings, atomic validation, document CRUD, shortcuts and plugin configuration",
@@ -143,13 +149,25 @@ def check_documents(call, catalog):
             assert "local" not in remaining["host_defaults"]
 
 
-def check_shortcuts(call):
+def check_shortcuts(call, perform):
     action = "client.settings"
     original = call("client.shortcuts.get", action=action)
     keys = ["ctrl+alt+shift+f11"]
-    assert call("client.shortcuts.set", action=action, keys=keys)["saved"]
+    assert call(
+        "client.shortcuts.set", action=action, keys=keys, previous_keys=["cmd+,"]
+    )["saved"]
     changed = call("client.shortcuts.get", action=action)
     assert any(binding["keys"] == keys for binding in changed["bindings"])
+    perform("client.shortcuts.copy_as_lua")
+    with closing(Display()) as display:
+        lua = read_clipboard(display)
+    print(lua, flush=True)
+    assert sorted(line for line in lua.splitlines() if line.startswith("rex.")) == [
+        'rex.bind("ctrl+alt+shift+f11", "client.settings")',
+        'rex.unbind("cmd+,", "client.settings")',
+    ]
+    if shutil.which("luac"):
+        subprocess.run(["luac", "-p", "-"], input=lua, text=True, check=True)
     assert call("client.shortcuts.remove", action=action, keys=keys)["saved"]
     removed = call("client.shortcuts.get", action=action)
     assert not any(binding["keys"] == keys for binding in removed["bindings"])
@@ -157,6 +175,10 @@ def check_shortcuts(call):
     assert (
         call("client.shortcuts.get", action=action)["bindings"] == original["bindings"]
     )
+    perform("client.shortcuts.copy_as_lua")
+    with closing(Display()) as display:
+        assert read_clipboard(display) == lua, "Empty overrides replaced the clipboard"
+    print("PASS action client.shortcuts.copy_as_lua", flush=True)
 
 
 def check_plugin_configuration(directory, call):

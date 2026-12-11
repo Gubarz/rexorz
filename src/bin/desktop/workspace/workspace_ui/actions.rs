@@ -142,6 +142,7 @@ impl WorkspaceUi {
                         .as_ref()
                         .is_some_and(|state| state.block_flavors.contains(super::browser::FLAVOR))
             }
+            "client.shortcuts.copy_as_lua" => true,
             "client.config.copy_path" => self
                 .connection
                 .session
@@ -391,6 +392,11 @@ impl WorkspaceUi {
                         self.connection_notice(Some(message), cx);
                     }
                 }
+                return;
+            }
+            "client.shortcuts.copy_as_lua" => {
+                let error = crate::config::shortcuts::copy_as_lua(cx).err();
+                self.connection_notice(error.map(|e| e.to_string()), cx);
                 return;
             }
             "client.config.copy_path" => {
