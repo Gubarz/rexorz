@@ -29,7 +29,7 @@ use terminal::{
 use workspace::{
     forwards,
     hosts::{self, RemoteHosts},
-    workspace_ui,
+    workspace_ui::{self, restore},
     workspace_worker::{self, WorkspaceLaunch, WorkspaceWorker},
 };
 
@@ -114,9 +114,10 @@ fn workspace_window(
             autostart: false,
             remote: cx.global::<RemoteHosts>().lease(&socket).is_some(),
             pinned_tab: pinned.clone(),
+            restore_session: None,
         },
     );
-    open_started_workspace(socket, read_only, pinned, work, cx)
+    open_started_workspace(socket, read_only, pinned, work, None, cx)
 }
 
 fn load_system_fonts_after_first_draw(window: &Window, cx: &mut App) {
@@ -147,6 +148,7 @@ fn open_started_workspace(
     read_only: bool,
     pinned: Option<String>,
     work: Result<workspace_worker::WorkspaceStartup>,
+    saved: Option<restore::SavedWindow>,
     cx: &mut App,
 ) -> Result<gpui::WindowHandle<workspace_ui::WorkspaceUi>> {
     let background = if cx.global::<Preferences>().text(options::appearance::STYLE) == "glass" {
@@ -156,10 +158,14 @@ fn open_started_workspace(
     };
     let options = WindowOptions {
         window_background: background,
-        window_bounds: Some(WindowBounds::centered(
-            initial_window_size(size(px(1100.), px(700.)), cx),
-            cx,
-        )),
+        window_bounds: Some(
+            saved
+                .as_ref()
+                .and_then(|saved| saved.bounds(cx))
+                .unwrap_or_else(|| {
+                    WindowBounds::centered(initial_window_size(size(px(1100.), px(700.)), cx), cx)
+                }),
+        ),
         app_id: Some("rexorz".into()),
         window_decorations: Some(WindowDecorations::Client),
         ..Default::default()
@@ -176,6 +182,7 @@ fn open_started_workspace(
         cx.new(|cx| {
             let mut ui = workspace_ui::WorkspaceUi::new(socket, work, read_only, window, cx);
             ui.pinned_tab = pinned;
+            restore::track(&ui, saved, window, cx);
             ui
         })
     })
@@ -316,6 +323,17 @@ fn main() -> Result<()> {
             ))?,
         )
     };
+    let mut previous = if session.is_none()
+        && args.block.is_none()
+        && !args.read_only
+        && tunnel.is_none()
+        && preferences.flag(options::desktop::RESTORE_WINDOWS)
+    {
+        restore::load(&socket)
+    } else {
+        Vec::new()
+    };
+    let first = previous.pop();
     let work = (args.block.is_none() && show_on_launch).then(|| {
         WorkspaceWorker::start_after(
             socket.clone(),
@@ -325,6 +343,7 @@ fn main() -> Result<()> {
                 preset: preferences.keybind_preset,
                 autostart,
                 remote: tunnel.is_some(),
+                restore_session: first.as_ref().and_then(restore::SavedWindow::local_session),
                 pinned_tab: None,
             },
             ssh_startup.clone(),
@@ -365,6 +384,7 @@ fn main() -> Result<()> {
         cx.set_global(running_workers);
         cx.set_global(forwards::ForwardCleanup::default());
         preferences.install(cx);
+        restore::init(cx);
         if cx
             .global::<Preferences>()
             .text(options::terminal::FONT_STYLE)
@@ -467,11 +487,33 @@ fn main() -> Result<()> {
                         preset: cx.global::<Preferences>().keybind_preset,
                         autostart,
                         remote: remote.is_some(),
+                        restore_session: first
+                            .as_ref()
+                            .and_then(restore::SavedWindow::local_session),
                         pinned_tab: None,
                     },
                 )
             });
-            open_started_workspace(socket, args.read_only, None, work, cx).map(|_| ())
+            open_started_workspace(socket.clone(), args.read_only, None, work, first, cx).and_then(
+                |_| {
+                    for saved in previous {
+                        let work = WorkspaceWorker::start(
+                            socket.clone(),
+                            None,
+                            false,
+                            WorkspaceLaunch {
+                                preset: cx.global::<Preferences>().keybind_preset,
+                                autostart: false,
+                                remote: false,
+                                pinned_tab: None,
+                                restore_session: saved.local_session(),
+                            },
+                        );
+                        open_started_workspace(socket.clone(), false, None, work, Some(saved), cx)?;
+                    }
+                    Ok(())
+                },
+            )
         };
         if let Err(error) = opened {
             *window_error.borrow_mut() = Some(error);

@@ -1365,7 +1365,7 @@ mod tests {
     #[test]
     fn general_app_icon_and_launch_settings_select_their_sidebar_page() {
         use crate::settings::options::desktop::{
-            self, ICON_SELECTION, ICON_VISIBILITY, SHOW_WINDOW,
+            self, ICON_SELECTION, ICON_VISIBILITY, RESTORE_WINDOWS, SHOW_WINDOW,
         };
         let general = Page::Section("general");
         let rows: Vec<_> = crate::settings::options::all()
@@ -1379,7 +1379,8 @@ mod tests {
                 (crate::settings::options::general::AGENT_SKILL_ENABLED, None),
                 (ICON_SELECTION, Some("App Icon")),
                 (ICON_VISIBILITY, Some("App Icon")),
-                (SHOW_WINDOW, Some("Launch"))
+                (SHOW_WINDOW, Some("Launch")),
+                (RESTORE_WINDOWS, Some("Launch"))
             ]
         );
         for (id, _) in rows {

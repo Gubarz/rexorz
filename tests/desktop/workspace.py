@@ -336,7 +336,7 @@ def exercise(binary, directory, cleanup, mode=None):
             except BadWindow:
                 continue
 
-    def workspace(*args, endpoint=socket):
+    def workspace(*args, endpoint=socket, keep_geometry=False):
         logfile = directory / "desktop.log"
         with logfile.open("wb") as log:
             process = launch(
@@ -365,7 +365,8 @@ def exercise(binary, directory, cleanup, mode=None):
             )
 
         window = until("GPUI window", mapped)
-        window.configure(x=0, y=0, width=930, height=610)
+        if not keep_geometry:
+            window.configure(x=0, y=0, width=930, height=610)
         window.set_input_focus(X.RevertToParent, X.CurrentTime)
         x.sync()
         return process, window
@@ -1288,6 +1289,8 @@ def exercise(binary, directory, cleanup, mode=None):
     )
     assert "proof" not in rex("capture", "--trim", "-s", session, "-b", second)
     if mode == "--reopen":
+        from restore import check_restore
+
         client = until("registered workspace", lambda: client_id(process.pid))
         perform("client.setting.interface.active_panes.fade", value="off")
         until(
@@ -1304,6 +1307,7 @@ def exercise(binary, directory, cleanup, mode=None):
                 lambda: painted(left_color, 0) and painted(right_color, 465),
             )
         close_window(process, window)
+        check_restore(rex, session, workspace, close_window, client_id, until)
         return
     close_window(process, window)
     process, window = workspace("--session", session)

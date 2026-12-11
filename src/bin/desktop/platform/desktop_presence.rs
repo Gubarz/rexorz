@@ -350,9 +350,10 @@ fn activate(request: Request, cx: &mut App) {
                     .lease(&socket)
                     .is_some(),
                 pinned_tab: None,
+                restore_session: None,
             },
         );
-        if let Err(error) = crate::open_started_workspace(socket, false, None, work, cx) {
+        if let Err(error) = crate::open_started_workspace(socket, false, None, work, None, cx) {
             eprintln!("rexorz: {error:#}");
         }
     }
