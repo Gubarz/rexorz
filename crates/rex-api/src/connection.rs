@@ -1,3 +1,4 @@
+use crate::rpc::request_value;
 use crate::workspace::{SessionView, program_resume::ResumeRecords};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -731,42 +732,6 @@ async fn request(socket: &mut Socket, id: &str, method: &str, payload: Value) ->
     })
 }
 
-pub async fn call_api(
-    path: &Path,
-    method: &str,
-    session: Option<&str>,
-    mut args: Value,
-) -> Result<Value> {
-    ensure!(args.is_object(), "Rex API call requires an object payload");
-    let limit = match method {
-        "server.pairing.open" => 35,
-        method if method.starts_with("server.tailscale.") => 15,
-        _ => 5,
-    };
-    timeout(Duration::from_secs(limit), async {
-        let (mut socket, revision) =
-            control_socket_with_revision(path, "cli", "rexorz-plugin").await?;
-        if let Some(session_id) = session {
-            args["session_id"] = json!(session_id);
-        }
-        revision::prepare(revision, method, &mut args)?;
-        if let Some(session_id) = session {
-            request_with_events(
-                &mut socket,
-                "attach",
-                "session.attach",
-                json!({"session_id": session_id}),
-                |_| {},
-            )
-            .await?;
-        }
-        let (_, value) = request_with_events(&mut socket, "1", method, args, |_| {}).await?;
-        Ok(value)
-    })
-    .await
-    .with_context(|| format!("timed out waiting for {method}"))?
-}
-
 pub async fn call_block_method<T: DeserializeOwned>(
     path: &Path,
     session: &str,
@@ -775,7 +740,7 @@ pub async fn call_block_method<T: DeserializeOwned>(
     args: impl Serialize,
 ) -> Result<T> {
     let args = serde_json::to_value(args).context("Encode Rex block arguments")?;
-    let reply = call_api(
+    let reply = request_value(
         path,
         method,
         Some(session),

@@ -150,7 +150,7 @@ impl Call {
     }
 
     async fn run(self) -> Result<Value> {
-        rex_client::connection::call_api(
+        rex_api::raw::call_api(
             &self.socket,
             &self.method,
             self.session_id.as_deref(),

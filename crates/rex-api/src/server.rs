@@ -1,6 +1,6 @@
 //! Server status and Tailscale control.
 
-use crate::connection::{call_api, revision};
+use crate::{connection::revision, rpc::request_value};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -173,7 +173,7 @@ pub enum TailscaleAction {
 }
 
 pub async fn server_status(socket: &Path) -> Result<ServerStatus> {
-    let reply = call_api(socket, "server.status", None, json!({})).await?;
+    let reply = request_value(socket, "server.status", None, json!({})).await?;
     Ok(ServerStatus::from_json(&reply))
 }
 
@@ -188,7 +188,7 @@ pub async fn tailscale_action(socket: &Path, action: TailscaleAction) -> Result<
         }
         TailscaleAction::Login => ("server.tailscale.login", json!({})),
     };
-    let reply = call_api(socket, method, None, args).await?;
+    let reply = request_value(socket, method, None, args).await?;
     Ok(TailscaleStatus::from_json(&reply["tailscale"]))
 }
 

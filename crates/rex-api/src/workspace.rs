@@ -1,10 +1,11 @@
 //! A local Rex workspace and its server-ordered sessions, windows and layers.
 use crate::connection::{
     Input, LocalPeer, PromptResponder, RequestRejected, Socket, TerminalData, WorkspaceControl,
-    call_api, control_socket_with_revision, local_peer, ownership_args, revision, ticket_args,
+    control_socket_with_revision, local_peer, ownership_args, revision, ticket_args,
 };
 use crate::history::{HistoryAction, Reversal, Walk};
 use crate::prompt::PromptEvent;
+use crate::rpc::request_value;
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Deserializer};
@@ -537,17 +538,17 @@ pub struct SessionView {
 }
 
 pub async fn list_sessions(socket: &Path) -> Result<Vec<SessionInfo>> {
-    let mut reply = call_api(socket, "session.list", None, json!({})).await?;
+    let mut reply = request_value(socket, "session.list", None, json!({})).await?;
     sessions(&mut reply).context("Read Rex sessions")
 }
 
 pub async fn session_view(socket: &Path, session: &str) -> Result<SessionView> {
-    let reply = call_api(socket, "session.view", Some(session), json!({})).await?;
+    let reply = request_value(socket, "session.view", Some(session), json!({})).await?;
     serde_json::from_value(reply).context("Read Rex session view")
 }
 
 pub async fn destroy_session(socket: &Path, session: &str) -> Result<()> {
-    call_api(socket, "session.destroy", Some(session), json!({})).await?;
+    request_value(socket, "session.destroy", Some(session), json!({})).await?;
     Ok(())
 }
 

@@ -6,6 +6,12 @@ pub mod files;
 pub mod history;
 pub mod ports;
 pub mod prompt;
+pub mod raw {
+    //! Untyped RPCs for plugin dispatch and protocol tests.
+
+    pub use crate::rpc::request_value as call_api;
+}
+mod rpc;
 pub mod server;
 pub mod server_executable;
 #[cfg(windows)]
