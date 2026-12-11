@@ -8,7 +8,7 @@ pub(super) struct CloseConfirmation {
     pub(super) detail: String,
     commands: WorkspaceCommands,
     request: Option<PerformRequest>,
-    action: LayoutAction,
+    action: WorkspaceAction,
 }
 
 impl CloseConfirmation {
@@ -105,18 +105,18 @@ impl WorkspaceUi {
             .as_ref()
             .and_then(|state| state.session_view(&session))
             .is_some_and(|view| view.windows.is_empty());
-        let close = LayoutAction::CloseSession {
+        let close = WorkspaceAction::Layout(LayoutAction::CloseSession {
             session,
             confirmed: empty.then(HashSet::new),
-        };
+        });
         if !self.confirm_bulk_close(&close, always_confirm && !empty, window, cx) {
-            self.send(WorkspaceAction::Layout(close), cx);
+            self.send(close, cx);
         }
     }
 
     pub(super) fn confirm_bulk_close(
         &mut self,
-        action: &LayoutAction,
+        action: &WorkspaceAction,
         always_confirm: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -133,24 +133,31 @@ impl WorkspaceUi {
     fn confirm_close_on(
         &mut self,
         host_id: HostId,
-        action: &LayoutAction,
+        action: &WorkspaceAction,
         always_confirm: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        use WorkspaceAction::{CloseBlock, CloseWindow, Layout};
         let (question, button) = match action {
-            LayoutAction::Tabs {
+            CloseBlock(_) => ("Close this pane?", "Close Pane"),
+            CloseWindow(_) => ("Close this tab?", "Close Tab"),
+            Layout(LayoutAction::Tabs {
                 windows,
                 operation: TabOperation::Close(_),
                 ..
-            } if windows.len() == 1 => ("Close this tab?", "Close Tab"),
-            LayoutAction::Tabs {
+            }) if windows.len() == 1 => ("Close this tab?", "Close Tab"),
+            Layout(LayoutAction::Tabs {
                 operation: TabOperation::Close(_),
                 ..
-            } => ("Close these tabs?", "Close Tabs"),
-            LayoutAction::CloseSession { .. } => ("Close this session?", "Close Session"),
-            LayoutAction::CloseOtherTabs { .. } => ("Close the other tabs?", "Close Other Tabs"),
-            LayoutAction::CloseOtherPanes { .. } => ("Close the other panes?", "Close Other Panes"),
+            }) => ("Close these tabs?", "Close Tabs"),
+            Layout(LayoutAction::CloseSession { .. }) => ("Close this session?", "Close Session"),
+            Layout(LayoutAction::CloseOtherTabs { .. }) => {
+                ("Close the other tabs?", "Close Other Tabs")
+            }
+            Layout(LayoutAction::CloseOtherPanes { .. }) => {
+                ("Close the other panes?", "Close Other Panes")
+            }
             _ => return false,
         };
         let Some(host) = self
@@ -163,14 +170,35 @@ impl WorkspaceUi {
             return false;
         };
         let view = match action {
-            LayoutAction::CloseSession { session, .. } | LayoutAction::Tabs { session, .. } => {
-                state.session_view(session)
-            }
+            Layout(
+                LayoutAction::CloseSession { session, .. } | LayoutAction::Tabs { session, .. },
+            ) => state.session_view(session),
             _ => state.view.as_ref(),
         };
-        let Some((view, targets)) = view.and_then(|v| Some((v, action.close_candidates(v).ok()?)))
-        else {
-            return false;
+        let Some(view) = view else { return false };
+        let targets = match action {
+            Layout(layout) => {
+                let Ok(targets) = layout.close_candidates(view) else {
+                    return false;
+                };
+                targets
+            }
+            CloseBlock(_) | CloseWindow(_) => view
+                .windows
+                .iter()
+                .flat_map(|tab| {
+                    tab.layers
+                        .iter()
+                        .flat_map(|l| &l.blocks)
+                        .map(|block| (tab.window_id.as_str(), block))
+                })
+                .filter(|(tab, block)| match action {
+                    CloseBlock(id) => block.block_id == *id,
+                    CloseWindow(id) => *tab == id,
+                    _ => false,
+                })
+                .collect(),
+            _ => return false,
         };
         let current_host = self.connection.identity.id == host_id;
         let active = current_host
@@ -180,12 +208,17 @@ impl WorkspaceUi {
         let output = host.pane_registry.output_watches.get(&view.session_id);
         let activity = targets.iter().find_map(|(tab, block)| {
             let background = active != Some(*tab);
-            if matches!(action, LayoutAction::Tabs { .. }) && !background {
-                return None;
-            }
             let message = match state.pane_status(block) {
                 Some("working") => "is still working",
                 Some("blocked") => "is waiting on a response",
+                _ if !background
+                    && matches!(
+                        action,
+                        CloseWindow(_) | CloseBlock(_) | Layout(LayoutAction::Tabs { .. })
+                    ) =>
+                {
+                    return None;
+                }
                 _ if host.activity.tab_has_unseen_activity(tab) => {
                     "has unread activity in this tab"
                 }
@@ -212,20 +245,23 @@ impl WorkspaceUi {
         } else {
             activity.unwrap_or_default()
         };
-        let original: HashSet<_> = targets
-            .into_iter()
-            .map(|(_, b)| b.block_id.clone())
-            .collect();
         let mut action = action.clone();
-        match &mut action {
+        if let Layout(
             LayoutAction::Tabs {
                 operation: TabOperation::Close(confirmed),
                 ..
             }
             | LayoutAction::CloseOtherTabs { confirmed, .. }
             | LayoutAction::CloseSession { confirmed, .. }
-            | LayoutAction::CloseOtherPanes { confirmed, .. } => *confirmed = Some(original),
-            _ => return false,
+            | LayoutAction::CloseOtherPanes { confirmed, .. },
+        ) = &mut action
+        {
+            *confirmed = Some(
+                targets
+                    .into_iter()
+                    .map(|(_, b)| b.block_id.clone())
+                    .collect(),
+            );
         }
         let commands = host.session.commands.clone();
         self.open_sheet(Sheet::ConfirmClose, String::new(), window, cx);
@@ -272,26 +308,26 @@ impl WorkspaceUi {
         }) {
             return;
         }
-        let action = LayoutAction::Tabs {
+        let action = WorkspaceAction::Layout(LayoutAction::Tabs {
             session,
             windows,
             operation: TabOperation::Close(None),
-        };
+        });
         if self.confirm_close_on(host_id, &action, false, window, cx) {
             return;
         }
         if host_id == self.connection.identity.id {
-            return self.send(WorkspaceAction::Layout(action), cx);
+            return self.send(action, cx);
         }
         if let Some(host) = self.host_connection_mut(host_id) {
             let clear_selection = matches!(&action,
-                LayoutAction::Tabs { session, .. } if host.session.tab_selection.is_session(session)
+                WorkspaceAction::Layout(LayoutAction::Tabs { session, .. }) if host.session.tab_selection.is_session(session)
             );
             if host
                 .session
                 .commands
                 .as_ref()
-                .is_none_or(|commands| commands.send(WorkspaceAction::Layout(action)).is_err())
+                .is_none_or(|commands| commands.send(action).is_err())
             {
                 self.connection.session.notice = Some("Rex disconnected".into());
             } else if clear_selection {
@@ -360,7 +396,7 @@ impl WorkspaceUi {
             && approved
         {
             let request = confirmation.request.take();
-            let action = WorkspaceAction::Layout(confirmation.action.clone());
+            let action = confirmation.action.clone();
             let result = match &request {
                 Some(request) => confirmation
                     .commands
@@ -601,8 +637,9 @@ impl WorkspaceUi {
             }
             _ => return false,
         };
+        let mutation = WorkspaceAction::Layout(mutation);
         if !self.confirm_bulk_close(&mutation, false, window, cx) {
-            self.send(WorkspaceAction::Layout(mutation), cx);
+            self.send(mutation, cx);
         }
         true
     }

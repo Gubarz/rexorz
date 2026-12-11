@@ -350,7 +350,12 @@ impl WorkspaceUi {
                     let windows = self.tab_group(&session, &id);
                     self.close_tabs(session, windows, window, cx);
                 }
-                MenuTarget::Pane { id, .. } => self.send(WorkspaceAction::CloseBlock(id), cx),
+                MenuTarget::Pane { id, .. } => {
+                    let close = WorkspaceAction::CloseBlock(id);
+                    if !self.confirm_bulk_close(&close, false, window, cx) {
+                        self.send(close, cx);
+                    }
+                }
             },
             Command::Move(down) => {
                 let (Some(state), Some(session)) =

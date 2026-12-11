@@ -806,6 +806,13 @@ impl WorkspaceUi {
             },
             _ => return,
         };
+        if matches!(
+            wire,
+            WorkspaceAction::CloseBlock(_) | WorkspaceAction::CloseWindow(_)
+        ) && self.confirm_bulk_close(&wire, false, window, cx)
+        {
+            return;
+        }
         if matches!(wire, WorkspaceAction::PerformServer { .. }) && !action.contains('.') {
             self.send_with_hosts(wire, self.lua_hosts(window, cx), cx);
         } else {

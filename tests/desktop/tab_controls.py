@@ -9,7 +9,7 @@ from time import monotonic, sleep
 from PIL import ImageGrab
 from Xlib import X, XK
 
-from prior_settings import settings_click, settings_words
+from prior_settings import settings_click, settings_words, words
 
 
 def check_tab_controls(
@@ -375,8 +375,68 @@ def check_tab_closes(
         )
         return tab["window_id"], first, second
 
+    def close_prompt_text():
+        geometry = window.get_geometry()
+        x, y = geometry.width // 2, geometry.height // 2
+        crop = ImageGrab.grab(
+            (x - 214, y - 60, x + 214, y + 57),
+            xdisplay=display.get_display_name(),
+        )
+        image = io.BytesIO()
+        crop.resize((1284, 351)).save(image, format="PNG")
+        text = subprocess.check_output(
+            ["tesseract", "stdin", "stdout", "--psm", "6"],
+            input=image.getvalue(),
+            stderr=subprocess.DEVNULL,
+        )
+        return text.lower()
+
+    def check_busy_close(state, warning):
+        perform("pane.split.right")
+        block = until(
+            "new pane focused",
+            lambda: b if (b := view()["focused_block_id"]) != base_block else None,
+        )
+        rex(
+            "send",
+            "-s",
+            session,
+            "-b",
+            block,
+            f"printf '\\033]7501;state={state}\\007'; sleep 30\n",
+        )
+        width = window.get_geometry().width
+        until(
+            f"pane header shows {state}",
+            lambda: any(
+                word == state for word, _, _ in words((width // 2, 42, width, 80))
+            ),
+        )
+
+        def busy_prompt():
+            assert block in live_blocks(), f"{state} pane closed without confirmation"
+            return warning in close_prompt_text()
+
+        key("Super_L", "w")
+        until(f"close warning for {state} pane", busy_prompt)
+        key("Escape")
+        until("Escape dismisses the pane warning", lambda: not busy_prompt())
+        assert view()["focused_block_id"] == block
+        key("Super_L", "w")
+        until("canceled close leaves the program busy", busy_prompt)
+        key("Tab")
+        key("Return")
+        until(
+            f"confirmed close removes only the {state} pane",
+            lambda: live_blocks() == {base_block}
+            and view()["focused_block_id"] == base_block,
+        )
+
     original = view()
     base, base_block = original["window_id"], original["focused_block_id"]
+    check_busy_close("working", b"still working")
+    check_busy_close("blocked", b"waiting on a response")
+
     rex("window", "rename", "-s", session, base, "One")
     background, bg_left, bg_right = split_tab("Two")
     active, active_left, active_right = split_tab("Three")
@@ -589,20 +649,7 @@ def check_tab_closes(
 
     def unseen_prompt():
         assert unread_tab in order(), "background tab closed without confirmation"
-        geometry = window.get_geometry()
-        x, y = geometry.width // 2, geometry.height // 2
-        crop = ImageGrab.grab(
-            (x - 214, y - 60, x + 214, y + 57),
-            xdisplay=display.get_display_name(),
-        )
-        image = io.BytesIO()
-        crop.resize((1284, 351)).save(image, format="PNG")
-        text = subprocess.check_output(
-            ["tesseract", "stdin", "stdout", "--psm", "6"],
-            input=image.getvalue(),
-            stderr=subprocess.DEVNULL,
-        )
-        return b"has unseen terminal output" in text.lower()
+        return b"has unseen terminal output" in close_prompt_text()
 
     close_point = buttons(2)[1]
     settings_click(display, *close_point)
