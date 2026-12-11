@@ -148,22 +148,19 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .or_else(|| self.marked.take())
-            .unwrap_or_else(|| self.selection.clone());
-        let text = if self.multiline.is_some() {
-            text.replace("\r\n", "\n").replace('\r', "\n")
-        } else {
-            text.replace(['\r', '\n'], " ")
-        };
-        let composing = selected.is_some();
-        let (span, selection) = replace_utf16(&mut self.value, range, &text, selected.flatten());
-        self.marked = composing.then_some(span);
-        self.selection = selection;
+        apply_text_edit(
+            &mut self.value,
+            &mut self.marked,
+            &mut self.selection,
+            self.multiline.is_some(),
+            range,
+            text,
+            selected,
+        );
         self.reversed = false;
         self.error = None;
         self.follow_cursor();
-        if !composing {
+        if self.marked.is_none() {
             self.changed(window, cx);
         }
         cx.notify();
@@ -905,4 +902,124 @@ pub(crate) fn paint_field(
         }
     });
     layout
+}
+
+fn apply_text_edit(
+    value: &mut String,
+    marked: &mut Option<Range<usize>>,
+    selection: &mut Range<usize>,
+    multiline: bool,
+    range: Option<Range<usize>>,
+    text: &str,
+    selected: Option<Option<Range<usize>>>,
+) {
+    let range = range
+        .or_else(|| marked.take())
+        .unwrap_or_else(|| selection.clone());
+    let text = if multiline {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text.replace(['\r', '\n'], " ")
+    };
+    let composing = selected.is_some();
+    let (span, next_selection) = replace_utf16(value, range, &text, selected.flatten());
+    *marked = (composing && !span.is_empty()).then_some(span);
+    *selection = next_selection;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mark(
+        value: &mut String,
+        marked: &mut Option<Range<usize>>,
+        selection: &mut Range<usize>,
+        text: &str,
+        caret: Option<Range<usize>>,
+    ) {
+        apply_text_edit(value, marked, selection, false, None, text, Some(caret));
+    }
+
+    fn commit(
+        value: &mut String,
+        marked: &mut Option<Range<usize>>,
+        selection: &mut Range<usize>,
+        text: &str,
+    ) {
+        apply_text_edit(value, marked, selection, false, None, text, None);
+    }
+
+    fn end_composition(
+        value: &mut String,
+        marked: &mut Option<Range<usize>>,
+        selection: &mut Range<usize>,
+    ) {
+        if marked.is_some() {
+            commit(value, marked, selection, "");
+        }
+    }
+
+    #[test]
+    fn end_composition_before_commit_does_not_duplicate_korean_syllable() {
+        let mut value = "ab".to_owned();
+        let mut marked = None;
+        let mut selection = 1..1;
+
+        mark(&mut value, &mut marked, &mut selection, "가", Some(1..1));
+        assert_eq!(value, "a가b");
+        assert_eq!(marked, Some(1..2));
+
+        // Microsoft Korean IME can deliver WM_IME_ENDCOMPOSITION before the commit text.
+        end_composition(&mut value, &mut marked, &mut selection);
+        assert_eq!(value, "ab");
+        assert_eq!(marked, None);
+        assert_eq!(selection, 1..1);
+
+        commit(&mut value, &mut marked, &mut selection, "가");
+        assert_eq!(value, "a가b");
+        assert_eq!(marked, None);
+        assert_eq!(selection, 2..2);
+    }
+
+    #[test]
+    fn canceled_composition_removes_preedit_and_preserves_unmarked_selection() {
+        let mut value = "hello".to_owned();
+        let mut marked = None;
+        let mut selection = 5..5;
+
+        mark(&mut value, &mut marked, &mut selection, "か", Some(1..1));
+        assert_eq!(value, "helloか");
+        end_composition(&mut value, &mut marked, &mut selection);
+        assert_eq!(value, "hello");
+        assert_eq!(marked, None);
+        assert_eq!(selection, 5..5);
+
+        // Once unmarked, an extra WM_IME_ENDCOMPOSITION must not delete selected text.
+        selection = 0..5;
+        end_composition(&mut value, &mut marked, &mut selection);
+        assert_eq!(value, "hello");
+        assert_eq!(selection, 0..5);
+    }
+
+    #[test]
+    fn simultaneous_result_and_next_composition_keeps_both_syllables() {
+        let mut value = String::new();
+        let mut marked = None;
+        let mut selection = 0..0;
+
+        mark(&mut value, &mut marked, &mut selection, "간", Some(1..1));
+        commit(&mut value, &mut marked, &mut selection, "가");
+        mark(&mut value, &mut marked, &mut selection, "나", Some(1..1));
+
+        assert_eq!(value, "가나");
+        assert_eq!(marked, Some(1..2));
+        assert_eq!(selection, 2..2);
+
+        // Backspacing the final jamo clears marked state rather than leaving an empty range.
+        mark(&mut value, &mut marked, &mut selection, "", None);
+        assert_eq!(value, "가");
+        assert_eq!(marked, None);
+        assert_eq!(selection, 1..1);
+    }
 }
