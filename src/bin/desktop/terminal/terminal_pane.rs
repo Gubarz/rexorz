@@ -457,17 +457,16 @@ impl TerminalPane {
                                 pane.copied_at = Some(std::time::Instant::now());
                             }
                             Update::MouseClipboard(text) => pane.copy_mouse_selection(text, cx),
-                            Update::ProgramClipboard(write) => {
+                            Update::ProgramClipboard(text, received) => {
                                 if !pane.read_only
                                     && pane.visible
                                     && pane.last_focus == Some(true)
-                                    && pane.focus_changed_at <= write.received
+                                    && pane.focus_changed_at <= received
+                                    && pane.copied_at.is_none_or(|at| at <= received)
                                     && pane.focus.is_focused(window)
                                     && window.is_window_active()
                                 {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        write.text.clone(),
-                                    ));
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                                 }
                                 return;
                             }

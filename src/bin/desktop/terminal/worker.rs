@@ -123,7 +123,7 @@ pub enum Update {
     CopyStopped(Option<String>),
     Clipboard(String),
     MouseClipboard(String),
-    ProgramClipboard(std::sync::Arc<rex_api::connection::TerminalClipboardWrite>),
+    ProgramClipboard(String, std::time::Instant),
     Frame(GridFrame),
     Progress(Option<TerminalProgress>),
     Session(String),
@@ -822,6 +822,7 @@ async fn follow(
         ),
     };
     let mut writes = (!read_only).then(|| events.subscribe());
+    let mut clipboard_read = futures_util::future::Fuse::terminated();
     let mut input_replies = FuturesOrdered::new();
     let mut closing = false;
     let mut data_closed = false;
@@ -882,10 +883,19 @@ async fn follow(
             }, if writes.is_some() => {
                 match write {
                     Ok(write) if visible && write.session == clipboard_session && write.block == clipboard_block => {
-                        output.send(Update::ProgramClipboard(write)).await?;
+                        // A newer write from this pane supersedes an unfinished transfer.
+                        clipboard_read = events.read(write).boxed().fuse();
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => writes = None,
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => (),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        clipboard_read = futures_util::future::Fuse::terminated();
+                    }
+                    Ok(_) => (),
+                }
+            }
+            result = &mut clipboard_read => {
+                if visible && let Some((text, received)) = result {
+                    output.send(Update::ProgramClipboard(text, received)).await?;
                 }
             }
             _ = frame_consumed.notified(), if frame_wake == FrameWake::WaitForSlot => {}
@@ -1070,7 +1080,10 @@ async fn follow(
             command = next_command(commands, &mut buffered_command), if !closing && input_replies.len() < MAX_PENDING_INPUTS => match command {
                 Some(Command::Visible(value)) => {
                     visible = value;
-                    if !visible { mouse_selection = None; }
+                    if !visible {
+                        mouse_selection = None;
+                        clipboard_read = futures_util::future::Fuse::terminated();
+                    }
                     // A quick visit to another tab shouldn't release and immediately reclaim
                     // size/theme on the remote PTY. Frames stop as soon as it leaves view.
                     release_at = (!visible && !read_only).then(|| time::Instant::now() + Duration::from_millis(250));
