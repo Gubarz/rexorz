@@ -341,6 +341,7 @@ impl WorkspaceUi {
             preset: self.keybind_preset,
             autostart: false,
             remote: lease.is_some(),
+            restore_session: super::restore::remote_session(window, canonical.as_deref(), cx),
             pinned_tab: None,
         };
         let work = WorkspaceWorker::start(socket.clone(), session, read_only, launch)?;

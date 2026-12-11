@@ -3,6 +3,7 @@ use super::{Kind::*, Spec};
 pub(crate) const ICON_VISIBILITY: &str = "client.setting.interface.app_icon.show_app_icon";
 pub(crate) const ICON_SELECTION: &str = "client.setting.interface.app_icon.selection";
 pub(crate) const SHOW_WINDOW: &str = "client.setting.interface.launch.show_window";
+pub(crate) const RESTORE_WINDOWS: &str = "client.setting.interface.launch.restore_windows";
 pub(crate) const LINKS: &str = "client.setting.terminal.links.custom_schemes";
 pub(crate) const RECENTS: &str = "client.setting.terminal.path_browser.recent_paths";
 
@@ -21,6 +22,7 @@ pub(crate) const SPECS: &[Spec] = &[
         ),
     ),
     Spec::new(SHOW_WINDOW, "Show Window on Launch", Bool(true)),
+    Spec::new(RESTORE_WINDOWS, "Restore Windows on Launch", Bool(true)),
     Spec::new(
         LINKS,
         "Links That Open Apps",
@@ -32,7 +34,7 @@ pub(crate) const SPECS: &[Spec] = &[
 pub(crate) fn general_section(id: &str) -> Option<&'static str> {
     match id {
         ICON_SELECTION | ICON_VISIBILITY => Some("App Icon"),
-        SHOW_WINDOW => Some("Launch"),
+        SHOW_WINDOW | RESTORE_WINDOWS => Some("Launch"),
         _ => None,
     }
 }

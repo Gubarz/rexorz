@@ -330,6 +330,7 @@ pub(crate) struct WorkspaceLaunch {
     pub autostart: bool,
     pub remote: bool,
     pub pinned_tab: Option<String>,
+    pub restore_session: Option<String>,
 }
 
 impl WorkspaceWorker {
@@ -459,6 +460,8 @@ async fn maintain(
                         workspace
                             .configure_keys(load_keymap(launch.preset, updates).await?)
                             .await?;
+                    } else if preferred_session.is_none() {
+                        restore_session(&mut workspace, launch.restore_session.as_deref()).await?;
                     }
                     connected_before = true;
                     retry = MIN_RETRY;
