@@ -76,23 +76,25 @@ impl WorkspaceUi {
 
     pub(super) fn session_menu_rows(&self) -> Vec<Choice> {
         let mut hosts: Vec<_> = self.host_connections().collect();
-        hosts.sort_unstable_by_key(|host| host.id.0);
+        hosts.sort_unstable_by_key(|host| host.identity.id.0);
         let mut rows = Vec::new();
         for host in hosts {
-            let name = if host.local_connection {
+            let name = if host.identity.is_local() {
                 "This computer"
             } else {
-                host.host.as_str()
+                host.identity.name.as_str()
             };
             let can_create = self.can_use_sidebar_host_action(host, SidebarHostAction::NewSession);
-            let header = json!({"id":host.id.0,"name":name,"local":host.local_connection,"can_create":can_create});
+            let header = json!({"id":host.identity.id.0,"name":name,"local":host.identity.is_local(),"can_create":can_create});
             let sessions = host
+                .session
                 .state
                 .as_ref()
                 .map_or(&[][..], |state| state.sessions.as_slice());
             for (i, session) in sessions.iter().enumerate() {
-                let active = self.connection.id == host.id
+                let active = self.connection.identity.id == host.identity.id
                     && host
+                        .session
                         .state
                         .as_ref()
                         .and_then(|state| state.view.as_ref())
@@ -146,7 +148,7 @@ impl WorkspaceUi {
         } else if let Some(session) = row.args["session_id"].as_str() {
             self.close_sheet(window, cx);
             self.select_attached_host(id, window, cx);
-            if self.connection.id == id {
+            if self.connection.identity.id == id {
                 self.send(WorkspaceAction::SelectSession(session.into()), cx);
             }
         }

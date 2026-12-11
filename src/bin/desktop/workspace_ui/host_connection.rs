@@ -1,50 +1,116 @@
-use super::*;
-use crate::hosts::{RemoteHost, RemoteHosts};
-use gpui::{App, Task};
-use rex_api::prompt::{PromptAnswer, PromptEvent};
+use super::{
+    ActivityChanged, Picker, Sheet, TerminalPane, WorkspaceUi, activity, browser, floating,
+    script_prompt, tab_groups,
+};
+use crate::{
+    hosts::{RemoteHost, RemoteHosts},
+    preferences::{KeybindPreset, Preferences},
+    workspace_keys::WorkspaceKeymap,
+    workspace_worker::{WorkspaceCommands, WorkspaceStartup, WorkspaceUpdate, WorkspaceWorker},
+};
+use gpui::{App, AppContext, BorrowAppContext, Context, Entity, Task, Window};
+use rex_api::{
+    prompt::{PromptAnswer, PromptEvent},
+    workspace::{WorkspaceAction, WorkspaceState},
+};
 use rex_client::remote::hosts::desktop_address;
-use std::{path::Path, rc::Rc, sync::Arc};
+use serde_json::Value;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct HostId(pub u64);
 
 pub(crate) struct HostConnection {
+    pub(super) port_forwards: Entity<crate::forwards::Forwards>,
+    pub(super) activity: activity::Activity,
+    pub(super) pane_registry: PaneRegistry,
+    pub(super) session: ConnectionSession,
+    prompts: PromptQueue,
+    pub(super) collapsed: bool,
+    // The remote lease must outlive the worker and pane connections.
+    pub(super) identity: HostIdentity,
+}
+
+pub(super) struct HostIdentity {
     pub(super) id: HostId,
     pub(super) canonical_key: String,
-    pub(super) host: String,
+    pub(super) name: String,
     pub(super) socket: PathBuf,
     pub(super) read_only: bool,
-    pub(super) local_connection: bool,
-    pub(super) port_forwards: Entity<crate::forwards::Forwards>,
-    pub(super) detached: HashMap<String, gpui::WindowHandle<WorkspaceUi>>,
-    pub(super) activity: activity::Activity,
+    lease: Option<Rc<RemoteHost>>,
+}
+
+impl HostIdentity {
+    pub(super) fn is_local(&self) -> bool {
+        self.lease.is_none()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ConnectionSession {
     pub(super) tab_selection: tab_groups::Selection,
     pub(super) state: Option<WorkspaceState>,
-    pub(super) panes: HashMap<String, Entity<TerminalPane>>,
-    pub(super) output_watches: HashMap<String, HashMap<String, Arc<crate::worker::OutputWatch>>>,
-    pub(super) recent_panes: VecDeque<String>,
-    pub(super) saved_screens: VecDeque<(String, crate::grid::GridFrame)>,
-    pub(super) pane_errors: HashMap<String, String>,
     pub(super) pending_focus: PendingFocus,
     pub(super) observer_tab: Option<String>,
     pub(super) observer_pane: Option<String>,
     pub(super) focused: Option<String>,
-    pub(super) worker: Option<WorkspaceWorker>,
+    worker: Option<WorkspaceWorker>,
     pub(super) commands: Option<WorkspaceCommands>,
     pub(super) notice: Option<String>,
     pub(super) keys: WorkspaceKeymap,
+    select_on_connect: Option<String>,
+    pending_defaults: Option<KeybindPreset>,
+    pending_shortcuts: Option<Value>,
+    update_task: Option<Task<()>>,
+}
+
+#[derive(Default)]
+pub(super) struct PendingFocus {
+    pub(super) tab: Option<String>,
+    pub(super) pane: Option<String>,
+    pub(super) request: u64,
+}
+
+#[derive(Default)]
+pub(super) struct PaneRegistry {
+    pub(super) detached: HashMap<String, gpui::WindowHandle<WorkspaceUi>>,
+    pub(super) terminals: HashMap<String, Entity<TerminalPane>>,
+    pub(super) output_watches: HashMap<String, HashMap<String, Arc<crate::worker::OutputWatch>>>,
+    pub(super) recent_panes: VecDeque<String>,
+    pub(super) saved_screens: VecDeque<(String, crate::grid::GridFrame)>,
+    pub(super) pane_errors: HashMap<String, String>,
     pub(super) floating_restore: HashMap<String, floating::SnapRestore>,
     pub(super) manual_splits: HashSet<String>,
     pub(super) browsers: HashMap<String, Entity<browser::BrowserPane>>,
     pub(super) browser_titles: HashMap<String, String>,
-    pub(super) collapsed: bool,
-    select_on_connect: Option<String>,
-    pending_defaults: Option<KeybindPreset>,
-    pending_shortcuts: Option<Value>,
-    deferred_prompts: VecDeque<PromptEvent>,
-    suspended_prompt: Option<(script_prompt::ScriptPrompt, Picker)>,
-    update_task: Option<Task<()>>,
-    _lease: Option<Rc<RemoteHost>>,
+}
+
+#[derive(Default)]
+struct PromptQueue {
+    deferred: VecDeque<PromptEvent>,
+    suspended: Option<(script_prompt::ScriptPrompt, Picker)>,
+}
+
+impl PromptQueue {
+    fn defer(&mut self, event: PromptEvent, commands: Option<&WorkspaceCommands>) {
+        if self.deferred.len() < 64 {
+            self.deferred.push_back(event);
+        } else if let PromptEvent::Requested(request) = event
+            && let Some(commands) = commands
+        {
+            let _ = commands.reply_prompt(request.call_id, PromptAnswer::Cancel);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.deferred.clear();
+        self.suspended = None;
+    }
 }
 
 impl HostConnection {
@@ -59,49 +125,58 @@ impl HostConnection {
             .as_ref()
             .and_then(|remote| desktop_address(remote.endpoint()).ok())
             .unwrap_or_else(|| socket.to_string_lossy().into_owned());
-        let host = crate::workspace_host(&socket, cx);
+        let name = crate::workspace_host(&socket, cx);
         let port_forwards = cx.new(|cx| crate::forwards::Forwards::new(socket.clone(), cx));
         cx.observe(&port_forwards, |_, _, cx| cx.notify()).detach();
         Self {
-            id,
-            socket,
-            canonical_key,
-            host,
-            read_only,
             port_forwards,
-            local_connection: lease.is_none(),
-            detached: HashMap::new(),
             activity: Default::default(),
-            tab_selection: Default::default(),
-            state: None,
-            panes: HashMap::new(),
-            output_watches: HashMap::new(),
-            recent_panes: VecDeque::new(),
-            saved_screens: VecDeque::new(),
-            pane_errors: HashMap::new(),
-            pending_focus: Default::default(),
-            observer_tab: None,
-            observer_pane: None,
-            worker: None,
-            commands: None,
-            notice: None,
-            focused: None,
-            keys: Default::default(),
-            floating_restore: HashMap::new(),
-            manual_splits: HashSet::new(),
-            browsers: HashMap::new(),
-            browser_titles: HashMap::new(),
+            pane_registry: PaneRegistry::default(),
+            session: ConnectionSession::default(),
+            prompts: PromptQueue::default(),
             collapsed: false,
-            select_on_connect: None,
-            pending_defaults: None,
-            pending_shortcuts: None,
-            deferred_prompts: VecDeque::new(),
-            suspended_prompt: None,
-            update_task: None,
-            _lease: lease,
+            identity: HostIdentity {
+                id,
+                socket,
+                canonical_key,
+                name,
+                read_only,
+                lease,
+            },
         }
     }
 
+    pub(super) fn bind_worker(
+        &mut self,
+        result: anyhow::Result<WorkspaceStartup>,
+        window: &mut Window,
+        cx: &mut Context<WorkspaceUi>,
+    ) {
+        let (worker, updates) = match result {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.session.notice = Some(format!("{error:#}"));
+                return;
+            }
+        };
+        let id = self.identity.id;
+        self.session.worker = Some(worker);
+        self.session.update_task = Some(cx.spawn_in(window, async move |view, cx| {
+            while let Ok(update) = updates.recv().await {
+                if view
+                    .update_in(cx, |ui, window, cx| {
+                        ui.route_host_update(id, update, window, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+}
+
+impl ConnectionSession {
     pub(super) fn complete_connection(&mut self, commands: WorkspaceCommands, cx: &App) {
         commands.set_undo_close_seconds(cx.global::<Preferences>().undo_close_seconds());
         if let Some(session) = self.select_on_connect.take() {
@@ -137,39 +212,12 @@ impl HostConnection {
             self.pending_shortcuts = Some(overrides);
         }
     }
+}
 
-    pub(super) fn bind_worker(
-        &mut self,
-        result: anyhow::Result<crate::workspace_worker::WorkspaceStartup>,
-        window: &mut Window,
-        cx: &mut Context<WorkspaceUi>,
-    ) {
-        let (worker, updates) = match result {
-            Ok(pair) => pair,
-            Err(error) => {
-                self.notice = Some(format!("{error:#}"));
-                return;
-            }
-        };
-        let id = self.id;
-        self.worker = Some(worker);
-        self.update_task = Some(cx.spawn_in(window, async move |view, cx| {
-            while let Ok(update) = updates.recv().await {
-                if view
-                    .update_in(cx, |ui, window, cx| {
-                        ui.route_host_update(id, update, window, cx)
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
-    }
-
-    fn keep_panes(&mut self, remaining: &mut usize, cx: &mut App) {
-        let view = self.state.as_ref().and_then(|state| state.view.as_ref());
-        let active = self
+impl PaneRegistry {
+    fn keep_panes(&mut self, session: &ConnectionSession, remaining: &mut usize, cx: &mut App) {
+        let view = session.state.as_ref().and_then(|state| state.view.as_ref());
+        let active = session
             .observer_tab
             .as_ref()
             .or_else(|| view.and_then(|view| view.active_window_id.as_ref()));
@@ -180,16 +228,16 @@ impl HostConnection {
             .flat_map(|tab| &tab.layers)
             .flat_map(|layer| &layer.blocks)
             .map(|block| &block.block_id);
-        let order = self
+        let order = session
             .focused
             .iter()
             .chain(visible)
             .chain(self.recent_panes.iter())
-            .chain(self.panes.keys())
-            .filter(|id| self.panes.contains_key(*id))
+            .chain(self.terminals.keys())
+            .filter(|id| self.terminals.contains_key(*id))
             .cloned();
         let keep = warm_selection(order, remaining);
-        self.panes.retain(|id, pane| {
+        self.terminals.retain(|id, pane| {
             if keep.contains(id) {
                 return true;
             }
@@ -220,13 +268,13 @@ impl WorkspaceUi {
     pub(super) fn host_connection_mut(&mut self, id: HostId) -> Option<&mut HostConnection> {
         std::iter::once(&mut self.connection)
             .chain(&mut self.hosts)
-            .find(|host| host.id == id)
+            .find(|host| host.identity.id == id)
     }
 
     pub(super) fn attached_host(&self, socket: &Path, read_only: bool) -> Option<HostId> {
         self.host_connections()
-            .find(|host| host.socket == socket && host.read_only == read_only)
-            .map(|host| host.id)
+            .find(|host| host.identity.socket == socket && host.identity.read_only == read_only)
+            .map(|host| host.identity.id)
     }
 
     pub(crate) fn open_host_here(
@@ -248,17 +296,18 @@ impl WorkspaceUi {
         let existing = self
             .host_connections()
             .find(|host| {
-                host.read_only == read_only
-                    && (host.socket == socket || canonical.as_ref() == Some(&host.canonical_key))
+                host.identity.read_only == read_only
+                    && (host.identity.socket == socket
+                        || canonical.as_ref() == Some(&host.identity.canonical_key))
             })
-            .map(|host| host.id);
+            .map(|host| host.identity.id);
         if let Some(id) = existing {
             self.select_attached_host(id, window, cx);
             if let Some(session) = session {
-                if self.connection.commands.is_some() {
+                if self.connection.session.commands.is_some() {
                     self.send(WorkspaceAction::SelectSession(session), cx);
                 } else {
-                    self.connection.select_on_connect = Some(session);
+                    self.connection.session.select_on_connect = Some(session);
                 }
             }
             return Ok(());
@@ -295,7 +344,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.hosts.iter().position(|host| host.id == id) else {
+        let Some(index) = self.hosts.iter().position(|host| host.identity.id == id) else {
             return;
         };
         if !restoring_history {
@@ -311,7 +360,7 @@ impl WorkspaceUi {
             .as_ref()
             .is_some_and(|picker| picker.kind == Sheet::Prompt)
         {
-            self.connection.suspended_prompt = self.prompt.take().zip(self.picker.take());
+            self.connection.prompts.suspended = self.prompt.take().zip(self.picker.take());
         } else {
             self.close_sheet(window, cx);
         }
@@ -319,12 +368,12 @@ impl WorkspaceUi {
         self.context_menu = None;
         self.prompt = None;
         if let Some(request) = self.external_call.take()
-            && let Some(commands) = &self.connection.commands
+            && let Some(commands) = &self.connection.session.commands
         {
             let _ = commands.reply_perform(request.call_id, Err(("refused", "Switched hosts")));
         }
         self.clear_browsers(window, cx);
-        for pane in self.connection.panes.values() {
+        for pane in self.connection.pane_registry.terminals.values() {
             pane.update(cx, |pane, cx| {
                 pane.set_workspace_focus(false, window, cx);
                 pane.set_tab_visible(false, cx);
@@ -336,22 +385,22 @@ impl WorkspaceUi {
         let previous = std::mem::replace(&mut self.connection, next);
         self.hosts.insert(0, previous);
         self.prune_warm_hosts(cx);
-        self.connection.keys.reset();
-        self.connection.focused = None;
+        self.connection.session.keys.reset();
+        self.connection.session.focused = None;
         self.appearance.last_tab_in_strip = None;
         self.appearance.tab_scroll.set_offset(Default::default());
         crate::shortcuts::KeymapSnapshot::remove(cx.entity_id(), cx);
-        if let Some(snapshot) = self.connection.keys.snapshot() {
+        if let Some(snapshot) = self.connection.session.keys.snapshot() {
             crate::shortcuts::KeymapSnapshot::publish(cx.entity_id(), snapshot.clone(), cx);
         }
         crate::settings::update_workspace_target(self.settings_target(cx), cx);
         self.update_activity(window, cx);
         self.reconcile(window, cx);
-        if let Some((prompt, picker)) = self.connection.suspended_prompt.take() {
+        if let Some((prompt, picker)) = self.connection.prompts.suspended.take() {
             self.prompt = Some(prompt);
             self.picker = Some(picker);
         }
-        for event in std::mem::take(&mut self.connection.deferred_prompts) {
+        for event in std::mem::take(&mut self.connection.prompts.deferred) {
             self.handle_script_prompt(event, window, cx);
         }
         self.focus_terminal(window, cx);
@@ -367,22 +416,22 @@ impl WorkspaceUi {
     ) -> anyhow::Result<()> {
         self.navigation_history.cancel_step();
         if self.hosts.is_empty() {
-            if id != self.connection.id || self.connection.local_connection {
+            if id != self.connection.identity.id || self.connection.identity.is_local() {
                 return Ok(());
             }
             let local = rex_api::endpoint::local_socket(None)
                 .ok()
-                .filter(|socket| *socket != self.connection.socket);
+                .filter(|socket| *socket != self.connection.identity.socket);
             let Some(local) = local.filter(|_| self.pinned_tab.is_none()) else {
                 window.remove_window();
                 return Ok(());
             };
             self.open_host_here(local, None, false, false, window, cx)?;
         }
-        if id == self.connection.id {
-            self.select_attached_host(self.hosts[0].id, window, cx);
+        if id == self.connection.identity.id {
+            self.select_attached_host(self.hosts[0].identity.id, window, cx);
         }
-        if let Some(index) = self.hosts.iter().position(|host| host.id == id) {
+        if let Some(index) = self.hosts.iter().position(|host| host.identity.id == id) {
             drop(self.hosts.remove(index));
             self.update_activity(window, cx);
             cx.update_global::<ActivityChanged, _>(|_, _| ());
@@ -401,7 +450,8 @@ impl WorkspaceUi {
             0
         };
         for host in &mut self.hosts {
-            host.keep_panes(&mut remaining, cx);
+            host.pane_registry
+                .keep_panes(&host.session, &mut remaining, cx);
         }
     }
 
@@ -412,11 +462,11 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.connection.id == id {
+        if self.connection.identity.id == id {
             self.apply_host_update(update, window, cx);
             return;
         }
-        let Some(index) = self.hosts.iter().position(|host| host.id == id) else {
+        let Some(index) = self.hosts.iter().position(|host| host.identity.id == id) else {
             return;
         };
         if matches!(
@@ -428,30 +478,31 @@ impl WorkspaceUi {
         let host = &mut self.hosts[index];
         match update {
             WorkspaceUpdate::Connected { state, commands } => {
-                host.complete_connection(commands, cx);
+                host.session.complete_connection(commands, cx);
                 host.activity.last_event = 0;
-                host.keys.update(&state.keymap);
-                host.state = Some(state);
-                host.notice = None;
+                host.session.keys.update(&state.keymap);
+                host.session.state = Some(state);
+                host.session.notice = None;
             }
             WorkspaceUpdate::Snapshot(state) => {
-                host.keys.update(&state.keymap);
+                host.session.keys.update(&state.keymap);
                 let active = state.view.as_ref();
                 if host
+                    .session
                     .state
                     .as_ref()
                     .and_then(|state| state.view.as_ref())
                     .map(|view| &view.session_id)
                     != active.map(|view| &view.session_id)
                 {
-                    host.observer_tab = None;
-                    host.observer_pane = None;
-                    host.pending_focus.tab = None;
-                    host.pending_focus.pane = None;
-                    host.tab_selection.clear();
-                    host.recent_panes.clear();
-                    host.saved_screens.clear();
-                    host.pane_errors.clear();
+                    host.session.observer_tab = None;
+                    host.session.observer_pane = None;
+                    host.session.pending_focus.tab = None;
+                    host.session.pending_focus.pane = None;
+                    host.session.tab_selection.clear();
+                    host.pane_registry.recent_panes.clear();
+                    host.pane_registry.saved_screens.clear();
+                    host.pane_registry.pane_errors.clear();
                 }
                 let live = |id: &String| {
                     active.is_some_and(|view| {
@@ -462,20 +513,22 @@ impl WorkspaceUi {
                             .any(|pane| pane.block_id == *id)
                     })
                 };
-                host.panes.retain(|id, _| live(id));
-                host.output_watches.retain(|id, _| live(id));
-                host.tab_selection.prune(&state);
+                host.pane_registry.terminals.retain(|id, _| live(id));
+                host.pane_registry.output_watches.retain(|id, _| live(id));
+                host.session.tab_selection.prune(&state);
                 host.port_forwards
                     .update(cx, |forwards, cx| forwards.reconcile_sources(&state, cx));
-                host.state = Some(state);
+                host.session.state = Some(state);
             }
-            WorkspaceUpdate::FocusSettled { request } if host.pending_focus.request == request => {
-                host.pending_focus.tab = None;
-                host.pending_focus.pane = None;
+            WorkspaceUpdate::FocusSettled { request }
+                if host.session.pending_focus.request == request =>
+            {
+                host.session.pending_focus.tab = None;
+                host.session.pending_focus.pane = None;
                 return;
             }
             WorkspaceUpdate::Perform(request) => {
-                if let Some(commands) = &host.commands {
+                if let Some(commands) = &host.session.commands {
                     let _ = commands.reply_perform(
                         request.call_id,
                         Err((
@@ -487,18 +540,12 @@ impl WorkspaceUi {
                 return;
             }
             WorkspaceUpdate::Prompt(event) => {
-                if host.deferred_prompts.len() < 64 {
-                    host.deferred_prompts.push_back(event);
-                } else if let PromptEvent::Requested(request) = event
-                    && let Some(commands) = &host.commands
-                {
-                    let _ = commands.reply_prompt(request.call_id, PromptAnswer::Cancel);
-                }
+                host.prompts.defer(event, host.session.commands.as_ref());
                 return;
             }
             WorkspaceUpdate::BlockEvents(events) => {
                 cx.global::<crate::plugins::Plugins>()
-                    .dispatch_block_events(host.socket.clone(), events);
+                    .dispatch_block_events(host.identity.socket.clone(), events);
                 return;
             }
             WorkspaceUpdate::Notifications(events) => {
@@ -508,32 +555,31 @@ impl WorkspaceUi {
                 return;
             }
             WorkspaceUpdate::ConfigReloadFinished { call_id, outcome } => {
-                if let Some(commands) = &host.commands {
+                if let Some(commands) = &host.session.commands {
                     let reply = outcome
                         .as_ref()
                         .map(|()| Value::Null)
                         .map_err(|error| ("bad_config", error.as_str()));
                     let _ = commands.reply_perform(call_id, reply);
                 }
-                host.notice = outcome.err();
+                host.session.notice = outcome.err();
             }
-            WorkspaceUpdate::Error(message) => host.notice = Some(message),
+            WorkspaceUpdate::Error(message) => host.session.notice = Some(message),
             WorkspaceUpdate::Disconnected(message) => {
-                host.commands = None;
-                host.state = None;
-                host.panes.clear();
-                host.output_watches.clear();
-                host.tab_selection.clear();
-                host.saved_screens.clear();
-                host.pane_errors.clear();
-                host.recent_panes.clear();
-                host.browser_titles.clear();
-                host.pending_focus.tab = None;
-                host.pending_focus.pane = None;
-                host.deferred_prompts.clear();
-                host.suspended_prompt = None;
+                host.session.commands = None;
+                host.session.state = None;
+                host.pane_registry.terminals.clear();
+                host.pane_registry.output_watches.clear();
+                host.session.tab_selection.clear();
+                host.pane_registry.saved_screens.clear();
+                host.pane_registry.pane_errors.clear();
+                host.pane_registry.recent_panes.clear();
+                host.pane_registry.browser_titles.clear();
+                host.session.pending_focus.tab = None;
+                host.session.pending_focus.pane = None;
+                host.prompts.clear();
                 host.activity.disconnected(cx);
-                host.notice = Some(message);
+                host.session.notice = Some(message);
             }
             _ => return,
         }

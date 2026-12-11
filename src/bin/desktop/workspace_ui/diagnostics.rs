@@ -121,14 +121,16 @@ impl Report {
 
 impl WorkspaceUi {
     fn report(&self, cx: &App) -> Report {
-        let remote = cx.global::<RemoteHosts>().lease(&self.connection.socket);
+        let remote = cx
+            .global::<RemoteHosts>()
+            .lease(&self.connection.identity.socket);
         let endpoint = remote.as_ref().map(|host| host.endpoint());
         Report::new(
-            endpoint.unwrap_or(&self.connection.host),
+            endpoint.unwrap_or(&self.connection.identity.name),
             endpoint.is_some(),
-            self.connection.read_only,
+            self.connection.identity.read_only,
             cx.compositor_name(),
-            self.connection.state.as_ref(),
+            self.connection.session.state.as_ref(),
         )
     }
 
@@ -150,7 +152,7 @@ impl WorkspaceUi {
                 if let Err(error) = Diagnostics::open(&cx.entity(), self.report(cx), cx) {
                     let message = format!("Could not open Rexorz Diagnostics: {error}");
                     if let (Some(request), Some(commands)) =
-                        (self.external_call.take(), &self.connection.commands)
+                        (self.external_call.take(), &self.connection.session.commands)
                     {
                         let _ = commands
                             .reply_perform(request.call_id, Err(("action_failed", &message)));

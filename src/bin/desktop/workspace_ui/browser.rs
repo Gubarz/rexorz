@@ -541,7 +541,7 @@ async fn fetch_navigation(
 
 impl WorkspaceUi {
     pub(super) fn clear_browsers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for (_, pane) in self.connection.browsers.drain() {
+        for (_, pane) in self.connection.pane_registry.browsers.drain() {
             pane.update(cx, |pane, cx| pane.retire(Some(window), cx));
         }
     }
@@ -553,16 +553,17 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.connection.browsers.retain(|id, pane| {
+        self.connection.pane_registry.browsers.retain(|id, pane| {
             if visible.contains(id) {
                 return true;
             }
             pane.update(cx, |pane, cx| pane.retire(Some(window), cx));
             false
         });
-        if !self.connection.browser_titles.is_empty() {
+        if !self.connection.pane_registry.browser_titles.is_empty() {
             let live: HashSet<_> = self
                 .connection
+                .session
                 .state
                 .iter()
                 .flat_map(|state| {
@@ -578,21 +579,22 @@ impl WorkspaceUi {
                 .map(|block| block.block_id.as_str())
                 .collect();
             self.connection
+                .pane_registry
                 .browser_titles
                 .retain(|id, _| live.contains(id.as_str()));
         }
         let Some(session) = session else { return };
-        let origin = self.connection.id;
+        let origin = self.connection.identity.id;
         for id in visible {
-            if self.connection.browsers.contains_key(&id) {
+            if self.connection.pane_registry.browsers.contains_key(&id) {
                 continue;
             }
             let source = Source {
-                socket: self.connection.socket.clone(),
+                socket: self.connection.identity.socket.clone(),
                 session: session.to_owned(),
                 block: id.clone(),
-                read_only: self.connection.read_only,
-                remote: !self.connection.local_connection,
+                read_only: self.connection.identity.read_only,
+                remote: !self.connection.identity.is_local(),
             };
             let pane = cx.new(|cx| {
                 BrowserPane::new(
@@ -602,17 +604,28 @@ impl WorkspaceUi {
                     cx,
                 )
             });
-            self.connection.browsers.insert(id.clone(), pane.clone());
+            self.connection
+                .pane_registry
+                .browsers
+                .insert(id.clone(), pane.clone());
             cx.observe(&pane, move |ui, pane, cx| {
                 let Some(host) = ui.host_connection_mut(origin) else {
                     return;
                 };
-                if host.browsers.get(&id) != Some(&pane) {
+                if host.pane_registry.browsers.get(&id) != Some(&pane) {
                     return;
                 }
                 let title = pane.read(cx).title();
-                if host.browser_titles.get(&id).map(String::as_str) != Some(title) {
-                    host.browser_titles.insert(id.clone(), title.to_owned());
+                if host
+                    .pane_registry
+                    .browser_titles
+                    .get(&id)
+                    .map(String::as_str)
+                    != Some(title)
+                {
+                    host.pane_registry
+                        .browser_titles
+                        .insert(id.clone(), title.to_owned());
                     cx.notify();
                 }
             })
@@ -627,7 +640,7 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         for event in events {
-            if let Some(pane) = self.connection.browsers.get(&event.block) {
+            if let Some(pane) = self.connection.pane_registry.browsers.get(&event.block) {
                 pane.update(cx, |pane, cx| pane.event(event, window, cx));
             }
         }
@@ -637,7 +650,8 @@ impl WorkspaceUi {
 impl HostConnection {
     pub(super) fn browser_title<'a>(&'a self, block: &WorkspaceBlock) -> Option<&'a str> {
         (block.creator_name == CREATOR && !block.has_custom_label()).then(|| {
-            self.browser_titles
+            self.pane_registry
+                .browser_titles
                 .get(&block.block_id)
                 .map_or("Browser", String::as_str)
         })

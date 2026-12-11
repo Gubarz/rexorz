@@ -128,7 +128,7 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         if self.pinned_tab.is_some()
-            || self.connection.read_only
+            || self.connection.identity.read_only
             || !cx
                 .global::<Preferences>()
                 .flag(crate::options::appearance::NAVIGATION_BUTTONS)
@@ -202,13 +202,13 @@ impl WorkspaceUi {
     }
 
     fn navigation_place(&self) -> Option<Place> {
-        let view = self.connection.state.as_ref()?.view.as_ref()?;
+        let view = self.connection.session.state.as_ref()?.view.as_ref()?;
         let tab = view
             .windows
             .iter()
             .find(|tab| Some(&tab.window_id) == view.active_window_id.as_ref())?;
         Some(Place {
-            host: self.connection.id,
+            host: self.connection.identity.id,
             session: view.session_id.clone(),
             window: tab.window_id.clone(),
             block: tab.focused_block_id.clone()?,
@@ -220,12 +220,12 @@ impl WorkspaceUi {
 
     pub(super) fn settle_navigation(&mut self, token: u64, restored: bool) {
         let place = self.navigation_place();
-        let host = self.connection.id;
+        let host = self.connection.identity.id;
         self.navigation_history.settle(token, host, restored, place);
     }
 
     pub(super) fn navigation_destination(&self, forward: bool) -> Option<(usize, &Place)> {
-        if self.pinned_tab.is_some() || self.connection.read_only {
+        if self.pinned_tab.is_some() || self.connection.identity.read_only {
             return None;
         }
         self.navigation_history
@@ -255,9 +255,10 @@ impl WorkspaceUi {
             return;
         };
         let token = self.navigation_history.begin(index, place.host);
-        if place.host != self.connection.id {
+        if place.host != self.connection.identity.id {
             super::host_actions::reply(
                 self.connection
+                    .session
                     .commands
                     .clone()
                     .zip(self.external_call.take()),
@@ -265,7 +266,7 @@ impl WorkspaceUi {
                 Value::Null,
             );
             self.switch_attached_host(place.host, true, window, cx);
-            if self.connection.id != place.host {
+            if self.connection.identity.id != place.host {
                 self.navigation_history.cancel_step();
                 return;
             }
@@ -273,25 +274,33 @@ impl WorkspaceUi {
         self.connection.activity.restore_filter(place.activity);
         self.update_activity(window, cx);
         let request = self.external_call.take();
-        if self.connection.commands.as_ref().is_none_or(|commands| {
-            commands
-                .restore_navigation(
-                    WorkspaceAction::Layout(rex_api::workspace::LayoutAction::RestoreNavigation {
-                        session: place.session,
-                        window: place.window,
-                        block: place.block,
-                        zoomed: place.zoomed,
-                        tiled_zoomed: place.tiled_zoomed,
-                    }),
-                    request,
-                    token,
-                )
-                .is_err()
-        }) {
-            self.connection.notice = Some("Rex disconnected".into());
+        if self
+            .connection
+            .session
+            .commands
+            .as_ref()
+            .is_none_or(|commands| {
+                commands
+                    .restore_navigation(
+                        WorkspaceAction::Layout(
+                            rex_api::workspace::LayoutAction::RestoreNavigation {
+                                session: place.session,
+                                window: place.window,
+                                block: place.block,
+                                zoomed: place.zoomed,
+                                tiled_zoomed: place.tiled_zoomed,
+                            },
+                        ),
+                        request,
+                        token,
+                    )
+                    .is_err()
+            })
+        {
+            self.connection.session.notice = Some("Rex disconnected".into());
             self.navigation_history.cancel_step();
         } else {
-            self.connection.notice = None;
+            self.connection.session.notice = None;
         }
         cx.notify();
     }
@@ -300,10 +309,12 @@ impl WorkspaceUi {
         &self,
         place: &Place,
     ) -> Option<(&HostConnection, &WorkspaceState, &WorkspaceWindow)> {
-        let host = self
-            .host_connections()
-            .find(|host| host.id == place.host && host.commands.is_some() && !host.read_only)?;
-        let state = host.state.as_ref()?;
+        let host = self.host_connections().find(|host| {
+            host.identity.id == place.host
+                && host.session.commands.is_some()
+                && !host.identity.read_only
+        })?;
+        let state = host.session.state.as_ref()?;
         let tab = state
             .session_view(&place.session)?
             .windows
@@ -322,7 +333,8 @@ impl WorkspaceUi {
                 .flat_map(|layer| &layer.blocks)
                 .any(|pane| pane.block_id == id)
         });
-        (valid && !host.detached.contains_key(&place.window)).then_some((host, state, tab))
+        (valid && !host.pane_registry.detached.contains_key(&place.window))
+            .then_some((host, state, tab))
     }
 
     pub(super) fn history_rows(&self, forward: bool, cx: &App) -> Vec<picker::Choice> {
@@ -349,7 +361,7 @@ impl WorkspaceUi {
                         "{} · {} · {}{description}",
                         label(&state.display_title(pane, generated), "Pane"),
                         label(&view.label, "Session"),
-                        host.host
+                        host.identity.name
                     ),
                     action: String::new(),
                     args: json!({"index":index}),

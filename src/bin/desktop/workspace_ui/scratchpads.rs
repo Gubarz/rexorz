@@ -5,6 +5,7 @@ impl WorkspaceUi {
     pub(super) fn scratchpad_rows(&self, query: &str) -> Vec<Choice> {
         let Some(view) = self
             .connection
+            .session
             .state
             .as_ref()
             .and_then(|state| state.view.as_ref())
@@ -43,6 +44,7 @@ impl WorkspaceUi {
     pub(super) fn toggle_quick_terminal(&mut self, cx: &mut Context<Self>) {
         let (Some(view), Some(tab)) = (
             self.connection
+                .session
                 .state
                 .as_ref()
                 .and_then(|state| state.view.as_ref()),
@@ -72,6 +74,7 @@ impl WorkspaceUi {
         };
         let (Some(view), Some(tab)) = (
             self.connection
+                .session
                 .state
                 .as_ref()
                 .and_then(|state| state.view.as_ref()),
@@ -84,6 +87,7 @@ impl WorkspaceUi {
             .find(|scratchpad| scratchpad.name == name.trim() && !scratchpad.is_active(view))
             .and_then(|scratchpad| {
                 self.connection
+                    .pane_registry
                     .detached
                     .get(&scratchpad.window.window_id)
                     .copied()

@@ -413,7 +413,7 @@ impl WorkspaceUi {
         };
         let mut hosts: HashSet<_> = self
             .host_connections()
-            .map(|host| identity(&host.socket))
+            .map(|host| identity(&host.identity.socket))
             .collect();
         let mut candidates: Vec<_> = cx
             .windows()
@@ -422,14 +422,17 @@ impl WorkspaceUi {
             .filter_map(|handle| handle.downcast::<Self>())
             .filter_map(|handle| {
                 let other = handle.read(cx).ok()?;
-                (other.connection.commands.is_some() && other.pinned_tab.is_none())
+                (other.connection.session.commands.is_some() && other.pinned_tab.is_none())
                     .then_some((handle, other))
             })
             .collect();
         candidates.sort_unstable_by_key(|(handle, ui)| {
-            (ui.connection.read_only, handle.window_id().as_u64())
+            (
+                ui.connection.identity.read_only,
+                handle.window_id().as_u64(),
+            )
         });
-        candidates.retain(|(_, ui)| hosts.insert(identity(&ui.connection.socket)));
+        candidates.retain(|(_, ui)| hosts.insert(identity(&ui.connection.identity.socket)));
         candidates
     }
 
@@ -456,14 +459,14 @@ impl WorkspaceUi {
                     Vec::new()
                 };
                 ConnectedWorkspace {
-                    name: other.connection.host.clone(),
-                    destination: ActivityDestination::Window(handle, other.connection.id),
+                    name: other.connection.identity.name.clone(),
+                    destination: ActivityDestination::Window(handle, other.connection.identity.id),
                     rows,
                 }
             })
             .chain(self.hosts.iter().map(|host| ConnectedWorkspace {
-                name: host.host.clone(),
-                destination: ActivityDestination::Host(host.id),
+                name: host.identity.name.clone(),
+                destination: ActivityDestination::Host(host.identity.id),
                 rows: if self.connection.activity.pane.is_none() {
                     host.activity
                         .latest_rows
@@ -487,7 +490,7 @@ impl WorkspaceUi {
         cx.defer(move |cx| {
             let _ = handle.update(cx, |ui, window, cx| {
                 ui.select_attached_host(host, window, cx);
-                if ui.connection.id != host {
+                if ui.connection.identity.id != host {
                     return;
                 }
                 window.activate_window();
@@ -586,7 +589,7 @@ impl WorkspaceUi {
     pub(super) fn can_activity_action(&self, action: &str, _args: &Value) -> Option<bool> {
         Some(match action {
             "session.expand" | "session.collapse" | "session.collapse_others" => {
-                self.connection.state.as_ref()?.view.is_some()
+                self.connection.session.state.as_ref()?.view.is_some()
             }
             "client.tab.mute" | "client.tab.unread" => self.tab().is_some(),
             "pane.view_activity" => self.active_id().is_some(),
@@ -594,7 +597,7 @@ impl WorkspaceUi {
             "client.sidebar.activity.toggle"
             | "client.sidebar.activity.by_priority"
             | "client.sidebar.activity.by_session"
-            | "client.sidebar.filter.focus" => self.connection.state.is_some(),
+            | "client.sidebar.filter.focus" => self.connection.session.state.is_some(),
             _ => return None,
         })
     }
@@ -625,7 +628,7 @@ impl WorkspaceUi {
         }
         match action {
             "session.expand" | "session.collapse" | "session.collapse_others" => {
-                let Some(state) = &self.connection.state else {
+                let Some(state) = &self.connection.session.state else {
                     return true;
                 };
                 let Some(view) = &state.view else { return true };
@@ -730,7 +733,7 @@ impl WorkspaceUi {
         if !prefs.flag(opt::TABS) {
             return None;
         }
-        let state = host.state.as_ref()?;
+        let state = host.session.state.as_ref()?;
         let record = tab
             .layers
             .iter()
@@ -765,7 +768,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(state) = &self.connection.state else {
+        let Some(state) = &self.connection.session.state else {
             return;
         };
         self.connection.activity.collapsed.retain(|id| {
@@ -827,7 +830,7 @@ impl WorkspaceUi {
             .active_window()
             .and_then(|handle| handle.downcast::<Self>())
             .and_then(|handle| handle.read(cx).ok())
-            .filter(|ui| ui.connection.socket == self.connection.socket)
+            .filter(|ui| ui.connection.identity.socket == self.connection.identity.socket)
             .and_then(|ui| ui.tab())
             .map(|tab| tab.window_id.as_str());
         let volume = prefs.integer(opt::VOLUME);
@@ -838,17 +841,17 @@ impl WorkspaceUi {
                 previous: previous_tab.as_deref(),
                 visible,
             },
-            &self.connection.socket,
-            &self.connection.host,
+            &self.connection.identity.socket,
+            &self.connection.identity.name,
             volume,
         );
         if let Some(tab) = delivery.clear_alert {
-            notifications::seen(tab.notification_tab(&self.connection.socket), cx);
+            notifications::seen(tab.notification_tab(&self.connection.identity.socket), cx);
         }
         if !delivery.seen.is_empty()
             && let Err(e) = cx.global::<Preferences>().mark_seen(delivery.seen)
         {
-            self.connection.notice = Some(format!("Could not save seen activity: {e}"));
+            self.connection.session.notice = Some(format!("Could not save seen activity: {e}"));
         }
         for alert in delivery.alerts {
             if claim_delivery(alert.key) {
@@ -911,7 +914,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(state) = &self.connection.state else {
+        let Some(state) = &self.connection.session.state else {
             return;
         };
         let prefs = cx.global::<Preferences>();
@@ -926,7 +929,8 @@ impl WorkspaceUi {
                         .and_then(|other| other.read(cx).ok())
                         .is_some_and(|other| {
                             other.host_connections().any(|host| {
-                                host.commands.is_some() && host.socket == self.connection.socket
+                                host.session.commands.is_some()
+                                    && host.identity.socket == self.connection.identity.socket
                             })
                         })
             });
@@ -986,13 +990,13 @@ impl WorkspaceUi {
             body,
             kind,
             NotificationTarget {
-                tab: target.notification_tab(&self.connection.socket),
+                tab: target.notification_tab(&self.connection.identity.socket),
                 block: target.block,
                 source: window.window_handle(),
-                read_only: self.connection.read_only,
+                read_only: self.connection.identity.read_only,
                 remote: cx
                     .global::<crate::hosts::RemoteHosts>()
-                    .lease(&self.connection.socket)
+                    .lease(&self.connection.identity.socket)
                     .is_some(),
             },
             cx,
@@ -1007,6 +1011,7 @@ impl WorkspaceUi {
     ) {
         if self
             .connection
+            .session
             .state
             .as_ref()
             .and_then(|s| s.view.as_ref())
@@ -1019,8 +1024,8 @@ impl WorkspaceUi {
         self.connection.activity.pending_focus = None;
         self.choose_tab(target.tab, window, cx);
         if !target.block.is_empty() {
-            if self.connection.read_only {
-                self.connection.observer_pane = Some(target.block);
+            if self.connection.identity.read_only {
+                self.connection.session.observer_pane = Some(target.block);
                 self.reconcile(window, cx);
             } else {
                 self.send(WorkspaceAction::FocusBlock(target.block), cx);
@@ -1036,6 +1041,7 @@ impl WorkspaceUi {
         if let Some(target) = self.connection.activity.pending_focus.clone()
             && self
                 .connection
+                .session
                 .state
                 .as_ref()
                 .and_then(|s| s.view.as_ref())
@@ -1047,7 +1053,7 @@ impl WorkspaceUi {
 
     pub(super) fn activity_tab_rows(&self, cx: &App) -> Vec<Choice> {
         let mut result = Vec::new();
-        let Some(state) = &self.connection.state else {
+        let Some(state) = &self.connection.session.state else {
             return result;
         };
         let prefer_generated = cx
@@ -1180,7 +1186,7 @@ impl WorkspaceUi {
                     (
                         row.clone(),
                         self.connection.activity.waiting(row, now),
-                        &self.connection.host,
+                        &self.connection.identity.name,
                         None,
                     )
                 });
@@ -1310,20 +1316,21 @@ impl WorkspaceUi {
             let saved_hosts = self.saved_host_rows(c, cx);
             let centers =
                 std::rc::Rc::new(std::cell::RefCell::new(HashMap::<String, Pixels>::new()));
-            let can_reorder = !self.connection.read_only
-                && self.connection.commands.is_some()
+            let can_reorder = !self.connection.identity.read_only
+                && self.connection.session.commands.is_some()
                 && self.pinned_tab.is_none()
                 && self
                     .connection
+                    .session
                     .state
                     .as_ref()
                     .is_some_and(|state| state.sessions.len() > 1);
             let mut hosts: Vec<_> = self.host_connections().collect();
-            hosts.sort_unstable_by_key(|host| host.id.0);
+            hosts.sort_unstable_by_key(|host| host.identity.id.0);
             for host in hosts {
                 let status = Self::session_status(host, cx.global::<Preferences>(), now);
-                let host_id = host.id;
-                let active = self.connection.id == host_id;
+                let host_id = host.identity.id;
+                let active = self.connection.identity.id == host_id;
                 let mut section = div()
                     .id(("host-sessions", host_id.0))
                     .flex()
@@ -1332,7 +1339,7 @@ impl WorkspaceUi {
                     .gap(px(2.))
                     .pt(px(4.))
                     .child(self.host_heading(host, c, cx));
-                if let Some(state) = host.state.as_ref().filter(|_| !host.collapsed) {
+                if let Some(state) = host.session.state.as_ref().filter(|_| !host.collapsed) {
                     let new_session = super::activity_hosts::SidebarHostAction::NewSession;
                     if state.sessions.is_empty()
                         && self.can_use_sidebar_host_action(host, new_session)
@@ -1431,13 +1438,14 @@ impl WorkspaceUi {
                                     )
                                 })
                                 .on_click(cx.listener(move |ui, _, window, cx| {
-                                    if ui.connection.id != host_id {
+                                    if ui.connection.identity.id != host_id {
                                         ui.select_attached_host(host_id, window, cx);
-                                        if ui.connection.id != host_id {
+                                        if ui.connection.identity.id != host_id {
                                             return;
                                         }
                                         if ui
                                             .connection
+                                            .session
                                             .state
                                             .as_ref()
                                             .and_then(|state| state.view.as_ref())

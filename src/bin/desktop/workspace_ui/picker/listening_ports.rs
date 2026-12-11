@@ -97,8 +97,8 @@ impl PortsPicker {
 
 impl WorkspaceUi {
     pub(in super::super) fn listening_ports_available(&self, pane: Option<&str>) -> bool {
-        self.connection.commands.is_some()
-            && self.connection.state.as_ref().is_some_and(|state| {
+        self.connection.session.commands.is_some()
+            && self.connection.session.state.as_ref().is_some_and(|state| {
                 state.server.supports_listening_ports()
                     && state.view.as_ref().is_some_and(|view| {
                         terminal_panes(view)
@@ -118,6 +118,7 @@ impl WorkspaceUi {
         }
         let Some(view) = self
             .connection
+            .session
             .state
             .as_ref()
             .and_then(|state| state.view.as_ref())
@@ -131,11 +132,11 @@ impl WorkspaceUi {
                 return;
             }
         };
-        let host = self.connection.id;
+        let host = self.connection.identity.id;
         let session = view.session_id.clone();
         let (targets, sources) = watch::channel(targets(view, preferred.as_deref()));
         let (updates, mut snapshots) = watch::channel(Reports::new());
-        let socket = self.connection.socket.clone();
+        let socket = self.connection.identity.socket.clone();
         let watched_session = session.clone();
         self.open_sheet(Sheet::ListeningPorts, String::new(), window, cx);
         let Some(picker) = &mut self.picker else {
@@ -181,9 +182,9 @@ impl WorkspaceUi {
     }
 
     fn listening_ports_scope(&self, ports: &PortsPicker) -> Option<&SessionView> {
-        let state = self.connection.state.as_ref()?;
-        if self.connection.commands.is_none()
-            || self.connection.id != ports.host
+        let state = self.connection.session.state.as_ref()?;
+        if self.connection.session.commands.is_none()
+            || self.connection.identity.id != ports.host
             || !state.server.supports_listening_ports()
         {
             return None;
@@ -248,7 +249,7 @@ impl WorkspaceUi {
         let Some(view) = self.listening_ports_scope(ports) else {
             return Vec::new();
         };
-        let Some(state) = &self.connection.state else {
+        let Some(state) = &self.connection.session.state else {
             return Vec::new();
         };
         let mut rows = Vec::new();
@@ -280,13 +281,14 @@ impl WorkspaceUi {
     }
 
     fn listen_open_on(&self, cx: &gpui::App) -> Option<OpenOn> {
-        let state = self.connection.state.as_ref()?;
+        let state = self.connection.session.state.as_ref()?;
         match &self.connection.port_forwards.read(cx).endpoint {
             ForwardEndpoint::Local(_) if state.server.same_account_server_peer => {
                 Some(OpenOn::Local)
             }
             ForwardEndpoint::Ssh(tunnel)
-                if !self.connection.read_only && tunnel.endpoint().starts_with("ssh://") =>
+                if !self.connection.identity.read_only
+                    && tunnel.endpoint().starts_with("ssh://") =>
             {
                 Some(OpenOn::Ssh)
             }
@@ -468,9 +470,9 @@ impl WorkspaceUi {
                     .text_size(px(12.))
                     .text_color(rgb(color.muted))
                     .child(if partial {
-                        format!("{} · Partial results", self.connection.host)
+                        format!("{} · Partial results", self.connection.identity.name)
                     } else {
-                        self.connection.host.clone()
+                        self.connection.identity.name.clone()
                     }),
             )
             .when(selected.is_some(), |footer| {

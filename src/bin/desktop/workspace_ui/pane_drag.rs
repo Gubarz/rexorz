@@ -130,8 +130,8 @@ impl Zone {
 impl WorkspaceUi {
     fn tiled_pane_tab(&self, block: &str) -> Option<&WorkspaceWindow> {
         let tab = self.tab()?;
-        (!self.connection.read_only
-            && self.connection.commands.is_some()
+        (!self.connection.identity.read_only
+            && self.connection.session.commands.is_some()
             && tab.zoomed_block_id.is_none()
             && tab.layers.iter().any(|layer| {
                 layer.kind == "tiled" && layer.blocks.iter().any(|b| b.block_id == block)
@@ -149,11 +149,17 @@ impl WorkspaceUi {
         let Some(tab) = self.tiled_pane_tab(block) else {
             return header;
         };
-        let Some(view) = self.connection.state.as_ref().and_then(|s| s.view.as_ref()) else {
+        let Some(view) = self
+            .connection
+            .session
+            .state
+            .as_ref()
+            .and_then(|s| s.view.as_ref())
+        else {
             return header;
         };
         let drag = PaneDrag {
-            socket: self.connection.socket.clone(),
+            socket: self.connection.identity.socket.clone(),
             session: view.session_id.clone(),
             window: tab.window_id.clone(),
             block: block.to_owned(),
@@ -217,7 +223,7 @@ impl WorkspaceUi {
                             && TabDrag::active(cx).is_some_and(|drag| {
                                 drag.merging(window)
                                     && ui.upgrade().is_some_and(|ui| {
-                                        drag.local_to(ui.read(cx).connection.id, window)
+                                        drag.local_to(ui.read(cx).connection.identity.id, window)
                                     })
                             });
                         if let Some(same_tab) = preview.or(merging.then_some(true))
@@ -249,7 +255,7 @@ impl WorkspaceUi {
                                     let Some(drag) = TabDrag::active(cx)
                                         .filter(|drag| {
                                             let ui = view.read(cx);
-                                            drag.local_to(ui.connection.id, window)
+                                            drag.local_to(ui.connection.identity.id, window)
                                                 && drag.merging(window)
                                                 && ui
                                                     .tab_merge_target(&drag.session, &drag.windows)
@@ -305,6 +311,7 @@ impl WorkspaceUi {
                 };
                 let Some(view) = ui
                     .connection
+                    .session
                     .state
                     .as_ref()
                     .and_then(|state| state.view.as_ref())
@@ -340,9 +347,9 @@ impl WorkspaceUi {
     }
 
     fn accepts_pane_drop(&self, drag: &PaneDrag, anchor: &str) -> bool {
-        self.connection.socket == drag.socket
+        self.connection.identity.socket == drag.socket
             && drag.block != anchor
-            && self.connection.state.as_ref().is_some_and(|state| {
+            && self.connection.session.state.as_ref().is_some_and(|state| {
                 state.view.as_ref().is_some_and(|view| {
                     view.session_id == drag.session || state.server.supports_window_transfer()
                 })

@@ -18,7 +18,7 @@ impl WorkspaceUi {
             return self.copy_input.is_none()
                 && self
                     .active_id()
-                    .is_some_and(|id| self.connection.panes.contains_key(id));
+                    .is_some_and(|id| self.connection.pane_registry.terminals.contains_key(id));
         }
         let Some(input) = &self.copy_input else {
             return false;
@@ -51,7 +51,7 @@ impl WorkspaceUi {
         let Some(id) = self.active_id().map(str::to_owned) else {
             return;
         };
-        let Some(pane) = self.connection.panes.get(&id).cloned() else {
+        let Some(pane) = self.connection.pane_registry.terminals.get(&id).cloned() else {
             return;
         };
         if action == "enter" {
@@ -118,6 +118,7 @@ impl WorkspaceUi {
             }
         }
         self.connection
+            .session
             .keys
             .set_copy_mode(self.copy_input.is_some());
         cx.notify();
@@ -129,14 +130,20 @@ impl WorkspaceUi {
         };
         let pane_id = mode.pane_id.clone();
         let instance = mode.instance.clone();
-        let Some(pane) = self.connection.panes.get(&pane_id).cloned() else {
+        let Some(pane) = self
+            .connection
+            .pane_registry
+            .terminals
+            .get(&pane_id)
+            .cloned()
+        else {
             return;
         };
-        let host = self.connection.id;
+        let host = self.connection.identity.id;
         let pending = self
             .external_call
             .take()
-            .zip(self.connection.commands.clone());
+            .zip(self.connection.session.commands.clone());
         let (reply, ready) = oneshot::channel();
         pane.update(cx, |pane, cx| {
             pane.enqueue(Command::CopyCursorLink(reply), cx)
@@ -151,7 +158,7 @@ impl WorkspaceUi {
                 .update_in(cx, |ui, window, cx| {
                     ensure!(
                         ui.picker.is_none()
-                            && ui.connection.id == host
+                            && ui.connection.identity.id == host
                             && ui.active_id() == Some(pane_id.as_str())
                             && ui
                                 .copy_input
@@ -161,7 +168,8 @@ impl WorkspaceUi {
                     );
                     let pane = ui
                         .connection
-                        .panes
+                        .pane_registry
+                        .terminals
                         .get(&pane_id)
                         .filter(|pane| pane.entity_id() == entity)
                         .ok_or_else(|| anyhow!("Copy Mode is no longer active in that pane"))?;
@@ -239,7 +247,7 @@ impl WorkspaceUi {
         if let Some(mode) = self.copy_input.as_ref()
             && Some(mode.pane_id.as_str()) != next
         {
-            if let Some(pane) = self.connection.panes.get(&mode.pane_id) {
+            if let Some(pane) = self.connection.pane_registry.terminals.get(&mode.pane_id) {
                 pane.update(cx, |p, cx| {
                     p.copy_input = false;
                     p.enqueue(
@@ -253,7 +261,7 @@ impl WorkspaceUi {
                 });
             }
             self.copy_input = None;
-            self.connection.keys.set_copy_mode(false);
+            self.connection.session.keys.set_copy_mode(false);
             if self
                 .picker
                 .as_ref()

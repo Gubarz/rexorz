@@ -65,6 +65,7 @@ impl WorkspaceUi {
 
     fn active_accessible_tabs(&self) -> impl Iterator<Item = &WorkspaceWindow> {
         self.connection
+            .session
             .state
             .iter()
             .filter_map(|state| state.view.as_ref())
@@ -73,7 +74,11 @@ impl WorkspaceUi {
                 self.pinned_tab
                     .as_ref()
                     .is_none_or(|id| id == &tab.window_id)
-                    && !self.connection.detached.contains_key(&tab.window_id)
+                    && !self
+                        .connection
+                        .pane_registry
+                        .detached
+                        .contains_key(&tab.window_id)
             })
     }
 
@@ -112,7 +117,7 @@ impl WorkspaceUi {
         let mut nodes = Vec::new();
         let mut children = Vec::new();
         let mut focus = ROOT;
-        if let Some(state) = self.connection.state.as_ref()
+        if let Some(state) = self.connection.session.state.as_ref()
             && let Some(tab) = self.tab()
         {
             let prefer_generated = cx
@@ -146,7 +151,8 @@ impl WorkspaceUi {
                 let id = node_id("pane", &block.block_id, 0);
                 let terminal = self
                     .connection
-                    .panes
+                    .pane_registry
+                    .terminals
                     .get(&block.block_id)
                     .map(|pane| pane.read(cx));
                 let mut node = Node::new(if terminal.is_some() {
@@ -156,6 +162,7 @@ impl WorkspaceUi {
                 });
                 let title = self
                     .connection
+                    .session
                     .state
                     .as_ref()
                     .map(|state| state.pane_title(block))

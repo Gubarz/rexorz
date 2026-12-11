@@ -53,20 +53,20 @@ impl WorkspaceUi {
         let mut rows = Vec::new();
         self.connection
             .append_navigation_rows(&mut rows, picker, unified, now, None);
-        if picker.kind == Sheet::Navigate && !self.connection.read_only {
+        if picker.kind == Sheet::Navigate && !self.connection.identity.read_only {
             for host in &self.hosts {
-                if !host.read_only && host.commands.is_some() {
+                if !host.identity.read_only && host.session.commands.is_some() {
                     host.append_navigation_rows(
                         &mut rows,
                         picker,
                         unified,
                         now,
-                        Some(("host_id", host.id.0)),
+                        Some(("host_id", host.identity.id.0)),
                     );
                 }
             }
             for (handle, host) in self.connected_host_windows(picker.origin, cx) {
-                if !host.connection.read_only {
+                if !host.connection.identity.read_only {
                     host.connection.append_navigation_rows(
                         &mut rows,
                         picker,
@@ -81,7 +81,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn shortcut_rows(&self, picker: &Picker) -> Vec<Choice> {
-        let Some(state) = self.connection.state.as_ref() else {
+        let Some(state) = self.connection.session.state.as_ref() else {
             return vec![];
         };
         let bindings = state.keymap["bindings"]
@@ -176,11 +176,11 @@ impl WorkspaceUi {
                 self.close_sheet(window, cx);
                 if let Some(host) = row.args["host_id"].as_u64() {
                     let id = HostId(host);
-                    if self
-                        .hosts
-                        .iter()
-                        .any(|host| host.id == id && !host.read_only && host.commands.is_some())
-                    {
+                    if self.hosts.iter().any(|host| {
+                        host.identity.id == id
+                            && !host.identity.read_only
+                            && host.session.commands.is_some()
+                    }) {
                         self.select_attached_host(id, window, cx);
                         self.send(WorkspaceAction::Layout(action), cx);
                     }
@@ -231,7 +231,7 @@ impl WorkspaceUi {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.connection.read_only {
+        if self.connection.identity.read_only {
             return;
         }
         let origin = window.window_handle().downcast::<Self>();
@@ -255,9 +255,10 @@ impl WorkspaceUi {
                     .filter_map(|window| window.downcast::<Self>())
                     .find(|window| {
                         window.read(cx).is_ok_and(|ui| {
-                            ui.matches_host(&host.connection.socket, false)
+                            ui.matches_host(&host.connection.identity.socket, false)
                                 && ui
                                     .connection
+                                    .session
                                     .state
                                     .as_ref()
                                     .and_then(|s| s.view.as_ref())
@@ -271,8 +272,8 @@ impl WorkspaceUi {
                 .and_then(|handle| {
                     handle
                         .update(cx, |ui, window, cx| {
-                            if ui.connection.commands.is_none()
-                                || ui.connection.read_only
+                            if ui.connection.session.commands.is_none()
+                                || ui.connection.identity.read_only
                                 || ui.pinned_tab.is_some()
                             {
                                 return false;
@@ -362,7 +363,9 @@ impl HostConnection {
         now: time::OffsetDateTime,
         destination: Option<(&'static str, u64)>,
     ) {
-        let Some(state) = &self.state else { return };
+        let Some(state) = &self.session.state else {
+            return;
+        };
         let browsing_sessions = !unified
             && picker.kind == Sheet::Navigate
             && matches!(
@@ -392,7 +395,7 @@ impl HostConnection {
             rows.push(navigation_choice(
                 "Session",
                 &title,
-                &self.host,
+                &self.identity.name,
                 None,
                 open,
                 target.clone(),
@@ -407,7 +410,7 @@ impl HostConnection {
                 rows.push(navigation_choice(
                     "Tab",
                     &tab_title,
-                    &format!("{title} · {}", self.host),
+                    &format!("{title} · {}", self.identity.name),
                     None,
                     "goto",
                     target.clone(),
@@ -420,7 +423,7 @@ impl HostConnection {
                     let name = label(&name, &block.block_id);
                     let records = state.pane_activity(&block.block_id);
                     let wait = self.activity.pane_wait(&block.block_id, records, now);
-                    let mut context = format!("{} · {tab_title} · {title}", self.host);
+                    let mut context = format!("{} · {tab_title} · {title}", self.identity.name);
                     for label in [
                         (terminal_title != name).then_some(terminal_title.as_str()),
                         state.pane_program(block),
@@ -455,7 +458,7 @@ impl HostConnection {
                                     .find(|s| !s.is_empty())
                                     .map(String::as_str)
                                     .unwrap_or("Process");
-                            let location = format!("{title} · {}", self.host);
+                            let location = format!("{title} · {}", self.identity.name);
                             let detail = if process.msg.is_empty() || process.msg == process_name {
                                 location
                             } else {

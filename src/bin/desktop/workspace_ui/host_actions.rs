@@ -23,29 +23,33 @@ pub(super) fn reply<T>(request: Pending, result: &Result<T>, success: Value) {
 
 impl WorkspaceUi {
     pub(super) fn can_host_action(&self, action: &str, _args: &Value) -> Option<bool> {
-        let writable = !self.connection.read_only && self.connection.commands.is_some();
+        let writable =
+            !self.connection.identity.read_only && self.connection.session.commands.is_some();
         Some(match action {
             "client.server.restart" => {
                 cfg!(target_os = "linux")
                     && writable
-                    && self.connection.local_connection
-                    && self.connection.state.as_ref()?.server.pid.is_some()
+                    && self.connection.identity.is_local()
+                    && self.connection.session.state.as_ref()?.server.pid.is_some()
             }
             "client.pair_device" => {
                 writable
                     && self
                         .connection
+                        .session
                         .state
                         .as_ref()?
                         .server
                         .supports_device_pairing()
             }
             "client.host.forward_port" => {
-                writable && self.connection.state.as_ref()?.view.is_some()
+                writable && self.connection.session.state.as_ref()?.view.is_some()
             }
             "client.host.listening_ports" => self.listening_ports_available(None),
-            "client.host.disconnect" => self.host_connections().any(|host| !host.local_connection),
-            "session.new.on_host" => !self.connection.read_only,
+            "client.host.disconnect" => self
+                .host_connections()
+                .any(|host| !host.identity.is_local()),
+            "session.new.on_host" => !self.connection.identity.read_only,
             _ => return None,
         })
     }
@@ -68,18 +72,19 @@ impl WorkspaceUi {
                     .and_then(|value| rex_client::remote::hosts::desktop_address(value).ok());
                 let pending = self
                     .connection
+                    .session
                     .commands
                     .clone()
                     .zip(self.external_call.take());
                 let target = self
                     .host_connections()
                     .find(|host| {
-                        !host.local_connection
-                            && (args["host_id"].as_u64() == Some(host.id.0)
-                                || address == Some(host.host.as_str())
-                                || key.as_ref() == Some(&host.canonical_key))
+                        !host.identity.is_local()
+                            && (args["host_id"].as_u64() == Some(host.identity.id.0)
+                                || address == Some(host.identity.name.as_str())
+                                || key.as_ref() == Some(&host.identity.canonical_key))
                     })
-                    .map(|host| host.id)
+                    .map(|host| host.identity.id)
                     .context("Choose a connected remote host");
                 let result = target.and_then(|id| self.disconnect_attached_host(id, window, cx));
                 reply(pending, &result, Value::Null);
@@ -111,9 +116,10 @@ impl WorkspaceUi {
                 self.open_sheet(Sheet::ForwardPort, String::new(), window, cx)
             }
             "client.pair_device" => {
-                let result = crate::pairing::open(self.connection.socket.clone(), cx);
+                let result = crate::pairing::open(self.connection.identity.socket.clone(), cx);
                 reply(
                     self.connection
+                        .session
                         .commands
                         .clone()
                         .zip(self.external_call.take()),
@@ -125,13 +131,13 @@ impl WorkspaceUi {
                 }
             }
             "client.server.restart" => {
-                let Some(state) = self.connection.state.as_ref() else {
+                let Some(state) = self.connection.session.state.as_ref() else {
                     return true;
                 };
                 let Some(pid) = state.server.pid else {
                     return true;
                 };
-                let socket = self.connection.socket.clone();
+                let socket = self.connection.identity.socket.clone();
                 let mut detail =
                     "Restarting stops terminal programs.\nSaved sessions restore if enabled."
                         .to_owned();
@@ -185,20 +191,21 @@ impl WorkspaceUi {
     fn new_host_session(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let request = self
             .connection
+            .session
             .commands
             .clone()
             .zip(self.external_call.take());
         let local = args["local"] == true;
         let local_socket = self
             .host_connections()
-            .find(|host| host.local_connection)
-            .map(|host| host.socket.clone());
+            .find(|host| host.identity.is_local())
+            .map(|host| host.identity.socket.clone());
         let startup = cx.global::<Preferences>().startup_command();
         let preferences = cx.global::<Preferences>().clone();
         let layout = args["layout"].as_str().map(str::to_owned);
         let cwd = self.layout_cwd();
-        let source = self.connection.canonical_key.clone();
-        let source_local = self.connection.local_connection;
+        let source = self.connection.identity.canonical_key.clone();
+        let source_local = self.connection.identity.is_local();
         let endpoint = (|| -> Result<(String, Vec<String>)> {
             if local {
                 return Ok(("Local".into(), Vec::new()));
@@ -346,13 +353,14 @@ impl WorkspaceUi {
     ) {
         let Some(view) = self
             .connection
+            .session
             .state
             .as_ref()
             .and_then(|state| state.view.as_ref())
         else {
             return;
         };
-        if self.connection.read_only || self.connection.commands.is_none() {
+        if self.connection.identity.read_only || self.connection.session.commands.is_none() {
             return;
         }
         let session = view.session_id.clone();
@@ -363,7 +371,7 @@ impl WorkspaceUi {
             SessionForward::SshAgent(_) => "SSH agent".to_owned(),
         };
         let label = format!("{label} ({})", super::label(&view.label, &session));
-        let socket = self.connection.socket.clone();
+        let socket = self.connection.identity.socket.clone();
         let preferences = cx.global::<Preferences>().clone();
         let run = cx.background_spawn(async move {
             if let SessionForward::SshAgent(agent) = &mut forward {
@@ -372,7 +380,7 @@ impl WorkspaceUi {
             operations::run_session_forward(&socket, &session, forward).await
         });
         let id = uuid::Uuid::new_v4();
-        let origin = self.connection.id;
+        let origin = self.connection.identity.id;
         let watch = cx.spawn(async move |ui, cx| {
             let result = run.await;
             let _ = ui.update(cx, |ui, cx| {
@@ -382,7 +390,7 @@ impl WorkspaceUi {
                         cx.notify();
                     });
                     if let Err(error) = result {
-                        host.notice = Some(format!("{error:#}"));
+                        host.session.notice = Some(format!("{error:#}"));
                     }
                     cx.notify();
                 }
@@ -397,6 +405,7 @@ impl WorkspaceUi {
     fn forward_port(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let request = self
             .connection
+            .session
             .commands
             .clone()
             .zip(self.external_call.take());
@@ -421,12 +430,13 @@ impl WorkspaceUi {
         }
         let session = self
             .connection
+            .session
             .state
             .as_ref()
             .and_then(|s| s.view.as_ref())
             .map(|v| v.session_id.clone());
         let forwards = self.connection.port_forwards.downgrade();
-        let origin = self.connection.id;
+        let origin = self.connection.identity.id;
         let endpoint = self.connection.port_forwards.read(cx).endpoint.clone();
         let target = args
             .get("target")
@@ -463,7 +473,7 @@ impl WorkspaceUi {
                     if let Some(handle) = handle.downcast::<Self>() {
                         let _ = handle.update(cx, |ui, _, cx| {
                             if let Some(host) = ui.host_connection_mut(origin) {
-                                host.notice = Some(match &outcome {
+                                host.session.notice = Some(match &outcome {
                                     Ok((url, target)) => format!("{url} forwards to {target}"),
                                     Err(error) => format!("{error:#}"),
                                 });

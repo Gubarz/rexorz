@@ -160,6 +160,7 @@ impl WorkspaceUi {
         }
         match self
             .connection
+            .session
             .commands
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Disconnected from Rex"))

@@ -19,7 +19,7 @@ struct ProjectHost {
 
 impl ProjectHost {
     fn new(host: &HostConnection) -> Self {
-        let terminal = host.state.as_ref().and_then(|state| {
+        let terminal = host.session.state.as_ref().and_then(|state| {
             state
                 .view
                 .iter()
@@ -37,16 +37,17 @@ impl ProjectHost {
                 })
         });
         Self {
-            key: host.canonical_key.clone(),
+            key: host.identity.canonical_key.clone(),
             local: Self::is_local(host),
-            socket: host.socket.clone(),
+            socket: host.identity.socket.clone(),
             terminal,
         }
     }
 
     fn is_local(host: &HostConnection) -> bool {
-        host.local_connection
+        host.identity.is_local()
             && host
+                .session
                 .state
                 .as_ref()
                 .is_some_and(|state| state.server.same_account_server_peer)
@@ -111,7 +112,7 @@ fn projects_choice(title: impl Into<String>, action: &str, args: Value) -> Choic
 impl WorkspaceUi {
     fn project_hosts(&self) -> impl Iterator<Item = &HostConnection> {
         self.host_connections()
-            .filter(|host| !host.read_only && host.commands.is_some())
+            .filter(|host| !host.identity.read_only && host.session.commands.is_some())
     }
 
     fn update_projects(
@@ -229,12 +230,12 @@ impl WorkspaceUi {
                 .projects
                 .catalog
                 .as_ref()
-                .and_then(|c| c.host(&host.canonical_key));
+                .and_then(|c| c.host(&host.identity.canonical_key));
             let pinned = projects.into_iter().flat_map(|projects| &projects.pins);
             let discovered = picker
                 .projects
                 .discovered
-                .get(&host.canonical_key)
+                .get(&host.identity.canonical_key)
                 .into_iter()
                 .flatten();
             for (dir, pinned) in pinned.map(|dir| (dir, true)).chain(
@@ -244,9 +245,9 @@ impl WorkspaceUi {
             ) {
                 let name = projects::basename(dir);
                 choices.push(projects_choice(
-                    format!("Project · {name} · {} · {dir}", host.host),
+                    format!("Project · {name} · {} · {dir}", host.identity.name),
                     "project.open",
-                    json!({"host":host.id.0,"dir":dir,"label":name,"context":format!("{} · {dir}", host.host),"pinned":pinned}),
+                    json!({"host":host.identity.id.0,"dir":dir,"label":name,"context":format!("{} · {dir}", host.identity.name),"pinned":pinned}),
                 ));
             }
         }
@@ -267,21 +268,21 @@ impl WorkspaceUi {
                 (Setting::Pin, "project.pin"),
             ] {
                 choices.push(projects_choice(
-                    format!("{} · {}", setting.add_label(), host.host),
+                    format!("{} · {}", setting.add_label(), host.identity.name),
                     action,
-                    json!({"host":host.id.0}),
+                    json!({"host":host.identity.id.0}),
                 ));
             }
-            if let Some(projects) = catalog.host(&host.canonical_key) {
+            if let Some(projects) = catalog.host(&host.identity.canonical_key) {
                 for (paths, label, action) in [
                     (&projects.roots, "Remove Root", "project.remove_root"),
                     (&projects.pins, "Unpin Folder", "project.unpin"),
                 ] {
                     for dir in paths {
                         choices.push(projects_choice(
-                            format!("{label} · {dir} · {}", host.host),
+                            format!("{label} · {dir} · {}", host.identity.name),
                             action,
-                            json!({"host":host.id.0,"dir":dir}),
+                            json!({"host":host.identity.id.0,"dir":dir}),
                         ));
                     }
                 }
@@ -350,7 +351,7 @@ impl WorkspaceUi {
     ) {
         let host = self
             .project_hosts()
-            .find(|host| host.id == host_id)
+            .find(|host| host.identity.id == host_id)
             .map(ProjectHost::new);
         let Some(picker) = self.picker.as_mut().filter(|picker| !picker.projects.busy) else {
             return;
@@ -445,8 +446,9 @@ impl WorkspaceUi {
             move |ui, session, window, cx| {
                 let socket = ui
                     .project_hosts()
-                    .find(|host| host.id == host_id)
+                    .find(|host| host.identity.id == host_id)
                     .context("That Rex host disconnected")?
+                    .identity
                     .socket
                     .clone();
                 ui.open_host_here(socket, Some(session), false, false, window, cx)?;
@@ -488,11 +490,11 @@ impl WorkspaceUi {
             .filter(|host| !ProjectHost::is_local(host))
             .filter(|host| {
                 catalog
-                    .host(&host.canonical_key)
+                    .host(&host.identity.canonical_key)
                     .is_some_and(|p| !p.roots.is_empty())
             })
             .filter(|host| ProjectHost::new(host).terminal.is_none())
-            .map(|host| host.host.as_str())
+            .map(|host| host.identity.name.as_str())
             .collect();
         (!unavailable.is_empty()).then(|| {
             format!(

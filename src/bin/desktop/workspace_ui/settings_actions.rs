@@ -166,7 +166,7 @@ impl WorkspaceUi {
         let reply = self
             .external_call
             .take()
-            .zip(self.connection.commands.clone());
+            .zip(self.connection.session.commands.clone());
         cx.spawn(async move |view, cx| {
             let result = async {
                 for receipt in receipts {
@@ -198,7 +198,7 @@ impl WorkspaceUi {
         if let Some((request, commands)) = self
             .external_call
             .take()
-            .zip(self.connection.commands.clone())
+            .zip(self.connection.session.commands.clone())
         {
             match result {
                 Ok(value) => {

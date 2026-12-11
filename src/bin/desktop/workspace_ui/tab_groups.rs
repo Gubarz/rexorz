@@ -71,35 +71,36 @@ impl WorkspaceUi {
         shift: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !shift || self.connection.read_only || self.pinned_tab.is_some() {
-            if self.connection.tab_selection.clear() {
+        if !shift || self.connection.identity.read_only || self.pinned_tab.is_some() {
+            if self.connection.session.tab_selection.clear() {
                 cx.notify();
             }
             return false;
         }
         let Some(view) = self
             .connection
+            .session
             .state
             .as_ref()
             .and_then(|state| state.session_view(session))
         else {
             return false;
         };
-        let anchor = if self.connection.tab_selection.session == session
-            && !self.connection.tab_selection.anchor.is_empty()
+        let anchor = if self.connection.session.tab_selection.session == session
+            && !self.connection.session.tab_selection.anchor.is_empty()
         {
-            self.connection.tab_selection.anchor.as_str()
+            self.connection.session.tab_selection.anchor.as_str()
         } else {
             view.active_window_id.as_deref().unwrap_or(tab)
         };
         let windows = Selection::range(view, anchor, tab);
         if windows.len() < 2 {
-            if self.connection.tab_selection.clear() {
+            if self.connection.session.tab_selection.clear() {
                 cx.notify();
             }
             return false;
         }
-        self.connection.tab_selection = Selection {
+        self.connection.session.tab_selection = Selection {
             session: session.to_owned(),
             anchor: anchor.to_owned(),
             windows,
@@ -109,9 +110,10 @@ impl WorkspaceUi {
     }
 
     pub(super) fn tab_group(&self, session: &str, tab: &str) -> Vec<String> {
-        if self.connection.tab_selection.includes(session, tab)
+        if self.connection.session.tab_selection.includes(session, tab)
             && let Some(view) = self
                 .connection
+                .session
                 .state
                 .as_ref()
                 .and_then(|state| state.session_view(session))
@@ -121,6 +123,7 @@ impl WorkspaceUi {
                 .iter()
                 .filter(|window| {
                     self.connection
+                        .session
                         .tab_selection
                         .windows
                         .contains(&window.window_id)
@@ -132,8 +135,8 @@ impl WorkspaceUi {
     }
 
     pub(super) fn selected_tab_group(&self) -> Option<(&str, Vec<String>)> {
-        let selection = &self.connection.tab_selection;
-        let view = self.connection.state.as_ref()?.view.as_ref()?;
+        let selection = &self.connection.session.tab_selection;
+        let view = self.connection.session.state.as_ref()?.view.as_ref()?;
         if !selection.is_session(&view.session_id) {
             return None;
         }
@@ -178,7 +181,7 @@ impl WorkspaceUi {
                 return;
             }
         };
-        let origin = self.connection.id;
+        let origin = self.connection.identity.id;
         cx.spawn(async move |view, cx| {
             let result = receipt
                 .await
@@ -194,7 +197,7 @@ impl WorkspaceUi {
                             host.activity.clear_unread(&id);
                         }
                     }
-                    Err(error) => host.notice = Some(format!("{error:#}")),
+                    Err(error) => host.session.notice = Some(format!("{error:#}")),
                     Ok(()) => return,
                 }
                 cx.notify();
@@ -209,7 +212,12 @@ impl WorkspaceUi {
         windows: &[String],
         forward: bool,
     ) -> Option<Option<String>> {
-        let view = self.connection.state.as_ref()?.session_view(session)?;
+        let view = self
+            .connection
+            .session
+            .state
+            .as_ref()?
+            .session_view(session)?;
         let mut positions = view
             .windows
             .iter()
@@ -231,16 +239,16 @@ impl WorkspaceUi {
         session: &str,
         windows: &[String],
     ) -> Option<(&str, &str)> {
-        let view = self.connection.state.as_ref()?.view.as_ref()?;
+        let view = self.connection.session.state.as_ref()?.view.as_ref()?;
         let current = self.tab()?;
-        if self.connection.read_only
-            || self.connection.commands.is_none()
+        if self.connection.identity.read_only
+            || self.connection.session.commands.is_none()
             || self.pinned_tab.is_some()
             || view.session_id != session
             || windows.contains(&current.window_id)
             || windows
                 .iter()
-                .any(|id| self.connection.detached.contains_key(id))
+                .any(|id| self.connection.pane_registry.detached.contains_key(id))
         {
             return None;
         }

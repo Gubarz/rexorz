@@ -11,10 +11,11 @@ enum Run {
 
 impl WorkspaceUi {
     pub(super) fn custom_action_available(&self) -> bool {
-        !self.connection.read_only
-            && self.connection.commands.is_some()
+        !self.connection.identity.read_only
+            && self.connection.session.commands.is_some()
             && self
                 .connection
+                .session
                 .state
                 .as_ref()
                 .is_some_and(|state| state.view.is_some())
@@ -49,7 +50,7 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         let request = self.external_call.take();
-        let commands = self.connection.commands.clone();
+        let commands = self.connection.session.commands.clone();
         let result = (|| -> Result<_> {
             anyhow::ensure!(
                 self.custom_action_available(),
@@ -58,6 +59,7 @@ impl WorkspaceUi {
             let spec = cx.global::<Catalog>().resolve(args)?;
             let state = self
                 .connection
+                .session
                 .state
                 .as_ref()
                 .context("Disconnected from Rex")?;
@@ -65,7 +67,7 @@ impl WorkspaceUi {
             if let Some(lua) = &spec.lua {
                 let client = state.client_id.as_deref().context("No Rex client ID")?;
                 return Ok(Run::Workflow(rex_client::workflow::command(
-                    &self.connection.socket,
+                    &self.connection.identity.socket,
                     Some(&session.session_id),
                     self.active_id(),
                     Some(client),
@@ -83,13 +85,13 @@ impl WorkspaceUi {
                     session: session.session_id.clone(),
                     window: tab.window_id.clone(),
                     prior: self.active_id().context("No focused terminal")?.to_owned(),
-                    host: self.connection.host.clone(),
-                    remote: !self.connection.local_connection
+                    host: self.connection.identity.name.clone(),
+                    remote: !self.connection.identity.is_local()
                         || !state.server.same_account_server_peer,
                 },
             )))
         })();
-        let socket = self.connection.socket.clone();
+        let socket = self.connection.identity.socket.clone();
         cx.spawn_in(window, async move |view, cx| {
             let mut request = request;
             let outcome = match (result, &commands) {
@@ -125,7 +127,7 @@ impl WorkspaceUi {
             }
             if let Err(error) = outcome {
                 let _ = view.update_in(cx, |ui, _, cx| {
-                    if ui.connection.socket == socket {
+                    if ui.connection.identity.socket == socket {
                         ui.connection_notice(Some(format!("{error:#}")), cx);
                     }
                 });

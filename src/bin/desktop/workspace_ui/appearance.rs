@@ -299,7 +299,7 @@ pub(super) fn uncovered_bounds(
 
 impl WorkspaceUi {
     pub(super) fn prune_manual_splits(&mut self, state: &WorkspaceState) {
-        if self.connection.manual_splits.is_empty() {
+        if self.connection.pane_registry.manual_splits.is_empty() {
             return;
         }
         fn collect<'a>(layout: &'a rex_api::workspace::LayoutNode, live: &mut HashSet<&'a str>) {
@@ -321,15 +321,23 @@ impl WorkspaceUi {
             collect(layout, &mut live);
         }
         self.connection
+            .pane_registry
             .manual_splits
             .retain(|id| live.contains(id.as_str()));
     }
 
     pub(super) fn autobalance_changed_layout(&self, next: &WorkspaceState, cx: &Context<Self>) {
-        if self.connection.read_only || !cx.global::<Preferences>().flag(opt::AUTOBALANCE) {
+        if self.connection.identity.read_only || !cx.global::<Preferences>().flag(opt::AUTOBALANCE)
+        {
             return;
         }
-        let Some(previous) = self.connection.state.as_ref().and_then(|s| s.view.as_ref()) else {
+        let Some(previous) = self
+            .connection
+            .session
+            .state
+            .as_ref()
+            .and_then(|s| s.view.as_ref())
+        else {
             return;
         };
         let Some(view) = &next.view else {
@@ -352,12 +360,12 @@ impl WorkspaceUi {
                 .find(|t| t.window_id == tab.window_id)
                 .is_some_and(|t| count(t) != count(tab))
                 && count(tab) > 1
-                && let Some(commands) = &self.connection.commands
+                && let Some(commands) = &self.connection.session.commands
             {
                 let _ = commands.send(WorkspaceAction::Layout(
                     rex_api::workspace::LayoutAction::AutoBalance {
                         window_id: tab.window_id.clone(),
-                        preserved: self.connection.manual_splits.clone(),
+                        preserved: self.connection.pane_registry.manual_splits.clone(),
                     },
                 ));
             }
@@ -796,7 +804,7 @@ impl WorkspaceUi {
                 let reply = self
                     .external_call
                     .take()
-                    .zip(self.connection.commands.clone());
+                    .zip(self.connection.session.commands.clone());
                 cx.spawn_in(window, async move |view, cx| {
                     let result = if import {
                         import_theme(args, cx).await
@@ -895,7 +903,7 @@ impl WorkspaceUi {
         .into_any_element()
     }
     fn pinch(&mut self, event: &gpui::PinchEvent, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
-        if self.connection.read_only
+        if self.connection.identity.read_only
             || !cx.global::<Preferences>().flag(opt::GESTURES)
             || self.picker.is_some()
             || self.prompt.is_some()
