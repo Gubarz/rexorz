@@ -1,5 +1,6 @@
 use super::{LayoutNode, WorkspaceLayer, WorkspaceState};
-use anyhow::{Context, Result, ensure};
+use crate::Result;
+use crate::error::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -288,7 +289,7 @@ fn snapshot_layer(
             let direction = match split.direction.as_str() {
                 "horizontal" => SplitDirection::Horizontal,
                 "vertical" => SplitDirection::Vertical,
-                value => anyhow::bail!("Unknown split direction {value}"),
+                value => crate::error::bail!("Unknown split direction {value}"),
             };
             return Ok(LayoutNodeTemplate::Split {
                 direction,

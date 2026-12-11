@@ -1,9 +1,10 @@
+use crate::Result;
+use crate::error::{Context, bail, ensure};
 use crate::rpc::request_value;
 use crate::workspace::{SessionView, program_resume::ResumeRecords};
-use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     fmt,
@@ -18,6 +19,12 @@ use tokio_tungstenite::{
     tungstenite::{
         Bytes, Message, Utf8Bytes, client::IntoClientRequest, http::header::SEC_WEBSOCKET_PROTOCOL,
     },
+};
+
+mod input;
+pub use input::{
+    Input, KeyAction, KeyInput, MouseAction, MouseButton, MouseInput, PixelPosition, TerminalTheme,
+    ThemeScheme, WheelDeltaMode, WheelInput,
 };
 
 mod local_stream;
@@ -64,12 +71,26 @@ pub(crate) const TERMINAL: &str = "rex.data.terminal.v1";
 #[derive(Clone, Debug)]
 pub struct RequestRejected {
     method: String,
-    error: Value,
+    error: Rejection,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Rejection {
+    code: String,
+    message: String,
+    status: i64,
 }
 
 impl fmt::Display for RequestRejected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.method, self.error)
+        write!(
+            f,
+            "{}: {} ({} {})",
+            self.method,
+            self.message(),
+            self.code(),
+            self.status()
+        )
     }
 }
 
@@ -83,39 +104,29 @@ impl RequestRejected {
     pub(crate) fn local(code: &str, message: &str) -> Self {
         Self {
             method: "workspace".into(),
-            error: json!({"code":code, "message":message, "status":409}),
+            error: Rejection {
+                code: code.into(),
+                message: message.into(),
+                status: 409,
+            },
         }
     }
 
-    pub(crate) fn code(&self) -> Option<&str> {
-        self.error["code"].as_str()
+    pub fn method(&self) -> &str {
+        &self.method
     }
 
-    pub(crate) fn message(&self) -> Option<&str> {
-        self.error["message"].as_str()
+    pub fn code(&self) -> &str {
+        &self.error.code
     }
-}
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Input {
-    Key(Value),
-    /// Send a synthetic key directly to the block, bypassing Rex key bindings.
-    DirectKey(Value),
-    KeySequence {
-        key: Value,
-        prefix: Vec<String>,
-    },
-    Paste(String),
-    Theme(Value),
-    Mouse(Value),
-    Wheel(Value),
-    Focus(bool),
-    Resize {
-        cols: u16,
-        rows: u16,
-        cell_width_px: u32,
-        cell_height_px: u32,
-    },
+    pub fn message(&self) -> &str {
+        &self.error.message
+    }
+
+    pub fn status(&self) -> i64 {
+        self.error.status
+    }
 }
 
 pub struct Attachment {
@@ -361,99 +372,12 @@ impl Attachment {
     }
 }
 
-impl Input {
-    pub(crate) fn requires_ownership(&self) -> bool {
-        matches!(self, Input::Resize { .. } | Input::Theme(_))
-    }
-
-    pub(crate) fn into_request(self, session: &str, block: &str) -> Result<(&'static str, Value)> {
-        let mut payload = json!({"session_id": session, "block_id": block});
-        let event = |kind: &str, fields: Value| {
-            (
-                "block.event",
-                "event",
-                json!({"type": kind, "payload": fields}),
-            )
-        };
-        let (method, field, value) = match self {
-            Input::Key(key) => ("client.key", "key", key),
-            Input::DirectKey(key) => event("key", key),
-            Input::KeySequence { key, prefix } => {
-                payload["prefix"] = json!(prefix);
-                ("client.key", "key", key)
-            }
-            Input::Paste(text) => event("paste", json!({"text": text})),
-            Input::Theme(theme) => ("com.superlogical.terminal.set_theme", "args", theme),
-            Input::Mouse(mouse) => event("mouse", mouse),
-            Input::Wheel(wheel) => event("wheel", wheel),
-            Input::Focus(focused) => event(
-                "focus",
-                json!({"action": if focused { "in" } else { "out" }}),
-            ),
-            Input::Resize {
-                cols,
-                rows,
-                cell_width_px,
-                cell_height_px,
-            } => {
-                if cols == 0
-                    || rows == 0
-                    || !(1..=65535).contains(&cell_width_px)
-                    || !(1..=65535).contains(&cell_height_px)
-                {
-                    return Err(RequestRejected::local(
-                        "bad_request",
-                        "Rex terminal dimensions must be in 1..=65535",
-                    )
-                    .into());
-                }
-                let args = json!({
-                    "columns": cols, "rows": rows,
-                    "cell_width_px": cell_width_px, "cell_height_px": cell_height_px,
-                });
-                ("com.superlogical.terminal.resize", "args", args)
-            }
-        };
-        payload[field] = value;
-        Ok((method, payload))
-    }
-}
-
 pub(crate) fn ownership_args(session: &str, block: &str) -> Value {
     json!({"session_id":session,"block_ids":[block],"mode":"request"})
 }
 
 pub(crate) fn ticket_args(session: &str, block: &str) -> Value {
     json!({"session_id":session,"block_id":block,"data_ref_id":"terminal","subprotocol":TERMINAL})
-}
-
-/// A failure on the terminal data connection. Its workspace control socket remains usable.
-#[derive(Debug)]
-pub struct TerminalDataError;
-
-impl fmt::Display for TerminalDataError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("opening Rex terminal data stream")
-    }
-}
-
-impl std::error::Error for TerminalDataError {}
-
-impl TerminalDataError {
-    pub fn can_retry(error: &anyhow::Error) -> bool {
-        use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
-
-        error.is::<Self>()
-            && (error.is::<std::io::Error>()
-                || error.is::<tokio::time::error::Elapsed>()
-                || error.is::<DataInterruption>()
-                || matches!(
-                    error.downcast_ref::<Error>(),
-                    Some(
-                        Error::Io(_) | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)
-                    )
-                ))
-    }
 }
 
 /// One terminal replica's data stream. Input and session membership belong to the control client.
@@ -505,7 +429,7 @@ impl TerminalData {
         .await
         .context("timed out opening terminal data stream")
         .and_then(|result| result)
-        .context(TerminalDataError)
+        .map_err(|error| crate::ApiError::TerminalData(Box::new(error)))
     }
 
     async fn handshake(path: &Path, compression: bool, message: Vec<u8>) -> Result<Self> {
@@ -792,8 +716,8 @@ struct ResumeFrameHeader<'a> {
     id: Option<&'a str>,
 }
 
-fn malformed_resume_frame() -> anyhow::Error {
-    anyhow::anyhow!("invalid Rex control response during resume hydration")
+fn malformed_resume_frame() -> crate::ApiError {
+    crate::error::protocol_error!("invalid Rex control response during resume hydration")
 }
 
 fn resume_frame_header(text: &str) -> Result<ResumeFrameHeader<'_>> {
@@ -878,14 +802,12 @@ pub(crate) fn parse_response(mut msg: Value, id: &str, method: &str) -> Result<(
         .as_u64()
         .context("response omitted sequence number")?;
     if !msg["error"].is_null() {
-        let error = msg["error"].take();
         ensure!(
-            msg["payload"].is_null()
-                && error["code"].is_string()
-                && error["message"].is_string()
-                && error["status"].is_i64(),
+            msg["payload"].is_null(),
             "invalid Rex error response to {method}"
         );
+        let error = serde_json::from_value(msg["error"].take())
+            .with_context(|| format!("invalid Rex error response to {method}"))?;
         return Err(RequestRejected {
             method: method.to_owned(),
             error,
@@ -1010,7 +932,7 @@ mod tests {
             let mut socket = accept_hdr_async(stream, TerminalUpgrade).await?;
             upgraded
                 .send(())
-                .map_err(|()| anyhow::anyhow!("ticket request dropped"))?;
+                .map_err(|()| crate::error::protocol_error!("ticket request dropped"))?;
             let hello = next_message(&mut socket)
                 .await?
                 .context("missing data hello")?;
@@ -1021,7 +943,7 @@ mod tests {
             socket
                 .send(Message::Binary(welcome.to_vec().into()))
                 .await?;
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, crate::ApiError>(())
         };
         let connect = TerminalData::connect(&path, false, async {
             waiting.await?;
@@ -1088,7 +1010,7 @@ mod tests {
         let acknowledge = async move {
             let reply = timeout(Duration::from_secs(1), peer.next()).await?;
             assert_eq!(reply.transpose()?, Some(message));
-            anyhow::Ok(())
+            Ok::<_, crate::ApiError>(())
         };
         tokio::try_join!(close_socket(&mut socket), acknowledge)?;
         Ok(())
@@ -1096,14 +1018,47 @@ mod tests {
 
     #[test]
     fn synthetic_keys_bypass_server_shortcuts() -> Result<()> {
-        let key = json!({"action":"press", "key":"key_l", "mods":"ctrl"});
+        let key = KeyInput {
+            mods: "ctrl".into(),
+            ..KeyInput::press("key_l")
+        };
         let (method, payload) = Input::DirectKey(key.clone()).into_request("s", "b")?;
         assert_eq!(method, "block.event");
         assert_eq!(
             payload,
-            json!({"session_id":"s","block_id":"b","event":{"type":"key","payload":key}})
+            json!({"session_id":"s","block_id":"b","event":{"type":"key","payload":{
+                "key":"key_l", "action":"press", "mods":"ctrl", "consumed_mods":"",
+                "text":"", "unshifted_codepoint":0, "composing":false,
+            }}})
         );
         assert_eq!(Input::Key(key).into_request("s", "b")?.0, "client.key");
+        Ok(())
+    }
+
+    #[test]
+    fn decoding_a_rejection_requires_a_code_message_and_numeric_status() -> Result<()> {
+        let response = |error| json!({"type":"response", "id":"1", "seq":2, "error":error});
+        let error = parse_response(
+            response(json!({"code":"not_found", "message":"Unknown pane", "status":404})),
+            "1",
+            "block.event",
+        )
+        .err()
+        .context("expected a rejected request")?;
+        let rejected = error.rejection().context("expected a typed rejection")?;
+        assert_eq!(rejected.method(), "block.event");
+        assert_eq!(rejected.code(), "not_found");
+        assert_eq!(rejected.message(), "Unknown pane");
+        assert_eq!(rejected.status(), 404);
+
+        let malformed = parse_response(
+            response(json!({"code":"not_found", "message":"Unknown pane", "status":"404"})),
+            "1",
+            "block.event",
+        )
+        .err()
+        .context("expected an invalid error response")?;
+        assert!(!malformed.rejection().is_some());
         Ok(())
     }
 

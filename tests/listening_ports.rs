@@ -26,7 +26,8 @@ async fn live_listeners_follow_the_session_pane_and_disappear_on_close() -> Resu
     ])?;
     let mut workspace = Workspace::open(&server.socket, None).await?;
     if workspace.state().server.api_revision < listening::MIN_REVISION {
-        return workspace.close().await;
+        workspace.close().await?;
+        return Ok(());
     }
     let view = workspace
         .state()
@@ -90,5 +91,6 @@ async fn live_listeners_follow_the_session_pane_and_disappear_on_close() -> Resu
 
     drop(targets);
     timeout(Duration::from_secs(2), following).await???;
-    workspace.close().await
+    workspace.close().await?;
+    Ok(())
 }

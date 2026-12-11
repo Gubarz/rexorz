@@ -1,5 +1,6 @@
+use crate::Result;
+use crate::error::{Context, ensure};
 use crate::rpc::request_value;
-use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::json;
 use std::path::Path;

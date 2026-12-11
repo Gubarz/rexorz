@@ -1,5 +1,6 @@
 //! Prompts and action requests raised by Rex.
-use anyhow::{Context, Result};
+use crate::Result;
+use crate::error::Context;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -33,7 +34,9 @@ pub enum PromptKind {
     },
 }
 
-fn items_or_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<PromptItem>, D::Error> {
+fn items_or_empty<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<PromptItem>, D::Error> {
     Ok(Option::<Vec<_>>::deserialize(d)?.unwrap_or_default())
 }
 

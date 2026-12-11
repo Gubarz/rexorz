@@ -1,6 +1,7 @@
+use crate::Result;
 #[cfg(unix)]
-use anyhow::Context;
-use anyhow::{Result, ensure};
+use crate::error::Context;
+use crate::error::ensure;
 #[cfg(unix)]
 use percent_encoding::percent_decode;
 use std::env;

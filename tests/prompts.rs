@@ -98,12 +98,17 @@ end }
     let (replies, mut events) = initiating.enable_prompts()?;
     let mut other = Workspace::open(&server.socket, None).await?;
     let (other_replies, mut elsewhere) = other.enable_prompts()?;
-    let run = initiating.apply(WorkspaceAction::PerformServer {
-        action: "ask".into(),
-        args: Value::Null,
-        origin: "palette".into(),
-        block_id: None,
-    });
+    let run = async {
+        initiating
+            .apply(WorkspaceAction::PerformServer {
+                action: "ask".into(),
+                args: Value::Null,
+                origin: "palette".into(),
+                block_id: None,
+            })
+            .await?;
+        anyhow::Ok(())
+    };
     let answer = async {
         let request =
             async |events: &mut tokio::sync::mpsc::UnboundedReceiver<PromptEvent>| -> Result<_> {
@@ -158,5 +163,6 @@ end }
     })
     .await??;
     other.close().await?;
-    initiating.close().await
+    initiating.close().await?;
+    Ok(())
 }

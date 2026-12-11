@@ -1,7 +1,6 @@
-use crate::connection::{
-    RequestRejected, WorkspaceControl, control_socket_with_revision, revision,
-};
-use anyhow::{Result, ensure};
+use crate::Result;
+use crate::connection::{WorkspaceControl, control_socket_with_revision, revision};
+use crate::error::ensure;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
@@ -327,7 +326,7 @@ pub async fn watch(
                 }
                 match reply {
                     Ok((seq, value)) => publish(&updates, &mut versions, block, seq, PortReport::parse(&value), false),
-                    Err(error) if error.is::<RequestRejected>() => {
+                    Err(error) if error.rejection().is_some() => {
                         publish(&updates, &mut versions, block, 0, PortReport::UNAVAILABLE, false);
                     }
                     Err(error) => return Err(error),

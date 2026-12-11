@@ -8,9 +8,8 @@ use futures_util::{
     stream::{FuturesOrdered, FuturesUnordered},
 };
 use rex_api::{
-    connection::{
-        Input, PromptResponder, RequestRejected, ScriptHost, TerminalData, TerminalDataError,
-    },
+    ApiError, Result as ApiResult,
+    connection::{Input, PromptResponder, ScriptHost, TerminalData},
     prompt::{PerformRequest, PromptAnswer, PromptEvent},
     workspace::{
         ActionPane, BlockEvent, DesktopNotification, FocusTarget, Workspace, WorkspaceAction,
@@ -32,7 +31,7 @@ use tokio::{
     time,
 };
 
-type DataReply = oneshot::Sender<Result<Delivery>>;
+type DataReply = oneshot::Sender<ApiResult<Delivery>>;
 pub(crate) const MAX_PENDING_INPUTS: usize = 64;
 struct Delivery {
     data: Option<TerminalData>,
@@ -78,7 +77,7 @@ enum Command {
     },
     FocusReceipt {
         request: u64,
-        outcome: Result<()>,
+        outcome: ApiResult<()>,
     },
     Disown(String, String),
     CustomAction(Box<CustomActionRun>, oneshot::Sender<Result<ActionPane>>),
@@ -86,24 +85,24 @@ enum Command {
     ScriptFinished {
         id: u64,
         call_id: Option<String>,
-        result: Result<serde_json::Value>,
+        result: ApiResult<serde_json::Value>,
     },
     Open(String, String, DataReply),
     Opened {
         key: (String, String),
         reply: DataReply,
-        result: Result<Box<TerminalData>>,
+        result: ApiResult<Box<TerminalData>>,
         prefetched: bool,
     },
     Replace(String, String, DataReply),
-    CheckControl(oneshot::Sender<Result<()>>),
+    CheckControl(oneshot::Sender<ApiResult<()>>),
     CloseData(Box<TerminalData>),
-    Input(String, String, Input, oneshot::Sender<Result<()>>),
-    StartupClaim(Result<()>),
+    Input(String, String, Input, oneshot::Sender<ApiResult<()>>),
+    StartupClaim(ApiResult<()>),
     Release {
         target: (String, String),
         abandoned: Option<Box<TerminalData>>,
-        reply: Option<oneshot::Sender<Result<()>>>,
+        reply: Option<oneshot::Sender<ApiResult<()>>>,
     },
 }
 
@@ -139,10 +138,11 @@ impl WorkspaceCommands {
     }
 
     pub fn reply_prompt(&self, call_id: String, answer: PromptAnswer) -> Result<()> {
-        self.1
+        Ok(self
+            .1
             .as_ref()
             .context("This window cannot answer prompts")?
-            .reply(call_id, answer)
+            .reply(call_id, answer)?)
     }
 
     pub fn reply_perform(
@@ -150,10 +150,10 @@ impl WorkspaceCommands {
         call_id: String,
         outcome: Result<serde_json::Value, (&str, &str)>,
     ) -> Result<()> {
-        self.2.performed(call_id, outcome)
+        Ok(self.2.performed(call_id, outcome)?)
     }
     pub async fn flush_replies(&self) -> Result<()> {
-        self.2.flush().await
+        Ok(self.2.flush().await?)
     }
 
     pub async fn closed(&self) {
@@ -223,15 +223,16 @@ impl WorkspaceCommands {
         self.enqueue(Command::Disown(session.into(), block.into()))
     }
 
-    async fn request<T>(
+    async fn request<T, E>(
         &self,
-        build: impl FnOnce(oneshot::Sender<Result<T>>) -> Command,
-    ) -> Result<T> {
+        build: impl FnOnce(oneshot::Sender<Result<T, E>>) -> Command,
+    ) -> Result<T, E>
+    where
+        E: From<ApiError>,
+    {
         let (reply, result) = oneshot::channel();
-        self.enqueue(build(reply))?;
-        result
-            .await
-            .context("workspace disconnected before acknowledging the request")?
+        self.0.send(build(reply)).map_err(|_| ApiError::Closed)?;
+        result.await.map_err(ApiError::from)?
     }
 
     pub async fn run_custom_action(&self, run: CustomActionRun) -> Result<ActionPane> {
@@ -239,23 +240,23 @@ impl WorkspaceCommands {
             .await
     }
 
-    pub async fn open_terminal(&self, session: String, block: String) -> Result<TerminalData> {
+    pub async fn open_terminal(&self, session: String, block: String) -> ApiResult<TerminalData> {
         self.request(|reply| Command::Open(session, block, reply))
             .await?
             .data
             .take()
-            .context("terminal stream already received")
+            .ok_or_else(|| ApiError::Protocol("terminal stream already received".into()))
     }
 
-    pub async fn replace_terminal(&self, session: &str, block: &str) -> Result<TerminalData> {
+    pub async fn replace_terminal(&self, session: &str, block: &str) -> ApiResult<TerminalData> {
         self.request(|reply| Command::Replace(session.into(), block.into(), reply))
             .await?
             .data
             .take()
-            .context("terminal stream already received")
+            .ok_or_else(|| ApiError::Protocol("terminal stream already received".into()))
     }
 
-    pub async fn check_control(&self) -> Result<()> {
+    pub async fn check_control(&self) -> ApiResult<()> {
         self.request(Command::CheckControl).await
     }
 
@@ -264,18 +265,18 @@ impl WorkspaceCommands {
         session: &str,
         block: &str,
         input: Input,
-    ) -> impl Future<Output = Result<()>> + use<> {
+    ) -> impl Future<Output = ApiResult<()>> + use<> {
         let (reply, receipt) = oneshot::channel();
-        let sent = self.enqueue(Command::Input(session.into(), block.into(), input, reply));
+        let sent = self
+            .0
+            .send(Command::Input(session.into(), block.into(), input, reply));
         async move {
-            sent?;
-            receipt
-                .await
-                .context("workspace disconnected before acknowledging terminal input")?
+            sent.map_err(|_| ApiError::Closed)?;
+            receipt.await?
         }
     }
 
-    pub async fn release_terminal(&self, session: &str, block: &str) -> Result<()> {
+    pub async fn release_terminal(&self, session: &str, block: &str) -> ApiResult<()> {
         self.request(|reply| Command::Release {
             target: (session.into(), block.into()),
             abandoned: None,
@@ -390,7 +391,7 @@ impl Drop for WorkspaceWorker {
 async fn load_keymap(
     preset: crate::config::preferences::KeybindPreset,
     updates: &async_channel::Sender<WorkspaceUpdate>,
-) -> Result<serde_json::Value> {
+) -> Result<serde_json::Value, tokio::task::JoinError> {
     let mut keymap = keymap_request(preset);
     match tokio::task::spawn_blocking(crate::config::shortcuts::load).await? {
         Ok(overrides) => keymap["overrides"] = overrides,
@@ -418,13 +419,11 @@ async fn maintain(
     let mut connected_before = false;
     let mut last_error = None;
     let mut start_error = None;
-    let missing_server = |error: &anyhow::Error| {
-        error.downcast_ref::<std::io::Error>().is_some_and(|e| {
-            matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            )
-        })
+    let missing_server = |error: &ApiError| {
+        matches!(
+            error.io_kind(),
+            Some(std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused)
+        )
     };
     loop {
         let requested = if connected_before {
@@ -541,8 +540,8 @@ async fn restore_session(workspace: &mut Workspace, preferred: Option<&str>) -> 
         .await
     {
         // The catalog may have changed between bootstrap and attach.
-        Err(error) if error.is::<RequestRejected>() => workspace.refresh().await,
-        result => result,
+        Err(error) if error.rejection().is_some() => Ok(workspace.refresh().await?),
+        result => result.map_err(Into::into),
     }
 }
 
@@ -599,7 +598,7 @@ async fn next_workspace_command(
 
 struct Preopened {
     key: (String, String),
-    task: oneshot::Receiver<Result<TerminalData>>,
+    task: oneshot::Receiver<ApiResult<TerminalData>>,
 }
 
 impl Preopened {
@@ -628,13 +627,11 @@ impl Preopened {
 
     fn unused_data(&mut self) -> Option<TerminalData> {
         self.task.close();
-        self.task.try_recv().ok().and_then(Result::ok)
+        self.task.try_recv().ok().and_then(ApiResult::ok)
     }
 
-    async fn finish(mut self) -> Result<TerminalData> {
-        (&mut self.task)
-            .await
-            .context("Focused pane prefetch stopped")?
+    async fn finish(mut self) -> ApiResult<TerminalData> {
+        (&mut self.task).await?
     }
 }
 
@@ -684,7 +681,7 @@ async fn follow_workspace(
         if let Some(claim) = claim {
             claim.await?;
         }
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, ApiError>(())
     };
     tokio::pin!(initial_claim);
     let registered = if registering {
@@ -696,7 +693,7 @@ async fn follow_workspace(
         if let Some(registered) = registered {
             registered.await?;
         }
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, ApiError>(())
     };
     tokio::pin!(initial_focus);
     let has_view = last.view.is_some();
@@ -801,8 +798,8 @@ async fn follow_workspace(
                 }
                 result = &mut initial_focus, if registering => {
                     registering = false;
-                    if let Err(error) = result && !error.is::<RequestRejected>() {
-                        return Err(error);
+                    if let Err(error) = result && error.rejection().is_none() {
+                        return Err(error.into());
                     }
                     continue;
                 }
@@ -988,7 +985,7 @@ async fn follow_workspace(
                             scripts.push(async move {
                                 let result = reply
                                     .await
-                                    .context("disconnected before Rex returned the action")
+                                    .map_err(ApiError::from)
                                     .and_then(|result| result);
                                 Command::ScriptFinished {
                                     id,
@@ -1004,10 +1001,8 @@ async fn follow_workspace(
                         if let (true, Some(id)) = (reload, call_id.as_ref()) {
                             let outcome = match outcome {
                                 Ok(()) => Ok(()),
-                                Err(error) if error.is::<RequestRejected>() => {
-                                    Err(error.to_string())
-                                }
-                                Err(error) => return Err(error),
+                                Err(error) if error.rejection().is_some() => Err(error.to_string()),
+                                Err(error) => return Err(error.into()),
                             };
                             config_reply = Some((id.clone(), outcome));
                         } else {
@@ -1090,8 +1085,8 @@ async fn follow_workspace(
                                     });
                                 acknowledge(reply, replacement)?;
                             } else {
-                                let _ = reply.send(Err(anyhow::anyhow!(
-                                    "pane no longer owns its data stream"
+                                let _ = reply.send(Err(ApiError::Protocol(
+                                    "pane no longer owns its data stream".into(),
                                 )));
                             }
                         }
@@ -1117,7 +1112,9 @@ async fn follow_workspace(
                             match result {
                                 Ok(()) => workspace.accept_preclaim(&session, &block),
                                 Err(error) => {
-                                    let rejected = error.downcast::<RequestRejected>()?;
+                                    let Some(rejected) = error.rejection() else {
+                                        return Err(error.into());
+                                    };
                                     for command in startup_geometry.drain(..) {
                                         if let Command::Input(_, _, _, reply) = command {
                                             let _ = reply.send(Err(rejected.clone().into()));
@@ -1144,12 +1141,13 @@ async fn follow_workspace(
                                 startup_geometry
                                     .push_back(Command::Input(session, block, input, reply));
                             } else {
-                                let _ = reply.send(Err(anyhow::anyhow!(
-                                    "Too many pending terminal layout requests"
+                                let _ = reply.send(Err(ApiError::Protocol(
+                                    "Too many pending terminal layout requests".into(),
                                 )));
                             }
                         } else if read_only {
-                            let _ = reply.send(Err(anyhow::anyhow!("This window is read-only")));
+                            let _ = reply
+                                .send(Err(ApiError::Protocol("This window is read-only".into())));
                         } else {
                             match workspace
                                 .begin_terminal_input(&session, &block, input)
@@ -1336,7 +1334,7 @@ async fn report_custom_completion(
 }
 
 async fn report_action(
-    result: Result<()>,
+    result: ApiResult<()>,
     call_id: Option<String>,
     performed: &PromptResponder,
     updates: &async_channel::Sender<WorkspaceUpdate>,
@@ -1347,7 +1345,7 @@ async fn report_action(
                 performed.performed(id, Ok(serde_json::Value::Null))?;
             }
         }
-        Err(error) if error.is::<RequestRejected>() => {
+        Err(error) if error.rejection().is_some() => {
             if let Some(id) = call_id {
                 performed.performed(id, Err(("refused", &error.to_string())))?;
             }
@@ -1355,7 +1353,7 @@ async fn report_action(
                 .send(WorkspaceUpdate::Error(error.to_string()))
                 .await;
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     }
     Ok(())
 }
@@ -1397,11 +1395,14 @@ fn open_next(
     Ok(false)
 }
 
-fn acknowledge<T>(reply: oneshot::Sender<Result<T>>, result: Result<T>) -> Result<()> {
+fn acknowledge<T>(reply: oneshot::Sender<ApiResult<T>>, result: ApiResult<T>) -> Result<()> {
     let fatal = result
         .as_ref()
         .err()
-        .filter(|error| !error.is::<RequestRejected>() && !error.is::<TerminalDataError>())
+        .filter(|error| {
+            error.rejection().is_none()
+                && !matches!(error.without_context(), ApiError::TerminalData(_))
+        })
         .map(|error| anyhow::anyhow!("{error:#}"));
     // The pane receives the original typed error. An uncertain control response
     // also invalidates this workspace and every sender belonging to it.
@@ -1717,10 +1718,19 @@ mod tests {
             .await?;
         assert_eq!(size()?["owner"], gui_clients[0]["client_id"]);
         let rejected = commands
-            .terminal_input(&session, &block, Input::Key(json!("invalid key")))
+            .terminal_input(
+                &session,
+                &block,
+                Input::Resize {
+                    cols: 0,
+                    rows: 24,
+                    cell_width_px: 9,
+                    cell_height_px: 18,
+                },
+            )
             .await
             .unwrap_err();
-        assert!(rejected.is::<RequestRejected>());
+        assert!(rejected.rejection().is_some());
 
         let (_observer, observing) = WorkspaceWorker::start(
             server.socket.clone(),
@@ -1893,7 +1903,8 @@ end }
         commands.reply_prompt(prompt.call_id, PromptAnswer::Text("done".into()))?;
         assert_eq!(next_update(&updates, queued).await?, ["pane.zoom"]);
         data.close().await?;
-        commands.release_terminal(&session, &block).await
+        commands.release_terminal(&session, &block).await?;
+        Ok(())
     }
 
     #[tokio::test(flavor = "current_thread")]

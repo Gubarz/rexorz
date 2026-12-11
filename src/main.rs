@@ -136,7 +136,8 @@ async fn main() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     result?;
-    closed.map(|()| ExitCode::SUCCESS)
+    closed?;
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn display(attachment: &mut Attachment, follow: bool, json: bool) -> Result<()> {

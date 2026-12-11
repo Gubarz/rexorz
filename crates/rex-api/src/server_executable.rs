@@ -169,7 +169,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selection_accepts_only_private_executables_beneath_the_store() -> anyhow::Result<()> {
+    fn selection_accepts_only_private_executables_beneath_the_store() -> crate::Result<()> {
         let root = tempfile::tempdir()?;
         let name = format!("rex-{}", "1".repeat(64));
         let binary = root.path().join(&name);

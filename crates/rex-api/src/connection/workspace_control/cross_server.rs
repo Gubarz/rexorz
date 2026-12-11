@@ -1,5 +1,5 @@
 use crate::connection::{
-    RequestRejected, close_socket, control_socket_with_revision, request_with_events, revision,
+    close_socket, control_socket_with_revision, request_with_events, revision,
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, time::Duration};
@@ -110,14 +110,8 @@ impl Call {
         .await;
         let reply = match outcome {
             Ok(Ok((_, result))) => json!({"call_id": self.id, "result": result}),
-            Ok(Err(error)) => match error.downcast_ref::<RequestRejected>() {
-                Some(rejected) => failure(
-                    &self.id,
-                    rejected.code().unwrap_or("internal"),
-                    rejected
-                        .message()
-                        .unwrap_or("The destination Rex server rejected the call"),
-                ),
+            Ok(Err(error)) => match error.rejection() {
+                Some(rejected) => failure(&self.id, rejected.code(), rejected.message()),
                 None => failure(
                     &self.id,
                     "internal",

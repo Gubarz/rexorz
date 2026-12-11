@@ -2,7 +2,8 @@ use super::{
     DataInterruption, TERMINAL,
     terminal_plain::{close_plain, data_welcome, receive_plain},
 };
-use anyhow::{Context, Result, bail, ensure};
+use crate::Result;
+use crate::error::{Context, bail, ensure};
 use futures_util::{Sink, SinkExt};
 use std::{future::poll_fn, path::Path, pin::Pin, time::Duration};
 use tokio::{
@@ -59,8 +60,8 @@ impl DeflateSocket {
             self.socket.flush().await
         })
         .await
-        .context(DataInterruption::Resume)?
-        .context(DataInterruption::Resume)
+        .map_err(|error| crate::ApiError::from(error).interrupted(DataInterruption::Resume))?
+        .map_err(|error| crate::ApiError::from(error).interrupted(DataInterruption::Resume))
     }
 }
 
@@ -182,7 +183,7 @@ impl TerminalSocket {
                 let frame = match deflate.socket.next_frame().await {
                     Ok(frame) => frame,
                     Err(e) if e.is_closed() || e.is_io_error() => {
-                        return Err(anyhow::Error::new(e).context(DataInterruption::Resume));
+                        return Err(crate::ApiError::from(e).interrupted(DataInterruption::Resume));
                     }
                     Err(e) => return Err(e.into()),
                 };
@@ -277,7 +278,7 @@ mod tests {
             self,
             request: &Request,
             mut reply: Response,
-        ) -> Result<Response, ErrorResponse> {
+        ) -> std::result::Result<Response, ErrorResponse> {
             assert_eq!(
                 request
                     .headers()
@@ -300,7 +301,9 @@ mod tests {
     fn deflate(clear: &[u8]) -> Result<Vec<u8>> {
         let mut stream = Compress::new(Compression::fast(), false);
         let mut payload = Vec::with_capacity(clear.len() + 1024);
-        stream.compress_vec(clear, &mut payload, FlushCompress::Sync)?;
+        stream
+            .compress_vec(clear, &mut payload, FlushCompress::Sync)
+            .map_err(std::io::Error::other)?;
         ensure!(
             stream.total_in() as usize == clear.len(),
             "test compression did not consume all input"
@@ -358,7 +361,7 @@ mod tests {
             write_frame(transport, 0x82, b"live raw output").await?;
             assert!(matches!(peer.next().await, Some(Ok(Message::Close(_)))));
             let _ = peer.flush().await;
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, crate::ApiError>(())
         };
         let client = async {
             let mut socket = TerminalSocket::open(&path, true).await?;
@@ -392,7 +395,7 @@ mod tests {
             socket
                 .send(Message::Binary(Bytes::from_static(b"plain")))
                 .await?;
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, crate::ApiError>(())
         };
         let client = async {
             let mut socket = TerminalSocket::open(&path, true).await?;
@@ -430,8 +433,8 @@ mod tests {
                 .err()
                 .context("oversized data was delivered")?;
             assert!(matches!(
-                error.downcast_ref::<WebSocketError>(),
-                Some(WebSocketError::FrameTooLarge)
+                error.without_context(),
+                crate::ApiError::CompressedWebSocket(source) if matches!(source.as_ref(), WebSocketError::FrameTooLarge)
             ));
             Ok(())
         };

@@ -566,7 +566,7 @@ impl WorkspaceUi {
                         .host_connections()
                         .find(|host| host.local_connection)
                         .map(|host| host.socket.clone())
-                        .map_or_else(|| rex_api::endpoint::local_socket(None), Ok);
+                        .map_or_else(|| Ok(rex_api::endpoint::local_socket(None)?), Ok);
                     let opened = socket.and_then(|socket| {
                         self.open_host_here(socket, None, read_only, new_window, window, cx)
                     });

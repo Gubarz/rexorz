@@ -11,10 +11,8 @@ use ghostty_vt::{
     selection::{SelectLineOptions, SelectWordBetweenOptions, Selection},
     terminal::{CursorStyle, Mode, Point, PointCoordinate, PointSpace},
 };
-use rex_api::connection::{
-    Attachment, DataInterruption, Input, PaneControl, RequestRejected, TerminalData,
-    TerminalDataError,
-};
+use rex_api::Result as ApiResult;
+use rex_api::connection::{Attachment, DataInterruption, Input, PaneControl, TerminalData};
 use rex_client::terminal::{TerminalMirror, TerminalProgress};
 use std::{
     cell::RefCell,
@@ -286,9 +284,9 @@ impl DataRecovery {
         data: &mut D,
         interruption: DataInterruption,
         closed: impl Future<Output = ()>,
-        resume: impl AsyncFnOnce(&D, u64) -> Result<D>,
-        check_control: impl Future<Output = Result<()>>,
-        replace: impl Future<Output = Result<D>>,
+        resume: impl AsyncFnOnce(&D, u64) -> ApiResult<D>,
+        check_control: impl Future<Output = ApiResult<()>>,
+        replace: impl Future<Output = ApiResult<D>>,
     ) -> Result<DataStep> {
         tokio::pin!(closed);
         if interruption == DataInterruption::Resume {
@@ -326,11 +324,11 @@ async fn while_control_open<T>(
     closed.now_or_never().is_none().then_some(result)
 }
 
-async fn retry_terminal_open<T>(mut open: impl AsyncFnMut() -> Result<T>) -> Result<T> {
+async fn retry_terminal_open<T>(mut open: impl AsyncFnMut() -> ApiResult<T>) -> ApiResult<T> {
     let mut delay = Duration::from_millis(100);
     loop {
         match open().await {
-            Err(error) if TerminalDataError::can_retry(&error) => {
+            Err(error) if error.can_retry_terminal_data() => {
                 time::sleep(delay).await;
                 delay = (delay * 2).min(Duration::from_secs(1));
             }
@@ -399,7 +397,7 @@ impl PaneConnection {
             Self::Pinned { data, .. } | Self::Workspace { data, .. } => data.channel_nonce(),
         }
     }
-    async fn next_chunk(&mut self) -> Result<Option<Bytes>> {
+    async fn next_chunk(&mut self) -> ApiResult<Option<Bytes>> {
         match self {
             Self::Pinned { control, data } => {
                 tokio::select! {
@@ -419,7 +417,7 @@ impl PaneConnection {
 
     async fn accept_chunk(
         &mut self,
-        chunk: Result<Option<Bytes>>,
+        chunk: ApiResult<Option<Bytes>>,
         mirror: &mut TerminalMirror,
     ) -> Result<DataStep> {
         match chunk {
@@ -440,15 +438,15 @@ impl PaneConnection {
                     block,
                 } = self
                 else {
-                    return Err(error);
+                    return Err(error.into());
                 };
-                let Some(interruption) = error.downcast_ref::<DataInterruption>() else {
-                    return Err(error);
+                let Some(interruption) = error.data_interruption() else {
+                    return Err(error.into());
                 };
                 recovery
                     .recover(
                         data.as_mut(),
-                        *interruption,
+                        interruption,
                         connection.closed(),
                         TerminalData::resume,
                         connection.check_control(),
@@ -479,7 +477,7 @@ impl PaneConnection {
     async fn begin_input(
         &mut self,
         event: Input,
-    ) -> Result<impl Future<Output = Result<()>> + use<>> {
+    ) -> ApiResult<impl Future<Output = ApiResult<()>> + use<>> {
         match self {
             Self::Pinned { control, .. } => Ok(Either::Left(control.begin_input(event).await?)),
             Self::Workspace {
@@ -493,10 +491,10 @@ impl PaneConnection {
         }
     }
     #[cfg(test)]
-    async fn input(&mut self, event: Input) -> Result<()> {
+    async fn input(&mut self, event: Input) -> ApiResult<()> {
         self.begin_input(event).await?.await
     }
-    async fn close(&mut self) -> Result<()> {
+    async fn close(&mut self) -> ApiResult<()> {
         match self {
             Self::Pinned { control, data } => {
                 let closed = data.close().await;
@@ -643,7 +641,7 @@ impl Worker {
                     };
                     progress.send_if_modified(|value| value.take().is_some());
                     let closed = attachment.close().await;
-                    result.and(closed)
+                    result.and(closed.map_err(Into::into))
                 }
                 .await;
                 if let Err(error) = run
@@ -1051,18 +1049,18 @@ async fn follow(
                 }
             }
             Some(result) = input_replies.next(), if !input_replies.is_empty() => {
-                let result: Result<()> = result;
+                let result: ApiResult<()> = result;
                 match result {
                     Ok(()) if rejected && !data_closed => {
                         rejected = false;
                         let _ = output.send(Update::Status(None)).await;
                     }
                     Ok(()) => (),
-                    Err(error) if error.is::<RequestRejected>() => {
+                    Err(error) if error.rejection().is_some() => {
                         rejected = true;
                         let _ = output.send(Update::Status(Some(error.to_string()))).await;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.into()),
                 }
             }
             command = next_command(commands, &mut buffered_command), if !closing && input_replies.len() < MAX_PENDING_INPUTS => match command {
@@ -1169,7 +1167,7 @@ async fn follow(
                             .then_some((*cols, *rows, *cell_width_px, *cell_height_px));
                     }
                     let return_to_live = scrolled && (matches!(&event, Input::Paste(_))
-                        || matches!(&event, Input::Key(key) | Input::DirectKey(key) | Input::KeySequence { key, .. } if key["action"] != "release"));
+                        || matches!(&event, Input::Key(key) | Input::DirectKey(key) | Input::KeySequence { key, .. } if key.action != rex_api::connection::KeyAction::Release));
                     let sent = attachment.begin_input(event).await;
                     if sent.is_ok() && return_to_live {
                         mirror.scroll_to_bottom();
@@ -1408,7 +1406,7 @@ mod tests {
                     async |_, offset| {
                         assert_eq!(offset, 37);
                         resumes.set(resumes.get() + 1);
-                        anyhow::bail!("resume ticket rejected");
+                        Err(rex_api::ApiError::Protocol("resume ticket rejected".into()))
                     },
                     async { panic!("a failed resume cannot check control") },
                     async {

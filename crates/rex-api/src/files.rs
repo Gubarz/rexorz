@@ -1,15 +1,15 @@
 //! File and path operations on the machine that runs the selected terminal.
 //! The ticket-issuing control connection remains attached until its data streams finish.
+use crate::Result;
 use crate::connection::{
     Input, Socket, control_socket_with_revision, data_handshake, request_with_events, revision,
     ticket_hello,
 };
-use anyhow::{Context, Result, bail, ensure};
+use crate::error::{Context, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    fmt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -282,26 +282,26 @@ async fn send_file(
         }
         ensure!(total == expected, "The file shrank during upload");
         timeout(WAIT, tx.send(Message::Binary(Vec::new().into()))).await??;
-        Ok::<_, anyhow::Error>(tx)
+        Ok::<_, crate::ApiError>(tx)
     };
     let acknowledge = async {
         loop {
             if upload_ack(rx.next().await.transpose()?)? {
-                return Ok::<_, anyhow::Error>(());
+                return Ok::<_, crate::ApiError>(());
             }
         }
     };
     tokio::pin!(write, acknowledge);
     tokio::select! {
         sent = &mut write => {
-            let mut data = sent?.reunite(rx).map_err(|_| anyhow::anyhow!("upload socket split mismatch"))?;
+            let mut data = sent?.reunite(rx).map_err(|_| crate::error::protocol_error!("upload socket split mismatch"))?;
             timeout(WAIT, async {
                 loop {
                     match data.next().await.transpose()? {
                         Some(Message::Ping(_)) => data.flush().await?,
                         message => {
                             if upload_ack(message)? {
-                                return Ok::<_, anyhow::Error>(());
+                                return Ok::<_, crate::ApiError>(());
                             }
                         }
                     }
@@ -469,17 +469,6 @@ pub struct DownloadProgress {
     pub expected: Option<u64>,
 }
 
-#[derive(Debug)]
-pub struct DownloadCancelled;
-
-impl fmt::Display for DownloadCancelled {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Download cancelled")
-    }
-}
-
-impl std::error::Error for DownloadCancelled {}
-
 /// Save a terminal's file to a new local path. Sending or dropping the cancellation
 /// sender cancels receipt. Once publication starts, the result reports its outcome.
 pub async fn download_new_file(
@@ -522,7 +511,7 @@ fn check_download_cancelled(cancelled: &mut oneshot::Receiver<()>) -> Result<()>
         cancelled.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
     ) {
-        return Err(DownloadCancelled.into());
+        return Err(crate::ApiError::DownloadCancelled);
     }
     Ok(())
 }
@@ -535,7 +524,7 @@ async fn receive_and_publish(
 ) -> Result<()> {
     tokio::select! {
         biased;
-        _ = &mut cancelled => return Err(DownloadCancelled.into()),
+        _ = &mut cancelled => return Err(crate::ApiError::DownloadCancelled),
         result = receive => result?,
     }
     tokio::task::spawn_blocking(move || {
@@ -638,7 +627,11 @@ pub async fn change_directory(socket: &Path, session: &str, block: &str, path: &
     let mut command = String::from("cd ");
     command.push_str(&shell_word(&chosen)?);
     files.input(Input::Paste(command)).await?;
-    files.input(Input::DirectKey(json!({"key":"enter","text":"","unshifted_codepoint":0,"mods":"","consumed_mods":"","action":"press","composing":false}))).await
+    files
+        .input(Input::DirectKey(crate::connection::KeyInput::press(
+            "enter",
+        )))
+        .await
 }
 
 #[cfg(test)]
@@ -661,7 +654,10 @@ mod download_tests {
             |_| panic!("publication started after cancellation"),
         )
         .await;
-        assert!(result.unwrap_err().is::<DownloadCancelled>());
+        assert!(matches!(
+            result.unwrap_err().without_context(),
+            crate::ApiError::DownloadCancelled
+        ));
         assert_eq!(fs::read_dir(directory.path())?.count(), 0);
         Ok(())
     }
@@ -699,10 +695,7 @@ mod download_tests {
             let result = task.await?;
             if collision {
                 assert_eq!(
-                    result
-                        .unwrap_err()
-                        .downcast_ref::<std::io::Error>()
-                        .map(|error| error.kind()),
+                    result.unwrap_err().io_kind(),
                     Some(std::io::ErrorKind::AlreadyExists)
                 );
                 assert_eq!(fs::read(&destination)?, b"existing data");

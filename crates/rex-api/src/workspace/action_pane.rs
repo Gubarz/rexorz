@@ -1,6 +1,7 @@
 use super::{SHELL_FLAVOR, SessionView, SplitDirection, Workspace};
+use crate::Result;
 use crate::connection::{Input, revision};
-use anyhow::{Context, Result};
+use crate::error::Context;
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,7 +144,7 @@ impl Workspace {
         submit: bool,
     ) -> Result<()> {
         let view = self.action_session(session).await?;
-        anyhow::ensure!(
+        crate::error::ensure!(
             view.windows
                 .iter()
                 .flat_map(|tab| &tab.layers)
@@ -181,11 +182,8 @@ impl Workspace {
             let (method, args) = Input::Paste(text).into_request(session, block)?;
             self.rpc(method, args).await?;
             if submit {
-                let (method, args) = Input::DirectKey(json!({
-                    "key":"enter", "text":"", "unshifted_codepoint":0, "mods":"",
-                    "consumed_mods":"", "action":"press", "composing":false
-                }))
-                .into_request(session, block)?;
+                let (method, args) = Input::DirectKey(crate::connection::KeyInput::press("enter"))
+                    .into_request(session, block)?;
                 self.rpc(method, args).await?;
             }
         }

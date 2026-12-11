@@ -44,9 +44,11 @@ async fn undo_close_and_transfer_preserve_the_live_terminal() -> Result<()> {
             app.apply(WorkspaceAction::UndoClose)
                 .await
                 .unwrap_err()
-                .is::<rex_api::connection::RequestRejected>()
+                .rejection()
+                .is_some()
         );
-        return app.close().await;
+        app.close().await?;
+        return Ok(());
     }
     let source = app
         .state()
@@ -226,7 +228,8 @@ async fn undo_close_and_transfer_preserve_the_live_terminal() -> Result<()> {
         .context("temporary tab")?;
     app.apply(WorkspaceAction::CloseWindow(temporary)).await?;
     assert!(app.apply(WorkspaceAction::UndoClose).await.is_err());
-    app.close().await
+    app.close().await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -326,7 +329,8 @@ async fn grouped_tabs_keep_their_order_and_live_split_tree_when_merged() -> Resu
     app.apply(navigate(None)).await?;
     assert!(windows(&app)[0].zoomed_block_id.is_none());
     assert_eq!(windows(&app)[0].focused_block_id.as_ref(), Some(&anchor));
-    app.close().await
+    app.close().await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -385,7 +389,7 @@ async fn pane_drop_places_existing_blocks_and_rechecks_both_windows() -> Result<
         .apply(place(&first, &second, &other, None))
         .await
         .unwrap_err();
-    assert!(rejected.is::<rex_api::connection::RequestRejected>());
+    assert!(rejected.rejection().is_some());
 
     // Another client moves the dragged pane after the drag begins. Rex would allow
     // these IDs across windows, so use the live view to catch a stale drop.
@@ -395,7 +399,7 @@ async fn pane_drop_places_existing_blocks_and_rechecks_both_windows() -> Result<
         place(&first, &first, &neighbor, Some(Direction::Up)),
     ] {
         let rejected = app.apply(stale).await.unwrap_err();
-        assert!(rejected.is::<rex_api::connection::RequestRejected>());
+        assert!(rejected.rejection().is_some());
     }
     app.apply(place(&second, &first, &neighbor, Some(Direction::Up)))
         .await?;
@@ -410,7 +414,8 @@ async fn pane_drop_places_existing_blocks_and_rechecks_both_windows() -> Result<
     assert_eq!(split.direction, "vertical");
     assert_eq!(split.before.block_id.as_ref(), Some(&source));
     assert_eq!(split.after.block_id.as_ref(), Some(&neighbor));
-    app.close().await
+    app.close().await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -486,7 +491,8 @@ async fn tab_order_preserves_identity_and_bulk_close_keeps_selected_tab() -> Res
     }))
     .await?;
     assert_eq!(order(&app), [&b]);
-    app.close().await
+    app.close().await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -598,7 +604,8 @@ async fn balance_and_move_preserve_running_terminal_and_close_only_sibling_panes
             .rex(&["capture", "-s", &session, "-b", &original, "--trim"])?
             .contains("original-running-pty")
     );
-    app.close().await
+    app.close().await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -651,5 +658,6 @@ async fn autobalance_preserves_a_dragged_divider_and_rebalances_its_children() -
         .unwrap();
     assert!((root.ratio - 0.29).abs() < 0.0001);
     assert!((root.after.split.as_ref().unwrap().ratio - 0.5).abs() < 0.0001);
-    app.close().await
+    app.close().await?;
+    Ok(())
 }

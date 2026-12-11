@@ -6,10 +6,7 @@ mod control;
 use anyhow::{Context, Result};
 use control::Message;
 use futures_util::{SinkExt, StreamExt};
-use rex_api::{
-    connection::RequestRejected,
-    workspace::pairing::{self, PairingAction, PairingState},
-};
+use rex_api::workspace::pairing::{self, PairingAction, PairingState};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 use tokio::{net::UnixListener, task::JoinHandle, time::timeout};
@@ -172,7 +169,7 @@ async fn unavailable_pairing_and_remote_rejections_stay_distinct() -> Result<()>
     );
     let result = pairing::perform(&server.socket, PairingAction::Open(None)).await;
     let error = result.err().context("expected local-only rejection")?;
-    assert!(error.is::<RequestRejected>());
+    assert!(error.rejection().is_some());
     assert!(error.to_string().contains("forbidden"));
     server.finished().await
 }

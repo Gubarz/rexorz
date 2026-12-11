@@ -5,8 +5,10 @@ use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
     Pixels, Point, ScrollDelta, ScrollWheelEvent, UTF16Selection, Window,
 };
-use rex_api::connection::Input;
-use serde_json::{Value, json};
+use rex_api::connection::{
+    Input, KeyAction, KeyInput, MouseAction, MouseButton as RexMouseButton, MouseInput,
+    PixelPosition, WheelDeltaMode, WheelInput,
+};
 use std::{collections::HashMap, ops::Range};
 
 const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
@@ -195,7 +197,13 @@ pub(crate) fn key_code(key: &str, us: bool) -> String {
     named.into()
 }
 
-fn key_event(stroke: &Keystroke, mods: Modifiers, caps: bool, us: bool, action: &str) -> Value {
+fn key_event(
+    stroke: &Keystroke,
+    mods: Modifiers,
+    caps: bool,
+    us: bool,
+    action: KeyAction,
+) -> KeyInput {
     let code = event_key_code(stroke, us);
     // Rex needs the printable base to encode Ctrl+C and its peers when the
     // physical key is unavailable. GPUI filters control bytes from key_char.
@@ -220,20 +228,32 @@ fn key_event(stroke: &Keystroke, mods: Modifiers, caps: bool, us: bool, action: 
             }
         }),
     };
-    json!({
-        "key": code,
-        "mods": modifiers(mods, caps),
-        "consumed_mods": if mods.shift && stroke.key_char.is_some() { "shift" } else { "" },
-        "text": if action == "release" { "" } else { text },
-        "unshifted_codepoint": unshifted.map_or(0,u32::from),
-        "composing": false,
-        "action": action,
-    })
+    KeyInput {
+        key: code,
+        mods: modifiers(mods, caps),
+        consumed_mods: if mods.shift && stroke.key_char.is_some() {
+            "shift"
+        } else {
+            ""
+        }
+        .into(),
+        text: if action == KeyAction::Release {
+            ""
+        } else {
+            text
+        }
+        .into(),
+        unshifted_codepoint: unshifted.map_or(0, u32::from),
+        composing: false,
+        action,
+    }
 }
 
 fn ime_key(text: &str) -> Input {
-    Input::Key(json!({"key":"unidentified", "mods":"", "consumed_mods":"",
-        "text":text, "unshifted_codepoint":0, "composing":false, "action":"press"}))
+    Input::Key(KeyInput {
+        text: text.into(),
+        ..KeyInput::press("unidentified")
+    })
 }
 
 fn option_key_event(
@@ -241,10 +261,10 @@ fn option_key_event(
     mut mods: Modifiers,
     caps: bool,
     us: bool,
-    action: &str,
+    action: KeyAction,
     sides: [bool; 2],
     mode: &str,
-) -> Value {
+) -> KeyInput {
     if mode == "alt" || (!mods.alt && !sides.contains(&true)) {
         return key_event(stroke, mods, caps, us, action);
     }
@@ -278,7 +298,7 @@ fn option_key_event(
 
 /// Translate one Rex binding spelling into the same key payload the terminal
 /// receives from its keyboard. The server encodes it using the live PTY modes.
-pub(crate) fn chord_event(chord: &str) -> anyhow::Result<Value> {
+pub(crate) fn chord_event(chord: &str) -> anyhow::Result<KeyInput> {
     use crate::workspace::workspace_keys::Chord;
     use anyhow::{Context as _, ensure};
 
@@ -322,15 +342,18 @@ pub(crate) fn chord_event(chord: &str) -> anyhow::Result<Value> {
             ch.to_string()
         }
     });
-    Ok(json!({
-        "key": code,
-        "action": "press",
-        "mods": modifiers(mods, false),
-        "consumed_mods": if mods.shift && text.is_some() { "shift" } else { "" },
-        "unshifted_codepoint": base.map_or(0, u32::from),
-        "text": text.unwrap_or_default(),
-        "composing": false,
-    }))
+    Ok(KeyInput {
+        mods: modifiers(mods, false),
+        consumed_mods: if mods.shift && text.is_some() {
+            "shift"
+        } else {
+            ""
+        }
+        .into(),
+        unshifted_codepoint: base.map_or(0, u32::from),
+        text: text.unwrap_or_default(),
+        ..KeyInput::press(code)
+    })
 }
 
 fn physical_key(name: &str) -> Option<(String, Option<char>)> {
@@ -375,13 +398,13 @@ fn physical_key(name: &str) -> Option<(String, Option<char>)> {
     Some((code.to_owned(), base))
 }
 
-fn button_name(button: MouseButton) -> &'static str {
+fn rex_mouse_button(button: MouseButton) -> RexMouseButton {
     match button {
-        MouseButton::Left => "left",
-        MouseButton::Middle => "middle",
-        MouseButton::Right => "right",
-        MouseButton::Navigate(NavigationDirection::Back) => "four",
-        MouseButton::Navigate(NavigationDirection::Forward) => "five",
+        MouseButton::Left => RexMouseButton::Left,
+        MouseButton::Middle => RexMouseButton::Middle,
+        MouseButton::Right => RexMouseButton::Right,
+        MouseButton::Navigate(NavigationDirection::Back) => RexMouseButton::Four,
+        MouseButton::Navigate(NavigationDirection::Forward) => RexMouseButton::Five,
     }
 }
 
@@ -614,7 +637,11 @@ impl TerminalPane {
         // X11 suppresses autorepeat release events but leaves is_held false.
         // Wayland also delivers synthetic text-input presses without releases.
         let held = event.is_held || (already_pressed && crate::compositor_name() == "X11");
-        let action = if held { "repeat" } else { "press" };
+        let action = if held {
+            KeyAction::Repeat
+        } else {
+            KeyAction::Press
+        };
         let event = option_key_event(
             stroke,
             modifiers,
@@ -652,7 +679,7 @@ impl TerminalPane {
                 mods,
                 window.capslock().on,
                 us,
-                "release",
+                KeyAction::Release,
                 window.alt_keys(),
                 cx.global::<crate::Preferences>()
                     .text(crate::settings::options::terminal::OPTION),
@@ -688,18 +715,24 @@ impl TerminalPane {
         )
     }
 
-    fn block_pixel(&self, position: Point<Pixels>, window: &Window) -> Value {
+    fn block_pixel(&self, position: Point<Pixels>, window: &Window) -> Option<PixelPosition> {
         let scale = window.scale_factor();
-        let Some(frame) = &self.frame else {
-            return Value::Null;
-        };
+        let frame = self.frame.as_ref()?;
         let axis = |offset: Pixels, cell_size: Pixels, cells: u16| {
             let extent = (f32::from(cell_size) * scale).round() * f32::from(cells);
             (f32::from(offset) * scale).clamp(0., (extent - 1.).max(0.)) as u32
         };
-        json!({
-            "x": axis(position.x - self.bounds.origin.x, self.metrics.width, frame.cols),
-            "y": axis(position.y - self.grid_bounds().origin.y, self.metrics.height, frame.rows),
+        Some(PixelPosition {
+            x: axis(
+                position.x - self.bounds.origin.x,
+                self.metrics.width,
+                frame.cols,
+            ),
+            y: axis(
+                position.y - self.grid_bounds().origin.y,
+                self.metrics.height,
+                frame.rows,
+            ),
         })
     }
 
@@ -708,7 +741,7 @@ impl TerminalPane {
         position: Point<Pixels>,
         button: Option<MouseButton>,
         mods: Modifiers,
-        action: &str,
+        action: MouseAction,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -719,12 +752,20 @@ impl TerminalPane {
             .input
             .mouse_buttons
             .iter()
-            .map(|b| (button_name(*b).to_owned(), Value::Bool(true)))
-            .collect::<serde_json::Map<_, _>>();
-        let event = json!({"action":action, "button":button.map(button_name).unwrap_or("unknown"),
-            "buttons":buttons, "mods":modifiers(mods,window.capslock().on),
-            "x":cell.col, "y":cell.row, "pixel":self.block_pixel(position,window)});
-        self.send(Input::Mouse(event), cx);
+            .map(|b| (rex_mouse_button(*b), true))
+            .collect();
+        self.send(
+            Input::Mouse(MouseInput {
+                action,
+                button: button.map_or(RexMouseButton::Unknown, rex_mouse_button),
+                buttons: Some(buttons),
+                mods: modifiers(mods, window.capslock().on),
+                x: cell.col,
+                y: cell.row,
+                pixel: self.block_pixel(position, window),
+            }),
+            cx,
+        );
     }
 
     pub(crate) fn capture_pointer_focus(&mut self, window: &Window) {
@@ -779,7 +820,7 @@ impl TerminalPane {
                 event.position,
                 Some(event.button),
                 event.modifiers,
-                "press",
+                MouseAction::Press,
                 window,
                 cx,
             );
@@ -918,7 +959,7 @@ impl TerminalPane {
                 event.position,
                 Some(event.button),
                 event.modifiers,
-                "release",
+                MouseAction::Release,
                 window,
                 cx,
             );
@@ -1030,7 +1071,7 @@ impl TerminalPane {
                 event.position,
                 event.pressed_button,
                 event.modifiers,
-                "motion",
+                MouseAction::Motion,
                 window,
                 cx,
             );
@@ -1057,16 +1098,21 @@ impl TerminalPane {
                 ScrollDelta::Pixels(delta) => (
                     -f32::from(delta.x) * window.scale_factor(),
                     -f32::from(delta.y) * window.scale_factor(),
-                    "pixel",
+                    WheelDeltaMode::Pixel,
                 ),
-                ScrollDelta::Lines(delta) => (-delta.x, -delta.y, "line"),
+                ScrollDelta::Lines(delta) => (-delta.x, -delta.y, WheelDeltaMode::Line),
             };
             self.send(
-                Input::Wheel(
-                    json!({"mods":modifiers(event.modifiers,window.capslock().on),
-                "delta_x":dx, "delta_y":dy, "delta_z":0, "delta_mode":mode,
-                "x":cell.col, "y":cell.row, "pixel":self.block_pixel(event.position,window)}),
-                ),
+                Input::Wheel(WheelInput {
+                    mods: modifiers(event.modifiers, window.capslock().on),
+                    delta_x: dx,
+                    delta_y: dy,
+                    delta_z: 0.,
+                    delta_mode: mode,
+                    x: cell.col,
+                    y: cell.row,
+                    pixel: self.block_pixel(event.position, window),
+                }),
                 cx,
             );
         } else if !self.read_only && !event.modifiers.shift && frame.alternate_scroll {
@@ -1078,10 +1124,7 @@ impl TerminalPane {
                 &mut self.input.alternate_wheel_remainder,
             );
             if rows != 0 {
-                let key = json!({
-                    "key": if rows < 0 { "arrow_up" } else { "arrow_down" },
-                    "action": "press",
-                });
+                let key = KeyInput::press(if rows < 0 { "arrow_up" } else { "arrow_down" });
                 for _ in 0..rows.unsigned_abs() {
                     self.send(Input::DirectKey(key.clone()), cx);
                 }
@@ -1361,23 +1404,23 @@ mod tests {
                 alt,
                 false,
                 true,
-                "press",
+                KeyAction::Press,
                 sides,
                 mode,
             );
-            assert_eq!(event["mods"], mods);
-            assert_eq!(event["text"], text);
+            assert_eq!(event.mods, mods);
+            assert_eq!(event.text, text);
         }
         let local = option_key_event(
             &stroke("q", Some("@"), alt),
             alt,
             false,
             false,
-            "press",
+            KeyAction::Press,
             [false, true],
             "characters",
         );
-        assert_eq!(local["text"], "@");
+        assert_eq!(local.text, "@");
     }
     #[test]
     fn synthesizes_a_single_rex_key_using_logical_and_physical_spellings() -> anyhow::Result<()> {
@@ -1399,10 +1442,10 @@ mod tests {
             ("ä", "unidentified", "", "ä"),
         ] {
             let event = chord_event(chord)?;
-            assert_eq!(event["key"], code, "{chord}");
-            assert_eq!(event["mods"], mods, "{chord}");
-            assert_eq!(event["text"], text, "{chord}");
-            assert_eq!(event["action"], "press");
+            assert_eq!(event.key, code, "{chord}");
+            assert_eq!(event.mods, mods, "{chord}");
+            assert_eq!(event.text, text, "{chord}");
+            assert_eq!(event.action, KeyAction::Press);
         }
         for invalid in [
             "",
@@ -1434,40 +1477,52 @@ mod tests {
     #[test]
     fn reports_layout_text_and_known_physical_keys() {
         let ctrl = Modifiers::control();
-        let key = key_event(&stroke("c", None, ctrl), ctrl, false, true, "press");
+        let key = key_event(
+            &stroke("c", None, ctrl),
+            ctrl,
+            false,
+            true,
+            KeyAction::Press,
+        );
         assert_eq!(
             (
-                key["key"].as_str(),
-                key["mods"].as_str(),
-                key["text"].as_str(),
-                key["unshifted_codepoint"].as_u64()
+                key.key.as_str(),
+                key.mods.as_str(),
+                key.text.as_str(),
+                key.unshifted_codepoint
             ),
-            (Some("key_c"), Some("ctrl"), Some(""), Some(99))
+            ("key_c", "ctrl", "", 99)
         );
-        let key = key_event(&stroke("c", None, ctrl), ctrl, false, false, "press");
-        assert_eq!(key["key"], "unidentified");
-        assert_eq!(key["text"], "c");
+        let key = key_event(
+            &stroke("c", None, ctrl),
+            ctrl,
+            false,
+            false,
+            KeyAction::Press,
+        );
+        assert_eq!(key.key, "unidentified");
+        assert_eq!(key.text, "c");
         let shift = Modifiers::shift();
         let key = key_event(
             &stroke("?", Some("?"), Modifiers::default()),
             shift,
             false,
             true,
-            "press",
+            KeyAction::Press,
         );
-        assert_eq!(key["key"], "slash");
-        assert_eq!(key["unshifted_codepoint"], u32::from('/'));
-        assert_eq!(key["consumed_mods"], "shift");
+        assert_eq!(key.key, "slash");
+        assert_eq!(key.unshifted_codepoint, u32::from('/'));
+        assert_eq!(key.consumed_mods, "shift");
         let key = key_event(
             &stroke("q", Some("ą"), Modifiers::default()),
             Modifiers::default(),
             false,
             false,
-            "press",
+            KeyAction::Press,
         );
-        assert_eq!(key["key"], "unidentified");
-        assert_eq!(key["text"], "ą");
-        assert_eq!(key["unshifted_codepoint"], u32::from('ą'));
+        assert_eq!(key.key, "unidentified");
+        assert_eq!(key.text, "ą");
+        assert_eq!(key.unshifted_codepoint, u32::from('ą'));
     }
 
     #[test]

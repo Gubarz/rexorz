@@ -2,7 +2,7 @@ use super::{
     Socket, TERMINAL,
     terminal_plain::{close_plain, data_welcome, receive_plain},
 };
-use anyhow::Result;
+use crate::Result;
 use futures_util::SinkExt;
 use std::path::Path;
 use tokio_tungstenite::tungstenite::{Bytes, Message};

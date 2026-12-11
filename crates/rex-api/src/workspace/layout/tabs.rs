@@ -136,7 +136,7 @@ impl Workspace {
                     json!({"session_id":session,"block_id":block,"anchor_block_id":placeholder}),
                 )
                 .await;
-            if moved.is_ok() || moved.as_ref().is_err_and(|e| e.is::<RequestRejected>()) {
+            if moved.is_ok() || moved.as_ref().is_err_and(|e| e.rejection().is_some()) {
                 self.rpc(
                     "block.close",
                     json!({"session_id":session,"block_id":placeholder}),
