@@ -56,7 +56,7 @@ impl TabPresentation {
 impl WorkspaceUi {
     pub(super) fn update_tab_presentation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.tab();
-        let selected = tab.map(|tab| (self.connection.id, tab.window_id.as_str()));
+        let selected = tab.map(|tab| (self.connection.identity.id, tab.window_id.as_str()));
         if self.tab_presentation.is_shown(selected) && !self.tab_presentation.holding() {
             return;
         }
@@ -71,12 +71,20 @@ impl WorkspaceUi {
             || tab.is_none_or(|tab| {
                 Self::blocks(tab).into_iter().all(|(block, _)| {
                     block.creator_name != "com.superlogical.terminal"
-                        || self.pane_errors.contains_key(&block.block_id)
                         || self
-                            .panes
+                            .connection
+                            .pane_registry
+                            .pane_errors
+                            .contains_key(&block.block_id)
+                        || self
+                            .connection
+                            .pane_registry
+                            .terminals
                             .get(&block.block_id)
                             .is_some_and(|pane| pane.read(cx).displayed_frame().is_some())
                         || self
+                            .connection
+                            .pane_registry
                             .saved_screens
                             .iter()
                             .any(|(id, _)| id == &block.block_id)

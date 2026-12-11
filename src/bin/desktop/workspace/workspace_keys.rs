@@ -2,7 +2,7 @@
 
 use crate::{
     config::preferences::KeybindPreset,
-    terminal::input::{event_key_code, nonprinting_key, us_base},
+    terminal::terminal_pane::input::{event_key_code, nonprinting_key, us_base},
 };
 use gpui::{KeyDownEvent, Keystroke, Modifiers};
 use serde::Deserialize;

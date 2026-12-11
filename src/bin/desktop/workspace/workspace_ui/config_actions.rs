@@ -56,7 +56,9 @@ pub(super) struct ConfigReply(Option<(WorkspaceCommands, String)>);
 impl ConfigReply {
     pub(super) fn take(ui: &mut WorkspaceUi) -> Self {
         Self(ui.external_call.take().and_then(|request| {
-            ui.commands
+            ui.connection
+                .session
+                .commands
                 .clone()
                 .map(|commands| (commands, request.call_id))
         }))
@@ -75,7 +77,7 @@ impl ConfigReply {
             let _ = commands.reply_perform(call, response);
         }
         if let Some(error) = error {
-            ui.notice = Some(error);
+            ui.connection.session.notice = Some(error);
             cx.notify();
         }
     }

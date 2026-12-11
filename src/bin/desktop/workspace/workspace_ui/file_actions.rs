@@ -31,7 +31,7 @@ impl Completion {
         Self(
             ui.external_call
                 .take()
-                .zip(ui.commands.clone())
+                .zip(ui.connection.session.commands.clone())
                 .map(|(r, c)| (c, r.call_id)),
         )
     }
@@ -199,25 +199,37 @@ impl Browser {
 
 impl WorkspaceUi {
     fn file_target(&self, cx: &gpui::App) -> Option<Target> {
-        let state = self.state.as_ref()?.view.as_ref()?;
+        let state = self.connection.session.state.as_ref()?.view.as_ref()?;
         let block = self.active_id()?;
-        self.panes.contains_key(block).then(|| Target {
-            origin: self.connection.id,
-            socket: self.socket.clone(),
-            session: state.session_id.clone(),
-            block: block.to_owned(),
-            host: cx
-                .global::<crate::workspace::hosts::RemoteHosts>()
-                .lease(&self.socket)
-                .map_or_else(
-                    || self.socket.to_string_lossy().into_owned(),
-                    |h| h.endpoint().to_owned(),
-                ),
-        })
+        self.connection
+            .pane_registry
+            .terminals
+            .contains_key(block)
+            .then(|| Target {
+                origin: self.connection.identity.id,
+                socket: self.connection.identity.socket.clone(),
+                session: state.session_id.clone(),
+                block: block.to_owned(),
+                host: cx
+                    .global::<crate::workspace::hosts::RemoteHosts>()
+                    .lease(&self.connection.identity.socket)
+                    .map_or_else(
+                        || {
+                            self.connection
+                                .identity
+                                .socket
+                                .to_string_lossy()
+                                .into_owned()
+                        },
+                        |h| h.endpoint().to_owned(),
+                    ),
+            })
     }
 
     pub(super) fn can_file_action(&self, action: &str) -> Option<bool> {
-        let terminal = self.active_id().is_some_and(|b| self.panes.contains_key(b));
+        let terminal = self
+            .active_id()
+            .is_some_and(|b| self.connection.pane_registry.terminals.contains_key(b));
         match action {
             "client.quick_look" => Some(terminal),
             "pane.insert_file"
@@ -225,7 +237,10 @@ impl WorkspaceUi {
             | "pane.insert_path"
             | "pane.download"
             | "pane.go_to_directory" => Some(
-                terminal && self.commands.is_some() && !self.read_only && self.copy_input.is_none(),
+                terminal
+                    && self.connection.session.commands.is_some()
+                    && !self.connection.identity.read_only
+                    && self.copy_input.is_none(),
             ),
             _ => None,
         }
@@ -252,12 +267,14 @@ impl WorkspaceUi {
                     .into_iter()
                     .find(|(b, _)| b.block_id == target.block)
             })
-            .and_then(|(b, _)| self.state.as_ref()?.pane_cwd(b))
+            .and_then(|(b, _)| self.connection.session.state.as_ref()?.pane_cwd(b))
             .map(str::to_string);
         if action == "client.quick_look" {
             let outcome = (|| {
                 let pane = self
-                    .panes
+                    .connection
+                    .pane_registry
+                    .terminals
                     .get(&target.block)
                     .context("No terminal selected")?
                     .read(cx);
@@ -363,7 +380,7 @@ impl WorkspaceUi {
                             && ui.file_target(cx).is_some_and(|t| {
                                 t.session == target.session && t.block == target.block
                             })
-                            && !ui.read_only =>
+                            && !ui.connection.identity.read_only =>
                     {
                         ui.upload_selected(target, paths, photos, pending, window, cx)
                     }
@@ -487,7 +504,7 @@ impl WorkspaceUi {
                     Ok(Some(destination))
                         if current
                             && choice.can_start(
-                                ui.connection.id,
+                                ui.connection.identity.id,
                                 ui.picker.as_ref().map(|picker| picker.id),
                             ) =>
                     {
@@ -598,7 +615,10 @@ impl WorkspaceUi {
             .as_ref()
             .and_then(|picker| picker.download.as_ref())
             .map(|download| download.id);
-        let Some(presentation) = self.downloads.finish(id, self.connection.id, picker) else {
+        let Some(presentation) = self
+            .downloads
+            .finish(id, self.connection.identity.id, picker)
+        else {
             return;
         };
         self.download_notice(presentation.host, message, cx);
@@ -609,7 +629,7 @@ impl WorkspaceUi {
 
     fn download_notice(&mut self, origin: HostId, message: String, cx: &mut Context<Self>) {
         if let Some(host) = self.host_connection_mut(origin) {
-            host.notice = Some(message);
+            host.session.notice = Some(message);
             cx.notify();
         }
     }

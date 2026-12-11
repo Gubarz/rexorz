@@ -66,7 +66,9 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         row.when(
-            matches!(target, MenuTarget::Host(_)) || self.commands.is_some() && !self.read_only,
+            matches!(target, MenuTarget::Host(_))
+                || self.connection.session.commands.is_some()
+                    && !self.connection.identity.read_only,
             |row| {
                 row.on_mouse_down(
                     MouseButton::Right,
@@ -92,14 +94,14 @@ impl WorkspaceUi {
             position: event.position,
             selected: None,
         });
-        self.keys.reset();
+        self.connection.session.keys.reset();
         cx.stop_propagation();
         cx.notify();
         true
     }
 
     fn rename_target(&self, target: &MenuTarget) -> Option<(Sheet, String)> {
-        let state = self.state.as_ref()?;
+        let state = self.connection.session.state.as_ref()?;
         match target {
             MenuTarget::Host(_) => None,
             MenuTarget::Session(id) => state
@@ -127,7 +129,9 @@ impl WorkspaceUi {
 
     fn menu_items(&self, target: &MenuTarget) -> Option<Vec<Item>> {
         if let MenuTarget::Host(id) = target {
-            let host = self.host_connections().find(|host| host.id == *id)?;
+            let host = self
+                .host_connections()
+                .find(|host| host.identity.id == *id)?;
             return Some(
                 SidebarHostAction::ALL
                     .into_iter()
@@ -140,11 +144,11 @@ impl WorkspaceUi {
                     .collect(),
             );
         }
-        if self.read_only || self.commands.is_none() {
+        if self.connection.identity.read_only || self.connection.session.commands.is_none() {
             return None;
         }
         self.rename_target(target)?;
-        let state = self.state.as_ref()?;
+        let state = self.connection.session.state.as_ref()?;
         let item = |label, command| Item {
             label,
             command,
@@ -181,7 +185,7 @@ impl WorkspaceUi {
                     items.push(item("Rename Tab", Command::Rename));
                 }
                 items.push(item("Toggle Mute", Command::MuteTabs));
-                if self.detached.contains_key(id) {
+                if self.connection.pane_registry.detached.contains_key(id) {
                     items.push(item("Restore to This Window", Command::RestoreTab));
                 }
                 if grouped {
@@ -276,7 +280,7 @@ impl WorkspaceUi {
             }
             Command::RestoreTab => {
                 if let MenuTarget::Tab { id, .. } = target
-                    && let Some(child) = self.detached.get(&id)
+                    && let Some(child) = self.connection.pane_registry.detached.get(&id)
                 {
                     let _ = child.update(cx, |_, window, _| window.remove_window());
                 }
@@ -349,7 +353,9 @@ impl WorkspaceUi {
                 MenuTarget::Pane { id, .. } => self.send(WorkspaceAction::CloseBlock(id), cx),
             },
             Command::Move(down) => {
-                let (Some(state), Some(session)) = (&self.state, target.session()) else {
+                let (Some(state), Some(session)) =
+                    (&self.connection.session.state, target.session())
+                else {
                     return;
                 };
                 let Some(index) = state.sessions.iter().position(|s| s.session_id == session)

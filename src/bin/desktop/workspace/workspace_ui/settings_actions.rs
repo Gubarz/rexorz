@@ -165,7 +165,10 @@ impl WorkspaceUi {
                 return true;
             }
         };
-        let reply = self.external_call.take().zip(self.commands.clone());
+        let reply = self
+            .external_call
+            .take()
+            .zip(self.connection.session.commands.clone());
         cx.spawn(async move |view, cx| {
             let result = async {
                 for receipt in receipts {
@@ -194,7 +197,11 @@ impl WorkspaceUi {
     }
 
     fn reply_settings(&mut self, result: Result<Value>, code: &str, cx: &mut Context<Self>) {
-        if let Some((request, commands)) = self.external_call.take().zip(self.commands.clone()) {
+        if let Some((request, commands)) = self
+            .external_call
+            .take()
+            .zip(self.connection.session.commands.clone())
+        {
             match result {
                 Ok(value) => {
                     let _ = commands.reply_perform(request.call_id, Ok(value));

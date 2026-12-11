@@ -304,7 +304,7 @@ impl WorkspaceUi {
             || super::pane_drag::PaneDrag::active(cx).is_some();
         let mut motion = std::mem::take(&mut self.appearance.panes);
         let tab = preview.or_else(|| self.tab());
-        let state = self.state.as_ref();
+        let state = self.connection.session.state.as_ref();
         let session = state.and_then(|state| state.view.as_ref());
         let blocks = tab.map(Self::blocks).unwrap_or_default();
         let seconds = if dragging { 0. } else { duration(prefs) };

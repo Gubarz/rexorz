@@ -85,10 +85,12 @@ impl WorkspaceUi {
         }
         let plugins = cx.global::<Plugins>();
         let snapshot = plugins.snapshot();
-        let endpoint = self.commands.as_ref().map(|_| Endpoint {
-            socket: self.socket.clone(),
-            read_only: self.read_only,
+        let endpoint = self.connection.session.commands.as_ref().map(|_| Endpoint {
+            socket: self.connection.identity.socket.clone(),
+            read_only: self.connection.identity.read_only,
             session_id: self
+                .connection
+                .session
                 .state
                 .as_ref()
                 .and_then(|state| state.view.as_ref())
@@ -96,7 +98,12 @@ impl WorkspaceUi {
         });
         let mut blocks = HashMap::new();
         if let Some(endpoint) = &endpoint
-            && let Some(view) = self.state.as_ref().and_then(|state| state.view.as_ref())
+            && let Some(view) = self
+                .connection
+                .session
+                .state
+                .as_ref()
+                .and_then(|state| state.view.as_ref())
             && let Some(tab) = self.tab()
             && snapshot.has_block_renderers()
         {
@@ -149,9 +156,9 @@ impl WorkspaceUi {
         };
         publish(SubscriptionKind::Host, &mut || {
             json!({
-                "host": self.host,
-                "read_only": self.read_only,
-                "local": self.local_connection,
+                "host": self.connection.identity.name,
+                "read_only": self.connection.identity.read_only,
+                "local": self.connection.identity.is_local(),
             })
         });
         publish(SubscriptionKind::Mode, &mut || {
@@ -167,41 +174,43 @@ impl WorkspaceUi {
         });
         let active_pane = self.active_id();
         let active_tab = self.tab();
-        let (session_id, session_label, cwd, program, terminal) = match (&self.state, active_tab) {
-            (Some(state), tab) => {
-                let view = state.view.as_ref();
-                let block = tab.and_then(|t| {
-                    active_pane.and_then(|id| {
-                        t.layers
-                            .iter()
-                            .flat_map(|l| &l.blocks)
-                            .find(|b| b.block_id == id)
-                    })
-                });
-                (
-                    view.map(|v| v.session_id.as_str()),
-                    view.map(|v| v.label.as_str()),
-                    block.and_then(|b| state.pane_cwd(b)),
-                    block.and_then(|b| state.pane_program(b)),
-                    block.is_some_and(|b| b.creator_name == "com.superlogical.terminal"),
-                )
-            }
-            (None, _) => (None, None, None, None, false),
-        };
+        let (session_id, session_label, cwd, program, terminal) =
+            match (&self.connection.session.state, active_tab) {
+                (Some(state), tab) => {
+                    let view = state.view.as_ref();
+                    let block = tab.and_then(|t| {
+                        active_pane.and_then(|id| {
+                            t.layers
+                                .iter()
+                                .flat_map(|l| &l.blocks)
+                                .find(|b| b.block_id == id)
+                        })
+                    });
+                    (
+                        view.map(|v| v.session_id.as_str()),
+                        view.map(|v| v.label.as_str()),
+                        block.and_then(|b| state.pane_cwd(b)),
+                        block.and_then(|b| state.pane_program(b)),
+                        block.is_some_and(|b| b.creator_name == "com.superlogical.terminal"),
+                    )
+                }
+                (None, _) => (None, None, None, None, false),
+            };
         publish(SubscriptionKind::Focus, &mut || {
-            let can_paste = !self.read_only
+            let can_paste = !self.connection.identity.read_only
                 && self.copy_input.is_none()
-                && self.commands.is_some()
-                && active_pane.is_some_and(|id| self.panes.contains_key(id));
+                && self.connection.session.commands.is_some()
+                && active_pane
+                    .is_some_and(|id| self.connection.pane_registry.terminals.contains_key(id));
             json!({
-                "host": self.host,
+                "host": self.connection.identity.name,
                 "session_id": session_id,
                 "session_label": session_label,
                 "window_id": active_tab.map(|t| t.window_id.as_str()),
                 "block_id": active_pane,
                 "terminal": terminal,
                 "can_paste": can_paste,
-                "local": self.local_connection,
+                "local": self.connection.identity.is_local(),
                 "cwd": cwd,
                 "program": program,
             })
@@ -209,7 +218,7 @@ impl WorkspaceUi {
         publish(SubscriptionKind::Workspace, &mut || {
             let mut tabs = Vec::new();
             let mut sessions = Vec::new();
-            if let Some(state) = &self.state {
+            if let Some(state) = &self.connection.session.state {
                 let prefer_generated = cx
                     .global::<Preferences>()
                     .flag(crate::settings::options::terminal::PREFER_GENERATED);
@@ -218,7 +227,7 @@ impl WorkspaceUi {
                     tabs = view.windows.iter().enumerate().map(|(index, tab)| json!({
                         "index": index + 1,
                         "window_id": tab.window_id,
-                        "label": label(&self.tab_display_title(state, tab, prefer_generated), &format!("Tab {}", index + 1)),
+                        "label": label(&self.connection.tab_display_title(state, tab, prefer_generated), &format!("Tab {}", index + 1)),
                         "active": Some(tab.window_id.as_str()) == active_id,
                         "panes": tab.layers.iter().map(|layer| layer.blocks.len()).sum::<usize>(),
                     })).collect();
@@ -234,7 +243,7 @@ impl WorkspaceUi {
                     .collect();
             }
             json!({
-                "host": self.host,
+                "host": self.connection.identity.name,
                 "session_id": session_id,
                 "session_label": session_label,
                 "sessions": sessions,
@@ -246,12 +255,12 @@ impl WorkspaceUi {
             json!({
                 "working": working,
                 "attention": attention,
-                "total": self.activity.row_count(),
+                "total": self.connection.activity.row_count(),
             })
         });
         publish(
             SubscriptionKind::Ports,
-            &mut || json!({ "active_forwards": self.port_forwards.read(cx).active_count() }),
+            &mut || json!({ "active_forwards": self.connection.port_forwards.read(cx).active_count() }),
         );
         plugins.publish_workspace(events);
     }
@@ -260,7 +269,9 @@ impl WorkspaceUi {
         if self.copy_input.is_some() {
             Some("COPY".into())
         } else {
-            self.keys
+            self.connection
+                .session
+                .keys
                 .mode_hint(|action, args| self.can(action, args))
                 .map(|(badge, _)| badge)
         }
@@ -384,6 +395,8 @@ impl WorkspaceUi {
             .global::<Preferences>()
             .flag(crate::settings::options::terminal::PREFER_GENERATED);
         let session_name = self
+            .connection
+            .session
             .state
             .as_ref()
             .and_then(|s| s.view.as_ref())
@@ -392,7 +405,7 @@ impl WorkspaceUi {
         let mode_badge = self.plugin_mode();
         let active_tab = self.tab();
         let active_pane = self.active_id();
-        let cwd = self.state.as_ref().and_then(|s| {
+        let cwd = self.connection.session.state.as_ref().and_then(|s| {
             let block = active_tab?
                 .layers
                 .iter()
@@ -401,6 +414,8 @@ impl WorkspaceUi {
             s.pane_cwd_label(block)
         });
         let tabs = self
+            .connection
+            .session
             .state
             .as_ref()
             .and_then(|s| {
@@ -414,7 +429,7 @@ impl WorkspaceUi {
                             (
                                 tab.window_id.clone(),
                                 label(
-                                    &self.tab_display_title(s, tab, prefer_generated),
+                                    &self.connection.tab_display_title(s, tab, prefer_generated),
                                     &format!("Tab {}", i + 1),
                                 ),
                                 Some(tab.window_id.as_str()) == active_id,
@@ -425,13 +440,13 @@ impl WorkspaceUi {
             })
             .unwrap_or_default();
         let (working_count, attention_count) = self.activity_counts(cx);
-        let forwards_count = self.port_forwards.read(cx).active_count();
+        let forwards_count = self.connection.port_forwards.read(cx).active_count();
         let ctx = BuiltinBarContext {
             window,
             toolbar_hidden: snapshot.bars.hide_default_toolbar,
             sidebar_visible: self.sidebar_visible,
             sidebar_right: cx.global::<Preferences>().toolbar_layout == ToolbarLayout::Right,
-            host: &self.host,
+            host: &self.connection.identity.name,
             session_name: &session_name,
             mode_badge,
             cwd,
@@ -969,6 +984,8 @@ impl WorkspaceUi {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let (program, cwd) = self
+            .connection
+            .session
             .state
             .as_ref()
             .map(|s| (s.pane_program(block), s.pane_cwd(block)))

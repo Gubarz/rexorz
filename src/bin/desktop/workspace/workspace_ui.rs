@@ -1,8 +1,10 @@
 //! Local workspace chrome, session navigation and pane placement.
+use super::workspace_keys::Shortcut;
+use super::workspace_worker::{WorkspaceCommands, WorkspaceUpdate};
 use crate::config::preferences::{Appearance, Change, KeybindPreset, Preferences, ToolbarLayout};
-use crate::workspace::workspace_keys::{Shortcut, WorkspaceKeymap};
-use crate::workspace::workspace_worker::{WorkspaceCommands, WorkspaceUpdate, WorkspaceWorker};
-use crate::{TerminalPane, terminal::input::utf16_range};
+use crate::terminal::terminal_pane::{
+    FilesDropped, PaneEndpoint, TerminalPane, input::utf16_range,
+};
 use gpui::{
     Bounds, ClipboardItem, Context, Decorations, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Render, ScrollHandle,
@@ -15,7 +17,7 @@ use rex_api::workspace::{
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -75,13 +77,6 @@ pub(crate) use chrome::{
 };
 use picker::{Picker, Sheet};
 
-#[derive(Default)]
-struct PendingFocus {
-    tab: Option<String>,
-    pane: Option<String>,
-    request: u64,
-}
-
 pub(crate) struct WorkspaceUi {
     connection: HostConnection,
     hosts: Vec<HostConnection>,
@@ -119,10 +114,10 @@ impl gpui::EventEmitter<ProgramResumeUpdated> for WorkspaceUi {}
 
 impl WorkspaceUi {
     pub(crate) fn matches_host(&self, socket: &std::path::Path, read_only: bool) -> bool {
-        self.socket == socket
-            && self.commands.is_some()
+        self.connection.identity.socket == socket
+            && self.connection.session.commands.is_some()
             && self.pinned_tab.is_none()
-            && self.read_only == read_only
+            && self.connection.identity.read_only == read_only
     }
 
     pub(crate) fn new(
@@ -134,12 +129,14 @@ impl WorkspaceUi {
     ) -> Self {
         let focus = cx.focus_handle();
         // Prompts outside the workspace can take focus before the triggering key is released.
-        cx.on_focus_out(&focus, window, |ui, _, _, _| ui.keys.reset())
-            .detach();
+        cx.on_focus_out(&focus, window, |ui, _, _, _| {
+            ui.connection.session.keys.reset()
+        })
+        .detach();
         cx.observe_global_in::<crate::config::shortcuts::Changed>(window, |ui, _, cx| {
             let overrides = cx.global::<crate::config::shortcuts::Changed>().0.clone();
             for host in std::iter::once(&mut ui.connection).chain(&mut ui.hosts) {
-                host.apply_shortcuts(overrides.clone());
+                host.session.apply_shortcuts(overrides.clone());
             }
         })
         .detach();
@@ -156,7 +153,7 @@ impl WorkspaceUi {
             if undo_seconds != prefs.undo_close_seconds() {
                 undo_seconds = prefs.undo_close_seconds();
                 for host in ui.host_connections() {
-                    if let Some(commands) = &host.commands {
+                    if let Some(commands) = &host.session.commands {
                         commands.set_undo_close_seconds(undo_seconds);
                     }
                 }
@@ -165,7 +162,7 @@ impl WorkspaceUi {
             if ui.keybind_preset != preset {
                 ui.keybind_preset = preset;
                 for host in std::iter::once(&mut ui.connection).chain(&mut ui.hosts) {
-                    host.apply_defaults(preset);
+                    host.session.apply_defaults(preset);
                 }
             }
             cx.notify()
@@ -180,7 +177,7 @@ impl WorkspaceUi {
         })
         .detach();
         cx.observe_global::<ActivityChanged>(|ui, cx| {
-            if ui.activity.open || ui.sidebar {
+            if ui.connection.activity.open || ui.sidebar {
                 cx.notify();
             }
         })
@@ -195,7 +192,7 @@ impl WorkspaceUi {
             cx.notify();
             if !window.is_window_active() {
                 ui.context_menu = None;
-                ui.keys.reset();
+                ui.connection.session.keys.reset();
                 ui.finish_divider(cx);
                 ui.finish_floating(cx);
                 ui.cancel_sidebar_drag(false);
@@ -260,16 +257,18 @@ impl WorkspaceUi {
         let resume_snapshot = matches!(update, WorkspaceUpdate::Snapshot(_));
         let had_records = resume_snapshot
             && self
+                .connection
+                .session
                 .state
                 .as_ref()
                 .is_some_and(|state| state.resume_counts() != (0, 0));
         match update {
             WorkspaceUpdate::Connected { state, commands } => {
-                self.connection.complete_connection(commands, cx);
-                self.activity.last_event = 0;
-                self.notice = None;
+                self.connection.session.complete_connection(commands, cx);
+                self.connection.activity.last_event = 0;
+                self.connection.session.notice = None;
                 self.update_keymap(&state.keymap, cx);
-                self.state = Some(state);
+                self.connection.session.state = Some(state);
                 cx.update_global::<ActivityChanged, _>(|_, _| ());
                 self.update_activity(window, cx);
                 self.finish_activity_selection(window, cx);
@@ -281,26 +280,28 @@ impl WorkspaceUi {
                 self.autobalance_changed_layout(&state, cx);
                 self.update_keymap(&state.keymap, cx);
                 if self
+                    .connection
+                    .session
                     .state
                     .as_ref()
                     .and_then(|s| s.view.as_ref())
                     .map(|v| &v.session_id)
                     != state.view.as_ref().map(|v| &v.session_id)
                 {
-                    self.observer_tab = None;
-                    self.observer_pane = None;
-                    self.pending_focus.tab = None;
-                    self.pending_focus.pane = None;
-                    self.tab_selection.clear();
+                    self.connection.session.observer_tab = None;
+                    self.connection.session.observer_pane = None;
+                    self.connection.session.pending_focus.tab = None;
+                    self.connection.session.pending_focus.pane = None;
+                    self.connection.session.tab_selection.clear();
                     self.clear_drag_geometry();
-                    self.recent_panes.clear();
-                    self.saved_screens.clear();
-                    self.panes.clear();
+                    self.connection.pane_registry.recent_panes.clear();
+                    self.connection.pane_registry.saved_screens.clear();
+                    self.connection.pane_registry.terminals.clear();
                     self.clear_browsers(window, cx);
-                    self.pane_errors.clear();
+                    self.connection.pane_registry.pane_errors.clear();
                 }
-                self.tab_selection.prune(&state);
-                self.state = Some(state);
+                self.connection.session.tab_selection.prune(&state);
+                self.connection.session.state = Some(state);
                 self.update_activity(window, cx);
                 self.finish_activity_selection(window, cx);
                 self.reconcile(window, cx);
@@ -312,7 +313,7 @@ impl WorkspaceUi {
             WorkspaceUpdate::BlockEvents(events) => {
                 self.update_browser_events(&events, window, cx);
                 cx.global::<crate::plugins::Plugins>()
-                    .dispatch_block_events(self.socket.clone(), events);
+                    .dispatch_block_events(self.connection.identity.socket.clone(), events);
                 return;
             }
             WorkspaceUpdate::CustomActionDelivered(target) => {
@@ -326,9 +327,9 @@ impl WorkspaceUi {
                 }
             }
             WorkspaceUpdate::FocusSettled { request } => {
-                if request == self.pending_focus.request {
-                    self.pending_focus.tab = None;
-                    self.pending_focus.pane = None;
+                if request == self.connection.session.pending_focus.request {
+                    self.connection.session.pending_focus.tab = None;
+                    self.connection.session.pending_focus.pane = None;
                     self.reconcile(window, cx);
                 }
             }
@@ -340,14 +341,14 @@ impl WorkspaceUi {
                 self.settle_divider(request);
             }
             WorkspaceUpdate::ConfigReloadFinished { call_id, outcome } => {
-                if let Some(commands) = &self.commands {
+                if let Some(commands) = &self.connection.session.commands {
                     let reply = outcome
                         .as_ref()
                         .map(|()| Value::Null)
                         .map_err(|error| ("bad_config", error.as_str()));
                     let _ = commands.reply_perform(call_id, reply);
                 }
-                self.notice = outcome.err();
+                self.connection.session.notice = outcome.err();
             }
             WorkspaceUpdate::ClientActions(actions) => {
                 for (action, args) in actions {
@@ -356,36 +357,36 @@ impl WorkspaceUi {
             }
             WorkspaceUpdate::Perform(req) => self.perform_external(req, window, cx),
             WorkspaceUpdate::Prompt(event) => self.handle_script_prompt(event, window, cx),
-            WorkspaceUpdate::Connecting(message) => self.notice = Some(message),
+            WorkspaceUpdate::Connecting(message) => self.connection.session.notice = Some(message),
             WorkspaceUpdate::Error(message) => {
                 self.navigation_history.cancel_step();
-                self.notice = Some(message);
+                self.connection.session.notice = Some(message);
             }
             WorkspaceUpdate::Disconnected(message) => {
                 self.navigation_history.cancel_step();
                 crate::config::shortcuts::KeymapSnapshot::remove(cx.entity_id(), cx);
-                self.commands = None;
-                self.activity.disconnected(cx);
+                self.connection.session.commands = None;
+                self.connection.activity.disconnected(cx);
                 self.clear_drag_geometry();
-                self.state = None;
-                self.focused = None;
+                self.connection.session.state = None;
+                self.connection.session.focused = None;
                 self.picker = None;
                 self.copy_input = None;
-                self.keys.set_copy_mode(false);
+                self.connection.session.keys.set_copy_mode(false);
                 self.prompt = None;
-                self.panes.clear();
-                self.output_watches.clear();
-                self.tab_selection.clear();
+                self.connection.pane_registry.terminals.clear();
+                self.connection.pane_registry.output_watches.clear();
+                self.connection.session.tab_selection.clear();
                 self.clear_browsers(window, cx);
-                self.browser_titles.clear();
-                self.recent_panes.clear();
-                self.saved_screens.clear();
-                self.pane_errors.clear();
-                self.pending_focus.tab = None;
-                self.pending_focus.pane = None;
-                self.keys.reset();
+                self.connection.pane_registry.browser_titles.clear();
+                self.connection.pane_registry.recent_panes.clear();
+                self.connection.pane_registry.saved_screens.clear();
+                self.connection.pane_registry.pane_errors.clear();
+                self.connection.session.pending_focus.tab = None;
+                self.connection.session.pending_focus.pane = None;
+                self.connection.session.keys.reset();
                 self.focus.focus(window);
-                self.notice = Some(message);
+                self.connection.session.notice = Some(message);
             }
         }
         let writable = self.can_configure_server();
@@ -396,6 +397,8 @@ impl WorkspaceUi {
             || resume_snapshot
                 && (had_records
                     || self
+                        .connection
+                        .session
                         .state
                         .as_ref()
                         .is_some_and(|state| state.resume_counts() != (0, 0)))
@@ -435,13 +438,19 @@ impl WorkspaceUi {
         action: WorkspaceAction,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
-        if self.read_only {
+        if self.connection.identity.read_only {
             return None;
         }
-        match self.commands.as_ref()?.send_drag_geometry(action) {
+        match self
+            .connection
+            .session
+            .commands
+            .as_ref()?
+            .send_drag_geometry(action)
+        {
             Ok(request) => Some(request),
             Err(error) => {
-                self.notice = Some(error.to_string());
+                self.connection.session.notice = Some(error.to_string());
                 cx.notify();
                 None
             }
@@ -449,29 +458,39 @@ impl WorkspaceUi {
     }
 
     fn tab(&self) -> Option<&WorkspaceWindow> {
-        let view = self.state.as_ref()?.view.as_ref()?;
+        let view = self.connection.session.state.as_ref()?.view.as_ref()?;
         if let Some(id) = &self.pinned_tab {
             return view.windows.iter().find(|w| w.window_id == *id);
         }
-        self.pending_focus
+        self.connection
+            .session
+            .pending_focus
             .tab
             .as_ref()
-            .or(self.observer_tab.as_ref())
+            .or(self.connection.session.observer_tab.as_ref())
             .and_then(|id| {
-                view.windows
-                    .iter()
-                    .find(|w| &w.window_id == id && !self.detached.contains_key(id))
+                view.windows.iter().find(|w| {
+                    &w.window_id == id && !self.connection.pane_registry.detached.contains_key(id)
+                })
             })
             .or_else(|| {
                 view.windows.iter().find(|w| {
                     Some(&w.window_id) == view.active_window_id.as_ref()
-                        && !self.detached.contains_key(&w.window_id)
+                        && !self
+                            .connection
+                            .pane_registry
+                            .detached
+                            .contains_key(&w.window_id)
                 })
             })
             .or_else(|| {
-                view.windows
-                    .iter()
-                    .find(|w| !self.detached.contains_key(&w.window_id))
+                view.windows.iter().find(|w| {
+                    !self
+                        .connection
+                        .pane_registry
+                        .detached
+                        .contains_key(&w.window_id)
+                })
             })
     }
 
@@ -546,10 +565,12 @@ impl WorkspaceUi {
     fn active_id(&self) -> Option<&str> {
         let tab = self.tab()?;
         let blocks = Self::blocks(tab);
-        self.pending_focus
+        self.connection
+            .session
+            .pending_focus
             .pane
             .as_deref()
-            .or(self.observer_pane.as_deref())
+            .or(self.connection.session.observer_pane.as_deref())
             .filter(|id| blocks.iter().any(|(b, _)| b.block_id == *id))
             .or_else(|| {
                 tab.focused_block_id
@@ -560,8 +581,8 @@ impl WorkspaceUi {
     }
 
     fn update_keymap(&mut self, keymap: &Value, cx: &mut Context<Self>) {
-        if self.keys.update(keymap)
-            && let Some(snapshot) = self.keys.snapshot()
+        if self.connection.session.keys.update(keymap)
+            && let Some(snapshot) = self.connection.session.keys.snapshot()
         {
             crate::config::shortcuts::KeymapSnapshot::publish(cx.entity_id(), snapshot.clone(), cx);
         }
@@ -570,7 +591,7 @@ impl WorkspaceUi {
     fn reconcile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_tab_presentation(window, cx);
         if let Some(id) = &self.pinned_tab
-            && let Some(state) = &self.connection.state
+            && let Some(state) = &self.connection.session.state
             && !state
                 .view
                 .as_ref()
@@ -579,12 +600,14 @@ impl WorkspaceUi {
             window.remove_window();
             return;
         }
-        if let Some(state) = &self.connection.state {
-            self.port_forwards
+        if let Some(state) = &self.connection.session.state {
+            self.connection
+                .port_forwards
                 .update(cx, |forwards, cx| forwards.reconcile_sources(state, cx));
         }
         let session = self
             .connection
+            .session
             .state
             .as_ref()
             .and_then(|s| s.view.as_ref())
@@ -603,42 +626,54 @@ impl WorkspaceUi {
         self.sync_browsers(session.as_deref(), browsers, window, cx);
         let live: HashSet<&str> = self
             .connection
+            .session
             .state
             .iter()
             .filter_map(|s| s.view.as_ref())
             .flat_map(|v| &v.windows)
             .filter(|w| {
                 self.pinned_tab.as_ref().is_none_or(|id| id == &w.window_id)
-                    && !self.connection.detached.contains_key(&w.window_id)
+                    && !self
+                        .connection
+                        .pane_registry
+                        .detached
+                        .contains_key(&w.window_id)
             })
             .flat_map(|w| &w.layers)
             .flat_map(|l| &l.blocks)
             .filter(|b| b.creator_name == "com.superlogical.terminal")
             .map(|b| b.block_id.as_str())
             .collect();
-        if let (Some(session), Some(state)) = (&session, &self.connection.state) {
-            self.connection.output_watches.retain(|id, watches| {
-                if id == session {
-                    watches.retain(|block, _| live.contains(block.as_str()));
-                }
-                state.sessions.iter().any(|entry| entry.session_id == *id) && !watches.is_empty()
-            });
+        if let (Some(session), Some(state)) = (&session, &self.connection.session.state) {
+            self.connection
+                .pane_registry
+                .output_watches
+                .retain(|id, watches| {
+                    if id == session {
+                        watches.retain(|block, _| live.contains(block.as_str()));
+                    }
+                    state.sessions.iter().any(|entry| entry.session_id == *id)
+                        && !watches.is_empty()
+                });
         }
         use reconciliation::PaneAction;
         let plan = reconciliation::plan_panes(
             &visible,
             &live,
             self.connection
-                .panes
+                .pane_registry
+                .terminals
                 .iter()
                 .map(|(id, pane)| (id.as_str(), pane.read(cx).visible)),
-            &self.connection.recent_panes,
+            &self.connection.pane_registry.recent_panes,
         );
         self.connection
+            .pane_registry
             .saved_screens
             .retain(|(id, _)| live.contains(id.as_str()));
         self.connection
-            .panes
+            .pane_registry
+            .terminals
             .retain(|id, pane| match plan.action(id) {
                 action @ (PaneAction::KeepVisible | PaneAction::KeepWarm) => {
                     let visible = action == PaneAction::KeepVisible;
@@ -650,6 +685,7 @@ impl WorkspaceUi {
                 PaneAction::Retire => {
                     if let Some(frame) = pane.read(cx).displayed_frame() {
                         self.connection
+                            .pane_registry
                             .saved_screens
                             .push_front((id.clone(), frame.clone()));
                     }
@@ -657,54 +693,64 @@ impl WorkspaceUi {
                 }
                 PaneAction::RemoveClosed => false,
             });
-        self.connection.recent_panes = plan.recent;
+        self.connection.pane_registry.recent_panes = plan.recent;
         // Keep only a screenful per evicted terminal, without retaining its VT history or socket.
         // The cell budget also bounds the cost of unusually large desktop windows.
-        self.connection.saved_screens.truncate(32);
+        self.connection.pane_registry.saved_screens.truncate(32);
         let mut cells = 0_u64;
-        self.connection.saved_screens.retain(|(_, frame)| {
-            let count = u64::from(frame.rows) * u64::from(frame.cols);
-            if cells + count > 262_144 {
-                return false;
-            }
-            cells += count;
-            true
-        });
         self.connection
+            .pane_registry
+            .saved_screens
+            .retain(|(_, frame)| {
+                let count = u64::from(frame.rows) * u64::from(frame.cols);
+                if cells + count > 262_144 {
+                    return false;
+                }
+                cells += count;
+                true
+            });
+        self.connection
+            .pane_registry
             .pane_errors
             .retain(|id, _| visible.contains(id));
-        if let (Some(session), Some(commands)) = (session, &self.connection.commands) {
+        if let (Some(session), Some(commands)) = (session, &self.connection.session.commands) {
             for id in plan.mount {
-                if self.connection.pane_errors.contains_key(&id) {
+                if self.connection.pane_registry.pane_errors.contains_key(&id) {
                     continue;
                 }
-                let endpoint = crate::PaneEndpoint {
-                    socket: self.socket.clone(),
+                let endpoint = PaneEndpoint {
+                    socket: self.connection.identity.socket.clone(),
                     block: id.clone(),
-                    remote_forwards: (!self.local_connection).then(|| self.port_forwards.clone()),
+                    remote_forwards: (!self.connection.identity.is_local())
+                        .then(|| self.connection.port_forwards.clone()),
                 };
-                match TerminalPane::attach(commands, &session, endpoint, self.read_only, window, cx)
-                {
+                match TerminalPane::attach(
+                    commands,
+                    &session,
+                    endpoint,
+                    self.connection.identity.read_only,
+                    window,
+                    cx,
+                ) {
                     Ok(pane) => {
                         if let Some(index) = self
                             .connection
+                            .pane_registry
                             .saved_screens
                             .iter()
                             .position(|(block, _)| block == &id)
-                            && let Some((_, frame)) = self.connection.saved_screens.remove(index)
+                            && let Some((_, frame)) =
+                                self.connection.pane_registry.saved_screens.remove(index)
                         {
-                            pane.update(cx, |pane, _| {
-                                pane.saved_screen = Some(frame);
-                                pane.status = None;
-                            });
+                            pane.update(cx, |pane, _| pane.restore_screen(frame));
                         }
                         let drop_target = id.clone();
-                        let origin = self.connection.id;
+                        let origin = self.connection.identity.id;
                         cx.subscribe_in(
                             &pane,
                             window,
-                            move |ui, _, _: &crate::FilesDropped, window, cx| {
-                                if ui.connection.id == origin {
+                            move |ui, _, _: &FilesDropped, window, cx| {
+                                if ui.connection.identity.id == origin {
                                     ui.choose_pane(drop_target.clone(), window, cx);
                                 }
                             },
@@ -729,7 +775,7 @@ impl WorkspaceUi {
                             )
                         });
                         cx.observe_in(&pane, window, move |ui, pane, window, cx| {
-                            if ui.connection.id != origin {
+                            if ui.connection.identity.id != origin {
                                 return;
                             }
                             if ui
@@ -763,7 +809,7 @@ impl WorkspaceUi {
                                 || cold_tab_ready
                                 || next != background
                                 || next_progress != progress
-                                || (ui.focused.as_ref() == Some(&observed_id)
+                                || (ui.connection.session.focused.as_ref() == Some(&observed_id)
                                     && ui.picker.as_ref().is_some_and(|p| p.kind == Sheet::Find))
                             {
                                 background = next;
@@ -773,23 +819,27 @@ impl WorkspaceUi {
                         })
                         .detach();
                         self.connection
+                            .pane_registry
                             .output_watches
                             .entry(session.clone())
                             .or_default()
                             .insert(id.clone(), pane.read(cx).output_watch.clone());
-                        self.connection.panes.insert(id, pane);
+                        self.connection.pane_registry.terminals.insert(id, pane);
                     }
                     Err(error) => {
-                        self.connection.pane_errors.insert(id, format!("{error:#}"));
+                        self.connection
+                            .pane_registry
+                            .pane_errors
+                            .insert(id, format!("{error:#}"));
                     }
                 }
             }
         }
         let id = self.active_id().map(str::to_owned);
         self.leave_previous_copy(id.as_deref(), cx);
-        if self.focused != id {
-            self.keys.reset();
-            self.focused = id;
+        if self.connection.session.focused != id {
+            self.connection.session.keys.reset();
+            self.connection.session.focused = id;
             self.focus_terminal(window, cx);
         }
         self.sync_sheet_target(window, cx);
@@ -797,10 +847,10 @@ impl WorkspaceUi {
 
     fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
         let mut has_focus = false;
-        for (id, pane) in &self.panes {
+        for (id, pane) in &self.connection.pane_registry.terminals {
             let active = self.copy_input.is_none()
                 && self.picker.is_none()
-                && self.focused.as_deref() == Some(id);
+                && self.connection.session.focused.as_deref() == Some(id);
             pane.update(cx, |pane, cx| pane.set_workspace_focus(active, window, cx));
             has_focus |= active;
         }
@@ -810,7 +860,7 @@ impl WorkspaceUi {
     }
 
     pub(crate) fn connection_notice(&mut self, message: Option<String>, cx: &mut Context<Self>) {
-        self.notice = message;
+        self.connection.session.notice = message;
         cx.notify();
     }
 
@@ -824,7 +874,7 @@ impl WorkspaceUi {
         hosts: Vec<rex_api::connection::ScriptHost>,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only
+        if self.connection.identity.read_only
             && !matches!(
                 &action,
                 WorkspaceAction::SelectSession(_) | WorkspaceAction::Refresh
@@ -852,7 +902,7 @@ impl WorkspaceUi {
             _ => false,
         }
         .then(|| {
-            let view = self.state.as_ref()?.view.as_ref()?;
+            let view = self.connection.session.state.as_ref()?.view.as_ref()?;
             let block_id = self.active_id()?;
             Some(rex_api::workspace::TerminalDirectorySource {
                 session_id: view.session_id.clone(),
@@ -869,8 +919,10 @@ impl WorkspaceUi {
                 | WorkspaceAction::ToggleScratchpad(_)
         ) {
             let startup = cx.global::<Preferences>().startup_command().or_else(|| {
-                if self.local_connection
+                if self.connection.identity.is_local()
                     && self
+                        .connection
+                        .session
                         .state
                         .as_ref()
                         .is_some_and(|s| s.server.same_account_server_peer)
@@ -893,24 +945,21 @@ impl WorkspaceUi {
         };
         let clear_tab_selection = matches!(&action,
             WorkspaceAction::Layout(rex_api::workspace::LayoutAction::Tabs { session, operation, .. })
-                if self.tab_selection.is_session(session)
+                if self.connection.session.tab_selection.is_session(session)
                     && !matches!(operation, rex_api::workspace::TabOperation::Reorder(_))
         );
-        if self
-            .connection
-            .commands
-            .as_ref()
-            .is_none_or(|tx| match self.external_call.take() {
+        if self.connection.session.commands.as_ref().is_none_or(|tx| {
+            match self.external_call.take() {
                 Some(request) => tx.perform_action(request, action).is_err(),
                 None => tx.send_with_hosts(action, hosts).is_err(),
-            })
-        {
-            self.notice = Some("Rex disconnected".into());
+            }
+        }) {
+            self.connection.session.notice = Some("Rex disconnected".into());
         } else {
             if clear_tab_selection {
-                self.tab_selection.clear();
+                self.connection.session.tab_selection.clear();
             }
-            self.notice = None;
+            self.connection.session.notice = None;
         }
         cx.notify();
     }
@@ -934,21 +983,30 @@ impl WorkspaceUi {
                     || ui.tab().is_none_or(|tab| tab.window_id != id)
                     || ui.picker.is_some()
                     || ui.prompt.is_some()
-                    || !ui.pane_errors.is_empty()
+                    || !ui.connection.pane_registry.pane_errors.is_empty()
                 {
                     return false;
                 }
-                let Some(focused) = ui.focused.as_ref().and_then(|id| ui.panes.get(id)) else {
+                let Some(focused) = ui
+                    .connection
+                    .session
+                    .focused
+                    .as_ref()
+                    .and_then(|id| ui.connection.pane_registry.terminals.get(id))
+                else {
                     return false;
                 };
                 let pane = focused.read(cx);
-                if pane.input_presentation.is_none()
-                    || !pane.visible
-                    || !pane.focus.is_focused(window)
-                    || ui.panes.values().any(|entity| {
-                        let pane = entity.read(cx);
-                        pane.visible && pane.frame.is_none()
-                    })
+                if !pane.can_present_focused_input(window)
+                    || ui
+                        .connection
+                        .pane_registry
+                        .terminals
+                        .values()
+                        .any(|entity| {
+                            let pane = entity.read(cx);
+                            pane.visible && pane.frame.is_none()
+                        })
                 {
                     return false;
                 }
@@ -964,13 +1022,13 @@ impl WorkspaceUi {
 
     fn choose_tab(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.navigation_history.cancel_step();
-        if let Some(other) = self.detached.get(&id) {
+        if let Some(other) = self.connection.pane_registry.detached.get(&id) {
             let _ = other.update(cx, |_, window, _| window.activate_window());
             return;
         }
-        if self.read_only {
-            self.observer_tab = Some(id);
-            self.observer_pane = None;
+        if self.connection.identity.read_only {
+            self.connection.session.observer_tab = Some(id);
+            self.connection.session.observer_pane = None;
             self.reconcile(window, cx);
             cx.notify();
         } else if self.external_call.is_some() {
@@ -982,7 +1040,7 @@ impl WorkspaceUi {
 
     fn choose_pane(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.navigation_history.cancel_step();
-        if !self.read_only
+        if !self.connection.identity.read_only
             && let Some(layer) = self.layer_to_raise(&id)
         {
             self.send(WorkspaceAction::RaiseLayer(layer), cx);
@@ -990,8 +1048,8 @@ impl WorkspaceUi {
         if self.active_id() == Some(&id) {
             return;
         }
-        if self.read_only {
-            self.observer_pane = Some(id);
+        if self.connection.identity.read_only {
+            self.connection.session.observer_pane = Some(id);
             self.reconcile(window, cx);
             cx.notify();
         } else if self.external_call.is_some() {
@@ -1002,27 +1060,38 @@ impl WorkspaceUi {
     }
 
     fn queue_focus(&mut self, target: FocusTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.state.as_ref().and_then(|s| s.view.as_ref()) else {
+        let Some(view) = self
+            .connection
+            .session
+            .state
+            .as_ref()
+            .and_then(|s| s.view.as_ref())
+        else {
             return;
         };
-        let Some(commands) = &self.commands else {
+        let Some(commands) = &self.connection.session.commands else {
             return;
         };
-        let request = self.pending_focus.request.wrapping_add(1);
+        let request = self
+            .connection
+            .session
+            .pending_focus
+            .request
+            .wrapping_add(1);
         match commands.select_focus(view.session_id.clone(), target.clone(), request) {
             Ok(()) => {
-                self.pending_focus.request = request;
+                self.connection.session.pending_focus.request = request;
                 match target {
                     FocusTarget::Tab(id) => {
-                        self.pending_focus.tab = Some(id);
-                        self.pending_focus.pane = None;
+                        self.connection.session.pending_focus.tab = Some(id);
+                        self.connection.session.pending_focus.pane = None;
                     }
-                    FocusTarget::Pane(id) => self.pending_focus.pane = Some(id),
+                    FocusTarget::Pane(id) => self.connection.session.pending_focus.pane = Some(id),
                 }
-                self.notice = None;
+                self.connection.session.notice = None;
                 self.reconcile(window, cx);
             }
-            Err(error) => self.notice = Some(error.to_string()),
+            Err(error) => self.connection.session.notice = Some(error.to_string()),
         }
         cx.notify();
     }
@@ -1046,7 +1115,7 @@ impl WorkspaceUi {
             return;
         }
         if event.keystroke.key == "escape" && self.selected_tab_group().is_some() {
-            self.tab_selection.clear();
+            self.connection.session.tab_selection.clear();
             cx.notify();
             cx.stop_propagation();
             return;
@@ -1054,9 +1123,11 @@ impl WorkspaceUi {
         if window.focused(cx).is_some_and(|focus| {
             focus != self.focus
                 && self
+                    .connection
+                    .session
                     .focused
                     .as_ref()
-                    .and_then(|id| self.panes.get(id))
+                    .and_then(|id| self.connection.pane_registry.terminals.get(id))
                     .is_none_or(|pane| pane.read(cx).focus != focus)
         }) {
             return;
@@ -1066,26 +1137,31 @@ impl WorkspaceUi {
             return;
         }
         if self
+            .connection
+            .session
             .focused
             .as_ref()
-            .and_then(|id| self.panes.get(id))
+            .and_then(|id| self.connection.pane_registry.terminals.get(id))
             .is_some_and(|p| !p.read(cx).preedit.is_empty())
         {
             return;
         }
         self.connection
+            .session
             .keys
             .set_copy_mode(self.copy_input.is_some());
         let us = cx.keyboard_layout().name() == "English (US)";
-        let mut keys = std::mem::take(&mut self.keys);
+        let mut keys = std::mem::take(&mut self.connection.session.keys);
         let forward_copy = || {
-            !self.read_only
+            !self.connection.identity.read_only
                 && self.copy_input.is_none()
                 && self
+                    .connection
+                    .session
                     .focused
                     .as_ref()
                     .filter(|id| Some(id.as_str()) == self.active_id())
-                    .and_then(|id| self.panes.get(id))
+                    .and_then(|id| self.connection.pane_registry.terminals.get(id))
                     .is_some_and(|pane| {
                         let pane = pane.read(cx);
                         pane.focus.is_focused(window) && !pane.has_selection()
@@ -1103,7 +1179,7 @@ impl WorkspaceUi {
                 ) || self.can(action, args)
             },
         );
-        self.keys = keys;
+        self.connection.session.keys = keys;
         // Plain terminal typing changes the pane when its PTY echoes.
         if shortcut.is_some() {
             cx.notify();
@@ -1113,14 +1189,26 @@ impl WorkspaceUi {
                 self.perform(&action, &args, "key", window, cx)
             }
             Some(Shortcut::Forward { prefix }) => {
-                if let Some(pane) = self.focused.as_ref().and_then(|id| self.panes.get(id)) {
+                if let Some(pane) = self
+                    .connection
+                    .session
+                    .focused
+                    .as_ref()
+                    .and_then(|id| self.connection.pane_registry.terminals.get(id))
+                {
                     pane.update(cx, |pane, cx| {
                         pane.forward_sequence(event, prefix, window, cx)
                     });
                 }
             }
             Some(Shortcut::ForwardCopy) => {
-                if let Some(pane) = self.focused.as_ref().and_then(|id| self.panes.get(id)) {
+                if let Some(pane) = self
+                    .connection
+                    .session
+                    .focused
+                    .as_ref()
+                    .and_then(|id| self.connection.pane_registry.terminals.get(id))
+                {
                     pane.update(cx, |pane, cx| pane.forward_copy(event, window, cx));
                 }
             }
@@ -1199,8 +1287,15 @@ impl Render for WorkspaceUi {
             },
         );
         if blocks.is_empty() {
-            let connected = self.commands.is_some();
-            let (text, action) = if self.state.as_ref().and_then(|s| s.view.as_ref()).is_some() {
+            let connected = self.connection.session.commands.is_some();
+            let (text, action) = if self
+                .connection
+                .session
+                .state
+                .as_ref()
+                .and_then(|s| s.view.as_ref())
+                .is_some()
+            {
                 ("New Tab", "client.tab.new")
             } else {
                 ("New Session", "session.new")
@@ -1212,7 +1307,9 @@ impl Render for WorkspaceUi {
                     .items_center()
                     .justify_center()
                     .when(
-                        !connected && self.notice.is_some() && self.can_setup_personal_server(),
+                        !connected
+                            && self.connection.session.notice.is_some()
+                            && self.can_setup_personal_server(),
                         |s| {
                             s.child(
                                 div()
@@ -1229,10 +1326,11 @@ impl Render for WorkspaceUi {
                             )
                         },
                     )
-                    .when(!connected && self.notice.is_none(), |s| {
-                        s.child("Connecting to Rex…")
-                    })
-                    .when(connected && !self.read_only, |s| {
+                    .when(
+                        !connected && self.connection.session.notice.is_none(),
+                        |s| s.child("Connecting to Rex…"),
+                    )
+                    .when(connected && !self.connection.identity.read_only, |s| {
                         s.child(
                             div()
                                 .id("new-terminal")
@@ -1247,7 +1345,7 @@ impl Render for WorkspaceUi {
                                 })),
                         )
                     })
-                    .when(connected && self.read_only, |s| {
+                    .when(connected && self.connection.identity.read_only, |s| {
                         s.child("No terminal to display")
                     }),
             );
@@ -1285,7 +1383,7 @@ impl Render for WorkspaceUi {
                     }
                 }
                 if layer.kind != "tiled"
-                    && !self.read_only
+                    && !self.connection.identity.read_only
                     && tab.zoomed_block_id.is_none()
                     && !layer
                         .blocks
@@ -1416,9 +1514,9 @@ impl Render for WorkspaceUi {
                     cx.stop_propagation();
                 }
             }))
-            .capture_key_up(
-                cx.listener(|ui, event: &gpui::KeyUpEvent, _, _| ui.keys.release(&event.keystroke)),
-            )
+            .capture_key_up(cx.listener(|ui, event: &gpui::KeyUpEvent, _, _| {
+                ui.connection.session.keys.release(&event.keystroke)
+            }))
             .children(docked_toolbar)
             .child(
                 div()
@@ -1538,7 +1636,7 @@ impl Render for WorkspaceUi {
                     .child(toolbar),
                 )
             });
-        if let Some(notice) = self.notice.clone() {
+        if let Some(notice) = self.connection.session.notice.clone() {
             let position = cx
                 .global::<Preferences>()
                 .text(crate::settings::options::activity::POSITION);
@@ -1588,7 +1686,9 @@ impl Render for WorkspaceUi {
                 .global::<Preferences>()
                 .flag(crate::settings::options::terminal::SEQUENCE_HINTS);
             let sequence_hints = if show_hints {
-                self.keys
+                self.connection
+                    .session
+                    .keys
                     .sequence_hints(|action, args| self.can(action, args))
             } else {
                 Vec::new()
@@ -1619,8 +1719,11 @@ impl Render for WorkspaceUi {
                         ),
                 );
             } else if self.copy_input.is_none()
-                && let Some((badge, hints)) =
-                    self.keys.mode_hint(|action, args| self.can(action, args))
+                && let Some((badge, hints)) = self
+                    .connection
+                    .session
+                    .keys
+                    .mode_hint(|action, args| self.can(action, args))
             {
                 let mut bar = div()
                     .max_w_full()

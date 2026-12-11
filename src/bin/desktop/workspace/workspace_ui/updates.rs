@@ -343,10 +343,13 @@ impl WorkspaceUi {
         let Some(name) = action.strip_prefix("client.update.") else {
             return false;
         };
-        let reply = self
-            .external_call
-            .take()
-            .and_then(|r| self.commands.clone().map(|c| (c, r.call_id)));
+        let reply = self.external_call.take().and_then(|r| {
+            self.connection
+                .session
+                .commands
+                .clone()
+                .map(|c| (c, r.call_id))
+        });
         let field = match name {
             "set_channel" => Some(("channel", CHANNELS.as_slice())),
             "set_automation" => Some(("level", LEVELS.as_slice())),

@@ -166,7 +166,7 @@ impl WorkspaceUi {
     ) {
         if drag.origin != window.window_handle().window_id()
             || before_session_id.as_ref() == Some(&drag.id)
-            || self.state.as_ref().is_none_or(|state| {
+            || self.connection.session.state.as_ref().is_none_or(|state| {
                 !state
                     .sessions
                     .iter()
@@ -192,10 +192,12 @@ impl WorkspaceUi {
         origin: WindowId,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        if self.read_only
-            || self.commands.is_none()
+        if self.connection.identity.read_only
+            || self.connection.session.commands.is_none()
             || self.pinned_tab.is_some()
             || self
+                .connection
+                .session
                 .state
                 .as_ref()
                 .is_none_or(|state| state.sessions.len() < 2)
@@ -231,7 +233,8 @@ impl WorkspaceUi {
                 if drag.id == id || drag.origin != window.window_handle().window_id() {
                     return;
                 }
-                let (Some(state), Some(center)) = (&ui.state, center.get()) else {
+                let (Some(state), Some(center)) = (&ui.connection.session.state, center.get())
+                else {
                     return;
                 };
                 let Some(index) = state
@@ -279,7 +282,7 @@ impl WorkspaceUi {
                             .filter(|drag| {
                                 drag.windows.len() == 1
                                     && !drag.merging(window)
-                                    && drag.local_to(view.read(cx).connection.id, window)
+                                    && drag.local_to(view.read(cx).connection.identity.id, window)
                             })
                             .filter(|drag| drag.released_away_from_strip(event.position, window))
                             .cloned()
@@ -288,6 +291,8 @@ impl WorkspaceUi {
                         };
                         let same_session = view
                             .read(cx)
+                            .connection
+                            .session
                             .state
                             .as_ref()
                             .and_then(|state| state.view.as_ref())
@@ -312,10 +317,13 @@ impl WorkspaceUi {
         drag: &PaneDrag,
         destination: Option<&(String, String)>,
     ) -> bool {
-        if self.read_only || self.commands.is_none() || self.socket != drag.socket {
+        if self.connection.identity.read_only
+            || self.connection.session.commands.is_none()
+            || self.connection.identity.socket != drag.socket
+        {
             return false;
         }
-        let Some(state) = self.state.as_ref() else {
+        let Some(state) = self.connection.session.state.as_ref() else {
             return false;
         };
         let Some(source) = state
@@ -360,15 +368,19 @@ impl WorkspaceUi {
         match target {
             PaneHoverTarget::Tab { destination, .. } => {
                 self.tab().is_none_or(|tab| tab.window_id != destination.1)
-                    && !self.detached.contains_key(&destination.1)
+                    && !self
+                        .connection
+                        .pane_registry
+                        .detached
+                        .contains_key(&destination.1)
                     && self.accepts_pane_tab_drop(drag, Some(destination))
             }
             PaneHoverTarget::ShowSidebar => {
                 !self.sidebar_visible
-                    && !self.read_only
+                    && !self.connection.identity.read_only
                     && self.pinned_tab.is_none()
-                    && self.socket == drag.socket
-                    && self.commands.is_some()
+                    && self.connection.identity.socket == drag.socket
+                    && self.connection.session.commands.is_some()
             }
         }
     }
@@ -538,8 +550,8 @@ impl WorkspaceUi {
     fn accepts_tab_transfer(&self, drag: &TabDrag, session: &str, window: &Window) -> bool {
         drag.session != session
             && !drag.merging(window)
-            && drag.local_to(self.connection.id, window)
-            && self.state.as_ref().is_some_and(|state| {
+            && drag.local_to(self.connection.identity.id, window)
+            && self.connection.session.state.as_ref().is_some_and(|state| {
                 state
                     .sessions
                     .iter()
@@ -597,7 +609,7 @@ impl WorkspaceUi {
         vertical: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        if self.read_only {
+        if self.connection.identity.read_only {
             return pill;
         }
         let target = tab.window_id.clone();
@@ -607,7 +619,8 @@ impl WorkspaceUi {
             vertical,
             cx,
         );
-        if self.pinned_tab.is_some() || self.detached.contains_key(&target) {
+        if self.pinned_tab.is_some() || self.connection.pane_registry.detached.contains_key(&target)
+        {
             return pill;
         }
         let geometry = Rc::new(TabDragGeometry::default());
@@ -618,7 +631,7 @@ impl WorkspaceUi {
             title: name.into(),
             geometry: geometry.clone(),
             vertical,
-            host: self.connection.id,
+            host: self.connection.identity.id,
         };
         let session = session.to_owned();
         // A drag redraws the workspace on each move. Capture the bounds from
@@ -659,10 +672,18 @@ impl WorkspaceUi {
                     }
                     return;
                 }
-                let Some(view) = ui.state.as_ref().and_then(|s| s.session_view(&session)) else {
+                let Some(view) = ui
+                    .connection
+                    .session
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.session_view(&session))
+                else {
                     return;
                 };
-                if drag.windows.contains(&target) || !drag.local_to(ui.connection.id, window) {
+                if drag.windows.contains(&target)
+                    || !drag.local_to(ui.connection.identity.id, window)
+                {
                     return;
                 }
                 let Some(index) = view.windows.iter().position(|tab| tab.window_id == target)

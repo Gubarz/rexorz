@@ -80,7 +80,10 @@ impl WorkspaceUi {
     ) {
         window.activate_window();
         let result = (|| {
-            ensure!(!self.read_only, "Open a writable workspace to send");
+            ensure!(
+                !self.connection.identity.read_only,
+                "Open a writable workspace to send"
+            );
             ensure!(self.copy_input.is_none(), "Exit copy mode to send");
             let target = self.active_id();
             if let Some(expected) = args.get("expected_block_id") {
@@ -90,7 +93,7 @@ impl WorkspaceUi {
                 );
             }
             let pane = target
-                .and_then(|id| self.panes.get(id))
+                .and_then(|id| self.connection.pane_registry.terminals.get(id))
                 .context("Focus a terminal pane to send")?;
             let draft = editable_text(args)?;
             pane.update(cx, |pane, cx| {
@@ -125,14 +128,19 @@ impl WorkspaceUi {
         window.activate_window();
         let result = (|| {
             ensure!(
-                self.local_connection
+                self.connection.identity.is_local()
                     && self
+                        .connection
+                        .session
                         .state
                         .as_ref()
                         .is_some_and(|s| s.server.same_account_server_peer),
                 "Open a local workspace to view this source file"
             );
-            ensure!(!self.read_only, "Open a writable workspace to split a pane");
+            ensure!(
+                !self.connection.identity.read_only,
+                "Open a writable workspace to split a pane"
+            );
             let block = self.active_id().context("Focus a pane to open source")?;
             source_split(block.to_owned(), args)
         })();

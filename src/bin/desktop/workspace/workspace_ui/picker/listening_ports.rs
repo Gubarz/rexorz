@@ -97,8 +97,8 @@ impl PortsPicker {
 
 impl WorkspaceUi {
     pub(in super::super) fn listening_ports_available(&self, pane: Option<&str>) -> bool {
-        self.commands.is_some()
-            && self.state.as_ref().is_some_and(|state| {
+        self.connection.session.commands.is_some()
+            && self.connection.session.state.as_ref().is_some_and(|state| {
                 state.server.supports_listening_ports()
                     && state.view.as_ref().is_some_and(|view| {
                         terminal_panes(view)
@@ -116,7 +116,13 @@ impl WorkspaceUi {
         if self.prompt.is_some() || !self.listening_ports_available(preferred.as_deref()) {
             return;
         }
-        let Some(view) = self.state.as_ref().and_then(|state| state.view.as_ref()) else {
+        let Some(view) = self
+            .connection
+            .session
+            .state
+            .as_ref()
+            .and_then(|state| state.view.as_ref())
+        else {
             return;
         };
         let runtime = match crate::platform::runtime::shared() {
@@ -126,11 +132,11 @@ impl WorkspaceUi {
                 return;
             }
         };
-        let host = self.connection.id;
+        let host = self.connection.identity.id;
         let session = view.session_id.clone();
         let (targets, sources) = watch::channel(targets(view, preferred.as_deref()));
         let (updates, mut snapshots) = watch::channel(Reports::new());
-        let socket = self.socket.clone();
+        let socket = self.connection.identity.socket.clone();
         let watched_session = session.clone();
         self.open_sheet(Sheet::ListeningPorts, String::new(), window, cx);
         let Some(picker) = &mut self.picker else {
@@ -176,9 +182,9 @@ impl WorkspaceUi {
     }
 
     fn listening_ports_scope(&self, ports: &PortsPicker) -> Option<&SessionView> {
-        let state = self.state.as_ref()?;
-        if self.commands.is_none()
-            || self.connection.id != ports.host
+        let state = self.connection.session.state.as_ref()?;
+        if self.connection.session.commands.is_none()
+            || self.connection.identity.id != ports.host
             || !state.server.supports_listening_ports()
         {
             return None;
@@ -243,7 +249,7 @@ impl WorkspaceUi {
         let Some(view) = self.listening_ports_scope(ports) else {
             return Vec::new();
         };
-        let Some(state) = &self.state else {
+        let Some(state) = &self.connection.session.state else {
             return Vec::new();
         };
         let mut rows = Vec::new();
@@ -275,13 +281,14 @@ impl WorkspaceUi {
     }
 
     fn listen_open_on(&self, cx: &gpui::App) -> Option<OpenOn> {
-        let state = self.state.as_ref()?;
-        match &self.port_forwards.read(cx).endpoint {
+        let state = self.connection.session.state.as_ref()?;
+        match &self.connection.port_forwards.read(cx).endpoint {
             ForwardEndpoint::Local(_) if state.server.same_account_server_peer => {
                 Some(OpenOn::Local)
             }
             ForwardEndpoint::Ssh(tunnel)
-                if !self.read_only && tunnel.endpoint().starts_with("ssh://") =>
+                if !self.connection.identity.read_only
+                    && tunnel.endpoint().starts_with("ssh://") =>
             {
                 Some(OpenOn::Ssh)
             }
@@ -397,7 +404,7 @@ impl WorkspaceUi {
             OpenOn::Local => cx.open_url(&url),
             OpenOn::Ssh => {
                 if let Some(link) = ForwardLink::parse(&url) {
-                    self.port_forwards.update(cx, |forwards, cx| {
+                    self.connection.port_forwards.update(cx, |forwards, cx| {
                         forwards.open_link(session, block, link, window, cx)
                     });
                 }
@@ -463,9 +470,9 @@ impl WorkspaceUi {
                     .text_size(px(12.))
                     .text_color(rgb(color.muted))
                     .child(if partial {
-                        format!("{} · Partial results", self.host)
+                        format!("{} · Partial results", self.connection.identity.name)
                     } else {
-                        self.host.clone()
+                        self.connection.identity.name.clone()
                     }),
             )
             .when(selected.is_some(), |footer| {

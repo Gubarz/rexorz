@@ -427,7 +427,7 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let Some(tab) = self.tab() else { return vec![] };
-        if self.read_only
+        if self.connection.identity.read_only
             || tab.zoomed_block_id.is_some()
             || layer.kind == "tiled" && tab.tiled_zoomed_block_id.is_some()
         {
@@ -690,7 +690,10 @@ impl WorkspaceUi {
                                 || previous.divider.split_id != d.split_id
                         });
                     }
-                    self.connection.manual_splits.insert(d.split_id.clone());
+                    self.connection
+                        .pane_registry
+                        .manual_splits
+                        .insert(d.split_id.clone());
                     drag.last_sent = Some((Instant::now(), ratio));
                 }
             }
@@ -733,6 +736,7 @@ impl WorkspaceUi {
         }
         let view = self
             .connection
+            .session
             .state
             .as_ref()
             .and_then(|state| state.view.as_ref());
