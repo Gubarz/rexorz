@@ -103,7 +103,6 @@ pub(crate) struct WorkspaceUi {
     sidebar: bool,
     sidebar_visible: bool,
     appearance: appearance::AppearanceState,
-    font_delta: i8,
     divider_drag: Option<divider::Drag>,
     pending_dividers: Vec<(u64, divider::Drag)>,
     floating_drag: Option<floating::Drag>,
@@ -241,7 +240,6 @@ impl WorkspaceUi {
             sidebar: false,
             sidebar_visible: true,
             appearance: Default::default(),
-            font_delta: 0,
             divider_drag: None,
             pending_dividers: Vec::new(),
             floating_drag: None,
@@ -762,11 +760,6 @@ impl WorkspaceUi {
                             },
                         )
                         .detach();
-                        if self.font_delta != 0 {
-                            pane.update(cx, |p, cx| {
-                                p.adjust_font_size(self.font_delta, window, cx)
-                            });
-                        }
                         let observed_id = id.clone();
                         let mut progress = pane.read(cx).progress();
                         let mut presentable = pane.read(cx).displayed_frame().is_some();

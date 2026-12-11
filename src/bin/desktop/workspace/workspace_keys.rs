@@ -280,6 +280,9 @@ const ACTIONS: &[(&str, &str, &[&str])] = &[
     ),
     ("client.font.decrease", "Decrease Font Size", &["cmd+-"]),
     ("client.font.reset", "Reset Font Size", &["cmd+[Digit0]"]),
+    ("client.zoom.in", "Zoom In", &[]),
+    ("client.zoom.out", "Zoom Out", &[]),
+    ("client.zoom.reset", "Reset Zoom", &[]),
     ("client.theme.change", "Change Theme…", &[]),
     (
         "client.appearance.switch_mode",

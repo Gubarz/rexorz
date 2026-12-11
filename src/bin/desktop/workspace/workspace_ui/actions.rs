@@ -190,12 +190,9 @@ impl WorkspaceUi {
             "client.tab.rename" | "client.tab.close" => editable && tab,
             "client.scratchpad.toggle" => editable && tab && self.pinned_tab.is_none(),
             "client.quick_terminal.toggle" => editable && tab,
-            "pane.copy_id"
-            | "client.font.increase"
-            | "client.font.decrease"
-            | "client.font.reset"
-            | "pane.focus_next"
-            | "pane.focus_previous" => pane,
+            "client.zoom.in" | "client.zoom.out" | "client.zoom.reset" => true,
+            "client.font.increase" | "client.font.decrease" | "client.font.reset" => terminal,
+            "pane.copy_id" | "pane.focus_next" | "pane.focus_previous" => pane,
             "pane.focus" | "pane.focus.left" | "pane.focus.right" | "pane.focus.up"
             | "pane.focus.down" | "pane.split" | "pane.split.left" | "pane.split.right"
             | "pane.split.up" | "pane.split.down" | "pane.split.auto" | "pane.zoom"
@@ -766,20 +763,18 @@ impl WorkspaceUi {
                     "client.font.decrease" => -1,
                     _ => 0,
                 };
-                let next = if delta == 0 {
-                    0
-                } else {
-                    (self.font_delta + delta).clamp(-6, 32)
-                };
-                if delta == 0 || next != self.font_delta {
-                    self.font_delta = next;
-                    for pane in self
-                        .host_connections()
-                        .flat_map(|host| host.pane_registry.terminals.values())
-                    {
-                        pane.update(cx, |p, cx| p.adjust_font_size(next, window, cx));
-                    }
+                if let Some(pane) = self.connection.pane_registry.terminals.get(&pane_id) {
+                    pane.update(cx, |pane, cx| pane.adjust_font_size(delta, cx));
                 }
+                return;
+            }
+            "client.zoom.in" | "client.zoom.out" | "client.zoom.reset" => {
+                let delta = match action {
+                    "client.zoom.in" => 1,
+                    "client.zoom.out" => -1,
+                    _ => 0,
+                };
+                TerminalPane::adjust_zoom(delta, cx);
                 return;
             }
             "client.sidebar.toggle" => {

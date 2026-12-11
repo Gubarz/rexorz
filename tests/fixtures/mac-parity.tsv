@@ -133,6 +133,9 @@ action	find	-	client.find.previous	-	-	cstring	registered	terminal	tests/desktop
 action	view	-	client.font.increase	-	-	cstring	registered	terminal-settings	tests/desktop/prior_settings.py
 action	view	-	client.font.decrease	-	-	cstring	registered	terminal-settings	tests/desktop/prior_settings.py
 action	view	-	client.font.reset	-	-	cstring	registered	terminal-settings	tests/desktop/prior_settings.py
+linux-action	view	-	client.zoom.in	-	-	unresolved	registered	appearance	tests/desktop/prior_settings.py
+linux-action	view	-	client.zoom.out	-	-	unresolved	registered	appearance	tests/desktop/prior_settings.py
+linux-action	view	-	client.zoom.reset	-	-	unresolved	registered	appearance	tests/desktop/prior_settings.py
 action	view	-	client.sidebar.toggle	-	-	cstring	registered	appearance	tests/desktop/prior_settings.py
 action	view	-	client.sidebar.activity.toggle	-	-	cstring	registered	activity	tests/desktop/activity.py
 action	view	-	client.sidebar.activity.by_session	-	-	cstring	registered	activity	tests/desktop/activity.py
@@ -223,6 +226,7 @@ action	settings	-	client.setting.terminal.cursor.shader	-	-	unresolved	registere
 action	settings	-	client.setting.terminal.keyboard.sequence_hints	-	-	unresolved	registered	terminal-settings	tests/desktop/render_options.py
 action	settings	-	client.setting.terminal.keyboard.option	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.scrolling.smooth	-	-	unresolved	registered	terminal-settings	src/bin/desktop/terminal/grid.rs
+linux-action	settings	-	client.setting.terminal.scrolling.ctrl_scroll_font	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_settings.py
 action	settings	-	client.setting.terminal.resizing.smooth	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.selection.copy_on_select	-	-	unresolved	registered	terminal-settings	tests/desktop/render_options.py
 action	settings	-	client.setting.terminal.selection.play_animation_on_copy	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
