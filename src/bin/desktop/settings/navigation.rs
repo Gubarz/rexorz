@@ -88,8 +88,15 @@ const PLUGINS: Strokes = &[
     &[(10, 2), (10, 0)],
     &[(8, 10), (8, 15)],
 ];
+const INTEGRATIONS: Strokes = &[
+    &[(2, 5), (14, 5), (14, 14), (2, 14), (2, 5)],
+    &[(8, 5), (8, 1)],
+    &[(5, 8), (5, 9)],
+    &[(11, 8), (11, 9)],
+    &[(6, 12), (10, 12)],
+];
 const BACK: Strokes = &[&[(11, 2), (5, 8), (11, 14)]];
-pub(super) fn pages() -> [(Page, Strokes, bool); 12] {
+pub(super) fn pages() -> [(Page, Strokes, bool); 13] {
     [
         (Page::Interface, INTERFACE, false),
         (Page::Section("general"), GENERAL, false),
@@ -102,6 +109,7 @@ pub(super) fn pages() -> [(Page, Strokes, bool); 12] {
         (Page::Section("remote_hosts"), HOSTS, false),
         (Page::Section("server"), SERVER, false),
         (Page::Plugins, PLUGINS, true),
+        (Page::Section("integrations"), INTEGRATIONS, false),
         (Page::Section("developer"), DEVELOPER, false),
     ]
 }

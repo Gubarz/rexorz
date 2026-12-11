@@ -61,6 +61,7 @@ mod pane_drag;
 mod picker;
 mod plugin_slots;
 mod presentation;
+mod preview;
 mod reconciliation;
 mod scratchpads;
 mod script_prompt;

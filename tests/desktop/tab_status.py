@@ -10,7 +10,7 @@ from PIL import ImageGrab
 from Xlib import X
 from Xlib.ext import xtest
 
-from prior_settings import words
+from prior_settings import settings_click, words
 
 
 def prepare_tab_status(directory):
@@ -22,13 +22,16 @@ def prepare_tab_status(directory):
                 "toolbar_layout": "top",
                 "sidebar_visible": True,
                 "sidebar_width": 480,
-                "options": {"client.setting.interface.animation.style": "off"},
+                "options": {
+                    "client.setting.interface.animation.style": "off",
+                    "client.setting.notifications.activity.system_notifications": False,
+                },
             }
         )
     )
 
 
-def check_tab_status(rex, session, view, display, until):
+def check_tab_status(rex, session, view, display, until, titled_window, dismiss_window):
     tab = view()["window_id"]
     block = view()["focused_block_id"]
 
@@ -145,3 +148,97 @@ def check_tab_status(rex, session, view, display, until):
             screenshot
         )
         print(f"Tab status probe: {screenshot}")
+
+    call("session.set_window_label", window_id=tab, label="Anchor")
+    script = (
+        'mkdir -p "$HOME/Orchard" && cd "$HOME/Orchard" && '
+        r"""printf '\033]7;file://localhost%s\007' "$PWD"; """
+        """while IFS= read -r report; do printf '%s' "$report"; done"""
+    )
+    pane = call(
+        "session.new_window",
+        window_label="Willow",
+        focus=False,
+        layout={
+            "block": {
+                "flavor": "com.superlogical.terminal.shell",
+                "options": {"shell": "none", "command": ["/bin/bash", "-c", script]},
+            }
+        },
+    )["block_ids"][0]
+
+    def report_preview(message):
+        encoded = base64.b64encode(message.encode()).decode()
+        code = f"\x1b]7501;state=working:app=codex:msg={encoded}:progress=45\x07\n"
+        rex("send", "-s", session, "-b", pane, code)
+        until(
+            "program status in the background tab",
+            lambda: any(
+                row.get("msg") == message
+                for row in call(
+                    "com.superlogical.terminal.program_status", block_id=pane, args={}
+                )["records"]
+                or []
+            ),
+        )
+
+    report_preview("Harvest")
+    x, y = until(
+        "background tab visible in the toolbar",
+        lambda: next(
+            (
+                (round(x), round(y))
+                for text, x, y in words((0, 0, 930, 42), psm=11)
+                if text == "willow"
+            ),
+            None,
+        ),
+    )
+    xtest.fake_input(display, X.MotionNotify, x=x, y=y)
+    display.sync()
+
+    def preview_words(region, message):
+        nonlocal seen
+        seen = words(region, psm=11)
+        text = "".join(word for word, _, _ in seen)
+        if all(
+            marker in text for marker in ("bash", "orchard", "working", "45%", message)
+        ):
+            return seen
+        return []
+
+    def preview_button():
+        rows = preview_words((x + 4, y + 34, x + 338, y + 204), "harvest")
+        if "openinwindow" in "".join(word for word, _, _ in rows):
+            return next(((x, y) for word, x, y in rows if word == "window"), None)
+
+    try:
+        button = until(
+            "tab preview with program, directory and agent message", preview_button
+        )
+        focused = view()["focused_block_id"]
+        settings_click(display, *button)
+        panel = until("detached live preview", lambda: titled_window("Rexorz Activity"))
+        display.screen().root.warp_pointer(900, 580)
+        panel.configure(x=0, y=0, stack_mode=X.Above)
+        display.sync()
+        geometry = panel.get_geometry()
+        report_preview("Sunflower")
+        rows = until(
+            "detached preview updates after the pointer leaves",
+            lambda: preview_words((0, 0, geometry.width, geometry.height), "sunflower"),
+        )
+        assert view()["window_id"] == tab
+        assert view()["focused_block_id"] == focused
+        settings_click(display, *next((x, y) for word, x, y in rows if word == "bash"))
+        until(
+            "preview opens the exact pane", lambda: view()["focused_block_id"] == pane
+        )
+        dismiss_window(panel)
+        print("PASS live preview detaches, updates and navigates to its pane")
+    except AssertionError:
+        print(f"Preview OCR: {seen}")
+        ImageGrab.grab((0, 0, 930, 610), xdisplay=display.get_display_name()).save(
+            artifact / "tab-preview.png"
+        )
+        raise

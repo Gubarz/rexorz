@@ -111,6 +111,11 @@ def check_accessibility(
     if program_resume is not None:
         return program_resume(find)
 
+    if not milestone:
+        home = Path(env["REX_RUNTIME_DIR"])
+        assert home == Path(env["HOME"]) == Path(env["XDG_CONFIG_HOME"])
+        (home / ".codex").mkdir()
+
     if shutil.which("zenity"):
         positive = launch(["zenity", "--info", "--text=Private accessibility control"])
         until(
@@ -215,6 +220,20 @@ def check_accessibility(
             and item.getRole() == pyatspi.ROLE_FRAME
         ),
     )
+
+    def click(label):
+        control = until(
+            f"accessible {label}",
+            lambda: find(
+                lambda item: item.name == label
+                and item.getRole() in (pyatspi.ROLE_PUSH_BUTTON, pyatspi.ROLE_ENTRY)
+            ),
+        )
+        assert control.queryAction().doAction(0)
+
+    if not milestone:
+        check_integrations(home, rex, find, click, until)
+
     interface = next(child for child in settings if child.name == "Interface")
     assert interface.queryAction().doAction(0)
     below = until(
@@ -316,16 +335,6 @@ def check_accessibility(
     until("clearing search restores the category actions", lambda: button("Developer"))
     assert button("Clear Settings Search") is None
 
-    def click(label):
-        control = until(
-            f"accessible {label}",
-            lambda: find(
-                lambda item: item.name == label
-                and item.getRole() in (pyatspi.ROLE_PUSH_BUTTON, pyatspi.ROLE_ENTRY)
-            ),
-        )
-        assert control.queryAction().doAction(0)
-
     click("Shortcuts")
     until("keybind preset on the Shortcuts page", lambda: button("Keybind Preset"))
     if milestone:
@@ -376,3 +385,51 @@ def check_accessibility(
     dismiss_window(settings_window)
     close_window(process, window)
     print("PASS AT-SPI navigates Rexorz Settings and toggles a real option")
+
+
+def check_integrations(home, rex, find, click, until):
+    import pyatspi
+
+    def codex_status():
+        report = json.loads(rex("skill", "status", "--json"))
+        return next(agent for agent in report["harnesses"] if agent["id"] == "codex")
+
+    initial = codex_status()
+    assert initial["detected"]
+    assert all(Path(item["path"]).is_relative_to(home) for item in initial["items"])
+    hook = home / ".codex/hooks.json"
+    skill = home / ".agents/skills/rex/SKILL.md"
+    click("Integrations")
+    click("Install Codex")
+    until(
+        "Codex installation", lambda: find(lambda item: item.name == "Codex — Current")
+    )
+    assert hook.is_file() and skill.is_file()
+    assert codex_status()["session_naming"] is False
+
+    hook.unlink()
+    click("Refresh Integrations")
+    until(
+        "missing Codex hook",
+        lambda: find(lambda item: item.name == "Codex — Incomplete"),
+    )
+    click("Update Codex")
+    until("Codex repair", lambda: find(lambda item: item.name == "Codex — Current"))
+    assert hook.is_file()
+
+    naming = until(
+        "Codex session naming checkbox",
+        lambda: find(
+            lambda item: item.name == "Automatic Session Naming for Codex"
+            and item.getRole() == pyatspi.ROLE_CHECK_BOX
+        ),
+    )
+    assert not naming.getState().contains(pyatspi.STATE_CHECKED)
+    assert naming.queryAction().doAction(0)
+    until("Codex session naming enabled", lambda: codex_status().get("session_naming"))
+    click("Remove Codex")
+    until(
+        "Codex removal", lambda: find(lambda item: item.name == "Codex — Not installed")
+    )
+    assert all(item["state"] == "missing" for item in codex_status()["items"])
+    print("PASS AT-SPI installs, repairs, configures and removes the Codex integration")

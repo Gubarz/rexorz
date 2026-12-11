@@ -1,3 +1,4 @@
+pub(crate) mod agent_integrations;
 pub(crate) mod agent_skills;
 pub(crate) mod config_file;
 pub(crate) mod custom_actions;

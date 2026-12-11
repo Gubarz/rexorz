@@ -644,7 +644,7 @@ def exercise(binary, directory, cleanup, mode=None):
         session = json.loads(rex("new", "--json", "--", "/bin/sh"))["session_id"]
         process, window = workspace("--session", session)
         client = until("tab status client connected", lambda: client_id(process.pid))
-        check_tab_status(rex, session, view, x, until)
+        check_tab_status(rex, session, view, x, until, titled_window, dismiss_window)
         close_window(process, window)
         return
 

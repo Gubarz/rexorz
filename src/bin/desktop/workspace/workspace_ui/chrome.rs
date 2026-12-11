@@ -8,6 +8,7 @@ use rex_client::terminal::TerminalProgress;
 use std::sync::{Arc, OnceLock};
 
 pub(super) const TOOLBAR_SIZE: f32 = 42.;
+pub(super) const TAB_HEIGHT: f32 = 29.;
 pub(super) const ACTION_WIDTH: f32 = 24.;
 pub(super) const ACTION_HEIGHT: f32 = 25.;
 
@@ -560,7 +561,7 @@ impl WorkspaceUi {
                 bar = bar.child(
                     div()
                         .id(gpui::SharedString::from(id.clone()))
-                        .h(px(29.))
+                        .h(px(TAB_HEIGHT))
                         .flex_shrink_0()
                         .when(!vertical && !fill, |s| s.max_w(px(232.)))
                         .when(fill, |s| s.flex_1().min_w_0())
@@ -613,13 +614,19 @@ impl WorkspaceUi {
                                 .child(tab_text),
                         )
                         .children(activity)
-                        .when(
-                            current_host
-                                && self.connection.pane_registry.detached.contains_key(&id),
-                            |pill| {
+                        .map(|pill| {
+                            if current_host
+                                && self.connection.pane_registry.detached.contains_key(&id)
+                            {
                                 pill.tooltip(|window, cx| hint("Show Detached Window", window, cx))
-                            },
-                        )
+                            } else {
+                                pill.hoverable_tooltip(preview::tooltip(
+                                    cx,
+                                    host_id,
+                                    preview::Target::Tab(session.clone(), id.clone()),
+                                ))
+                            }
+                        })
                         .when(current_host, |pill| {
                             let pill = self.draggable_tab(
                                 pill,
@@ -1072,7 +1079,13 @@ impl WorkspaceUi {
         ));
         header = header.child(div().flex_1());
         header = self.floating_header(header, block, cx);
-        let mut header = self.draggable_pane_header(header, &block.block_id, &title);
+        let mut header = self
+            .draggable_pane_header(header, &block.block_id, &title)
+            .hoverable_tooltip(preview::tooltip(
+                cx,
+                self.connection.identity.id,
+                preview::Target::Pane(block.block_id.clone()),
+            ));
         // Zoomed siblings still count because they can be restored.
         let tab = self.tab();
         let zoomable_tab = tab.filter(|tab| {
