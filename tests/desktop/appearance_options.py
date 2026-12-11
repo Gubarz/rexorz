@@ -723,13 +723,19 @@ def check_sidebar_width_and_motion(perform, terminal_size, block, window, until)
     def set_value(option, value):
         perform("client.setting.interface." + option, value=value)
 
-    saved_width, full_columns = width(), columns()
     set_value("animation.style", "off")
     set_value("window.window_width", True)
+    set_value("window.sidebar_visible", False)
+    saved_width, full_columns = width(), columns()
     perform("client.tab_style.toggle")
+    rail_columns = until(
+        "vertical toolbar consumes pane width",
+        lambda: cols if (cols := columns()) < full_columns else 0,
+    )
+    perform("client.sidebar.toggle")
     narrow = until(
-        "vertical sidebar consumes pane width",
-        lambda: columns() if columns() < full_columns else 0,
+        "open vertical sidebar consumes pane width",
+        lambda: cols if (cols := columns()) < rail_columns else 0,
     )
     assert width() == saved_width
     from PIL import ImageChops, ImageGrab
@@ -766,9 +772,9 @@ def check_sidebar_width_and_motion(perform, terminal_size, block, window, until)
     finally:
         x.close()
     perform("client.sidebar.toggle")
-    side_columns = until(
+    until(
         "preserve-width toggle returns sidebar space to panes",
-        lambda: cols if narrow < (cols := columns()) < full_columns else 0,
+        lambda: columns() == rail_columns,
     )
     assert width() == saved_width
 
@@ -779,11 +785,11 @@ def check_sidebar_width_and_motion(perform, terminal_size, block, window, until)
         lambda: width() > saved_width,
     )
     until(
-        "growing the window preserves the PTY width", lambda: columns() == side_columns
+        "growing the window preserves the PTY width", lambda: columns() == rail_columns
     )
     perform("client.sidebar.toggle")
     until("hiding the sidebar restores outer width", lambda: width() == saved_width)
-    until("hidden sidebar PTY settles", lambda: columns() == side_columns)
+    until("hidden sidebar PTY settles", lambda: columns() == rail_columns)
 
     set_value("window.window_width", True)
     set_value("animation.style", "natural")
@@ -808,14 +814,16 @@ def check_sidebar_width_and_motion(perform, terminal_size, block, window, until)
             value == wide or abs(value - compact) <= 1 for value in observed
         ), observed
 
-    check_animated_open(side_columns, narrow)
+    check_animated_open(rail_columns, narrow)
+    perform("client.sidebar.toggle")
+    until("vertical sidebar closed", lambda: columns() == rail_columns)
     perform("client.tab_style.toggle")
     until(
         "horizontal tabs restored original PTY geometry",
         lambda: columns() == full_columns,
     )
     set_value("window.window_width", False)
-    check_animated_open(full_columns, full_columns - (side_columns - narrow))
+    check_animated_open(full_columns, full_columns - (rail_columns - narrow))
     assert width() == saved_width
     perform("client.sidebar.toggle")
     until("horizontal sidebar closed", lambda: columns() == full_columns)

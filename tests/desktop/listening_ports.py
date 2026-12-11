@@ -48,7 +48,7 @@ def check_listening_ports(
     def picker_text():
         center = window.get_geometry().width // 2
         shot = ImageGrab.grab(
-            (center - 187, 53, center + 187, 370), xdisplay=display.get_display_name()
+            (center - 280, 53, center + 280, 370), xdisplay=display.get_display_name()
         ).convert("L")
         image = ImageOps.autocontrast(shot.resize((shot.width * 3, shot.height * 3)))
         output = io.BytesIO()
@@ -67,11 +67,13 @@ def check_listening_ports(
             key("Super_L", "Shift_L", "p")
 
         until("command palette input ready", palette_visible)
-        type_text("listening ports")
+        type_text("forward port")
+        key("Return")
         until(
-            "the Listening Ports command in the palette",
+            "the Listening Ports command in the Forward Port menu",
             lambda: "show listening ports" in picker_text(),
         )
+        type_text("listening ports")
         key("Return")
 
     open_picker()
