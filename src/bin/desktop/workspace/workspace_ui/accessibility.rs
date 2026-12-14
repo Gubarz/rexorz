@@ -63,7 +63,7 @@ impl WorkspaceUi {
         }
     }
 
-    fn active_accessible_tabs(&self) -> impl Iterator<Item = &WorkspaceWindow> {
+    pub(super) fn active_accessible_tabs(&self) -> impl Iterator<Item = &WorkspaceWindow> {
         self.connection
             .session
             .state

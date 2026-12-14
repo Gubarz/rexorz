@@ -436,6 +436,37 @@ def check_tab_closes(
     base, base_block = original["window_id"], original["focused_block_id"]
     check_busy_close("working", b"still working")
     check_busy_close("blocked", b"waiting on a response")
+    busy_tab, _, busy_block = split_tab("Foreground")
+    rex("send", "-s", session, "-b", busy_block, "tail -f /dev/null\n")
+    until(
+        "foreground tail process",
+        lambda: json.loads(
+            rex("block", "call", "-s", session, "-b", busy_block, "process")
+        )["foreground"]["name"]
+        == "tail",
+    )
+    sleep(0.6)
+
+    def foreground_prompt():
+        assert busy_block in live_blocks(), "tail closed without confirmation"
+        return b"running" in close_prompt_text()
+
+    key("Super_L", "w")
+    until("foreground pane warning", foreground_prompt)
+    key("Escape")
+    until("cancel pane close", lambda: not foreground_prompt())
+    dismiss_window(window)
+    until("foreground window warning", foreground_prompt)
+    key("Escape")
+    until("cancel window close", lambda: not foreground_prompt())
+    settings_click(display, *buttons(2)[1])
+    until("foreground tab warning", foreground_prompt)
+    key("Tab")
+    key("Return")
+    until(
+        "confirmed tab close removes the foreground command and sibling",
+        lambda: busy_tab not in order() and live_blocks() == {base_block},
+    )
 
     rex("window", "rename", "-s", session, base, "One")
     background, bg_left, bg_right = split_tab("Two")

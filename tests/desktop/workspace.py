@@ -645,7 +645,20 @@ def exercise(binary, directory, cleanup, mode=None):
         process, window = workspace("--session", session)
         client = until("tab status client connected", lambda: client_id(process.pid))
         check_tab_status(rex, session, view, x, until, titled_window, dismiss_window)
-        close_window(process, window)
+        from prior_settings import words
+
+        active = view()["focused_block_id"]
+        dismiss_window(window)
+        until(
+            "workspace window close warning",
+            lambda: any(
+                word == "session" for word, _, _ in words((220, 200, 710, 410))
+            ),
+        )
+        key("Tab")
+        key("Return")
+        assert process.wait(6) == 0
+        assert view()["focused_block_id"] == active
         return
 
     if mode == "--tab-controls":

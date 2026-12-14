@@ -369,7 +369,11 @@ fn window_control_stack(
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     match area {
-                        WindowControlArea::Close => window.remove_window(),
+                        WindowControlArea::Close => {
+                            if WorkspaceUi::should_close_window(window, cx) {
+                                window.remove_window();
+                            }
+                        }
                         WindowControlArea::Min => window.minimize_window(),
                         _ => window.zoom_window(),
                     }

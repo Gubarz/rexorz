@@ -8,7 +8,7 @@ pub(super) struct CloseConfirmation {
     pub(super) detail: String,
     commands: WorkspaceCommands,
     request: Option<PerformRequest>,
-    action: WorkspaceAction,
+    action: Option<WorkspaceAction>,
 }
 
 impl CloseConfirmation {
@@ -23,6 +23,21 @@ impl Drop for CloseConfirmation {
             let _ = self
                 .commands
                 .reply_perform(request.call_id, Err(("refused", "Close cancelled")));
+        }
+    }
+}
+
+fn busy_detail(state: &WorkspaceState, block: &WorkspaceBlock) -> Option<String> {
+    match state.pane_status(block) {
+        Some("working") => Some(format!("{} is still working.", state.pane_title(block))),
+        Some("blocked") => Some(format!(
+            "{} is waiting on a response.",
+            state.pane_title(block)
+        )),
+        _ => {
+            let pid = state.foreground_job(block)?;
+            let name = state.pane_program(block).unwrap_or("A process");
+            Some(format!("{name} (PID {pid}) is still running."))
         }
     }
 }
@@ -89,6 +104,49 @@ impl WorkspaceUi {
                         .map(move |tab| (session, tab))
                 })
         })
+    }
+
+    pub(super) fn should_close_window(window: &mut Window, cx: &mut gpui::App) -> bool {
+        window
+            .root::<Self>()
+            .flatten()
+            .is_none_or(|ui| ui.update(cx, |ui, cx| !ui.confirm_window_close(window, cx)))
+    }
+
+    pub(super) fn confirm_window_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.connection.identity.read_only {
+            return false;
+        }
+        let session = &self.connection.session;
+        let (Some(state), Some(commands)) = (&session.state, session.commands.clone()) else {
+            return false;
+        };
+        let activity = self
+            .active_accessible_tabs()
+            .flat_map(|tab| &tab.layers)
+            .flat_map(|layer| &layer.blocks)
+            .find_map(|block| busy_detail(state, block));
+        let Some(detail) = activity else { return false };
+        self.open_sheet(Sheet::ConfirmClose, String::new(), window, cx);
+        if let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.kind == Sheet::ConfirmClose)
+        {
+            picker.confirmation = Some(CloseConfirmation {
+                question: "Close this window?",
+                button: "Close Window",
+                detail: format!("{detail} The session will stay open."),
+                commands,
+                request: self.external_call.take(),
+                action: None,
+            });
+        }
+        true
     }
 
     pub(super) fn close_session(
@@ -208,28 +266,27 @@ impl WorkspaceUi {
         let output = host.pane_registry.output_watches.get(&view.session_id);
         let activity = targets.iter().find_map(|(tab, block)| {
             let background = active != Some(*tab);
-            let message = match state.pane_status(block) {
-                Some("working") => "is still working",
-                Some("blocked") => "is waiting on a response",
-                _ if !background
-                    && matches!(
-                        action,
-                        CloseWindow(_) | CloseBlock(_) | Layout(LayoutAction::Tabs { .. })
-                    ) =>
-                {
-                    return None;
-                }
-                _ if host.activity.tab_has_unseen_activity(tab) => {
-                    "has unread activity in this tab"
-                }
-                _ if background
-                    && output
-                        .and_then(|watches| watches.get(&block.block_id))
-                        .is_some_and(|watch| watch.is_unseen()) =>
-                {
-                    "has unseen terminal output"
-                }
-                _ => return None,
+            if let Some(detail) = busy_detail(state, block) {
+                return Some(detail);
+            }
+            if !background
+                && matches!(
+                    action,
+                    CloseWindow(_) | CloseBlock(_) | Layout(LayoutAction::Tabs { .. })
+                )
+            {
+                return None;
+            }
+            let message = if host.activity.tab_has_unseen_activity(tab) {
+                "has unread activity in this tab"
+            } else if background
+                && output
+                    .and_then(|watches| watches.get(&block.block_id))
+                    .is_some_and(|watch| watch.is_unseen())
+            {
+                "has unseen terminal output"
+            } else {
+                return None;
             };
             Some(format!("{} {message}", state.pane_title(block)))
         });
@@ -277,7 +334,7 @@ impl WorkspaceUi {
                 detail,
                 commands,
                 request: current_host.then(|| self.external_call.take()).flatten(),
-                action,
+                action: Some(action),
             });
         }
         true
@@ -396,7 +453,15 @@ impl WorkspaceUi {
             && approved
         {
             let request = confirmation.request.take();
-            let action = confirmation.action.clone();
+            let Some(action) = confirmation.action.take() else {
+                if let Some(request) = request {
+                    let _ = confirmation
+                        .commands
+                        .reply_perform(request.call_id, Ok(Value::Null));
+                }
+                window.remove_window();
+                return;
+            };
             let result = match &request {
                 Some(request) => confirmation
                     .commands
