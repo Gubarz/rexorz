@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+from time import sleep
 
 from PIL import ImageGrab
 from Xlib import X
@@ -207,18 +208,29 @@ def check_tab_status(rex, session, view, display, until, titled_window, dismiss_
             return seen
         return []
 
-    def preview_button():
-        rows = preview_words((x + 4, y + 34, x + 338, y + 204), "harvest")
-        if "openinwindow" in "".join(word for word, _, _ in rows):
-            return next(((x, y) for word, x, y in rows if word == "window"), None)
-
     try:
-        button = until(
-            "tab preview with program, directory and agent message", preview_button
+        rows = until(
+            "tab preview with program, directory and agent message",
+            lambda: preview_words((x + 4, y + 34, x + 338, y + 204), "harvest"),
+        )
+        assert "openinwindow" not in "".join(word for word, _, _ in rows)
+        hx, hy = next(
+            (round(tx), round(ty)) for word, tx, ty in rows if word == "activity"
         )
         focused = view()["focused_block_id"]
-        settings_click(display, *button)
-        panel = until("detached live preview", lambda: titled_window("Rexorz Activity"))
+        xtest.fake_input(display, X.MotionNotify, x=hx, y=hy)
+        xtest.fake_input(display, X.ButtonPress, 1)
+        display.sync()
+        try:
+            xtest.fake_input(display, X.MotionNotify, x=hx + 20, y=hy + 85)
+            display.sync()
+            panel = until(
+                "dragging the header detaches the live preview",
+                lambda: titled_window("Rexorz Activity"),
+            )
+        finally:
+            xtest.fake_input(display, X.ButtonRelease, 1)
+            display.sync()
         display.screen().root.warp_pointer(900, 580)
         panel.configure(x=0, y=0, stack_mode=X.Above)
         display.sync()
@@ -236,6 +248,20 @@ def check_tab_status(rex, session, view, display, until, titled_window, dismiss_
         )
         dismiss_window(panel)
         print("PASS live preview detaches, updates and navigates to its pane")
+        until("preview window closed", lambda: not titled_window("Rexorz Activity"))
+        display.screen().root.warp_pointer(451, 57)
+        display.sync()
+        sleep(1)
+        assert not preview_words(
+            (455, 62, 789, 230), "sunflower"
+        ), "pane header displayed an activity preview"
+        display.screen().root.warp_pointer(70, 180)
+        display.sync()
+        until(
+            "sidebar tab still previews activity",
+            lambda: preview_words((74, 214, 408, 384), "sunflower"),
+        )
+        print("PASS activity preview appears on tabs and stays off pane headers")
     except AssertionError:
         print(f"Preview OCR: {seen}")
         ImageGrab.grab((0, 0, 930, 610), xdisplay=display.get_display_name()).save(

@@ -623,7 +623,8 @@ impl WorkspaceUi {
                                 pill.hoverable_tooltip(preview::tooltip(
                                     cx,
                                     host_id,
-                                    preview::Target::Tab(session.clone(), id.clone()),
+                                    session.clone(),
+                                    id.clone(),
                                 ))
                             }
                         })
@@ -1079,13 +1080,7 @@ impl WorkspaceUi {
         ));
         header = header.child(div().flex_1());
         header = self.floating_header(header, block, cx);
-        let mut header = self
-            .draggable_pane_header(header, &block.block_id, &title)
-            .hoverable_tooltip(preview::tooltip(
-                cx,
-                self.connection.identity.id,
-                preview::Target::Pane(block.block_id.clone()),
-            ));
+        let mut header = self.draggable_pane_header(header, &block.block_id, &title);
         // Zoomed siblings still count because they can be restored.
         let tab = self.tab();
         let zoomable_tab = tab.filter(|tab| {

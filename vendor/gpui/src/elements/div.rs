@@ -46,7 +46,8 @@ use super::ImageCacheProvider;
 
 const DRAG_THRESHOLD: f64 = 2.;
 const TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
-const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
+const HOVERABLE_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(1000);
+const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(100);
 
 /// The styling information for a given group.
 pub struct GroupStyle {
@@ -2285,9 +2286,8 @@ impl Interactivity {
                     .get_or_insert_with(Default::default)
                     .clone();
 
-                let tooltip_is_hoverable = tooltip_builder.hoverable;
                 let build_tooltip = Rc::new(move |window: &mut Window, cx: &mut App| {
-                    Some(((tooltip_builder.build)(window, cx), tooltip_is_hoverable))
+                    Some((tooltip_builder.build)(window, cx))
                 });
                 // Use bounds instead of testing hitbox since this is called during prepaint.
                 let check_is_hovered_during_prepaint = Rc::new({
@@ -2308,6 +2308,7 @@ impl Interactivity {
                     &active_tooltip,
                     self.tooltip_id,
                     build_tooltip,
+                    tooltip_builder.hoverable,
                     check_is_hovered,
                     check_is_hovered_during_prepaint,
                     window,
@@ -2649,7 +2650,8 @@ pub(crate) fn set_tooltip_on_window(
 pub(crate) fn register_tooltip_mouse_handlers(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
     tooltip_id: Option<TooltipId>,
-    build_tooltip: Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
+    build_tooltip: Rc<dyn Fn(&mut Window, &mut App) -> Option<AnyView>>,
+    tooltip_is_hoverable: bool,
     check_is_hovered: Rc<dyn Fn(&Window) -> bool>,
     check_is_hovered_during_prepaint: Rc<dyn Fn(&Window) -> bool>,
     window: &mut Window,
@@ -2662,6 +2664,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
             handle_tooltip_mouse_move(
                 &active_tooltip,
                 &build_tooltip,
+                tooltip_is_hoverable,
                 &check_is_hovered,
                 &check_is_hovered_during_prepaint,
                 phase,
@@ -2703,7 +2706,8 @@ pub(crate) fn register_tooltip_mouse_handlers(
 /// gets occluded after display, it will stick around until the mouse exits the hover bounds.
 fn handle_tooltip_mouse_move(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
-    build_tooltip: &Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
+    build_tooltip: &Rc<dyn Fn(&mut Window, &mut App) -> Option<AnyView>>,
+    tooltip_is_hoverable: bool,
     check_is_hovered: &Rc<dyn Fn(&Window) -> bool>,
     check_is_hovered_during_prepaint: &Rc<dyn Fn(&Window) -> bool>,
     phase: DispatchPhase,
@@ -2753,31 +2757,35 @@ fn handle_tooltip_mouse_move(
                 let build_tooltip = build_tooltip.clone();
                 let check_is_hovered_during_prepaint = check_is_hovered_during_prepaint.clone();
                 async move |cx| {
-                    cx.background_executor().timer(TOOLTIP_SHOW_DELAY).await;
+                    let delay = if tooltip_is_hoverable {
+                        HOVERABLE_TOOLTIP_SHOW_DELAY
+                    } else {
+                        TOOLTIP_SHOW_DELAY
+                    };
+                    cx.background_executor().timer(delay).await;
                     cx.update(|window, cx| {
-                        let new_tooltip =
-                            build_tooltip(window, cx).map(|(view, tooltip_is_hoverable)| {
-                                let active_tooltip = active_tooltip.clone();
-                                ActiveTooltip::Visible {
-                                    tooltip: AnyTooltip {
-                                        view,
-                                        mouse_position: window.mouse_position(),
-                                        check_visible_and_update: Rc::new(
-                                            move |tooltip_bounds, window, cx| {
-                                                handle_tooltip_check_visible_and_update(
-                                                    &active_tooltip,
-                                                    tooltip_is_hoverable,
-                                                    &check_is_hovered_during_prepaint,
-                                                    tooltip_bounds,
-                                                    window,
-                                                    cx,
-                                                )
-                                            },
-                                        ),
-                                    },
-                                    is_hoverable: tooltip_is_hoverable,
-                                }
-                            });
+                        let new_tooltip = build_tooltip(window, cx).map(|view| {
+                            let active_tooltip = active_tooltip.clone();
+                            ActiveTooltip::Visible {
+                                tooltip: AnyTooltip {
+                                    view,
+                                    mouse_position: window.mouse_position(),
+                                    check_visible_and_update: Rc::new(
+                                        move |tooltip_bounds, window, cx| {
+                                            handle_tooltip_check_visible_and_update(
+                                                &active_tooltip,
+                                                tooltip_is_hoverable,
+                                                &check_is_hovered_during_prepaint,
+                                                tooltip_bounds,
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    ),
+                                },
+                                is_hoverable: tooltip_is_hoverable,
+                            }
+                        });
                         *active_tooltip.borrow_mut() = new_tooltip;
                         window.refresh();
                     })

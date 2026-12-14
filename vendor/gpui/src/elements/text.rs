@@ -848,14 +848,12 @@ impl Element for InteractiveText {
                 if let Some(tooltip_builder) = self.tooltip_builder.clone() {
                     let active_tooltip = interactive_state.active_tooltip.clone();
                     let build_tooltip = Rc::new({
-                        let tooltip_is_hoverable = false;
                         let text_layout = text_layout.clone();
                         move |window: &mut Window, cx: &mut App| {
                             text_layout
                                 .index_for_position(window.mouse_position())
                                 .ok()
                                 .and_then(|position| tooltip_builder(position, window, cx))
-                                .map(|view| (view, tooltip_is_hoverable))
                         }
                     });
 
@@ -890,6 +888,7 @@ impl Element for InteractiveText {
                         &active_tooltip,
                         self.tooltip_id,
                         build_tooltip,
+                        false,
                         check_is_hovered,
                         check_is_hovered_during_prepaint,
                         window,
