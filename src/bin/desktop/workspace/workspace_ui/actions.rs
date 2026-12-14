@@ -813,7 +813,9 @@ impl WorkspaceUi {
                 return;
             }
             "client.window.close" => {
-                window.remove_window();
+                if !self.confirm_window_close(window, cx) {
+                    window.remove_window();
+                }
                 return;
             }
             "client.window.fullscreen.toggle" => {

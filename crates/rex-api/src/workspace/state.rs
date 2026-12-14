@@ -33,6 +33,7 @@ pub(super) struct PaneMetadata {
     process_cwd: Option<String>,
     home: Option<String>,
     program: Option<String>,
+    foreground_job: Option<u64>,
     status: Option<String>,
     activity: Vec<ProgramStatus>,
 }
@@ -163,6 +164,10 @@ impl WorkspaceState {
 
     pub fn pane_program(&self, block: &WorkspaceBlock) -> Option<&str> {
         self.metadata.get(&block.block_id)?.program.as_deref()
+    }
+
+    pub fn foreground_job(&self, block: &WorkspaceBlock) -> Option<u64> {
+        self.metadata.get(&block.block_id)?.foreground_job
     }
 
     pub fn pane_status(&self, block: &WorkspaceBlock) -> Option<&str> {
@@ -438,6 +443,11 @@ impl WorkspaceState {
             Property::Title => metadata.title = result["title"].as_str().unwrap_or_default().into(),
             Property::Cwd => metadata.cwd = result["pwd"].as_str().map(str::to_owned),
             Property::Process => {
+                metadata.foreground_job = result["foreground"]["pid"]
+                    .as_u64()
+                    .zip(result["child"]["pid"].as_u64())
+                    .filter(|(pid, child)| *pid > 0 && pid != child)
+                    .map(|(pid, _)| pid);
                 let process = result
                     .get("foreground")
                     .filter(|p| !p.is_null())
@@ -526,6 +536,33 @@ mod tests {
         );
         assert_eq!(display_cwd("file:///C:/Docs", None, true), r"C:\Docs");
         assert_eq!(display_cwd("file:///C:/Docs", None, false), "/C:/Docs");
+    }
+
+    #[test]
+    fn foreground_job_clears_when_the_shell_regains_control() -> Result<(), serde_json::Error> {
+        let mut state = WorkspaceState::default();
+        let pane = WorkspaceBlock {
+            block_id: "block:shell".into(),
+            label: String::new(),
+            creator_name: String::new(),
+            flavor: SHELL_FLAVOR.into(),
+        };
+        for (foreground, expected) in [
+            (json!({"pid": 42, "name": "tail"}), Some(42)),
+            (json!({"pid": 7, "name": "bash"}), None),
+            (json!({"pid": 43, "name": "bash"}), Some(43)),
+            (Value::Null, None),
+        ] {
+            state.apply_property(
+                &mut Pending::default(),
+                &pane.block_id,
+                Property::Process,
+                0,
+                &json!({"child": {"pid": 7}, "foreground": foreground}),
+            )?;
+            assert_eq!(state.foreground_job(&pane), expected);
+        }
+        Ok(())
     }
 
     #[test]
