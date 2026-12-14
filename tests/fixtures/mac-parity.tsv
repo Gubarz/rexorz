@@ -259,6 +259,9 @@ linux-action	pane	-	pane.focus_recent	-	-	cstring	registered	layout	tests/deskto
 linux-action	pane	-	pane.focus_recent.in_tab	-	-	cstring	registered	layout	tests/desktop/prior_actions.py
 linux-action	tab	-	client.tab.move_to_session	-	-	n/a	registered	layout	tests/desktop/prior_actions.py
 linux-action	settings	-	client.setting.notifications.activity.animate_blocked_tabs	-	-	n/a	registered	activity	tests/desktop/activity.py
+linux-action	settings	-	client.setting.interface.confirm_close.panes	-	-	n/a	registered	layout	tests/desktop/tab_controls.py
+linux-action	settings	-	client.setting.interface.confirm_close.window	-	-	n/a	registered	layout	tests/desktop/workspace.py
+linux-action	settings	-	client.setting.interface.confirm_close.session	-	-	n/a	registered	layout	tests/desktop/context_menus.py
 linux-action	settings	-	client.setting.interface.window.show_history_buttons	-	-	n/a	registered	layout	tests/desktop/prior_actions.py
 linux-action	settings	-	client.setting.terminal.selection.warn_before_pasting	-	-	n/a	registered	terminal-settings	src/bin/desktop/terminal/terminal_pane/input.rs
 linux-action	view	-	client.sidebar.activity.jump_blocked	-	-	n/a	registered	activity	tests/desktop/saved_host_picker.py

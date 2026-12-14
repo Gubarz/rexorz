@@ -29,9 +29,16 @@ impl WorkspaceUi {
                         .find(|(index, _)| {
                             node_id("close-confirmation-button", "", *index) == request.target_node
                         })
-                        .map(|(index, _)| index);
+                        .map(|(index, _)| index)
+                        .or_else(|| {
+                            (request.target_node == node_id("close-opt-out", "", 0))
+                                .then_some(layout_actions::CHECKBOX)
+                        });
                     if let Some(index) = choice {
                         match request.action {
+                            Action::Click if index == layout_actions::CHECKBOX => {
+                                self.toggle_close_opt_out(cx)
+                            }
                             Action::Click => self.answer_bulk_close(index == 1, window, cx),
                             Action::Focus => {
                                 if let Some(picker) = &mut self.picker {
@@ -105,11 +112,26 @@ impl WorkspaceUi {
                 button.add_action(Action::Click);
                 nodes.push((node_id("close-confirmation-button", "", index), button));
             }
+            let mut checkbox = Node::new(Role::CheckBox);
+            checkbox.set_label(layout_actions::OPT_OUT);
+            checkbox.set_toggled(if confirm.opt_out {
+                accesskit::Toggled::True
+            } else {
+                accesskit::Toggled::False
+            });
+            checkbox.add_action(Action::Focus);
+            checkbox.add_action(Action::Click);
+            let checkbox_id = node_id("close-opt-out", "", 0);
+            nodes.push((checkbox_id, checkbox));
             root.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());
             nodes.push((ROOT, root));
             self.accessibility.publish(
                 nodes,
-                node_id("close-confirmation-button", "", chosen),
+                if chosen == layout_actions::CHECKBOX {
+                    checkbox_id
+                } else {
+                    node_id("close-confirmation-button", "", chosen)
+                },
                 window,
             );
             return;

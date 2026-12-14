@@ -1,6 +1,10 @@
 use super::*;
+use crate::settings::options::appearance::{CONFIRM_PANES, CONFIRM_SESSION, CONFIRM_WINDOW};
 use rex_api::prompt::PerformRequest;
 use rex_api::workspace::{LayoutAction, SessionInfo, TabOperation, TabPosition};
+
+pub(super) const OPT_OUT: &str = "Don’t ask again";
+pub(super) const CHECKBOX: usize = 2;
 
 pub(super) struct CloseConfirmation {
     pub(super) question: &'static str,
@@ -9,9 +13,18 @@ pub(super) struct CloseConfirmation {
     commands: WorkspaceCommands,
     request: Option<PerformRequest>,
     action: Option<WorkspaceAction>,
+    pub(super) opt_out: bool,
 }
 
 impl CloseConfirmation {
+    fn setting(&self) -> &'static str {
+        match self.action {
+            None => CONFIRM_WINDOW,
+            Some(WorkspaceAction::Layout(LayoutAction::CloseSession { .. })) => CONFIRM_SESSION,
+            _ => CONFIRM_PANES,
+        }
+    }
+
     pub(super) fn buttons(&self) -> [&'static str; 2] {
         ["Cancel", self.button]
     }
@@ -131,21 +144,16 @@ impl WorkspaceUi {
             .flat_map(|layer| &layer.blocks)
             .find_map(|block| busy_detail(state, block));
         let Some(detail) = activity else { return false };
-        self.open_sheet(Sheet::ConfirmClose, String::new(), window, cx);
-        if let Some(picker) = self
-            .picker
-            .as_mut()
-            .filter(|p| p.kind == Sheet::ConfirmClose)
-        {
-            picker.confirmation = Some(CloseConfirmation {
-                question: "Close this window?",
-                button: "Close Window",
-                detail: format!("{detail} The session will stay open."),
-                commands,
-                request: self.external_call.take(),
-                action: None,
-            });
-        }
+        let confirmation = CloseConfirmation {
+            question: "Close this window?",
+            button: "Close Window",
+            detail: format!("{detail} The session will stay open."),
+            commands,
+            request: self.external_call.take(),
+            action: None,
+            opt_out: false,
+        };
+        self.request_close(confirmation, window, cx);
         true
     }
 
@@ -320,23 +328,19 @@ impl WorkspaceUi {
                     .collect(),
             );
         }
-        let commands = host.session.commands.clone();
-        self.open_sheet(Sheet::ConfirmClose, String::new(), window, cx);
-        if let Some(picker) = self
-            .picker
-            .as_mut()
-            .filter(|p| p.kind == Sheet::ConfirmClose)
-            && let Some(commands) = commands
-        {
-            picker.confirmation = Some(CloseConfirmation {
-                question,
-                button,
-                detail,
-                commands,
-                request: current_host.then(|| self.external_call.take()).flatten(),
-                action: Some(action),
-            });
-        }
+        let Some(commands) = host.session.commands.clone() else {
+            return false;
+        };
+        let confirmation = CloseConfirmation {
+            question,
+            button,
+            detail,
+            commands,
+            request: current_host.then(|| self.external_call.take()).flatten(),
+            action: Some(action),
+            opt_out: false,
+        };
+        self.request_close(confirmation, window, cx);
         true
     }
 
@@ -394,6 +398,33 @@ impl WorkspaceUi {
         }
     }
 
+    fn request_close(
+        &mut self,
+        confirmation: CloseConfirmation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !cx.global::<Preferences>().flag(confirmation.setting()) {
+            self.execute_close(confirmation, window, cx);
+            return;
+        }
+        self.open_sheet(Sheet::ConfirmClose, String::new(), window, cx);
+        if let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|p| p.kind == Sheet::ConfirmClose)
+        {
+            picker.confirmation = Some(confirmation);
+        }
+    }
+
+    pub(super) fn toggle_close_opt_out(&mut self, cx: &mut Context<Self>) {
+        if let Some(confirm) = self.picker.as_mut().and_then(|p| p.confirmation.as_mut()) {
+            confirm.opt_out = !confirm.opt_out;
+            cx.notify();
+        }
+    }
+
     pub(super) fn close_confirmation(&self) -> Option<(&CloseConfirmation, usize)> {
         let picker = self.picker.as_ref()?;
         Some((picker.confirmation.as_ref()?, picker.chosen))
@@ -436,6 +467,33 @@ impl WorkspaceUi {
                             .child(confirm.question),
                     )
                     .child(div().text_color(rgb(c.muted)).child(confirm.detail.clone()))
+                    .child(
+                        div()
+                            .id("close-opt-out")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .size(px(17.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(rgb(if chosen == CHECKBOX {
+                                        c.accent
+                                    } else {
+                                        c.muted
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(confirm.opt_out, |box_| {
+                                        box_.bg(rgb(c.selected)).child("✓")
+                                    }),
+                            )
+                            .child(OPT_OUT)
+                            .on_click(cx.listener(|ui, _, _, cx| ui.toggle_close_opt_out(cx))),
+                    )
                     .child(footer),
             )
             .into_any_element()
@@ -449,34 +507,46 @@ impl WorkspaceUi {
     ) {
         let confirmation = self.picker.as_mut().and_then(|p| p.confirmation.take());
         self.close_sheet(window, cx);
-        if let Some(mut confirmation) = confirmation
+        if let Some(confirmation) = confirmation
             && approved
         {
-            let request = confirmation.request.take();
-            let Some(action) = confirmation.action.take() else {
-                if let Some(request) = request {
-                    let _ = confirmation
-                        .commands
-                        .reply_perform(request.call_id, Ok(Value::Null));
-                }
-                window.remove_window();
-                return;
-            };
-            let result = match &request {
-                Some(request) => confirmation
-                    .commands
-                    .perform_action(request.clone(), action),
-                None => confirmation.commands.send(action),
-            };
-            if result.is_err() {
-                if let Some(request) = request {
-                    let _ = confirmation
-                        .commands
-                        .reply_perform(request.call_id, Err(("refused", "Rex disconnected")));
-                }
-                self.connection.session.notice = Some("Rex disconnected".into());
-                cx.notify();
+            if confirmation.opt_out {
+                self.save_preference(Change::Option(confirmation.setting(), json!(false)), cx);
             }
+            self.execute_close(confirmation, window, cx);
+        }
+    }
+
+    fn execute_close(
+        &mut self,
+        mut confirmation: CloseConfirmation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request = confirmation.request.take();
+        let Some(action) = confirmation.action.take() else {
+            if let Some(request) = request {
+                let _ = confirmation
+                    .commands
+                    .reply_perform(request.call_id, Ok(Value::Null));
+            }
+            window.remove_window();
+            return;
+        };
+        let result = match &request {
+            Some(request) => confirmation
+                .commands
+                .perform_action(request.clone(), action),
+            None => confirmation.commands.send(action),
+        };
+        if result.is_err() {
+            if let Some(request) = request {
+                let _ = confirmation
+                    .commands
+                    .reply_perform(request.call_id, Err(("refused", "Rex disconnected")));
+            }
+            self.connection.session.notice = Some("Rex disconnected".into());
+            cx.notify();
         }
     }
 

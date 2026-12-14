@@ -20,6 +20,9 @@ appearance_settings! {
     LAST_TAB, "tab_closing.last_tab", "Closing Last Tab", Choice(&["close_session", "keep_session"], "keep_session");
     ICON_COLOR, "tabs.color", "Use Color for Tab Icons", Choice(&["always", "activePanes", "activeTabs", "never"], "always");
     SHELL_ICON, "tabs.shell_icon_theme", "Shell Icon Theme", Choice(&["default", "theme", "accent"], "default");
+    CONFIRM_PANES, "confirm_close.panes", "Ask Before Closing Active Panes and Tabs", Bool(true);
+    CONFIRM_WINDOW, "confirm_close.window", "Ask Before Closing a Busy Window", Bool(true);
+    CONFIRM_SESSION, "confirm_close.session", "Ask Before Closing a Session", Bool(true);
     UNDO_CLOSE_ENABLED, "undo_close.enabled", "Enable Undo Close", Bool(true);
     UNDO_CLOSE_SECONDS, "undo_close.seconds", "Undo Close Time Limit (seconds)", Integer(1, rex_api::workspace::MAX_UNDO_CLOSE_SECS as i64, rex_api::workspace::DEFAULT_UNDO_CLOSE_SECS as i64);
     ICON_COUNT, "tabs.count", "Show Tab Icons", Integer(0, 5, 3);

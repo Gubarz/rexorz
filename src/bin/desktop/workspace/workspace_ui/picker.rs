@@ -1342,12 +1342,17 @@ impl WorkspaceUi {
         {
             match event.keystroke.key.as_str() {
                 "escape" => self.close_sheet(window, cx),
-                "enter" => {
+                "enter" | "space" if picker.chosen == layout_actions::CHECKBOX => {
+                    self.toggle_close_opt_out(cx);
+                }
+                "enter" | "space" => {
                     let approved = picker.chosen == 1;
                     self.answer_bulk_close(approved, window, cx);
                 }
                 "up" | "down" | "tab" | "left" | "right" => {
-                    picker.chosen = 1 - picker.chosen;
+                    let reverse = matches!(event.keystroke.key.as_str(), "up" | "left")
+                        || event.keystroke.modifiers.shift;
+                    picker.chosen = (picker.chosen + if reverse { 2 } else { 1 }) % 3;
                     cx.notify();
                 }
                 _ => {}

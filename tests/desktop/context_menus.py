@@ -226,7 +226,7 @@ def check_context_menus(
     )
 
     def confirmation_visible():
-        return "close this session" in text_in((251, 248, 671, 323), "6")
+        return "close this session" in text_in((251, 201, 671, 335), "6")
 
     def confirm_close():
         menu(sidebar_row("mercury"), "session")
@@ -245,16 +245,34 @@ def check_context_menus(
     )
     assert second in catalog()
     confirm_close()
+    checkbox = until("session opt-out", lambda: word("again"))
+    settings_click(display, *checkbox)
     key("Escape")
     assert second in catalog()
     confirm_close()
-    key("Tab")
+    key("Up")
+    key("space")
+    key("Up")
     key("Return")
     until(
         "confirmed close targets the inactive session",
         lambda: list(catalog()) == [first],
     )
     assert view()["window_id"] == base_tab and view()["focused_block_id"] == right
+
+    until(
+        "session opt-out saved",
+        lambda: json.loads(prefs.read_text())["options"].get(
+            "client.setting.interface.confirm_close.session"
+        )
+        is False,
+    )
+    extra = new_session("Venus")
+    menu(sidebar_row("venus"), "session")
+    key("Up")
+    key("Return")
+    until("session closes without asking again", lambda: extra not in catalog())
+    assert first in catalog()
 
     clients = json.loads(rex("api", "call", "client.list", '{"kinds":["app"]}'))[
         "clients"

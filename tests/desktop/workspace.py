@@ -655,10 +655,19 @@ def exercise(binary, directory, cleanup, mode=None):
                 word == "session" for word, _, _ in words((220, 200, 710, 410))
             ),
         )
-        key("Tab")
+        key("Up")
+        key("space")
+        key("Up")
         key("Return")
         assert process.wait(6) == 0
         assert view()["focused_block_id"] == active
+        saved = json.loads((directory / "rexorz" / "preferences.json").read_text())
+        assert (
+            saved["options"]["client.setting.interface.confirm_close.window"] is False
+        )
+        process, window = workspace("--session", session)
+        until("reopened workspace connected", lambda: client_id(process.pid))
+        close_window(process, window)
         return
 
     if mode == "--tab-controls":
