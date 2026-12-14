@@ -3,17 +3,12 @@ use gpui::{App, MouseDownEvent, MouseMoveEvent, WeakEntity, WindowBounds, Window
 use rex_api::workspace::WorkspaceBlock;
 
 #[derive(Clone)]
-pub(super) enum Target {
-    Tab(String, String),
-    Pane(String),
-}
-
-#[derive(Clone)]
 struct Source {
     owner: WeakEntity<WorkspaceUi>,
     window: gpui::AnyWindowHandle,
     host: HostId,
-    target: Target,
+    session: String,
+    tab: String,
 }
 
 struct Preview {
@@ -25,7 +20,8 @@ struct Preview {
 pub(super) fn tooltip(
     cx: &Context<WorkspaceUi>,
     host: HostId,
-    target: Target,
+    session: String,
+    tab: String,
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + use<> {
     let owner = cx.weak_entity();
     move |window, cx| {
@@ -33,7 +29,8 @@ pub(super) fn tooltip(
             owner: owner.clone(),
             window: window.window_handle(),
             host,
-            target: target.clone(),
+            session: session.clone(),
+            tab: tab.clone(),
         };
         cx.new(|cx| Preview::new(source, false, cx)).into()
     }
@@ -44,20 +41,6 @@ impl Preview {
         if let Some(ui) = source.owner.upgrade() {
             cx.observe(&ui, |_, _, cx| cx.notify()).detach();
             cx.observe_release(&ui, |_, _, cx| cx.notify()).detach();
-            // A hover-only header must stay mounted while its tooltip covers the pane.
-            if !detached && let Target::Pane(id) = &source.target {
-                ui.update(cx, |ui, _| ui.appearance.preview_header = Some(id.clone()));
-                let id = id.clone();
-                cx.on_release(move |preview, cx| {
-                    let _ = preview.source.owner.update(cx, |ui, cx| {
-                        if ui.appearance.preview_header.as_ref() == Some(&id) {
-                            ui.appearance.preview_header = None;
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }
         }
         Self {
             source,
@@ -107,49 +90,38 @@ impl Preview {
         let Some(state) = &host.session.state else {
             return Vec::new();
         };
+        let Some(tab) = state.session_view(&self.source.session).and_then(|view| {
+            view.windows
+                .iter()
+                .find(|tab| tab.window_id == self.source.tab)
+        }) else {
+            return Vec::new();
+        };
         let mut panes = Vec::new();
-        for session in &state.sessions {
-            let Some(view) = state.session_view(&session.session_id) else {
-                continue;
+        for block in tab.layers.iter().flat_map(|layer| &layer.blocks) {
+            let progress = host
+                .pane_registry
+                .terminals
+                .get(&block.block_id)
+                .and_then(|pane| pane.read(cx).progress())
+                .and_then(|p| p.percentage);
+            let target = activity::Target {
+                session: self.source.session.clone(),
+                tab: tab.window_id.clone(),
+                block: block.block_id.clone(),
             };
-            for tab in &view.windows {
-                for block in tab.layers.iter().flat_map(|layer| &layer.blocks) {
-                    let include = match &self.source.target {
-                        Target::Tab(s, id) => s == &session.session_id && id == &tab.window_id,
-                        Target::Pane(id) => id == &block.block_id,
-                    };
-                    if include {
-                        let progress = host
-                            .pane_registry
-                            .terminals
-                            .get(&block.block_id)
-                            .and_then(|pane| pane.read(cx).progress())
-                            .and_then(|p| p.percentage);
-                        let target = activity::Target {
-                            session: session.session_id.clone(),
-                            tab: tab.window_id.clone(),
-                            block: block.block_id.clone(),
-                        };
-                        let window = self.source.window;
-                        let host = self.source.host;
-                        let row = pane_details(state, block, progress, c)
-                            .id(gpui::SharedString::from(block.block_id.clone()))
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(rgb(c.hover)))
-                            .on_click(move |_, _, cx| {
-                                if let Some(handle) = window.downcast::<WorkspaceUi>() {
-                                    WorkspaceUi::open_other_activity(
-                                        handle,
-                                        host,
-                                        Some(target.clone()),
-                                        cx,
-                                    );
-                                }
-                            });
-                        panes.push(row.into_any_element());
+            let window = self.source.window;
+            let host = self.source.host;
+            let row = pane_details(state, block, progress, c)
+                .id(gpui::SharedString::from(block.block_id.clone()))
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(c.hover)))
+                .on_click(move |_, _, cx| {
+                    if let Some(handle) = window.downcast::<WorkspaceUi>() {
+                        WorkspaceUi::open_other_activity(handle, host, Some(target.clone()), cx);
                     }
-                }
-            }
+                });
+            panes.push(row.into_any_element());
         }
         panes
     }
@@ -221,7 +193,6 @@ impl Render for Preview {
             .py_2()
             .flex()
             .items_center()
-            .justify_between()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Activity"));
         if !self.detached {
             let view = cx.entity();
@@ -262,16 +233,6 @@ impl Render for Preview {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|preview, _, _, _| preview.drag = None),
-                )
-                .child(
-                    div()
-                        .id("detach-preview")
-                        .cursor_pointer()
-                        .text_color(rgb(c.accent))
-                        .hover(move |style| style.text_color(rgb(c.text)))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|preview, _, window, cx| preview.detach(window, cx)))
-                        .child("Open in Window"),
                 );
         }
         let card = div()
@@ -301,7 +262,7 @@ impl Render for Preview {
                     })
                     .children(panes),
             );
-        if !self.detached && matches!(self.source.target, Target::Tab(..)) {
+        if !self.detached {
             // GPUI anchors at the pointer. Leave adjacent tabs visible and clickable.
             div().pt(px(chrome::TAB_HEIGHT)).child(card)
         } else {
