@@ -436,16 +436,22 @@ def check_tab_closes(
     base, base_block = original["window_id"], original["focused_block_id"]
     check_busy_close("working", b"still working")
     check_busy_close("blocked", b"waiting on a response")
-    busy_tab, _, busy_block = split_tab("Foreground")
-    rex("send", "-s", session, "-b", busy_block, "tail -f /dev/null\n")
-    until(
-        "foreground tail process",
-        lambda: json.loads(
-            rex("block", "call", "-s", session, "-b", busy_block, "process")
-        )["foreground"]["name"]
-        == "tail",
-    )
-    sleep(0.6)
+
+    def foreground_tab():
+        busy_tab, _, block = split_tab("Foreground")
+        rex("send", "-s", session, "-b", block, "tail -f /dev/null\n")
+
+        def tail_running():
+            result = json.loads(
+                rex("block", "call", "-s", session, "-b", block, "process")
+            )
+            return (result.get("foreground") or {}).get("name") == "tail"
+
+        until("foreground tail process", tail_running)
+        sleep(0.6)
+        return busy_tab, block
+
+    busy_tab, busy_block = foreground_tab()
 
     def foreground_prompt():
         assert busy_block in live_blocks(), "tail closed without confirmation"
@@ -461,12 +467,24 @@ def check_tab_closes(
     until("cancel window close", lambda: not foreground_prompt())
     settings_click(display, *buttons(2)[1])
     until("foreground tab warning", foreground_prompt)
-    key("Tab")
+    key("Up")
+    key("space")
+    key("Up")
     key("Return")
     until(
         "confirmed tab close removes the foreground command and sibling",
         lambda: busy_tab not in order() and live_blocks() == {base_block},
     )
+
+    busy_tab, busy_block = foreground_tab()
+    key("Super_L", "w")
+    until(
+        "tab opt-out also applies to busy panes",
+        lambda: busy_block not in live_blocks(),
+    )
+    settings_click(display, *buttons(2)[1])
+    until("close remaining shell", lambda: order() == [base])
+    perform("client.setting.interface.confirm_close.panes", value=True)
 
     rex("window", "rename", "-s", session, base, "One")
     background, bg_left, bg_right = split_tab("Two")

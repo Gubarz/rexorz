@@ -65,6 +65,14 @@ const SECTIONS: &[(&str, &[Row])] = &[
         ],
     ),
     (
+        "Close Confirmations",
+        &[
+            Row::Option(CONFIRM_PANES),
+            Row::Option(CONFIRM_WINDOW),
+            Row::Option(CONFIRM_SESSION),
+        ],
+    ),
+    (
         "Undo Close",
         &[
             Row::Option(UNDO_CLOSE_ENABLED),
