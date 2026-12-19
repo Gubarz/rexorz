@@ -33,6 +33,8 @@ pub(crate) const SPECS: &[Spec] = &[
 
 pub(crate) fn general_section(id: &str) -> Option<&'static str> {
     match id {
+        #[cfg(target_os = "linux")]
+        super::general::CHECK_INTERVAL => Some("Updates"),
         ICON_SELECTION | ICON_VISIBILITY => Some("App Icon"),
         SHOW_WINDOW | RESTORE_WINDOWS => Some("Launch"),
         _ => None,

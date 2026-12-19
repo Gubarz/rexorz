@@ -1394,6 +1394,11 @@ mod tests {
         assert_eq!(
             rows,
             [
+                #[cfg(target_os = "linux")]
+                (
+                    crate::settings::options::general::CHECK_INTERVAL,
+                    Some("Updates")
+                ),
                 (crate::settings::options::general::AGENT_SKILL_ENABLED, None),
                 (ICON_SELECTION, Some("App Icon")),
                 (ICON_VISIBILITY, Some("App Icon")),

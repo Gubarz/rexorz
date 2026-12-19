@@ -11,7 +11,38 @@ use gpui::{App, Global, PromptLevel};
 use std::time::{Duration, Instant};
 use store::Location;
 
-const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+fn interval(cx: &App) -> Option<Duration> {
+    let choice = cx
+        .global::<Preferences>()
+        .text(crate::settings::options::general::CHECK_INTERVAL);
+    let hours = match choice {
+        "hourly" => 1,
+        "weekly" => 168,
+        "manual" => return None,
+        _ => 24,
+    };
+    Some(Duration::from_secs(hours * 3600))
+}
+
+fn metered() -> bool {
+    crate::platform::runtime::shared()
+        .ok()
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                let bus = zbus::Connection::system().await.ok()?;
+                let proxy = zbus::Proxy::new(
+                    &bus,
+                    "org.freedesktop.NetworkManager",
+                    "/org/freedesktop/NetworkManager",
+                    "org.freedesktop.NetworkManager",
+                )
+                .await
+                .ok()?;
+                proxy.get_property::<u32>("Metered").await.ok()
+            })
+        })
+        .is_some_and(|value| matches!(value, 1 | 3))
+}
 const LEVELS: [&str; 3] = ["notify", "download", "install"];
 const CHANNELS: [&str; 2] = ["preview", "snapshot"];
 
@@ -30,7 +61,8 @@ pub(crate) fn update_schema(action: &str) -> Option<Value> {
 pub(crate) struct Updater {
     busy: bool,
     deferred: bool,
-    next_check: Instant,
+    next_check: Option<Instant>,
+    interval: Option<Duration>,
     status: Value,
     error: Option<String>,
     wake: std::sync::Arc<tokio::sync::Notify>,
@@ -111,11 +143,22 @@ pub(crate) fn start(cx: &mut App) {
     cx.set_global(Updater {
         busy: false,
         deferred: false,
-        next_check: Instant::now(),
+        next_check: Some(Instant::now()),
+        interval: interval(cx),
         status: unconfigured(),
         error: None,
         wake: wake.clone(),
     });
+    cx.observe_global::<Preferences>(|cx| {
+        let current = interval(cx);
+        let state = cx.global_mut::<Updater>();
+        if state.interval != current {
+            state.interval = current;
+            state.next_check = Some(Instant::now());
+            state.wake.notify_one();
+        }
+    })
+    .detach();
     cx.spawn(async move |cx| {
         while let Ok(delay) = cx.update(|cx| {
             let state = cx.global::<Updater>();
@@ -134,12 +177,14 @@ pub(crate) fn start(cx: &mut App) {
                 return Some(Duration::from_millis(500));
             }
             let now = Instant::now();
-            if now >= state.next_check {
-                cx.global_mut::<Updater>().next_check = now + INTERVAL;
+            let next = state.next_check?;
+            if now >= next {
+                let state = cx.global_mut::<Updater>();
+                state.next_check = state.interval.map(|d| now + d);
                 dispatch("background", Value::Null, None, None, cx);
                 return None;
             }
-            Some(state.next_check - now)
+            Some(next - now)
         }) {
             match delay {
                 Some(delay) => tokio::select! {
@@ -155,7 +200,7 @@ pub(crate) fn start(cx: &mut App) {
 
 type Reply = (WorkspaceCommands, String);
 
-fn run(action: &str, args: &Value) -> Result<Value> {
+fn run(action: &str, args: &Value, interval: Option<Duration>) -> Result<Value> {
     let location = Location::detect()?;
     if !location.config.exists() && matches!(action, "status" | "background") {
         return Ok(unconfigured());
@@ -172,18 +217,20 @@ fn run(action: &str, args: &Value) -> Result<Value> {
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs();
             if !status["install_requested"].as_bool().unwrap_or(false)
-                && now.saturating_sub(last) >= INTERVAL.as_secs()
+                && interval.is_some_and(|d| now.saturating_sub(last) >= d.as_secs())
             {
-                store.background()?;
+                store.background(metered())?;
             }
         }
         "set_channel" => store.configure(
             "channel",
             args["channel"].as_str().context("Missing channel")?,
+            false,
         )?,
         "set_automation" => store.configure(
             "automation",
             args["level"].as_str().context("Missing automation level")?,
+            metered(),
         )?,
         "accept_when_idle" => store.defer()?,
         "install" | "accept" | "idle" => {
@@ -191,7 +238,9 @@ fn run(action: &str, args: &Value) -> Result<Value> {
         }
         _ => anyhow::bail!("Unknown update action"),
     }
-    store.status()
+    let mut status = store.status()?;
+    status["automatic_checks"] = json!(interval.is_some());
+    Ok(status)
 }
 
 fn dispatch(
@@ -228,11 +277,12 @@ fn dispatch(
         state.status["phase"] = json!(phase);
     }
     let action = action.to_owned();
+    let interval = interval(cx);
     cx.spawn(async move |cx| {
         let command = action.clone();
         let result = cx
             .background_executor()
-            .spawn(async move { run(&command, &args) })
+            .spawn(async move { run(&command, &args, interval) })
             .await;
         let relaunch = result.as_ref().is_ok_and(|v| v["phase"] == "relaunching");
         let missing_config =

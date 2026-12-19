@@ -230,7 +230,7 @@ impl Store {
         )
     }
 
-    pub fn configure(&mut self, field: &str, value: &str) -> Result<()> {
+    pub fn configure(&mut self, field: &str, value: &str, metered: bool) -> Result<()> {
         match field {
             "channel" => {
                 ensure!(
@@ -259,9 +259,7 @@ impl Store {
                     self.state.auto_deferred = false;
                 }
                 self.save()?;
-                if self.cached()?.is_some() {
-                    self.apply_automation()?;
-                }
+                self.apply_automation(metered)?;
             }
             _ => bail!("Unknown update preference"),
         }
@@ -289,16 +287,16 @@ impl Store {
         self.save()
     }
 
-    pub fn background(&mut self) -> Result<()> {
+    pub fn background(&mut self, metered: bool) -> Result<()> {
         self.check()?;
-        if self.cached()?.is_some() {
-            self.apply_automation()?;
-        }
-        Ok(())
+        self.apply_automation(metered)
     }
 
-    fn apply_automation(&mut self) -> Result<()> {
-        if self.state.automation != "notify" {
+    fn apply_automation(&mut self, metered: bool) -> Result<()> {
+        if self.state.automation != "notify"
+            && (self.state.downloaded || !metered)
+            && self.cached()?.is_some()
+        {
             self.stage()?;
             if self.state.automation == "install" && !self.state.when_idle {
                 self.state.auto_deferred = true;
@@ -322,7 +320,8 @@ impl Store {
         );
         if !self.state.downloaded {
             let mut f = NamedTempFile::new_in(&self.dir)?;
-            self.config.download(&release, f.as_file_mut())?;
+            self.config
+                .download(&release, self.state.installed, f.as_file_mut())?;
             f.as_file().sync_all()?;
             f.persist(self.dir.join("download"))?;
             self.state.downloaded = true;

@@ -6,7 +6,7 @@ use ring::{digest, signature};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -40,8 +40,27 @@ pub(super) struct Release {
     pub channel: String,
     pub sequence: u64,
     pub artifact: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<Delta>,
     pub size: u64,
     pub sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Delta {
+    pub from_sequence: u64,
+    pub artifact: String,
+    pub size: u64,
+}
+
+fn artifact_name(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
 }
 
 impl Config {
@@ -74,15 +93,13 @@ impl Config {
             "Invalid SHA-256 digest"
         );
         ensure!(
-            release
-                .artifact
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
+            artifact_name(&release.artifact)
                 && release
-                    .artifact
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)),
+                    .delta
+                    .as_ref()
+                    .is_none_or(|delta| delta.from_sequence < release.sequence
+                        && artifact_name(&delta.artifact)
+                        && (1..release.size).contains(&delta.size)),
             "Invalid release artifact name"
         );
         Ok(release)
@@ -147,9 +164,49 @@ impl Config {
         Ok((envelope, release))
     }
 
-    pub fn download(&self, release: &Release, output: &mut File) -> Result<()> {
+    pub fn download(&self, release: &Release, installed: u64, output: &mut File) -> Result<()> {
+        if let Some(delta) = release
+            .delta
+            .as_ref()
+            .filter(|d| d.from_sequence == installed)
+        {
+            if self.apply_delta(release, delta, output).is_ok() {
+                return Ok(());
+            }
+            output.set_len(0)?;
+            output.rewind()?;
+        }
         let input = self.get(&release.channel, &release.artifact)?;
         verify_copy(input, output, release)
+    }
+    fn apply_delta(&self, release: &Release, delta: &Delta, output: &mut File) -> Result<()> {
+        use std::process::{Command, Stdio};
+        let mut patch = tempfile::tempfile()?;
+        let bytes = io::copy(
+            &mut self
+                .get(&release.channel, &delta.artifact)?
+                .take(delta.size + 1),
+            &mut patch,
+        )?;
+        ensure!(bytes == delta.size, "Incomplete update delta");
+        patch.rewind()?;
+        let mut base = std::ffi::OsString::from("--patch-from=");
+        base.push(&self.executable);
+        let mut child = Command::new("zstd")
+            .args(["-qdc"])
+            .arg(base)
+            .stdin(patch)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let verified = verify_copy(
+            child.stdout.take().context("Missing delta output")?,
+            output,
+            release,
+        );
+        let status = child.wait()?;
+        ensure!(status.success(), "Cannot apply update delta");
+        verified
     }
 }
 

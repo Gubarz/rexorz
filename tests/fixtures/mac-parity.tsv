@@ -13,6 +13,7 @@ linux-action	pane	-	client.quick_terminal.toggle	-	-	n/a	registered	terminal	tes
 action	app	-	client.version.copy	-	-	cstring	registered	app-config	tests/desktop/workspace.py
 action	app	-	client.debug.copy	-	-	cstring	registered	app-config	tests/desktop/workspace.py
 action	app	-	client.pair_device	-	-	cstring	registered	hosts	tests/desktop/host_actions.py
+linux-action	settings	updates	client.setting.general.updates.check_interval	-	-	n/a	registered	updates	src/bin/desktop/workspace/workspace_ui/updates/tests.rs
 action	app	-	client.update.accept	-	-	cstring	registered	updates	tests/desktop/updates.py
 action	app	-	client.update.accept_when_idle	-	-	cstring	registered	updates	tests/desktop/updates.py
 action	app	-	client.update.check	-	-	cstring	registered	updates	tests/desktop/updates.py
