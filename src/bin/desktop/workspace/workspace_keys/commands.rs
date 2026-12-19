@@ -29,6 +29,8 @@ pub(super) const COMMANDS: &[super::ActionEntry] = &[
         "Save Current Session as Layout…",
         &[],
     ),
+    ("client.shells.list", "List Shells", &[]),
+    ("client.tab.new.shell", "New Tab with Shell…", &[]),
     ("client.onboarding", "Open Onboarding Session…", &[]),
     ("client.permissions", "Grant System Permissions…", &[]),
     ("client.visibility.toggle", "Toggle Visibility", &[]),

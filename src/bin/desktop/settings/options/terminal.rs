@@ -48,6 +48,7 @@ terminal_settings! {
     UPLOAD_CONCURRENCY, "client.setting.terminal.uploads.concurrency", "Files to Upload at Once", Integer(1,16,4);
     COMPOSE_TERMINAL_FONT, "client.setting.terminal.compose_input.use_terminal_font", "Use Terminal Font in Compose Input", Bool(true);
     COMPOSE_SEND, "client.setting.terminal.compose_input.send_with", "Send Composed Input With", Choice(&["ctrlEnter","enter"],"ctrlEnter");
+    SHELL_PROFILES, "client.setting.terminal.shell.profiles", "Shell Profiles (Name = Command)", Strings(&[]);
     STARTUP_COMMAND, "client.setting.terminal.shell.command", "Startup Command", Strings(&[]);
     ANCHOR, "client.setting.developer.experimental.terminal_anchor", "Terminal Anchoring", Choice(&["top","bottom"],"top");
 }

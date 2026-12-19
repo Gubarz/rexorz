@@ -198,7 +198,8 @@ impl WorkspaceUi {
                 .state
                 .as_ref()
                 .is_some_and(|state| state.view.is_some()),
-            "session.rename" | "client.tab.new" => {
+            "client.shells.list" => true,
+            "session.rename" | "client.tab.new" | "client.tab.new.shell" => {
                 editable
                     && self
                         .connection
@@ -341,6 +342,10 @@ impl WorkspaceUi {
             || self.perform_config_action(action, args, window, cx)
             || self.perform_document_action(action, args, window, cx)
         {
+            return;
+        }
+        if matches!(action, "client.shells.list" | "client.tab.new.shell") {
+            self.choose_shell(action, args, window, cx);
             return;
         }
         if action == "client.url.open" {
