@@ -197,9 +197,12 @@ impl Plugins {
             .workspace_window
             .get()
             .and_then(|handle| windows.get(&handle))
-            .and_then(|route| route.endpoint.clone());
+            .and_then(|route| route.endpoint.as_ref());
         let mut blocks: HashMap<BlockTarget, BlockMount> = HashMap::new();
-        let mut ordered: Vec<_> = windows.iter().collect();
+        let mut ordered: Vec<_> = windows
+            .iter()
+            .filter(|(_, route)| !route.blocks.is_empty())
+            .collect();
         ordered.sort_unstable_by_key(|(handle, _)| {
             (!self.owns_context(**handle), handle.window_id().as_u64())
         });
@@ -214,10 +217,10 @@ impl Plugins {
             }
         }
         self.routes.send_if_modified(|previous| {
-            if previous.active == active && previous.blocks == blocks {
+            if previous.active.as_ref() == active && previous.blocks == blocks {
                 return false;
             }
-            previous.active = active;
+            previous.active = active.cloned();
             previous.blocks = blocks;
             true
         });

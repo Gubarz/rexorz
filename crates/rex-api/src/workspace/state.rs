@@ -5,6 +5,7 @@ use super::{
     SessionInfo, SessionView, TerminalExit, WorkspaceBlock, WorkspaceWindow, program_resume,
     program_status,
 };
+use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -309,9 +310,7 @@ impl Pending {
                         {
                             if let Some(id) = block["block_id"].as_str()
                                 && let Ok(change) =
-                                    serde_json::from_value::<program_resume::ResumeChange>(
-                                        block["payload"].clone(),
-                                    )
+                                    program_resume::ResumeChange::deserialize(&block["payload"])
                             {
                                 self.resume_changed(id, seq, change.summary());
                             }
@@ -479,10 +478,8 @@ impl WorkspaceState {
                 metadata.home = result["home"].as_str().map(str::to_owned);
             }
             Property::Status => {
-                let mut snapshot = serde_json::from_value::<Option<Vec<ProgramStatus>>>(
-                    result["records"].clone(),
-                )?
-                .unwrap_or_default();
+                let mut snapshot = Option::<Vec<ProgramStatus>>::deserialize(&result["records"])?
+                    .unwrap_or_default();
                 if let Some(status) = pending.program_status.get_mut(id) {
                     if status.reconcile(seq, &metadata.activity, &mut snapshot) {
                         pending.program_status.remove(id);

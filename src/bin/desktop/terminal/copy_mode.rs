@@ -57,8 +57,14 @@ struct CopyView {
     rows: u32,
     height: u32,
     top: u32,
-    last_search: Option<(Vec<Position>, bool)>,
+    last_search: Option<CopySearch>,
     last_find: Option<(char, bool, bool)>,
+}
+
+struct CopySearch {
+    text: String,
+    hits: Vec<Position>,
+    back: bool,
 }
 
 pub(crate) fn selected_text(term: &Terminal, selection: &Selection<'_>) -> Result<String> {
@@ -86,7 +92,7 @@ pub(crate) fn copy_selected(term: &Terminal) -> Result<Option<String>> {
 }
 
 impl CopyMode {
-    pub(crate) fn dispatch(
+    pub(crate) async fn dispatch(
         mode: &mut Option<Self>,
         live: &Terminal,
         action: &str,
@@ -106,7 +112,7 @@ impl CopyMode {
                 let result = match mode.as_mut() {
                     Some(m) => {
                         let terminal = m.snapshot.as_ref().map_or(live, |saved| &saved.terminal);
-                        m.view.apply(terminal, action, args, count)?
+                        m.view.apply(terminal, action, args, count).await?
                     }
                     None => None,
                 };
@@ -551,27 +557,54 @@ impl CopyView {
         self.reveal(terminal)
     }
 
-    fn search(&mut self, terminal: &Terminal, text: &str, back: bool, count: u32) -> Result<()> {
-        if !text.is_empty() {
+    async fn search(
+        &mut self,
+        terminal: &Terminal,
+        text: &str,
+        back: bool,
+        count: u32,
+    ) -> Result<()> {
+        if text.is_empty() {
+            return self.search_again(terminal, false, count);
+        }
+        // Copy Mode freezes the view before live output can change these positions.
+        if let Some(last) = &mut self.last_search
+            && last.text == text
+        {
+            last.back = back;
+        } else {
             let mut search = Search::new(terminal)?;
             search.set_needle(terminal, Some(text))?;
-            search.run(terminal)?;
-            let mut hits = Vec::new();
-            for matched in search.matches(terminal)? {
-                if let Some(p) =
-                    terminal.point_from_grid_ref(&matched.start(), PointSpace::Screen)?
-                {
-                    hits.push(Position { row: p.y, col: p.x });
+            search.feed(terminal)?;
+            while !super::worker::search_slice(&mut search, terminal)? {
+                tokio::task::yield_now().await;
+            }
+            let matches = search.matches(terminal)?;
+            let mut hits = Vec::with_capacity(matches.len());
+            // Ghostty returns newest first. Keep screen order for partition_point.
+            for (index, chunk) in matches.rchunks(1024).enumerate() {
+                if index > 0 {
+                    tokio::task::yield_now().await;
+                }
+                for matched in chunk.iter().rev() {
+                    if let Some(p) =
+                        terminal.point_from_grid_ref(&matched.start(), PointSpace::Screen)?
+                    {
+                        hits.push(Position { row: p.y, col: p.x });
+                    }
                 }
             }
-            hits.sort_unstable();
-            self.last_search = Some((hits, back));
+            self.last_search = Some(CopySearch {
+                text: text.to_owned(),
+                hits,
+                back,
+            });
         }
         self.search_again(terminal, false, count)
     }
 
     fn search_again(&mut self, terminal: &Terminal, opposite: bool, count: u32) -> Result<()> {
-        if let Some((hits, back)) = &self.last_search
+        if let Some(CopySearch { hits, back, .. }) = &self.last_search
             && !hits.is_empty()
         {
             let n = hits.len();
@@ -586,7 +619,7 @@ impl CopyView {
         self.reveal(terminal)
     }
 
-    fn apply(
+    async fn apply(
         &mut self,
         terminal: &Terminal,
         action: &str,
@@ -640,7 +673,10 @@ impl CopyView {
                     self.find(terminal, ch, back ^ opposite, till, count, true)?;
                 }
             }
-            "search" => self.search(terminal, args["text"].as_str().unwrap_or(""), back, count)?,
+            "search" => {
+                self.search(terminal, args["text"].as_str().unwrap_or(""), back, count)
+                    .await?
+            }
             "search_again" => self.search_again(terminal, opposite, count)?,
             "copy_to_line_end" | "yank" => {
                 let (a, b, mode) = if action == "copy_to_line_end" {
@@ -685,8 +721,8 @@ mod tests {
         Ok(terminal)
     }
 
-    #[test]
-    fn character_line_and_block_yanks_preserve_the_original_viewport() -> Result<()> {
+    #[tokio::test]
+    async fn character_line_and_block_yanks_preserve_the_original_viewport() -> Result<()> {
         let mut live = fixture(15, 3, "one\r\nabcde\r\nxyz12\r\nlast\r\nnow")?;
         live.scroll_viewport(ScrollViewport::Top);
         let saved = live.scrollbar()?.offset;
@@ -694,18 +730,27 @@ mod tests {
         copy.view.motion(&live, "history_top", 1)?;
         copy.view.motion(&live, "down", 1)?;
         copy.view
-            .apply(&live, "select", &json!({"mode":"block"}), 1)?;
+            .apply(&live, "select", &json!({"mode":"block"}), 1)
+            .await?;
         copy.view.motion(&live, "right", 2)?;
         copy.view.motion(&live, "down", 1)?;
         assert_eq!(
-            copy.view.apply(&live, "yank", &Value::Null, 1)?.unwrap(),
+            copy.view
+                .apply(&live, "yank", &Value::Null, 1)
+                .await?
+                .unwrap(),
             "abc\nxyz"
         );
-        copy.view.apply(&live, "swap_ends", &Value::Null, 1)?;
+        copy.view.apply(&live, "swap_ends", &Value::Null, 1).await?;
         assert_eq!(copy.view.cursor, Position { row: 1, col: 0 });
         copy.view
-            .apply(&live, "select", &json!({"mode":"line"}), 1)?;
-        let text = copy.view.apply(&live, "yank", &Value::Null, 1)?.unwrap();
+            .apply(&live, "select", &json!({"mode":"line"}), 1)
+            .await?;
+        let text = copy
+            .view
+            .apply(&live, "yank", &Value::Null, 1)
+            .await?
+            .unwrap();
         assert_eq!(text.trim_end_matches('\n'), "abcde\nxyz12");
         assert_eq!(live.scrollbar()?.offset, saved);
         copy.view.motion(&live, "history_bottom", 1)?;
@@ -713,8 +758,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn word_character_and_text_search_use_ghostty_screen_coordinates() -> Result<()> {
+    #[tokio::test]
+    async fn word_character_and_text_search_use_ghostty_screen_coordinates() -> Result<()> {
         let term = fixture(24, 3, "one two.界x\r\nblank\r\none other\r\ndone")?;
         let mut copy = CopyMode::enter(&term)?;
         copy.view.motion(&term, "history_top", 1)?;
@@ -722,26 +767,32 @@ mod tests {
         assert_eq!(copy.view.cursor.col, 4);
         copy.view.motion(&term, "word_end", 1)?;
         assert_eq!(copy.view.cursor.col, 6);
-        copy.view.apply(
-            &term,
-            "find",
-            &json!({"text":"界","direction":"forward","till":true}),
-            1,
-        )?;
+        copy.view
+            .apply(
+                &term,
+                "find",
+                &json!({"text":"界","direction":"forward","till":true}),
+                1,
+            )
+            .await?;
         assert_eq!(copy.view.cursor.col, 7);
         copy.view.motion(&term, "right", 1)?;
         assert_eq!(copy.view.cursor.col, 8);
         copy.view.motion(&term, "right", 1)?;
         assert_eq!(copy.view.cursor.col, 10);
-        copy.view.search(&term, "one", false, 1)?;
+        copy.view.search(&term, "one", false, 1).await?;
         assert_eq!(copy.view.cursor, Position { row: 2, col: 0 });
         copy.view.search_again(&term, true, 1)?;
         assert_eq!(copy.view.cursor, Position { row: 0, col: 0 });
         copy.view
-            .apply(&term, "select", &json!({"mode":"char"}), 1)?;
+            .apply(&term, "select", &json!({"mode":"char"}), 1)
+            .await?;
         copy.view.motion(&term, "word_end", 1)?;
         assert_eq!(
-            copy.view.apply(&term, "yank", &Value::Null, 1)?.unwrap(),
+            copy.view
+                .apply(&term, "yank", &Value::Null, 1)
+                .await?
+                .unwrap(),
             "one"
         );
         Ok(())
@@ -758,12 +809,50 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn copy_cursor_resolves_a_wrapped_url_outside_the_viewport() -> Result<()> {
+    #[tokio::test]
+    async fn copy_search_yields_and_preserves_order_and_direction_after_live_output() -> Result<()>
+    {
+        let mut live = fixture(24, 3, &format!("{}tail", "word word\r\n".repeat(1_200)))?;
+        let mut copy = CopyMode::enter(&live)?;
+        copy.view.motion(&live, "history_top", 1)?;
+        copy.view.search(&live, "tail", false, 1).await?;
+        let before = copy.view.cursor;
+        {
+            let search = copy.view.search(&live, "word", true, 1);
+            tokio::pin!(search);
+            assert!(futures_util::poll!(search.as_mut()).is_pending());
+        }
+        assert_eq!(copy.view.cursor, before);
+        assert_eq!(copy.view.last_search.as_ref().unwrap().text, "tail");
+        copy.view.search(&live, "word", true, 1).await?;
+        let hits = &copy.view.last_search.as_ref().unwrap().hits;
+        assert_eq!(hits.len(), 2_400);
+        assert!(hits.is_sorted());
+        assert_eq!(copy.view.cursor, Position { row: 1_199, col: 5 });
+        copy.freeze(&live)?;
+        live.vt_write(b"\x1b[3J\x1b[2J\x1b[Hchanged");
+        let mut mode = Some(copy);
+        CopyMode::dispatch(&mut mode, &live, "search_again", &Value::Null, 2).await?;
+        assert_eq!(
+            mode.as_ref().unwrap().view.cursor,
+            Position { row: 1_198, col: 5 }
+        );
+        CopyMode::dispatch(&mut mode, &live, "search", &json!({"text":"word"}), 3).await?;
+        assert_eq!(
+            mode.as_ref().unwrap().view.cursor,
+            Position { row: 0, col: 0 }
+        );
+        CopyMode::dispatch(&mut mode, &live, "search_again", &Value::Null, 1).await?;
+        assert_eq!(mode.unwrap().view.cursor, Position { row: 0, col: 5 });
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn copy_cursor_resolves_a_wrapped_url_outside_the_viewport() -> Result<()> {
         let url = "https://example.test/alpha/bravo/charlie?x=1";
         let term = fixture(14, 2, &format!("界 {url}\r\nlast line\r\nend"))?;
         let mut copy = CopyMode::enter(&term)?;
-        copy.view.search(&term, "charlie", false, 1)?;
+        copy.view.search(&term, "charlie", false, 1).await?;
         assert!(copy.view.top > 0);
         let cursor = copy.view.cursor;
         assert_eq!(copy.link_at_cursor(&term)?.as_deref(), Some(url));
@@ -773,15 +862,15 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn copy_cursor_prefers_osc8_and_resolves_a_plain_path_beside_it() -> Result<()> {
+    #[tokio::test]
+    async fn copy_cursor_prefers_osc8_and_resolves_a_plain_path_beside_it() -> Result<()> {
         let term = fixture(
             50,
             2,
             "\x1b]8;;https://example.test/target\x1b\\visible.txt\x1b]8;;\x1b\\ ./界.txt\r\nend",
         )?;
         let mut copy = CopyMode::enter(&term)?;
-        copy.view.search(&term, "visible", false, 1)?;
+        copy.view.search(&term, "visible", false, 1).await?;
         assert_eq!(
             copy.link_at_cursor(&term)?.as_deref(),
             Some("https://example.test/target")
@@ -793,8 +882,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn history_navigation_shares_an_idle_terminal_and_freezes_before_output() -> Result<()> {
+    #[tokio::test]
+    async fn history_navigation_shares_an_idle_terminal_and_freezes_before_output() -> Result<()> {
         let original = fixture(
             40,
             2,
@@ -812,7 +901,8 @@ mod tests {
             "move",
             &json!({"motion":"history_top"}),
             1,
-        )?;
+        )
+        .await?;
         let mode = copy
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("copy mode ended"))?;

@@ -973,6 +973,7 @@ impl WorkspaceUi {
         &self,
         block: &WorkspaceBlock,
         visual: super::appearance_motion::PaneVisual,
+        selected: bool,
         c: Chrome,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -980,7 +981,6 @@ impl WorkspaceUi {
         let prefs = cx.global::<Preferences>();
         let rect = visual.rect;
         let (padding_x, padding_y) = (f32::from(prefs.padding_x), f32::from(prefs.padding_y));
-        let selected = self.active_id() == Some(block.block_id.as_str());
         let show_buttons =
             (selected || prefs.inactive_pane_buttons) && !self.connection.identity.read_only;
         let compact = crate::quick_terminal::compact(window, cx);
@@ -1085,7 +1085,7 @@ impl WorkspaceUi {
             .items_center()
             .child(program_icon(
                 Some(block),
-                self.connection.session.state.as_ref(),
+                self.connection.session.state.as_deref(),
                 c.dark,
                 15.,
             ))
@@ -1127,6 +1127,7 @@ impl WorkspaceUi {
         header = header.children(self.render_pane_plugin_slot(
             crate::plugins::manifest::Slot::PaneHeader,
             block,
+            selected,
             c,
             cx,
         ));
@@ -1209,8 +1210,13 @@ impl WorkspaceUi {
         } else {
             (None, None)
         };
-        let pane_footers =
-            self.render_pane_plugin_slot(crate::plugins::manifest::Slot::PaneFooter, block, c, cx);
+        let pane_footers = self.render_pane_plugin_slot(
+            crate::plugins::manifest::Slot::PaneFooter,
+            block,
+            selected,
+            c,
+            cx,
+        );
         let has_footer = !pane_footers.is_empty();
         let body_top_radius = if dock_header { px(0.) } else { inner_radius };
         let body_bottom_radius = if has_footer { px(0.) } else { inner_radius };
@@ -1436,8 +1442,13 @@ impl WorkspaceUi {
                 .unwrap_or_else(|| format!("Unsupported block · {}", block.creator_name));
             body = body.child(div().p_2().text_color(rgb(c.muted)).child(message));
         }
-        let pane_overlays =
-            self.render_pane_plugin_slot(crate::plugins::manifest::Slot::PaneOverlay, block, c, cx);
+        let pane_overlays = self.render_pane_plugin_slot(
+            crate::plugins::manifest::Slot::PaneOverlay,
+            block,
+            selected,
+            c,
+            cx,
+        );
         if !pane_overlays.is_empty() {
             let bottom = if selected && self.copy_input.is_some() {
                 36.

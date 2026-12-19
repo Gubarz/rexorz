@@ -823,6 +823,17 @@ impl Global for FrameInterval {}
 struct ContentZoom(f32);
 impl Global for ContentZoom {}
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct AsciiGlyphCacheKey {
+    font_id: FontId,
+    font_size_bits: u32,
+    scale_bits: u32,
+    antialias: bool,
+    synthetic_italic: bool,
+}
+
+type AsciiGlyphEntry = Option<Option<(Point<ScaledPixels>, Size<ScaledPixels>, crate::AtlasTile)>>;
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -847,6 +858,8 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     glyph_rasterization: (bool, bool),
+    ascii_glyph_cache_revision: u64,
+    ascii_glyph_cache: FxHashMap<AsciiGlyphCacheKey, Box<[AsciiGlyphEntry]>>,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
@@ -1376,6 +1389,8 @@ impl Window {
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
             glyph_rasterization: (true, false),
+            ascii_glyph_cache_revision: 0,
+            ascii_glyph_cache: FxHashMap::default(),
             requested_autoscroll: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -3293,6 +3308,132 @@ impl Window {
                 tile,
                 transformation: TransformationMatrix::unit(),
             });
+        }
+        Ok(())
+    }
+
+    /// Paints a run of monospace printable ASCII bytes (`32..=127`) using a per-window
+    /// glyph-sprite cache to avoid per-character lock and atlas lookups.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_ascii_run(
+        &mut self,
+        origin: Point<Pixels>,
+        clip: Bounds<Pixels>,
+        cell_width: Pixels,
+        baseline: Pixels,
+        font_id: FontId,
+        glyphs: &[Option<GlyphId>; 96],
+        font_size: Pixels,
+        color: Hsla,
+        text: &[u8],
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let content_mask = ContentMask { bounds: clip }
+            .intersect(&self.content_mask())
+            .scale(scale_factor);
+        if content_mask.bounds.is_empty() {
+            return Ok(());
+        }
+
+        let revision = self.text_system.font_database_revision();
+        if self.ascii_glyph_cache_revision != revision {
+            self.ascii_glyph_cache.clear();
+            self.ascii_glyph_cache_revision = revision;
+        }
+        let (antialias, synthetic_italic) = self.glyph_rasterization;
+        let key = AsciiGlyphCacheKey {
+            font_id,
+            font_size_bits: font_size.0.to_bits(),
+            scale_bits: scale_factor.to_bits(),
+            antialias,
+            synthetic_italic,
+        };
+        if self.ascii_glyph_cache.len() >= 32 && !self.ascii_glyph_cache.contains_key(&key) {
+            self.ascii_glyph_cache.clear();
+        }
+        let table_len = usize::from(SUBPIXEL_VARIANTS_Y) * usize::from(SUBPIXEL_VARIANTS_X) * 96;
+        let color = color.opacity(self.element_opacity());
+        let baseline_y = (origin.y + baseline).scale(scale_factor);
+        let subpixel_y = ((baseline_y.0.fract() * SUBPIXEL_VARIANTS_Y as f32).floor() as u8)
+            .min(SUBPIXEL_VARIANTS_Y - 1);
+        let floor_y = baseline_y.floor();
+        let y_row_offset = usize::from(subpixel_y) * usize::from(SUBPIXEL_VARIANTS_X) * 96;
+
+        let Self {
+            text_system,
+            sprite_atlas,
+            next_frame,
+            ascii_glyph_cache,
+            ..
+        } = self;
+        let table = ascii_glyph_cache
+            .entry(key)
+            .or_insert_with(|| vec![None; table_len].into_boxed_slice());
+
+        for (index, &byte) in text.iter().enumerate() {
+            if byte == b' ' || !(32..=127).contains(&byte) {
+                continue;
+            }
+            let ascii_index = usize::from(byte - 32);
+            let Some(glyph_id) = glyphs[ascii_index] else {
+                continue;
+            };
+            let glyph_x = (origin.x + cell_width * index).scale(scale_factor);
+            let subpixel_x = ((glyph_x.0.fract() * SUBPIXEL_VARIANTS_X as f32).floor() as u8)
+                .min(SUBPIXEL_VARIANTS_X - 1);
+            let slot = y_row_offset + usize::from(subpixel_x) * 96 + ascii_index;
+            if table[slot].is_none() {
+                let params = RenderGlyphParams {
+                    font_id,
+                    glyph_id,
+                    font_size,
+                    subpixel_variant: Point {
+                        x: subpixel_x,
+                        y: subpixel_y,
+                    },
+                    scale_factor,
+                    is_emoji: false,
+                    antialias,
+                    synthetic_italic,
+                };
+                let raster_bounds = text_system.raster_bounds(&params)?;
+                let entry = if raster_bounds.is_zero() {
+                    None
+                } else {
+                    let tile = sprite_atlas
+                        .get_or_insert_with(&params.clone().into(), &mut || {
+                            let (size, bytes) = text_system.rasterize_glyph(&params)?;
+                            Ok(Some((size, Cow::Owned(bytes))))
+                        })?
+                        .expect("Callback above only errors or returns Some");
+                    Some((
+                        raster_bounds.origin.map(Into::into),
+                        tile.bounds.size.map(Into::into),
+                        tile,
+                    ))
+                };
+                table[slot] = Some(entry);
+            }
+            if let Some(Some((raster_origin, sprite_size, tile))) = &table[slot] {
+                let bounds = Bounds {
+                    origin: Point {
+                        x: glyph_x.floor() + raster_origin.x,
+                        y: floor_y + raster_origin.y,
+                    },
+                    size: *sprite_size,
+                };
+                next_frame.scene.insert_primitive(MonochromeSprite {
+                    order: 0,
+                    pad: 0,
+                    bounds,
+                    content_mask: content_mask.clone(),
+                    color,
+                    tile: tile.clone(),
+                    transformation: TransformationMatrix::unit(),
+                });
+            }
         }
         Ok(())
     }

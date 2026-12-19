@@ -122,9 +122,12 @@ fn bar(id: &str, height: f32, left: &[&str], right: &[&str]) -> BarSpec {
 impl Settings {
     pub(super) fn plugins_panel(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let snapshot = cx.global::<Plugins>().snapshot();
-        let prefs = cx.global::<Preferences>().clone();
-        let mut presets =
-            Self::list_group(c).child(self.preference_row(Edit::BarsPreset, &prefs, c, cx));
+        let mut presets = Self::list_group(c).child(self.preference_row(
+            Edit::BarsPreset,
+            &self.preferences,
+            c,
+            cx,
+        ));
         if let Some(error) = &snapshot.bars_error {
             presets = presets.child(
                 div()
@@ -194,7 +197,7 @@ impl Settings {
                 );
             }
             for setting in PluginEdit::entries(plugin) {
-                rows = rows.child(self.plugin_setting(setting, &prefs, c, cx));
+                rows = rows.child(self.plugin_setting(setting, &self.preferences, c, cx));
             }
             installed = installed.child(rows);
         }

@@ -57,7 +57,7 @@ impl HostIdentity {
 #[derive(Default)]
 pub(super) struct ConnectionSession {
     pub(super) tab_selection: tab_groups::Selection,
-    pub(super) state: Option<WorkspaceState>,
+    pub(super) state: Option<Arc<WorkspaceState>>,
     pub(super) pending_focus: PendingFocus,
     pub(super) observer_tab: Option<String>,
     pub(super) observer_pane: Option<String>,
@@ -266,7 +266,8 @@ impl PaneRegistry {
             }
             if let Some(frame) = pane.read(cx).displayed_frame() {
                 self.saved_screens.retain(|(saved, _)| saved != id);
-                self.saved_screens.push_front((id.clone(), frame.clone()));
+                self.saved_screens
+                    .push_front((id.clone(), frame.for_saved_screen()));
             }
             false
         });

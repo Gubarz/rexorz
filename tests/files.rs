@@ -218,6 +218,19 @@ async fn selected_terminal_lists_enters_and_transfers_real_files() -> Result<()>
             fs::read(source)?
         );
     }
+    let mut target = files::FileDrop::open(socket, sid, bid).await?;
+    send("cat ")?;
+    for path in &uploads[..3] {
+        target
+            .send(std::slice::from_ref(path), None, 1, |_, _| {})
+            .await?;
+        send(" ")?;
+    }
+    drop(target);
+    send(" > reused.tmp && mv reused.tmp reused-attachment\n")?;
+    let reused = root.join(selected).join("reused-attachment");
+    wait_for(&reused).await?;
+    assert_eq!(fs::read(reused)?, [contents.as_slice(), b"2"].concat());
     send("cat ")?;
     files::upload_bytes(socket, sid, bid, "clipboard.png", contents.clone()).await?;
     send(" > copy.tmp && mv copy.tmp clipboard-result\n")?;

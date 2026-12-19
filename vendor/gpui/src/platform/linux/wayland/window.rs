@@ -425,6 +425,10 @@ impl WaylandWindowStatePtr {
                 }
             }
             let mut state = self.state.borrow_mut();
+            // The appearance or resize callback may have closed the window.
+            if !state.surface.is_alive() {
+                return;
+            }
             state.xdg_surface.ack_configure(serial);
 
             let window_geometry = inset_by_tiling(
@@ -688,6 +692,10 @@ impl WaylandWindowStatePtr {
     pub fn set_size_and_scale(&self, size: Option<Size<Pixels>>, scale: Option<f32>) {
         let (size, scale) = {
             let mut state = self.state.borrow_mut();
+            // Deferred resizes retain a state pointer even after the window is gone.
+            if !state.surface.is_alive() {
+                return;
+            }
             if size.is_none_or(|size| size == state.bounds.size)
                 && scale.is_none_or(|scale| scale == state.scale)
             {
@@ -710,7 +718,9 @@ impl WaylandWindowStatePtr {
 
         {
             let state = self.state.borrow();
-            if let Some(viewport) = &state.viewport {
+            if let Some(viewport) = &state.viewport
+                && viewport.is_alive()
+            {
                 viewport.set_destination(size.width.0 as i32, size.height.0 as i32);
             }
         }

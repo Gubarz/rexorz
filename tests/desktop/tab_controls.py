@@ -12,6 +12,18 @@ from Xlib import X, XK
 from prior_settings import settings_click, settings_words, words
 
 
+def plus_position(image):
+    # The private 1x display renders the 12px plus at the center of the toolbar.
+    # Look for four arms and four empty diagonals across either color scheme.
+    p = image.load()
+    for x in range(image.width - 7, 26, -1):
+        arms = [p[x - 4, 22], p[x + 4, 22], p[x, 18], p[x, 27]]
+        corners = [p[x - 4, 18], p[x + 4, 18], p[x - 4, 27], p[x + 4, 27]]
+        if min(arms) - max(corners) > 32 or min(corners) - max(arms) > 32:
+            return x
+    return None
+
+
 def check_tab_controls(
     window, display, perform, view, order, key, terminal_size, until
 ):
@@ -25,18 +37,6 @@ def check_tab_controls(
         settings_click(display, x, y)
         display.screen().root.warp_pointer(400, 120)
         display.sync()
-
-    def plus_position():
-        # The private 1x display renders the 12px plus at the center of the toolbar.
-        # Look for four arms and four empty diagonals across either color scheme.
-        image = capture()
-        p = image.load()
-        for x in range(image.width - 7, 26, -1):
-            arms = [p[x - 4, 22], p[x + 4, 22], p[x, 18], p[x, 27]]
-            corners = [p[x - 4, 18], p[x + 4, 18], p[x - 4, 27], p[x + 4, 27]]
-            if min(arms) - max(corners) > 32 or min(corners) - max(arms) > 32:
-                return x
-        return None
 
     def header_buttons():
         # Each pane action has one distinct inked silhouette near the right edge.
@@ -157,10 +157,11 @@ def check_tab_controls(
     buttons(4)
 
     def following_tab():
-        x = plus_position()
+        image = capture()
+        x = plus_position(image)
         if not x or x < 70:
             return None
-        p = capture().load()
+        p = image.load()
         # At the top of the tab pill, its trailing margin should lie just before +.
         background = p[4, 9]
         if abs(p[x - 40, 9] - background) > 8 and abs(p[x - 10, 9] - background) < 5:
@@ -195,7 +196,7 @@ def check_tab_controls(
         x = until(
             "add pinned near the trailing edge",
             lambda width=width: p
-            if (p := plus_position()) and p > width - 90
+            if (p := plus_position(capture())) and p > width - 90
             else None,
         )
         click(x, 22)

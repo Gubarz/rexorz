@@ -103,9 +103,14 @@ fn key_label(keys: &[String]) -> String {
         .join(", ")
 }
 
+fn override_layer(cx: &App) -> &Value {
+    cx.try_global::<bindings::Changed>()
+        .map_or(&Value::Null, |changed| &changed.0[0])
+}
+
 pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> Vec<ShortcutAction> {
     let keymap = KeymapSnapshot::current(owner, prefs.keybind_preset, cx);
-    let overrides = bindings::overrides(cx);
+    let overrides = override_layer(cx);
     let declarations = bindings::action_declarations(&keymap);
     let mut rows = BTreeMap::new();
     for (id, action) in &declarations {
@@ -136,7 +141,7 @@ pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> V
     }
     for (binding, removed) in bindings::items(&keymap["bindings"])
         .map(|binding| (binding, false))
-        .chain(bindings::items(&overrides[0]["removals"]).map(|binding| (binding, true)))
+        .chain(bindings::items(&overrides["removals"]).map(|binding| (binding, true)))
     {
         if !binding["mode"].is_null() {
             continue;
@@ -178,7 +183,6 @@ pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> V
         }
         row
     }));
-    rows.sort_by(|a, b| (&a.title, &a.id).cmp(&(&b.title, &b.id)));
     rows
 }
 
@@ -270,20 +274,23 @@ impl Record {
 
 impl Settings {
     pub(super) fn shortcut_rows(&self, prefs: &Preferences, cx: &App) -> Vec<ShortcutAction> {
-        let query = self.shortcuts.query.to_lowercase();
-        actions(self.server.target.source, prefs, cx)
-            .into_iter()
-            .filter(|row| {
-                if (self.shortcuts.filter == Filter::Modified && !row.modified)
-                    || (self.shortcuts.filter == Filter::Unbound && !row.keys.is_empty())
-                {
-                    return false;
-                }
-                let text =
-                    format!("{} {} {}", row.title, row.subtitle(), row.keywords()).to_lowercase();
-                query.split_whitespace().all(|part| text.contains(part))
-            })
-            .collect()
+        let query = self.shortcuts.query.trim().to_lowercase();
+        let mut rows = actions(self.server.target.source, prefs, cx);
+        rows.retain(|row| {
+            if (self.shortcuts.filter == Filter::Modified && !row.modified)
+                || (self.shortcuts.filter == Filter::Unbound && !row.keys.is_empty())
+            {
+                return false;
+            }
+            if query.is_empty() {
+                return true;
+            }
+            let text =
+                format!("{} {} {}", row.title, row.subtitle(), row.keywords()).to_lowercase();
+            query.split_whitespace().all(|part| text.contains(part))
+        });
+        rows.sort_by(|a, b| (&a.title, &a.id).cmp(&(&b.title, &b.id)));
+        rows
     }
 
     fn shortcut_search(
@@ -325,7 +332,7 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> Div {
         let search = self.shortcut_search(window, cx);
-        let rows = self.shortcut_rows(prefs, cx);
+        let rows = Rc::new(self.shortcut_rows(prefs, cx));
         let mut filters = div().flex().items_center().flex_wrap().gap(px(6.));
         for (filter, title) in Filter::VALUES {
             filters = filters.child(Self::button(
@@ -395,6 +402,10 @@ impl Settings {
                     .child("No matching shortcuts"),
             );
         }
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for (index, row) in rows.iter().enumerate() {
+            groups.entry(row.category()).or_default().push(index);
+        }
         for category in [
             "Panes",
             "Tabs",
@@ -408,15 +419,11 @@ impl Settings {
             "Custom Actions",
             "Custom & Lua",
         ] {
-            let mut group = Self::list_group(c);
-            for (index, row) in rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.category() == category)
-            {
-                group = group.child(self.shortcut_row(row, index, c, cx));
-            }
-            if group.has_rows {
+            if let Some(indices) = groups.get(category) {
+                let mut group = Self::list_group(c);
+                for &index in indices {
+                    group = group.child(self.shortcut_row(&rows, index, c, cx));
+                }
                 page = page.child(Self::section(category).child(group));
             }
         }
@@ -451,11 +458,12 @@ impl Settings {
 
     fn shortcut_row(
         &self,
-        row: &ShortcutAction,
+        rows: &Rc<Vec<ShortcutAction>>,
         index: usize,
         c: Colors,
         cx: &mut Context<Self>,
     ) -> Div {
+        let row = &rows[index];
         let label = div()
             .min_w_0()
             .flex_1()
@@ -476,8 +484,7 @@ impl Settings {
             .justify_end()
             .gap(px(4.));
         for (binding_index, keys) in row.keys.iter().enumerate() {
-            let target = row.clone();
-            let previous = keys.clone();
+            let targets = rows.clone();
             let keycap = div()
                 .id(SharedString::from(format!(
                     "shortcut-{index}-{binding_index}"
@@ -490,11 +497,16 @@ impl Settings {
                 .cursor_pointer()
                 .hover(move |button| button.bg(rgb(c.selected)))
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    view.start_recording(target.clone(), Some(previous.clone()), window, cx)
+                    let row = &targets[index];
+                    view.start_recording(
+                        row.clone(),
+                        Some(row.keys[binding_index].clone()),
+                        window,
+                        cx,
+                    )
                 }))
                 .child(key_label(keys));
-            let target = row.clone();
-            let removal = keys.clone();
+            let targets = rows.clone();
             let remove = Self::button(
                 format!("unbind-{index}-{binding_index}"),
                 "×",
@@ -502,9 +514,10 @@ impl Settings {
                 c,
                 cx,
                 move |view, cx| {
+                    let row = &targets[index];
                     view.change_shortcut(
-                        &target,
-                        bindings::BindingChange::Remove(removal.clone()),
+                        row,
+                        bindings::BindingChange::Remove(row.keys[binding_index].clone()),
                         cx,
                     );
                 },
@@ -521,7 +534,7 @@ impl Settings {
             );
         }
         if row.keys.is_empty() {
-            let target = row.clone();
+            let targets = rows.clone();
             controls = controls.child(
                 div()
                     .id(("assign-shortcut", index))
@@ -533,13 +546,13 @@ impl Settings {
                     .text_color(rgb(c.accent))
                     .hover(move |button| button.bg(rgb(c.hover)))
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        view.start_recording(target.clone(), None, window, cx)
+                        view.start_recording(targets[index].clone(), None, window, cx)
                     }))
                     .child("Assign"),
             );
         }
         if row.modified {
-            let target = row.clone();
+            let targets = rows.clone();
             controls = controls.child(
                 Self::button(
                     format!("reset-shortcut-{index}"),
@@ -548,7 +561,7 @@ impl Settings {
                     c,
                     cx,
                     move |view, cx| {
-                        view.change_shortcut(&target, bindings::BindingChange::Reset, cx);
+                        view.change_shortcut(&targets[index], bindings::BindingChange::Reset, cx);
                     },
                 )
                 .min_h_0()
@@ -834,10 +847,10 @@ impl Settings {
 }
 
 pub(super) fn has_overrides(cx: &App) -> bool {
-    let layer = bindings::overrides(cx);
+    let layer = override_layer(cx);
     ["bindings", "removals"]
         .into_iter()
-        .any(|field| bindings::items(&layer[0][field]).next().is_some())
+        .any(|field| bindings::items(&layer[field]).next().is_some())
 }
 
 impl ShortcutAction {

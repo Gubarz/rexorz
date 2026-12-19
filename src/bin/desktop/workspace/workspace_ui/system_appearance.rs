@@ -30,12 +30,14 @@ pub(crate) fn animations_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 pub(super) fn text_scale() -> f32 {
-    let configured = f32::from_bits(SCALE.load(Ordering::Relaxed));
-    std::env::var("GDK_DPI_SCALE")
-        .ok()
-        .and_then(|s| s.parse::<f32>().ok())
-        .filter(|scale| scale.is_finite() && *scale > 0.)
-        .unwrap_or(configured)
+    static ENV_SCALE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let override_scale = *ENV_SCALE.get_or_init(|| {
+        std::env::var("GDK_DPI_SCALE")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|scale| scale.is_finite() && *scale > 0.)
+    });
+    override_scale.unwrap_or_else(|| f32::from_bits(SCALE.load(Ordering::Relaxed)))
 }
 fn apply(key: &str, value: &str) -> bool {
     match key {

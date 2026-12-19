@@ -36,6 +36,7 @@ use gpui::{
     SharedString, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowDecorations,
     WindowOptions, div, prelude::*, px, rgb, size,
 };
+use std::sync::Arc;
 
 const EXTENDED_PALETTE_LABEL: &str = "Use extended theme palette";
 
@@ -232,6 +233,7 @@ fn open_settings(
             let focus = cx.focus_handle();
             focus.focus(window);
             cx.observe_global_in::<Preferences>(window, |view: &mut Settings, _, cx| {
+                view.preferences = Arc::new(cx.global::<Preferences>().clone());
                 if view.page == Page::Section("remote_hosts") {
                     view.refresh_agent_status(cx);
                 } else if view.page == Page::ServerVersions {
@@ -271,6 +273,7 @@ fn open_settings(
             let page = page.unwrap_or(Page::Interface);
             let mut view = Settings {
                 page,
+                preferences: Arc::new(cx.global::<Preferences>().clone()),
                 history: page
                     .parent()
                     .map(|parent| (parent, ScrollHandle::new()))
@@ -520,6 +523,7 @@ impl Colors {
 }
 
 struct Settings {
+    preferences: Arc<Preferences>,
     background_appearance: Option<gpui::WindowBackgroundAppearance>,
     dialog: Option<PreferenceDialog>,
     search: Option<search::Search>,
@@ -1328,7 +1332,7 @@ impl Settings {
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let prefs = cx.global::<Preferences>().clone();
+        let prefs = self.preferences.clone();
         let dark = theme::current(window, cx).dark;
         let c = Colors::appearance(window, cx);
         crate::config::theme::appearance::apply_backdrop_color(window, &prefs);

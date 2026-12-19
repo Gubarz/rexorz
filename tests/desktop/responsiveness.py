@@ -67,22 +67,20 @@ def flood_probe():
 
 
 def check_responsiveness(rex, session, display, key, until, *, extended, desktop_pid):
+    from PIL import ImageGrab
+    from tab_controls import plus_position
+
     root = display.screen().root
     script = str(Path(__file__).resolve())
     command = (sys.executable, "-B", script)
     rex("send", "-s", session, "exec " + shlex.join([*command, "0"]) + "\n")
-    rex(
-        "window",
-        "new",
-        "-s",
-        session,
-        "Bravo",
-        "--focus=false",
-        "--shell=none",
-        "--",
-        *command,
-        "1",
-    )
+
+    def toolbar_end():
+        image = ImageGrab.grab(
+            (0, 0, display.screen().width_in_pixels, 42),
+            xdisplay=display.get_display_name(),
+        )
+        return plus_position(image.convert("L"))
 
     def screen_color(x=100):
         # Xvfb's 24-bit visual has BGRX pixels. Sampling through the X server
@@ -122,6 +120,21 @@ def check_responsiveness(rex, session, display, key, until, *, extended, desktop
         )
 
     until("first tab displayed", lambda: screen_color() == COLORS[0])
+    one = until("first tab in the toolbar", toolbar_end)
+    rex(
+        "window",
+        "new",
+        "-s",
+        session,
+        "Bravo",
+        "--focus=false",
+        "--shell=none",
+        "--",
+        *command,
+        "1",
+    )
+    # On SSH the server can acknowledge creation before the client sees the tab.
+    until("second tab in the toolbar", lambda: (toolbar_end() or 0) > one + 35)
 
     # Prime both tabs. Only revisits have a previous frame to keep.
     def switch_tab():

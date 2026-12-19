@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::{
     fs::File,
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncWriteExt},
     sync::oneshot,
     time::timeout,
 };
@@ -333,26 +333,22 @@ async fn bytes(socket: &Path, ticket: &Value) -> Result<Socket> {
 async fn send_file(
     socket: PathBuf,
     ticket: Value,
-    mut file: impl AsyncRead + Unpin,
+    file: impl AsyncRead + Unpin,
     expected: Option<u64>,
     report: impl Fn(u64),
 ) -> Result<()> {
     let data = timeout(WAIT, bytes(&socket, &ticket)).await??;
     let (mut tx, mut rx) = data.split();
     let write = async move {
-        let mut buffer = vec![0; 65536];
+        let mut chunks = tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024);
         let mut total = 0u64;
-        loop {
-            let n = file.read(&mut buffer).await?;
-            if n == 0 {
-                break;
-            }
-            total += n as u64;
+        while let Some(chunk) = chunks.next().await.transpose()? {
+            total += chunk.len() as u64;
             ensure!(
                 expected.is_none_or(|size| total <= size),
                 "The file grew during upload"
             );
-            timeout(WAIT, tx.send(Message::Binary(buffer[..n].to_vec().into()))).await??;
+            timeout(WAIT, tx.send(Message::Binary(chunk))).await??;
             report(total);
         }
         ensure!(
@@ -421,23 +417,55 @@ pub async fn drop_items(
     report: impl Fn(usize, u64) + Clone + Send + Sync + 'static,
 ) -> Result<Vec<PathBuf>> {
     ensure!(!paths.is_empty(), "Choose files or folders to upload");
-    let mut files = Files::open(socket, session, block).await?;
-    match files.upload_target().await? {
-        UploadTarget::Drop { host_id } => {
-            drop_paths(
-                socket,
-                &mut files,
-                host_id.as_deref(),
-                paths,
-                at,
-                concurrency,
-                report,
-            )
-            .await
-        }
-        UploadTarget::Terminal => {
-            upload_regular_files(socket, &mut files, paths, concurrency, report).await?;
-            Ok(Vec::new())
+    FileDrop::open(socket, session, block)
+        .await?
+        .send(paths, at, concurrency, report)
+        .await
+}
+
+/// An attachment shared by successive, independently cancellable items in one drop.
+pub struct FileDrop<'a> {
+    socket: &'a Path,
+    files: Files<'a>,
+    target: UploadTarget,
+}
+
+impl<'a> FileDrop<'a> {
+    pub async fn open(socket: &'a Path, session: &'a str, block: &'a str) -> Result<Self> {
+        let mut files = Files::open(socket, session, block).await?;
+        let target = files.upload_target().await?;
+        Ok(Self {
+            socket,
+            files,
+            target,
+        })
+    }
+
+    pub async fn send(
+        &mut self,
+        paths: &[PathBuf],
+        at: Option<(u16, u16)>,
+        concurrency: usize,
+        report: impl Fn(usize, u64) + Clone + Send + Sync + 'static,
+    ) -> Result<Vec<PathBuf>> {
+        match &self.target {
+            UploadTarget::Drop { host_id } => {
+                drop_paths(
+                    self.socket,
+                    &mut self.files,
+                    host_id.as_deref(),
+                    paths,
+                    at,
+                    concurrency,
+                    report,
+                )
+                .await
+            }
+            UploadTarget::Terminal => {
+                upload_regular_files(self.socket, &mut self.files, paths, concurrency, report)
+                    .await?;
+                Ok(Vec::new())
+            }
         }
     }
 }

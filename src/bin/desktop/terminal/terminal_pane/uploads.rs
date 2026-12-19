@@ -2,7 +2,7 @@ use super::*;
 use crate::settings::{Colors, list_action_button};
 use rex_api::files;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::oneshot;
 
 pub(super) struct Transfer {
     id: uuid::Uuid,
@@ -102,8 +102,13 @@ impl TerminalPane {
             .value(options::terminal::UPLOAD_CONCURRENCY)
             .as_u64()
             .unwrap_or(4) as usize;
-        let permits = Arc::new(Semaphore::new(concurrency.clamp(1, 16)));
-        let mut work = Vec::new();
+        let runtime = match crate::platform::runtime::shared() {
+            Ok(runtime) => runtime,
+            Err(error) => return gpui::Task::ready(Err(error)),
+        };
+        let workers = concurrency.clamp(1, 16).min(items.len());
+        let (queue, jobs) = async_channel::unbounded();
+        let mut work = Vec::with_capacity(items.len());
         for item in items {
             let id = uuid::Uuid::new_v4();
             let name = item.name();
@@ -117,53 +122,10 @@ impl TerminalPane {
                 finished: false,
                 path: None,
             });
-            let socket = self.endpoint.socket.clone();
-            let block = self.endpoint.block.clone();
-            let session = session.clone();
-            let permits = permits.clone();
-            let task = cx.background_spawn(async move {
-                workspace_ui::run_file_task(async {
-                    let transfer = async {
-                        let _permit = permits.acquire().await?;
-                        let result = match item {
-                            Item::Path(path) => files::drop_items(
-                                &socket,
-                                &session,
-                                &block,
-                                &[path],
-                                at,
-                                1,
-                                move |_, n| {
-                                    sent.store(n, Ordering::Relaxed);
-                                },
-                            )
-                            .await?
-                            .pop()
-                            .and_then(|path| path.into_os_string().into_string().ok()),
-                            Item::Image(image) => {
-                                files::upload_clipboard(
-                                    &socket,
-                                    &session,
-                                    &block,
-                                    &name,
-                                    image.bytes,
-                                    move |n| sent.store(n, Ordering::Relaxed),
-                                )
-                                .await?;
-                                None
-                            }
-                        };
-                        Ok::<_, anyhow::Error>(Some(result))
-                    };
-                    tokio::select! {
-                        biased;
-                        _ = cancelled => Ok(None),
-                        result = transfer => result,
-                    }
-                })
-            });
+            let (reply, task) = oneshot::channel::<Result<Option<String>>>();
+            let _ = queue.try_send((item, name, sent, cancelled, reply));
             work.push(cx.spawn_in(window, async move |pane, cx| {
-                let result = task.await;
+                let result = task.await.ok().transpose();
                 let _ = pane.update_in(cx, |pane, window, cx| {
                     if let Ok(Some(path)) = &result {
                         if let Some(job) = pane.uploads.iter_mut().find(|row| row.id == id) {
@@ -194,6 +156,55 @@ impl TerminalPane {
                     .map(|_| ())
                     .ok_or_else(|| anyhow::anyhow!("Upload cancelled"))
             }));
+        }
+        drop(queue);
+        for _ in 0..workers {
+            let socket = self.endpoint.socket.clone();
+            let block = self.endpoint.block.clone();
+            let session = session.clone();
+            let jobs = jobs.clone();
+            runtime.spawn(async move {
+                let mut connection = None;
+                while let Ok((item, name, sent, cancelled, reply)) = jobs.try_recv() {
+                    let transfer = async {
+                        let progress = move |n| sent.store(n, Ordering::Relaxed);
+                        match item {
+                            Item::Path(path) => {
+                                let mut target = match connection.take() {
+                                    Some(target) => target,
+                                    None => {
+                                        files::FileDrop::open(&socket, &session, &block).await?
+                                    }
+                                };
+                                let mut accepted =
+                                    target.send(&[path], at, 1, move |_, n| progress(n)).await?;
+                                // A cancelled request can leave a response pending on the socket.
+                                connection = Some(target);
+                                Ok(accepted
+                                    .pop()
+                                    .and_then(|path| path.into_os_string().into_string().ok()))
+                            }
+                            Item::Image(image) => {
+                                files::upload_clipboard(
+                                    &socket,
+                                    &session,
+                                    &block,
+                                    &name,
+                                    image.bytes,
+                                    progress,
+                                )
+                                .await?;
+                                Ok(None)
+                            }
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        _ = cancelled => (),
+                        result = transfer => { let _ = reply.send(result); }
+                    }
+                }
+            });
         }
         cx.notify();
         cx.spawn(async move |pane, cx| {
@@ -340,13 +351,11 @@ impl TerminalPane {
                         list_action_button(format!("cancel-upload-{id}"), "Cancel", c)
                             .flex_shrink_0()
                             .on_click(cx.listener(move |pane, _, _, cx| {
-                                if let Some(cancel) = pane
-                                    .uploads
-                                    .iter_mut()
-                                    .find(|job| job.id == id)
-                                    .and_then(|job| job.cancel.take())
-                                {
-                                    let _ = cancel.send(());
+                                if let Some(i) = pane.uploads.iter().position(|job| job.id == id) {
+                                    if let Some(cancel) = pane.uploads.remove(i).cancel {
+                                        let _ = cancel.send(());
+                                    }
+                                    cx.notify();
                                 }
                                 cx.stop_propagation();
                             })),

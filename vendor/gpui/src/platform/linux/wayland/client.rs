@@ -1147,10 +1147,16 @@ impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
 }
 
 fn get_window(
-    mut state: &mut RefMut<WaylandClientState>,
+    state: &mut RefMut<WaylandClientState>,
     surface_id: &ObjectId,
 ) -> Option<WaylandWindowStatePtr> {
-    state.windows.get(surface_id).cloned()
+    // WaylandWindow destroys the renderer and surface before the executor removes
+    // the window from this map. Events already in the queue still carry its id.
+    state
+        .windows
+        .get(surface_id)
+        .filter(|window| window.surface().is_alive())
+        .cloned()
 }
 
 impl Dispatch<wl_surface::WlSurface, ()> for WaylandClientStatePtr {

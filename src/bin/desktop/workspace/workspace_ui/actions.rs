@@ -999,7 +999,7 @@ impl WorkspaceUi {
 
     pub(crate) fn server_resume_state(&self, socket: &std::path::Path) -> Option<&WorkspaceState> {
         (self.connection.identity.socket == socket)
-            .then_some(self.connection.session.state.as_ref())
+            .then_some(self.connection.session.state.as_deref())
             .flatten()
     }
 

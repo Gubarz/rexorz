@@ -181,6 +181,62 @@ impl AppearanceState {
     pub(super) fn sidebar_drag_active(&self) -> bool {
         self.sidebar_drag.is_some()
     }
+
+    pub(super) fn track_rects(
+        &mut self,
+        tab: Option<&WorkspaceWindow>,
+        panes: &[(&WorkspaceBlock, [f32; 4])],
+        preview: bool,
+        active: Option<&str>,
+        prefs: &Preferences,
+    ) {
+        if !prefs.flag(opt::BORDER) {
+            self.border = None;
+            self.border_owner = None;
+            self.previous_border = None;
+            return;
+        }
+        let rect_of = |owner: Option<&str>| {
+            panes
+                .iter()
+                .find_map(|(pane, rect)| (Some(pane.block_id.as_str()) == owner).then_some(*rect))
+        };
+        let Some(rect) = rect_of(active) else {
+            self.border = None;
+            self.border_owner = None;
+            self.previous_border = None;
+            return;
+        };
+        if self.border_owner.as_deref() == active
+            && self.border.is_some_and(|border| border.end == rect)
+        {
+            return;
+        }
+        // Keep focus animations in one layer. A ring changing layers would
+        // otherwise travel across the pane whose stacking order is changing.
+        let old_rect = rect_of(self.border_owner.as_deref());
+        let same_layer = tab.is_some_and(|tab| {
+            tab.layers.iter().any(|layer| {
+                let contains =
+                    |id: Option<&str>| layer.blocks.iter().any(|b| Some(b.block_id.as_str()) == id);
+                contains(active) && contains(self.border_owner.as_deref())
+            })
+        });
+        let previous = self.border.filter(|motion| {
+            same_layer
+                && !preview
+                && self.border_owner.as_deref() != active
+                && old_rect == Some(motion.end)
+        });
+        let duration = duration(prefs);
+        self.previous_border = previous.map(|motion| motion.at(motion.progress(duration)));
+        self.border = Some(Motion {
+            start: self.previous_border.unwrap_or(rect),
+            end: rect,
+            since: Instant::now(),
+        });
+        self.border_owner = active.map(str::to_owned);
+    }
 }
 
 struct SidebarDrag {
@@ -316,30 +372,34 @@ pub(super) fn rounded_pane_cover(
 
 pub(super) fn uncovered_bounds(
     bounds: Bounds<Pixels>,
-    covers: &[Bounds<Pixels>],
+    covers: impl IntoIterator<Item = Bounds<Pixels>>,
 ) -> Vec<Bounds<Pixels>> {
     let mut visible = vec![bounds];
     for cover in covers {
-        visible = visible
-            .into_iter()
-            .flat_map(|rect| {
-                let cut = rect.intersect(cover);
-                let make = |x1, y1, x2, y2| {
-                    (x1 < x2 && y1 < y2)
-                        .then(|| Bounds::from_corners(gpui::point(x1, y1), gpui::point(x2, y2)))
-                };
-                if cut.size.width <= px(0.) || cut.size.height <= px(0.) {
-                    return [Some(rect), None, None, None];
+        // Walk backwards so swap_remove never moves an unvisited rectangle.
+        for index in (0..visible.len()).rev() {
+            let rect = visible[index];
+            let cut = rect.intersect(&cover);
+            if cut.size.width <= px(0.) || cut.size.height <= px(0.) {
+                continue;
+            }
+            visible.swap_remove(index);
+            let mut add = |x1, y1, x2, y2| {
+                if x1 < x2 && y1 < y2 {
+                    visible.push(Bounds::from_corners(
+                        gpui::point(x1, y1),
+                        gpui::point(x2, y2),
+                    ));
                 }
-                [
-                    make(rect.left(), rect.top(), rect.right(), cut.top()),
-                    make(rect.left(), cut.bottom(), rect.right(), rect.bottom()),
-                    make(rect.left(), cut.top(), cut.left(), cut.bottom()),
-                    make(cut.right(), cut.top(), rect.right(), cut.bottom()),
-                ]
-            })
-            .flatten()
-            .collect();
+            };
+            add(rect.left(), rect.top(), rect.right(), cut.top());
+            add(rect.left(), cut.bottom(), rect.right(), rect.bottom());
+            add(rect.left(), cut.top(), cut.left(), cut.bottom());
+            add(cut.right(), cut.top(), rect.right(), cut.bottom());
+        }
+        if visible.is_empty() {
+            break;
+        }
     }
     visible
 }
@@ -999,61 +1059,6 @@ impl WorkspaceUi {
         }
     }
 
-    pub(super) fn track_rects(&mut self, preview: Option<&WorkspaceWindow>, cx: &Context<Self>) {
-        if !cx.global::<Preferences>().flag(opt::BORDER) {
-            self.appearance.border = None;
-            self.appearance.border_owner = None;
-            self.appearance.previous_border = None;
-            return;
-        }
-        let tab = preview.or_else(|| self.tab());
-        let panes = tab.map(Self::blocks).unwrap_or_default();
-        let active = self.active_id().map(str::to_owned);
-        let rect_of = |owner: Option<&str>| {
-            panes
-                .iter()
-                .find_map(|(pane, rect)| (Some(pane.block_id.as_str()) == owner).then_some(*rect))
-        };
-        let Some(rect) = rect_of(active.as_deref()) else {
-            self.appearance.border = None;
-            self.appearance.border_owner = None;
-            self.appearance.previous_border = None;
-            return;
-        };
-        if self.appearance.border_owner == active
-            && self
-                .appearance
-                .border
-                .is_some_and(|border| border.end == rect)
-        {
-            return;
-        }
-        // Keep focus animations in one layer. A ring changing layers would
-        // otherwise travel across the pane whose stacking order is changing.
-        let old_rect = rect_of(self.appearance.border_owner.as_deref());
-        let same_layer = tab.is_some_and(|tab| {
-            tab.layers.iter().any(|layer| {
-                let contains =
-                    |id: Option<&str>| layer.blocks.iter().any(|b| Some(b.block_id.as_str()) == id);
-                contains(active.as_deref()) && contains(self.appearance.border_owner.as_deref())
-            })
-        });
-        let previous = self.appearance.border.filter(|motion| {
-            same_layer
-                && preview.is_none()
-                && self.appearance.border_owner != active
-                && old_rect == Some(motion.end)
-        });
-        let duration = duration(cx.global::<Preferences>());
-        self.appearance.previous_border =
-            previous.map(|motion| motion.at(motion.progress(duration)));
-        self.appearance.border = Some(Motion {
-            start: self.appearance.previous_border.unwrap_or(rect),
-            end: rect,
-            since: Instant::now(),
-        });
-        self.appearance.border_owner = active;
-    }
     pub(super) fn pane_border(
         &self,
         tab: Option<&WorkspaceWindow>,
@@ -1061,15 +1066,14 @@ impl WorkspaceUi {
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         let p = cx.global::<Preferences>();
-        let Some(m) = self
+        let Some((m, owner)) = self
             .appearance
             .border
-            .filter(|_| p.flag(opt::BORDER) && self.active_id().is_some())
+            .zip(self.appearance.border_owner.as_deref())
         else {
             return div().into_any_element();
         };
         let mode = p.text(opt::BORDER_ANIMATION);
-        let owner = self.active_id().unwrap_or_default();
         let moving = self.appearance.panes.moving(owner);
         let t = if moving || m.start == m.end && self.appearance.previous_border.is_none() {
             1.
@@ -1092,12 +1096,7 @@ impl WorkspaceUi {
             .filter(|tab| tab.zoomed_block_id.is_none())
             .into_iter()
             .flat_map(|tab| &tab.layers)
-            .skip_while(|layer| {
-                !layer
-                    .blocks
-                    .iter()
-                    .any(|b| Some(&b.block_id) == self.appearance.border_owner.as_ref())
-            })
+            .skip_while(|layer| !layer.blocks.iter().any(|b| b.block_id == owner))
             .skip(1)
             .filter(|layer| layer.state.as_deref() != Some("minimized") && !layer.blocks.is_empty())
             .flat_map(|layer| {
@@ -1132,7 +1131,6 @@ impl WorkspaceUi {
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
-                let covers: Vec<_> = covers.iter().map(|&r| pane_bounds(bounds, r)).collect();
                 let ring = |r, opacity, window: &mut Window| {
                     let rect = pane_bounds(bounds, r).inset(px(inset));
                     let quad = gpui::quad(
@@ -1146,7 +1144,8 @@ impl WorkspaceUi {
                     if covers.is_empty() {
                         window.paint_quad(quad);
                     } else {
-                        for clip in uncovered_bounds(rect, &covers) {
+                        let clips = covers.iter().map(|&r| pane_bounds(bounds, r));
+                        for clip in uncovered_bounds(rect, clips) {
                             window.with_content_mask(
                                 Some(gpui::ContentMask { bounds: clip }),
                                 |window| {
@@ -1235,12 +1234,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overlapping_covers_paint_each_exposed_pixel_once() {
+        let rect = |x1, y1, x2, y2| {
+            Bounds::from_corners(gpui::point(px(x1), px(y1)), gpui::point(px(x2), px(y2)))
+        };
+        let bounds = rect(0., 0., 32., 20.);
+        let covers = [
+            rect(3., 1., 17., 17.),
+            rect(0., 5., 23., 12.),
+            rect(13., 7., 34., 18.),
+            rect(0., 0., 4., 20.),
+        ];
+        let backdrop = uncovered_bounds(bounds, covers);
+        for y in 0..20 {
+            for x in 0..32 {
+                let point = gpui::point(px(x as f32 + 0.5), px(y as f32 + 0.5));
+                let expected = usize::from(!covers.iter().any(|cover| cover.contains(&point)));
+                assert_eq!(
+                    backdrop.iter().filter(|r| r.contains(&point)).count(),
+                    expected
+                );
+            }
+        }
+        assert!(uncovered_bounds(bounds, [bounds]).is_empty());
+    }
+
+    #[test]
     fn pane_backdrop_covers_rounded_corners_and_leaves_the_pane_interior_clear() {
         let bounds =
             Bounds::from_corners(gpui::point(px(0.), px(0.)), gpui::point(px(80.), px(50.)));
         for scale in [1., 1.25, 2.] {
-            let cover: Vec<_> = rounded_pane_cover(bounds, pane_radius(false), scale).collect();
-            let backdrop = uncovered_bounds(bounds, &cover);
+            let cover = rounded_pane_cover(bounds, pane_radius(false), scale);
+            let backdrop = uncovered_bounds(bounds, cover);
             let paints = |x, y| {
                 backdrop
                     .iter()
