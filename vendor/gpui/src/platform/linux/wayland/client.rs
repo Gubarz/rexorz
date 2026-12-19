@@ -300,7 +300,7 @@ impl WaylandClientState {
     }
 }
 
-struct LocalDragSource;
+struct LocalDragSource(Option<crate::FileDragPaths>);
 
 struct LocalDragTarget {
     offer: WlDataOffer,
@@ -366,10 +366,14 @@ pub(crate) enum PendingActivation {
 pub struct WaylandClientStatePtr(Weak<RefCell<WaylandClientState>>);
 
 impl WaylandClientStatePtr {
-    pub(super) fn drag_across_windows(&self, surface: &wl_surface::WlSurface) {
+    pub(super) fn drag_across_windows(
+        &self,
+        surface: &wl_surface::WlSurface,
+        paths: Option<crate::FileDragPaths>,
+    ) {
         let client = self.get_client();
         let mut state = client.borrow_mut();
-        if state.windows.len() < 2
+        if (paths.is_none() && state.windows.len() < 2)
             || state.button_pressed != Some(MouseButton::Left)
             || state.local_drag.is_some()
         {
@@ -385,10 +389,14 @@ impl WaylandClientStatePtr {
         if origin.surface() != *surface {
             return;
         }
-        let source = manager.create_data_source(&state.globals.qh, LocalDragSource);
+        let files = paths.is_some();
+        let source = manager.create_data_source(&state.globals.qh, LocalDragSource(paths));
         let mime = format!("application/x-gpui-drag-{}", uuid::Uuid::new_v4());
         source.offer(mime.clone());
-        source.set_actions(DndAction::Move);
+        if files {
+            source.offer(FILE_LIST_MIME_TYPE.to_owned());
+        }
+        source.set_actions(if files { DndAction::Copy } else { DndAction::Move });
         device.start_drag(
             Some(&source),
             surface,
@@ -2138,7 +2146,12 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                         .is_some_and(|types| types.has_mime_type(&drag.mime))
                 {
                     offer.accept(serial, Some(drag.mime.clone()));
-                    offer.set_actions(DndAction::Move, DndAction::Move);
+                    let action = if drag.source.data::<LocalDragSource>().is_some_and(|s| s.0.is_some()) {
+                        DndAction::Copy
+                    } else {
+                        DndAction::Move
+                    };
+                    offer.set_actions(action, action);
                     let previous = drag.target.replace(LocalDragTarget {
                         offer,
                         window: window.clone(),
@@ -2327,10 +2340,28 @@ impl Dispatch<wl_data_source::WlDataSource, LocalDragSource> for WaylandClientSt
         this: &mut Self,
         data_source: &wl_data_source::WlDataSource,
         event: wl_data_source::Event,
-        _: &LocalDragSource,
+        source: &LocalDragSource,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let wl_data_source::Event::Send { mime_type, fd } = event {
+            if mime_type == FILE_LIST_MIME_TYPE
+                && let Some(paths) = source.0.clone()
+            {
+                std::thread::spawn(move || {
+                    use std::io::Write;
+                    let mut out = std::fs::File::from(fd);
+                    for path in paths() {
+                        if let Ok(uri) = Url::from_file_path(path)
+                            && write!(out, "{uri}\r\n").is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+            return;
+        }
         if !matches!(
             event,
             wl_data_source::Event::Cancelled | wl_data_source::Event::DndFinished

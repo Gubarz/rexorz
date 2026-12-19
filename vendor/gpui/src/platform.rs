@@ -458,6 +458,9 @@ pub(crate) struct RequestFrameOptions {
     pub(crate) force_render: bool,
 }
 
+/// Supplies local copies when a native drop target requests the files.
+pub type FileDragPaths = Arc<dyn Fn() -> Vec<std::path::PathBuf> + Send + Sync>;
+
 pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
     fn is_maximized(&self) -> bool;
@@ -503,6 +506,9 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>);
     fn drag_across_windows(&self) {}
+    fn drag_files_across_windows(&self, _paths: FileDragPaths) {
+        self.drag_across_windows();
+    }
     fn cancel_drag_across_windows(&self) {}
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>);

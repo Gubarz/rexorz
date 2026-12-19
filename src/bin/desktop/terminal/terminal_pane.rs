@@ -1,5 +1,6 @@
 //! Terminal pane lifecycle, rendering and window attachment.
 
+mod block_drag;
 pub(crate) mod input;
 mod uploads;
 
@@ -140,6 +141,8 @@ impl InputPresentation {
 
 pub(crate) struct TerminalPane {
     pub(crate) endpoint: PaneEndpoint,
+    pub(crate) file_drag: block_drag::Capabilities,
+    drag_origin: Option<GridPoint>,
     pub(crate) session: Option<String>,
     uploads: Vec<uploads::Transfer>,
     upload_list_open: bool,
@@ -479,6 +482,8 @@ impl TerminalPane {
             session,
             uploads: Vec::new(),
             upload_list_open: false,
+            file_drag: Default::default(),
+            drag_origin: None,
             input: Default::default(),
             input_presentation: raw_window_handle::HasWindowHandle::window_handle(window)
                 .is_ok_and(|handle| {
@@ -731,6 +736,7 @@ impl Render for TerminalPane {
         let view = cx.entity();
         div()
             .id("terminal")
+            .map(|element| self.file_drag_handlers(element, window, cx))
             .track_focus(&self.focus)
             .size_full()
             .relative()
