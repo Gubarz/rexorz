@@ -70,6 +70,15 @@ pub(super) fn key_creation(revision: u64, method: &str, payload: &mut Value) -> 
         .is_some_and(|s| !s.is_empty() && s.len() <= 128)
 }
 
+fn layout_has_host(layout: &Value) -> bool {
+    layout["block"]
+        .get("host")
+        .is_some_and(|host| !host.is_null())
+        || layout.get("split").is_some_and(|split| {
+            layout_has_host(&split["before"]) || layout_has_host(&split["after"])
+        })
+}
+
 pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Result<()> {
     let minimum = match method {
         "client.action"
@@ -100,6 +109,15 @@ pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Resul
         _ => 0,
     };
     require(revision, minimum, method)?;
+    if creation_method(method)
+        && (layout_has_host(&payload["layout"])
+            || payload.get("host").is_some_and(|host| !host.is_null())
+            || payload["initial_windows"]
+                .as_array()
+                .is_some_and(|windows| windows.iter().any(|w| layout_has_host(&w["layout"]))))
+    {
+        require(revision, 45, "Running a block on another host")?;
+    }
     if creation_method(method) && payload.get("idempotency_key").is_some() {
         require(revision, IDEMPOTENT_CREATION, "Idempotent creation")?;
     }
@@ -228,6 +246,34 @@ mod tests {
             prepare(minimum, method, &mut payload)?;
             prepare(MAX, method, &mut payload)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn remote_panes_require_host_support_in_every_layout_position() -> Result<()> {
+        let leaf = json!({"block":{"flavor":"shell","host":"host:remote"}});
+        let split = json!({"split":{"before":{"block":{"flavor":"shell"}},"after":leaf}});
+        for (method, mut payload) in [
+            (
+                "session.new_block",
+                json!({"host":"host:remote","flavor":"shell"}),
+            ),
+            ("session.new_split", json!({"layout":split})),
+            ("session.new_layer", json!({"layout":leaf})),
+            ("session.new_window", json!({"layout":leaf})),
+            (
+                "session.create",
+                json!({"initial_windows":[{"layout":split}]}),
+            ),
+        ] {
+            assert!(prepare(44, method, &mut payload).is_err(), "{method}");
+            prepare(45, method, &mut payload)?;
+        }
+        prepare(
+            44,
+            "session.new_split",
+            &mut json!({"layout":{"block":{"flavor":"shell"}}}),
+        )?;
         Ok(())
     }
 

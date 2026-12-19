@@ -49,6 +49,8 @@ pub(crate) fn open(socket: PathBuf, cx: &mut App) -> Result<()> {
             let mut panel = Pairing {
                 socket,
                 focus,
+                host_page: 0,
+                host_codes: Vec::new(),
                 status: None,
                 link: None,
                 code: None,
@@ -59,6 +61,7 @@ pub(crate) fn open(socket: PathBuf, cx: &mut App) -> Result<()> {
                 task: None,
                 poll: None,
             };
+            panel.load_host_codes(cx);
             panel.request(None, cx);
             panel.poll = Some(cx.spawn(async move |panel, cx| {
                 loop {
@@ -86,6 +89,8 @@ pub(crate) fn open(socket: PathBuf, cx: &mut App) -> Result<()> {
 
 struct Pairing {
     socket: PathBuf,
+    host_page: usize,
+    host_codes: Vec<(String, String, QrCode)>,
     focus: FocusHandle,
     status: Option<PairingStatus>,
     link: Option<String>,
@@ -99,6 +104,56 @@ struct Pairing {
 }
 
 impl Pairing {
+    fn load_host_codes(&self, cx: &mut Context<Self>) {
+        let local = self.socket.clone();
+        let catalog = cx.global::<crate::workspace::hosts::RemoteHosts>();
+        let targets: Vec<_> = catalog
+            .saved
+            .iter()
+            .map(|host| {
+                let url = host
+                    .endpoints
+                    .iter()
+                    .find(|e| rex_client::remote::hosts::is_web_address(e))
+                    .and_then(|e| rex_client::remote::hosts::desktop_address(e).ok());
+                let socket = catalog
+                    .find_endpoint(&host.endpoints)
+                    .map(|h| h.tunnel.socket().to_owned());
+                (host.label.clone(), url, socket)
+            })
+            .collect();
+        let current = crate::workspace::hosts::workspace_host(&local, cx);
+        let work = cx.background_spawn(async move {
+            let mut pages = Vec::new();
+            for (label, known, socket) in
+                std::iter::once((current, None, Some(local))).chain(targets)
+            {
+                let url = match (known, socket) {
+                    (Some(url), _) => Some(url),
+                    (None, Some(socket)) => run_file_task(rex_api::server::server_status(&socket))
+                        .ok()
+                        .and_then(|status| status.tailscale.address().ok().map(str::to_owned)),
+                    _ => None,
+                };
+                if let Some(url) = url
+                    && !pages.iter().any(|(_, u, _)| u == &url)
+                    && let Ok(code) = QrCode::encode_text(&url, QrCodeEcc::Medium)
+                {
+                    pages.push((label, url, code));
+                }
+            }
+            pages
+        });
+        cx.spawn(async move |panel, cx| {
+            let pages = work.await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.host_codes = pages;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn request(&mut self, action: Option<PairingAction>, cx: &mut Context<Self>) {
         if self.loading || action.is_none() && self.task.is_some() {
             return;
@@ -372,7 +427,46 @@ impl Render for Pairing {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::appearance(window, cx);
         let mut content = div().flex().flex_col().gap(px(24.)).p(px(20.));
-        if let Some(status) = &self.status {
+        let token_pairing = cx
+            .global::<crate::config::preferences::Preferences>()
+            .flag(crate::settings::options::hosts::SUPERLOGICAL_NETWORKING);
+        let token_page = usize::from(token_pairing);
+        let count = self.host_codes.len() + token_page;
+        let page = self.host_page.min(count.saturating_sub(1));
+        if count > 1 {
+            let mut nav = div().flex().items_center().gap(px(8.));
+            for (id, label, to) in [
+                ("previous-host", "Previous Host", (page + count - 1) % count),
+                ("next-host", "Next Host", (page + 1) % count),
+            ] {
+                nav = nav.child(list_action_button(id, label, c).on_click(cx.listener(
+                    move |panel, _, _, cx| {
+                        panel.host_page = to;
+                        cx.notify();
+                    },
+                )));
+            }
+            content = content.child(nav);
+        }
+        if let Some((label, url, code)) = page
+            .checked_sub(token_page)
+            .and_then(|index| self.host_codes.get(index))
+        {
+            let url = url.clone();
+            content = content
+                .child(label.clone())
+                .child(qr_code(code.clone()))
+                .child(url.clone())
+                .child(
+                    list_action_button("copy-remote-address", "Copy URL", c).on_click(
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()))
+                        },
+                    ),
+                );
+        } else if !token_pairing {
+            content=content.child("Enable Tailscale on the server or add a saved HTTPS host to show its connection code.");
+        } else if let Some(status) = &self.status {
             let label = match status.state {
                 PairingState::Off => "Pair a device to connect to this Rex server.",
                 PairingState::Starting => "Bringing pairing online…",

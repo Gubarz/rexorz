@@ -398,10 +398,12 @@ pub fn activate(socket: &Path, running: Option<u64>, candidate: &Path) -> Result
     }
     let mut launch = Command::new(candidate);
     configure_managed_command(&mut launch, candidate)?;
+    let origins = super::web_origins::read(socket)?.unwrap_or_default();
     let output = launch
         .args(["--timeout", "10s", "-S"])
         .arg(socket)
         .args(["server", "start"])
+        .args(super::web_origins::args(&origins))
         .stdin(Stdio::null())
         .output()
         .context("Start the selected Rex server")?;

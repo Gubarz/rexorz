@@ -559,12 +559,16 @@ mod tests {
     fn foreground_job_clears_when_the_shell_regains_control() -> Result<(), serde_json::Error> {
         let mut state = WorkspaceState::default();
         let pane = WorkspaceBlock {
+            host: None,
             block_id: "block:shell".into(),
             label: String::new(),
             creator_name: String::new(),
             flavor: SHELL_FLAVOR.into(),
             ui: None,
             availability: None,
+            drag: false,
+            drop: Vec::new(),
+            host_id: None,
         };
         for (foreground, expected) in [
             (json!({"pid": 42, "name": "tail"}), Some(42)),
@@ -587,12 +591,16 @@ mod tests {
     #[test]
     fn generated_titles_use_the_server_path_separators() {
         let pane = WorkspaceBlock {
+            host: None,
             block_id: "block:terminal".into(),
             label: String::new(),
             creator_name: String::new(),
             flavor: SHELL_FLAVOR.into(),
             ui: None,
             availability: None,
+            drag: false,
+            drop: Vec::new(),
+            host_id: None,
         };
         let mut state = WorkspaceState::default();
         let mut meta = PaneMetadata {

@@ -10,6 +10,8 @@ use std::process::Stdio;
 pub struct SavedHost {
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
     pub endpoints: Vec<String>,
     #[serde(default)]
     pub icon: String,
@@ -23,7 +25,9 @@ impl SavedHost {
     #[cfg(feature = "desktop")]
     pub fn desktop_endpoints(&self) -> impl Iterator<Item = &String> {
         self.endpoints.iter().filter(|endpoint| {
-            endpoint.starts_with("ssh://") || super::https::parse(endpoint).is_ok()
+            endpoint.starts_with("ssh://")
+                || super::https::parse(endpoint).is_ok()
+                || is_plugin_address(endpoint)
         })
     }
 }
@@ -35,6 +39,24 @@ pub fn is_web_address(address: &str) -> bool {
             .iter()
             .any(|candidate| scheme.eq_ignore_ascii_case(candidate))
     })
+}
+
+#[cfg(feature = "desktop")]
+pub fn is_plugin_address(address: &str) -> bool {
+    let Some((scheme, target)) = address.split_once("://") else {
+        return false;
+    };
+    !matches!(scheme, "ssh" | "unix" | "npipe" | "file" | "pair" | "rex")
+        && !is_web_address(address)
+        && scheme
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_lowercase)
+        && scheme
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        && !target.is_empty()
+        && !address.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 #[derive(Deserialize)]
@@ -95,7 +117,9 @@ pub fn add_ssh_host(label: &str, address: &str) -> Result<()> {
 
 #[cfg(feature = "desktop")]
 pub fn desktop_address(address: &str) -> Result<String> {
-    if is_web_address(address) {
+    if is_plugin_address(address) {
+        Ok(address.to_owned())
+    } else if is_web_address(address) {
         Ok(super::https::parse(address)?.into())
     } else {
         ssh_address(address)
@@ -154,7 +178,7 @@ pub fn discover_desktop_address(
     }
     let result: Location =
         serde_json::from_slice(&output.stdout).context("reading the discovered Rex endpoint")?;
-    if result.endpoint.starts_with("ssh://") {
+    if result.endpoint.starts_with("ssh://") || is_plugin_address(&result.endpoint) {
         return desktop_address(&result.endpoint);
     }
     let mut endpoint = super::https::parse(&result.endpoint)?;

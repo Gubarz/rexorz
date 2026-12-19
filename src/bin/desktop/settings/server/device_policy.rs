@@ -4,9 +4,11 @@ use gpui::{ParentElement, Styled, div, px, relative, rgb};
 use rex_api::server::DevicePolicy;
 use std::process::Stdio;
 
-pub(super) fn read() -> Result<Option<DevicePolicy>> {
+pub(super) fn read(socket: &std::path::Path) -> Result<Option<DevicePolicy>> {
     let output = rex_client::server_install::command()?
-        .args(["--autostart=false", "server", "device-policy", "--json"])
+        .args(["--autostart=false", "-S"])
+        .arg(socket)
+        .args(["server", "device-policy", "--check", "--json"])
         .stdin(Stdio::null())
         .output()
         .context("Run the Rex CLI to read the device policy")?;
@@ -20,7 +22,7 @@ fn from_output(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Result<Option
         Some(0 | 1) if !stdout.is_empty() => {
             let mut policy: DevicePolicy =
                 serde_json::from_slice(stdout).context("Read the Rex device policy report")?;
-            policy.untrusted |= code == Some(1);
+            policy.untrusted |= code == Some(1) && policy.server.is_none();
             Ok(Some(policy))
         }
         Some(2)
@@ -54,6 +56,25 @@ pub(super) fn rows(policy: &DevicePolicy, c: Colors) -> SettingsRows {
             .text_color(rgb(c.muted))
             .child(summary),
     ));
+    if let Some(server) = &policy.server {
+        let status = if !server.running {
+            "Server offline"
+        } else if server.applies_policy == Some(true) {
+            "Applied"
+        } else {
+            "Needs attention"
+        };
+        rows = rows.child(Settings::value_row(
+            "Running Server",
+            Settings::muted(status, c),
+        ));
+        for problem in server.problems.iter().flatten() {
+            rows = rows.child(Settings::value_row(
+                "Server Problem",
+                Settings::muted(problem, c),
+            ));
+        }
+    }
     if let Some(version) = &policy.minimum_version {
         rows = rows.child(Settings::value_row(
             "Minimum Rex Version",
@@ -67,15 +88,21 @@ pub(super) fn rows(policy: &DevicePolicy, c: Colors) -> SettingsRows {
         return rows;
     }
 
-    let decisions = [
+    let mut decisions = vec![
         ("Remote Access", &policy.remote_access),
         ("Tailscale", &policy.tailscale),
         ("Plain TCP Listeners", &policy.anonymous),
         ("Device Pairing", &policy.pairing),
     ];
-    for (label, decision) in decisions {
+    if let Some(decision) = &policy.network_plugins {
+        decisions.push(("Network Plugins", decision));
+    }
+    for &(label, decision) in &decisions {
         let value = if decision.allowed {
             "Allowed"
+        } else if label == "Network Plugins" && decision.reason.as_deref().is_none_or(str::is_empty)
+        {
+            "Unknown"
         } else {
             "Locked"
         };

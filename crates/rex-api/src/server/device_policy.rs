@@ -9,6 +9,8 @@ pub struct DevicePolicy {
     pub untrusted: bool,
     pub remote_access: PolicyDecision,
     pub tailscale: PolicyDecision,
+    pub network_plugins: Option<PolicyDecision>,
+    pub server: Option<AppliedPolicy>,
     pub anonymous: PolicyDecision,
     pub pairing: PolicyDecision,
     pub websocket_origins: WebsocketOrigins,
@@ -16,6 +18,13 @@ pub struct DevicePolicy {
     pub warnings: Option<Vec<String>>,
     pub disabled: Option<Vec<PolicyItem>>,
     pub restart_required: Option<Vec<PolicyItem>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AppliedPolicy {
+    pub running: bool,
+    pub applies_policy: Option<bool>,
+    pub problems: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]

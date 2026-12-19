@@ -197,7 +197,43 @@ struct LinkRequest {
     result: tokio::sync::oneshot::Sender<Result<String, String>>,
 }
 
+#[derive(Default)]
+pub(crate) struct ForwardWindows(Vec<(String, gpui::WeakEntity<Forwards>)>);
+impl Global for ForwardWindows {}
+
+impl ForwardWindows {
+    pub(crate) fn all(cx: &App) -> Vec<(String, gpui::Entity<Forwards>)> {
+        cx.try_global::<Self>()
+            .into_iter()
+            .flat_map(|windows| &windows.0)
+            .filter_map(|(name, weak)| Some((name.clone(), weak.upgrade()?)))
+            .collect()
+    }
+}
+
 impl Forwards {
+    pub(crate) fn close_selected(
+        &mut self,
+        all: bool,
+        url: Option<&str>,
+        session_forward: Option<uuid::Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = if all {
+            self.session_forwards.clear();
+            std::mem::take(&mut self.live)
+        } else if let Some(id) = session_forward {
+            self.session_forwards.remove(&id);
+            Vec::new()
+        } else {
+            url.and_then(|url| self.remove(url)).into_iter().collect()
+        };
+        if !entries.is_empty() {
+            drop(close_entries(entries, cx));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn new(socket: PathBuf, cx: &mut Context<Self>) -> Self {
         cx.on_release(|forwards, cx| {
             if !forwards.live.is_empty() {
@@ -205,6 +241,11 @@ impl Forwards {
             }
         })
         .detach();
+        let label = crate::workspace::hosts::workspace_host(&socket, cx);
+        let owner = cx.weak_entity();
+        let windows = &mut cx.default_global::<ForwardWindows>().0;
+        windows.retain(|(_, weak)| weak.upgrade().is_some());
+        windows.push((label, owner));
         let endpoint = match cx.global::<RemoteHosts>().lease(&socket) {
             Some(host) => ForwardEndpoint::Ssh(host.tunnel.clone()),
             None => ForwardEndpoint::Local(socket),

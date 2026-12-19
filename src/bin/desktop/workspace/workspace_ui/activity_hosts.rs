@@ -315,7 +315,11 @@ impl WorkspaceUi {
                 .host_connections()
                 .any(|host| keys.contains(&host.identity.canonical_key))
             {
-                rows.push((host.label.clone(), json!({"saved_host":host}), Some(index)));
+                let label = hosts.alias_label(&host.endpoints).map_or_else(
+                    || host.label.clone(),
+                    |name| format!("{} · Same server as {name}", host.label),
+                );
+                rows.push((label, json!({"saved_host":host}), Some(index)));
             }
             named.extend(keys);
         }

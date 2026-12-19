@@ -73,6 +73,7 @@ pub(crate) fn ssh_agent(_: &Preferences) -> Result<Option<PathBuf>> {
 }
 
 pub(crate) struct RemoteHost {
+    pub(crate) host_id: std::cell::RefCell<Option<String>>,
     address: String,
     pub(crate) tunnel: Arc<WorkspaceTunnel>,
 }
@@ -111,13 +112,36 @@ impl RemoteHosts {
         })
     }
 
+    pub(crate) fn alias_label(&self, endpoints: &[String]) -> Option<String> {
+        let host = self.find_endpoint(endpoints)?;
+        (!endpoints
+            .iter()
+            .any(|e| desktop_address(e).is_ok_and(|a| a == host.endpoint())))
+        .then(|| host.address.clone())
+    }
+
     pub(crate) fn find_endpoint(&self, endpoints: &[String]) -> Option<Rc<RemoteHost>> {
         let candidates: Vec<_> = endpoints
             .iter()
             .filter_map(|endpoint| desktop_address(endpoint).ok())
             .collect();
         self.hosts.iter().filter_map(Weak::upgrade).find(|host| {
-            desktop_address(host.endpoint()).is_ok_and(|address| candidates.contains(&address))
+            if desktop_address(host.endpoint()).is_ok_and(|address| candidates.contains(&address)) {
+                return true;
+            }
+            let id = host.host_id.borrow();
+            id.as_ref().is_some_and(|id| {
+                self.saved.iter().any(|record| {
+                    record.host_id.as_ref() == Some(id)
+                        && record
+                            .endpoints
+                            .iter()
+                            .any(|e| desktop_address(e).is_ok_and(|a| candidates.contains(&a)))
+                        && candidates
+                            .iter()
+                            .any(|e| same_endpoint_account(e, host.endpoint()))
+                })
+            })
         })
     }
 
@@ -143,6 +167,7 @@ impl RemoteHosts {
     pub(crate) fn register(&mut self, address: String, tunnel: WorkspaceTunnel) -> Rc<RemoteHost> {
         let host = Rc::new(RemoteHost {
             address,
+            host_id: Default::default(),
             tunnel: Arc::new(tunnel),
         });
         self.hosts.retain(|host| host.strong_count() > 0);
@@ -156,6 +181,17 @@ impl RemoteHosts {
             .filter_map(Weak::upgrade)
             .find(|host| host.tunnel.socket() == socket)
     }
+}
+
+pub(crate) fn same_endpoint_account(a: &str, b: &str) -> bool {
+    let account = |e: &str| {
+        desktop_address(e)
+            .ok()
+            .and_then(|address| url::Url::parse(&address).ok())
+            .map(|u| u.username().to_owned())
+            .unwrap_or_default()
+    };
+    account(a) == account(b)
 }
 
 pub(crate) fn workspace_host(socket: &Path, cx: &App) -> String {
@@ -380,7 +416,7 @@ pub(crate) fn connect_workspace_endpoint(
     agent: &Result<Option<PathBuf>>,
     progress: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<WorkspaceTunnel> {
-    if is_web_address(address) {
+    if is_web_address(address) || rex_client::remote::hosts::is_plugin_address(address) {
         WorkspaceTunnel::connect_endpoint(address, None, progress)
     } else {
         WorkspaceTunnel::connect_with_agent(

@@ -54,6 +54,8 @@ pub(super) struct ServerSection {
     pub(super) status: Option<ServerStatus>,
     pub(super) build: Option<ServerBuild>,
     setup: Setup,
+    #[cfg(target_os = "linux")]
+    origins: Result<Vec<String>, String>,
     task: Option<gpui::Task<()>>,
     pub(super) releases: server_releases::ServerReleases,
     editor: Option<(&'static str, gpui::Entity<OptionField>)>,
@@ -92,6 +94,10 @@ impl ServerSection {
             )
         });
         Self {
+            #[cfg(target_os = "linux")]
+            origins: rex_client::server_install::web_origins::read(&target.socket)
+                .map(Option::unwrap_or_default)
+                .map_err(|e| e.to_string()),
             target,
             status: None,
             build: None,
@@ -316,7 +322,9 @@ impl Settings {
         let inspect_config = cfg!(target_os = "linux") && self.server.target.writable && refresh;
         let local_policy = self.server.target.writable || self.server.target.personal;
         let inspect_policy = refresh && local_policy;
-        let policy = inspect_policy.then(|| cx.background_spawn(async { device_policy::read() }));
+        let path = socket.clone();
+        let policy =
+            inspect_policy.then(|| cx.background_spawn(async move { device_policy::read(&path) }));
         let work = cx.background_spawn(async move {
             let build = refresh.then(|| server_build(&socket).ok());
             let (result, mut status) = crate::workspace::workspace_ui::run_file_task(async {
@@ -426,6 +434,17 @@ impl Settings {
             .as_ref()
             .is_some_and(|s| s.tailscale.state != TailscaleState::Disabled);
         match name {
+            #[cfg(target_os = "linux")]
+            "Web Client Origins" => {
+                use crate::config::config_file;
+                use rex_client::server_install::web_origins;
+                let origins = web_origins::parse(value)?;
+                config_file::edit(&web_origins::file()?, |saved: &mut web_origins::Lists| {
+                    saved.insert(self.server.target.socket.clone(), origins.clone());
+                    Ok(config_file::Edit::Write(()))
+                })?;
+                self.server.origins = Ok(origins);
+            }
             "Preferred Hostname" => {
                 ensure!(
                     (value.is_empty() && !running)
@@ -618,7 +637,10 @@ impl Settings {
             ));
         }
         panel = panel.child(Self::section("Remote Access").child(address_rows));
-        if let Some(policy) = &status.device_policy {
+        if let Some(Ok(policy)) = &self.server.device_policy {
+            panel = panel
+                .child(Self::section("Server Device Policy").child(device_policy::rows(policy, c)));
+        } else if let Some(policy) = &status.device_policy {
             panel = panel
                 .child(Self::section("Server Device Policy").child(device_policy::rows(policy, c)));
         } else if (self.server.target.writable || self.server.target.personal)
@@ -628,6 +650,60 @@ impl Settings {
                 Ok(policy) => device_policy::rows(policy, c),
                 Err(error) => Self::list_group(c).child(div().p(px(14.)).child(error.clone())),
             }));
+        }
+        #[cfg(target_os = "linux")]
+        if self.server.target.writable {
+            let mut rows = Self::list_group(c);
+            match &self.server.origins {
+                Ok(origins) => {
+                    let text = origins.join(", ");
+                    let summary = if text.is_empty() { "None" } else { &text };
+                    let row = Self::value_row("Web Client Origins", Self::muted(summary, c));
+                    rows = rows.child(Self::list_button(
+                        "edit-web-origins",
+                        row,
+                        c,
+                        cx,
+                        move |view, cx| {
+                            view.edit_server_field("Web Client Origins", text.clone(), cx);
+                        },
+                    ));
+                    if let Some(("Web Client Origins", field)) = &self.server.editor {
+                        rows = rows.child(div().p(px(14.)).child(field.clone()));
+                    }
+                }
+                Err(error) => rows = rows.child(Self::muted(error, c)),
+            }
+            rows = rows.child(div().p(px(14.)).child("Enter origins separated by commas. Changes apply the next time Rexorz starts this server. System services use their own launch options."));
+            panel = panel.child(Self::section("Web Access").child(rows));
+        }
+        if !status.network_plugins.is_empty() {
+            let mut rows = Self::list_group(c);
+            for (i, plugin) in status.network_plugins.iter().enumerate() {
+                let mut detail = vec![plugin.state.as_str()];
+                detail.extend(plugin.address.as_deref());
+                detail.extend(plugin.error.as_deref());
+                rows = rows.child(Self::value_row(
+                    plugin.network.clone(),
+                    Self::muted(&detail.join(" · "), c),
+                ));
+                if plugin.state == "needs_login"
+                    && let Some(url) = plugin
+                        .auth_url
+                        .as_deref()
+                        .and_then(|url| url::Url::parse(url).ok())
+                        .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+                {
+                    rows = rows.child(Self::list_button(
+                        format!("network-login-{i}"),
+                        "Open Sign-in",
+                        c,
+                        cx,
+                        move |_, cx| cx.open_url(url.as_str()),
+                    ));
+                }
+            }
+            panel = panel.child(Self::section("Network Plugins").child(rows));
         }
         if status.pairing_available && self.server.target.writable {
             panel = panel.child(

@@ -13,6 +13,8 @@ pub mod releases;
 #[cfg(all(feature = "desktop", not(target_os = "linux")))]
 #[path = "server_install/releases_external.rs"]
 pub mod releases;
+#[cfg(target_os = "linux")]
+pub mod web_origins;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -167,8 +169,17 @@ pub fn start_personal_server(path: &Path) -> anyhow::Result<()> {
     if cfg!(unix) || !rex_api::endpoint::is_personal_server_socket(path) {
         command.arg("-S").arg(path);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(origins) = web_origins::read(path)? {
+        command
+            .args(["server", "start"])
+            .args(web_origins::args(&origins));
+    } else {
+        command.args(["ls", "--json"]);
+    }
+    #[cfg(not(target_os = "linux"))]
+    command.args(["ls", "--json"]);
     let output = command
-        .args(["ls", "--json"])
         .output()
         .context("open the personal server using the installed rex command")?;
     ensure!(

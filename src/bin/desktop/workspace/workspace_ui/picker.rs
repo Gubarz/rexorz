@@ -48,6 +48,8 @@ pub(super) enum Sheet {
     ForwardPort,
     ListeningPorts,
     ForwardTarget,
+    CloseForwards,
+    SplitHost,
     SocketForward { remote: bool },
     RemoveHost,
     Prompt,
@@ -404,6 +406,46 @@ impl WorkspaceUi {
                 .ports
                 .as_ref()
                 .map_or_else(Vec::new, |ports| self.listening_port_choices(ports)),
+            Sheet::SplitHost => picker
+                .catalog
+                .iter()
+                .map(|host| Choice {
+                    title: host.label.clone(),
+                    action: "pane.split.on_host".into(),
+                    args: json!({"host":host.id}),
+                })
+                .collect(),
+            Sheet::CloseForwards => {
+                let mut rows = Vec::new();
+                for (label, owner) in crate::workspace::forwards::ForwardWindows::all(cx) {
+                    let id = owner.entity_id().as_u64();
+                    let registry = owner.read(cx);
+                    rows.extend(registry.iter().map(|f| Choice {
+                        title: format!("{label} · {} → {}", f.url, f.target),
+                        action: String::new(),
+                        args: json!({"owner":id,"url":f.url}),
+                    }));
+                    rows.extend(
+                        registry
+                            .session_forwards
+                            .iter()
+                            .map(|(key, (name, _))| Choice {
+                                title: format!("{label} · {name}"),
+                                action: String::new(),
+                                args: json!({"owner":id,"session_forward":key.to_string()}),
+                            }),
+                    );
+                }
+                rows.sort_by(|a, b| a.title.cmp(&b.title));
+                if rows.len() > 1 {
+                    rows.push(Choice {
+                        title: "Close All Port Forwards".into(),
+                        action: String::new(),
+                        args: json!({"all":true}),
+                    });
+                }
+                rows
+            }
             Sheet::ForwardPort => {
                 let mut rows = vec![Choice {
                     title: "Forward a port…".into(),
@@ -752,6 +794,40 @@ impl WorkspaceUi {
         ) && !self.connection.identity.read_only
         {
             self.load_projects(window, cx);
+        }
+        if kind == Sheet::SplitHost {
+            let socket = self.connection.identity.socket.clone();
+            let request = self.picker.as_ref().map(|picker| picker.id);
+            let load = cx.background_spawn(async move {
+                super::file_actions::run_file_task(async {
+                    let reply =
+                        rex_api::raw::call_api(&socket, "rexorz", "hosts.list", None, json!({}))
+                            .await?;
+                    let rows = reply["hosts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|value| serde_json::from_value::<SavedHost>(value.clone()))
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    Ok::<_, anyhow::Error>(rows)
+                })
+            });
+            cx.spawn_in(window, async move |view, cx| {
+                let hosts = load.await;
+                let _ = view.update_in(cx, |ui, _, cx| {
+                    if let Some(picker) = ui.picker.as_mut().filter(|p| Some(p.id) == request) {
+                        match hosts {
+                            Ok(hosts) if hosts.is_empty() => {
+                                picker.key_error = Some("This server has no saved hosts.".into())
+                            }
+                            Ok(hosts) => picker.catalog = hosts,
+                            Err(error) => picker.key_error = Some(error.to_string()),
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         if self
             .picker
@@ -1183,6 +1259,25 @@ impl WorkspaceUi {
             Some(Sheet::Sessions | Sheet::SessionMenu | Sheet::Navigate | Sheet::Projects)
         ) && self.choose_project_row(&row, window, cx)
         {
+            return;
+        }
+        if kind == Some(Sheet::CloseForwards) {
+            self.close_sheet(window, cx);
+            let all = row.args["all"] == true;
+            for (_, owner) in crate::workspace::forwards::ForwardWindows::all(cx) {
+                if all || Some(owner.entity_id().as_u64()) == row.args["owner"].as_u64() {
+                    owner.update(cx, |registry, cx| {
+                        registry.close_selected(
+                            all,
+                            row.args["url"].as_str(),
+                            row.args["session_forward"]
+                                .as_str()
+                                .and_then(|id| id.parse().ok()),
+                            cx,
+                        )
+                    });
+                }
+            }
             return;
         }
         if kind == Some(Sheet::ForwardPort) {
@@ -1773,6 +1868,8 @@ impl WorkspaceUi {
             Sheet::MovePaneToTab => "Move Pane to Tab…",
             Sheet::TransferTab => "Move Tab to Session…",
             Sheet::DisconnectHost => "Disconnect Host…",
+            Sheet::CloseForwards => "Close Port Forward…",
+            Sheet::SplitHost => "Run New Pane on Host…",
             Sheet::ConnectHost => "Connect Host…",
             Sheet::RenamePane => "Rename Pane",
             Sheet::Find => "Find in Terminal…",
@@ -1896,6 +1993,8 @@ impl WorkspaceUi {
                 | Sheet::NewSessionHost
                 | Sheet::ActivityStatus(_)
                 | Sheet::ForwardPort
+                | Sheet::CloseForwards
+                | Sheet::SplitHost
                 | Sheet::ListeningPorts
                 | Sheet::EditHost
                 | Sheet::MoveHost(_)

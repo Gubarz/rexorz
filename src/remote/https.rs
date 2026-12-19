@@ -159,6 +159,62 @@ impl WebEndpoint {
         Ok(())
     }
 
+    pub(super) async fn relay(&self, local: impl AsyncRead + AsyncWrite + Unpin) -> Result<()> {
+        let mut local = BufReader::new(local);
+        let stream = self.connect().await?;
+        let head = timeout(
+            CONNECT_TIMEOUT,
+            request_head(&mut local, &self.authority, self.account.as_deref()),
+        )
+        .await??;
+        if let Some(tls) = &self.tls {
+            forward(local, tls.upgrade(stream).await?, &head).await
+        } else {
+            forward(local, stream, &head).await
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum NetworkEndpoint {
+    Web(WebEndpoint),
+    Plugin(String),
+}
+
+impl NetworkEndpoint {
+    pub(super) fn new(address: &str) -> Result<Self> {
+        if super::hosts::is_plugin_address(address) {
+            Ok(Self::Plugin(address.to_owned()))
+        } else {
+            Ok(Self::Web(WebEndpoint::new(address)?))
+        }
+    }
+
+    pub(super) fn address(&self) -> &str {
+        match self {
+            Self::Web(endpoint) => endpoint.address(),
+            Self::Plugin(address) => address,
+        }
+    }
+
+    pub(super) async fn probe(&self) -> Result<()> {
+        match self {
+            Self::Web(endpoint) => endpoint.probe().await,
+            Self::Plugin(address) => plugin_stream(address).await.map(drop),
+        }
+    }
+
+    pub(super) async fn relay(&self, mut local: impl AsyncRead + AsyncWrite + Unpin) -> Result<()> {
+        match self {
+            Self::Web(endpoint) => endpoint.relay(local).await,
+            Self::Plugin(address) => {
+                let mut remote = plugin_stream(address).await?;
+                tokio::io::copy_bidirectional(&mut local, &mut remote).await?;
+                Ok(())
+            }
+        }
+    }
+
     #[cfg(unix)]
     pub(super) async fn listen(&self, path: &Path) -> Result<UnixListener> {
         self.probe().await?;
@@ -194,21 +250,72 @@ impl WebEndpoint {
             }
         }
     }
+}
 
-    pub(super) async fn relay(&self, local: impl AsyncRead + AsyncWrite + Unpin) -> Result<()> {
-        let mut local = BufReader::new(local);
-        let stream = self.connect().await?;
-        let head = timeout(
-            CONNECT_TIMEOUT,
-            request_head(&mut local, &self.authority, self.account.as_deref()),
-        )
-        .await??;
-        if let Some(tls) = &self.tls {
-            forward(local, tls.upgrade(stream).await?, &head).await
-        } else {
-            forward(local, stream, &head).await
+async fn plugin_stream(address: &str) -> Result<impl AsyncRead + AsyncWrite + Unpin> {
+    let socket = rex_api::endpoint::local_socket(None)?;
+    #[cfg(unix)]
+    let local = tokio::net::UnixStream::connect(socket).await?;
+    #[cfg(windows)]
+    let local = tokio::net::windows::named_pipe::ClientOptions::new().open(socket)?;
+    timeout(Duration::from_secs(60), plugin_upgrade(local, address)).await?
+}
+
+async fn plugin_upgrade<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    address: &str,
+) -> Result<BufReader<S>> {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("address", address)
+        .finish();
+    let mut stream = BufReader::new(stream);
+    stream.write_all(format!("GET /api/net/dial?{query} HTTP/1.1\r\nHost: rex\r\nConnection: Upgrade\r\nUpgrade: rex.bytes.v1\r\n\r\n").as_bytes()).await?;
+    let mut bounded = (&mut stream).take(HEADER_LIMIT as u64);
+    let mut headers = Vec::new();
+    loop {
+        let start = headers.len();
+        ensure!(
+            bounded.read_until(b'\n', &mut headers).await? > 0 && headers.ends_with(b"\r\n"),
+            "Incomplete Rex network response"
+        );
+        if &headers[start..] == b"\r\n" {
+            break;
         }
     }
+    let mut fields = [httparse::EMPTY_HEADER; 64];
+    let mut response = httparse::Response::new(&mut fields);
+    ensure!(
+        response.parse(&headers)?.is_complete(),
+        "Invalid Rex network response"
+    );
+    if response.code != Some(101) {
+        let mut body = Vec::new();
+        if let Some(len) = response
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("content-length"))
+            .and_then(|h| std::str::from_utf8(h.value).ok()?.parse::<u64>().ok())
+        {
+            (&mut stream)
+                .take(len.min(8192))
+                .read_to_end(&mut body)
+                .await?;
+        }
+        anyhow::bail!(
+            "Rex network plugin returned HTTP {}: {}",
+            response.code.unwrap_or_default(),
+            String::from_utf8_lossy(&body).trim()
+        );
+    }
+    ensure!(
+        response
+            .headers
+            .iter()
+            .any(|h| h.name.eq_ignore_ascii_case("upgrade")
+                && h.value.eq_ignore_ascii_case(b"rex.bytes.v1")),
+        "Unsupported Rex network stream upgrade"
+    );
+    Ok(stream)
 }
 
 async fn forward(
@@ -354,6 +461,44 @@ mod tests {
             received,
             b"GET /api/data HTTP/1.1\r\nHost: remote:8443\r\nX-Other:\tvalue \t\r\nsEc-WebSocket-Protocol: rex.data,rex.as.alpha\r\n\r\n\x82\x02\x00\xff\x82\x01\x01"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn plugin_dial_upgrades_and_preserves_buffered_bytes() -> Result<()> {
+        let (client, peer) = tokio::io::duplex(1024);
+        let responder = tokio::spawn(async move {
+            let mut peer = BufReader::new(peer);
+            let mut request = String::new();
+            loop {
+                let n = peer.read_line(&mut request).await?;
+                ensure!(n != 0, "Incomplete dial request");
+                if request.ends_with("\r\n\r\n") {
+                    break;
+                }
+            }
+            assert_eq!(
+                request,
+                "GET /api/net/dial?address=studio%3A%2F%2Fwork HTTP/1.1\r\nHost: rex\r\nConnection: Upgrade\r\nUpgrade: rex.bytes.v1\r\n\r\n"
+            );
+            peer.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: rex.bytes.v1\r\n\r\nhello").await?;
+            Ok::<_, anyhow::Error>(())
+        });
+        let mut stream = plugin_upgrade(client, "studio://work").await?;
+        let mut data = [0; 5];
+        stream.read_exact(&mut data).await?;
+        assert_eq!(&data, b"hello");
+        responder.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn plugin_dial_reports_server_errors() -> Result<()> {
+        let (client, mut peer) = tokio::io::duplex(1024);
+        peer.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 16\r\n\r\nplugin not found")
+            .await?;
+        let error = plugin_upgrade(client, "studio://work").await.unwrap_err();
+        assert!(error.to_string().contains("404: plugin not found"));
         Ok(())
     }
 
