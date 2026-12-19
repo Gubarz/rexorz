@@ -1,6 +1,7 @@
 use super::{Target, run_file_task};
 use crate::config::preferences::Preferences;
-use crate::settings::{Colors, list_action_button, options::terminal, text_field::TextField};
+use crate::settings::{Colors, options::terminal, text_field::TextField};
+use crate::workspace::workspace_ui::{blend, hint, line_icon};
 use anyhow::Result;
 use gpui::{
     App, Context, Entity, ExternalPaths, KeyDownEvent, Render, TitlebarOptions, Window,
@@ -15,29 +16,31 @@ pub(super) fn open(target: Target, cx: &mut App) -> Result<()> {
             title: Some("Compose Input".into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::centered(size(px(560.), px(430.)), cx)),
+        window_bounds: Some(WindowBounds::centered(size(px(540.), px(230.)), cx)),
+        window_min_size: Some(size(px(280.), px(192.))),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
         window.set_window_title("Compose Input");
         let field = cx.new(|cx| {
-            let mut field = TextField::text(String::new(), cx);
-            field.enable_multiline(px(160.));
             let prefs = cx.global::<Preferences>();
             let family = prefs
                 .flag(terminal::COMPOSE_TERMINAL_FONT)
                 .then(|| crate::terminal::grid::terminal_font(window, prefs).family);
-            field.set_multiline_font(family);
+            let field = TextField::message(family, cx);
             field.focus_handle().focus(window);
             field
         });
-        cx.new(|_| Composer {
-            target,
-            field,
-            paths: vec![],
-            busy: false,
-            submit_pending: false,
-            error: None,
+        cx.new(|cx| {
+            cx.observe(&field, |_, _, cx| cx.notify()).detach();
+            Composer {
+                target,
+                field,
+                paths: vec![],
+                busy: false,
+                submit_pending: false,
+                error: None,
+            }
         })
     })?;
     Ok(())
@@ -71,11 +74,18 @@ impl Composer {
         cx.notify();
     }
 
+    fn can_send(&self, cx: &App) -> bool {
+        !self.busy
+            && (self.submit_pending
+                || !self.paths.is_empty()
+                || !self.field.read(cx).value().is_empty())
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut text = self.field.read(cx).value().to_owned();
-        if self.busy || (text.is_empty() && self.paths.is_empty() && !self.submit_pending) {
+        if !self.can_send(cx) {
             return;
         }
+        let mut text = self.field.read(cx).value().to_owned();
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -118,14 +128,58 @@ impl Composer {
         })
         .detach();
     }
-}
 
-impl Render for Composer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = Colors::appearance(window, cx);
-        let enter = cx.global::<Preferences>().value(terminal::COMPOSE_SEND) == "enter";
-        let attach_button = |id: &'static str, label: &'static str, directories: bool| {
-            list_action_button(id, label, c).on_click(cx.listener(move |view, _, window, cx| {
+    fn attach_button(
+        &self,
+        directories: bool,
+        compact: bool,
+        c: Colors,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (id, title, label, icon) = if directories {
+            (
+                "compose-folder",
+                "Attach Folder…",
+                "Folder",
+                line_icon(&[&[(1, 4), (6, 4), (8, 6), (15, 6), (15, 13), (1, 13), (1, 4)]]),
+            )
+        } else {
+            (
+                "compose-attach",
+                "Attach Files…",
+                "Files",
+                line_icon(&[
+                    &[
+                        (5, 8),
+                        (10, 3),
+                        (12, 3),
+                        (13, 4),
+                        (13, 6),
+                        (6, 13),
+                        (3, 13),
+                        (1, 11),
+                        (1, 8),
+                        (8, 1),
+                    ],
+                    &[(5, 8), (5, 9), (6, 9), (10, 5)],
+                ]),
+            )
+        };
+        div()
+            .id(id)
+            .h(px(32.))
+            .px(px(8.))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(icon)
+            .when(!compact, |b| b.child(label))
+            .tooltip(move |w, cx| hint(title, w, cx))
+            .when(!self.busy, |b| {
+                b.cursor_pointer().hover(move |b| b.bg(rgb(c.hover)))
+            })
+            .on_click(cx.listener(move |view, _, window, cx| {
                 if view.busy {
                     return;
                 }
@@ -137,26 +191,84 @@ impl Render for Composer {
                 });
                 cx.spawn_in(window, async move |view, cx| {
                     let result = choice.await;
-                    let _ = view.update_in(cx, |view, _, cx| match result {
-                        Ok(Ok(Some(paths))) => view.attach(&paths, cx),
-                        Ok(Err(error)) => {
-                            view.error = Some(error.to_string());
-                            cx.notify();
+                    let _ = view.update_in(cx, |view, window, cx| {
+                        view.field.read(cx).focus_handle().focus(window);
+                        match result {
+                            Ok(Ok(Some(paths))) => view.attach(&paths, cx),
+                            Ok(Err(error)) => {
+                                view.error = Some(error.to_string());
+                                cx.notify();
+                            }
+                            _ => (),
                         }
-                        _ => (),
                     });
                 })
                 .detach();
             }))
-        };
-        let attach_files = attach_button("compose-attach", "Attach Files…", false);
-        let attach_folder = attach_button("compose-folder", "Attach Folder…", true);
+    }
+
+    fn attachment_row(&self, i: usize, c: Colors, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let path = &self.paths[i];
+        let full_path = path.to_string_lossy().into_owned();
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(28.))
+            .pl(px(8.))
+            .child(
+                div()
+                    .id(("compose-file", i))
+                    .flex_1()
+                    .min_w_0()
+                    .tooltip(move |w, cx| hint(full_path.clone(), w, cx))
+                    .child(div().w_full().truncate().child(name)),
+            )
+            .child(
+                div()
+                    .id(("compose-remove", i))
+                    .size(px(26.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .text_color(rgb(c.muted))
+                    .child(line_icon(&[&[(4, 4), (12, 12)], &[(4, 12), (12, 4)]]))
+                    .tooltip(|w, cx| hint("Remove Attachment", w, cx))
+                    .when(!self.busy, |b| {
+                        b.cursor_pointer()
+                            .hover(move |b| b.bg(rgb(c.hover)).text_color(rgb(c.text)))
+                    })
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        if !v.busy {
+                            v.paths.remove(i);
+                            v.error = None;
+                            v.field.read(cx).focus_handle().focus(window);
+                            cx.notify();
+                        }
+                    })),
+            )
+    }
+}
+
+impl Render for Composer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = Colors::appearance(window, cx);
+        let enter = cx.global::<Preferences>().value(terminal::COMPOSE_SEND) == "enter";
+        let compact = window.viewport_size().width < px(390.);
+        let ready = self.can_send(cx);
+        let shortcut = if enter { "Enter" } else { "Ctrl+Enter" };
         div()
             .id("compose-input")
             .size_full()
-            .overflow_y_scroll()
-            .p_4()
-            .gap_2()
+            .overflow_hidden()
+            .text_size(px(13.))
             .flex()
             .flex_col()
             .bg(rgb(c.background))
@@ -178,7 +290,7 @@ impl Render for Composer {
                 {
                     cx.stop_propagation();
                     v.send(window, cx);
-                } else if event.keystroke.key == "escape" && !v.busy {
+                } else if event.keystroke.key == "escape" {
                     cx.stop_propagation();
                     window.remove_window();
                 }
@@ -186,52 +298,86 @@ impl Render for Composer {
             .on_drop(
                 cx.listener(|view, paths: &ExternalPaths, _, cx| view.attach(paths.paths(), cx)),
             )
-            .when(!self.busy, |el| el.child(self.field.clone()))
-            .when(self.busy, |el| {
-                el.child(self.field.read(cx).value().to_owned())
-            })
-            .children(self.paths.iter().enumerate().map(|(i, path)| {
-                let path = path.clone();
+            .child(
                 div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        path.file_name()
-                            .unwrap_or(path.as_os_str())
-                            .to_string_lossy()
-                            .into_owned(),
-                    )
-                    .child(
-                        list_action_button(format!("compose-remove-{i}"), "Remove", c).on_click(
-                            cx.listener(move |v, _, _, cx| {
-                                if !v.busy {
-                                    v.paths.retain(|p| p != &path);
-                                    cx.notify();
-                                }
-                            }),
-                        ),
-                    )
-            }))
-            .children(self.error.clone())
+                    .flex_1()
+                    .min_h(px(60.))
+                    .p(px(10.))
+                    .overflow_hidden()
+                    .when(!self.busy, |el| el.child(self.field.clone()))
+                    .when(self.busy, |el| {
+                        el.child(self.field.read(cx).value().to_owned())
+                    }),
+            )
+            .when(!self.paths.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id("compose-attachments")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .max_h(px(90.))
+                        .px(px(12.))
+                        .pb(px(6.))
+                        .children((0..self.paths.len()).map(|i| self.attachment_row(i, c, cx))),
+                )
+            })
+            .when_some(self.error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .id("compose-error")
+                        .flex_shrink_0()
+                        .max_h(px(42.))
+                        .overflow_y_scroll()
+                        .px(px(16.))
+                        .pb(px(6.))
+                        .text_color(rgb(0xce5046))
+                        .child(error),
+                )
+            })
             .child(
                 div()
                     .flex()
-                    .gap_2()
-                    .child(attach_files)
-                    .child(attach_folder)
+                    .items_center()
+                    .flex_shrink_0()
+                    .gap(px(4.))
+                    .border_t_1()
+                    .border_color(rgb(c.line))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .child(self.attach_button(false, compact, c, cx))
+                    .child(self.attach_button(true, compact, c, cx))
+                    .child(div().flex_1())
                     .child(
-                        list_action_button(
-                            "compose-send",
-                            if self.busy {
-                                "Sending…"
-                            } else if enter {
-                                "Send (Enter)"
-                            } else {
-                                "Send (Ctrl+Enter)"
-                            },
-                            c,
-                        )
-                        .on_click(cx.listener(|v, _, window, cx| v.send(window, cx))),
+                        div()
+                            .mr(px(5.))
+                            .text_size(px(11.))
+                            .text_color(rgb(c.muted))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(rgb(c.line))
+                            .px(px(5.))
+                            .py(px(2.))
+                            .child(if self.busy { "Sending…" } else { shortcut }),
+                    )
+                    .child(
+                        div()
+                            .id("compose-send")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(32.))
+                            .rounded_full()
+                            .bg(rgb(if ready { c.accent } else { c.hover }))
+                            .text_color(rgb(if ready { 0xffffff } else { c.muted }))
+                            .when(ready, |b| {
+                                b.cursor_pointer()
+                                    .hover(move |b| b.bg(rgb(blend(c.accent, 0xffffff, 0.12))))
+                            })
+                            .when(!self.busy, |b| {
+                                b.tooltip(move |w, cx| hint(format!("Send ({shortcut})"), w, cx))
+                            })
+                            .child(line_icon(&[&[(2, 8), (8, 2), (14, 8)], &[(8, 2), (8, 15)]]))
+                            .on_click(cx.listener(|v, _, window, cx| v.send(window, cx))),
                     ),
             )
     }

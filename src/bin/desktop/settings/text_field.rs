@@ -62,19 +62,20 @@ impl TextField {
     pub(crate) fn enable_multiline(&mut self, height: Pixels) {
         self.multiline = Some(Multiline {
             family: Some("monospace".into()),
-            height,
-            scroll: ScrollHandle::new(),
-            lines: Vec::new(),
-            anchor: None,
+            code_height: Some(height),
+            ..Default::default()
         });
         self.selection = 0..0;
         self.reversed = false;
     }
 
-    pub(crate) fn set_multiline_font(&mut self, family: Option<gpui::SharedString>) {
-        if let Some(multiline) = &mut self.multiline {
-            multiline.family = family;
-        }
+    pub(crate) fn message(family: Option<gpui::SharedString>, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::text(String::new(), cx);
+        field.multiline = Some(Multiline {
+            family,
+            ..Default::default()
+        });
+        field
     }
 
     pub(crate) fn configure(
@@ -311,8 +312,8 @@ impl TextField {
             .unwrap_or_default()
             .chars()
             .count();
-        let caret_x = px(GUTTER + 7.83 * col as f32);
-        let caret_y = px(LINE_HEIGHT * row as f32);
+        let caret_x = px(multiline.inset() + 7.83 * col as f32);
+        let caret_y = px(8. + LINE_HEIGHT * row as f32);
         let offset = scroll.offset();
         let size = scroll.bounds().size;
         if size.width > px(0.) && size.height > px(0.) {
@@ -550,12 +551,23 @@ impl EntityInputHandler for TextField {
 const LINE_HEIGHT: f32 = 19.;
 const GUTTER: f32 = 44.;
 
+#[derive(Default)]
 struct Multiline {
     family: Option<gpui::SharedString>,
-    height: Pixels,
+    code_height: Option<Pixels>,
     scroll: ScrollHandle,
     lines: Vec<SourceLine>,
     anchor: Option<usize>,
+}
+
+impl Multiline {
+    fn inset(&self) -> f32 {
+        if self.code_height.is_some() {
+            GUTTER
+        } else {
+            12.
+        }
+    }
 }
 
 struct SourceLine {
@@ -608,6 +620,7 @@ impl TextField {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let scroll = state.scroll.clone();
+        let viewport = scroll.bounds().size;
         let entity = cx.entity();
         let focus = self.focus.clone();
         let rows = self.value.bytes().filter(|&ch| ch == b'\n').count() + 1;
@@ -617,14 +630,20 @@ impl TextField {
             .map(|text| text.chars().count())
             .max()
             .unwrap_or_default();
-        div().child(
+        let code = state.code_height.is_some();
+        div().when(!code, |el| el.size_full()).child(
             div()
                 .id("multiline-input")
                 .track_focus(&self.focus)
                 .tab_index(0)
                 .overflow_scroll()
                 .track_scroll(&scroll)
-                .h(state.height)
+                .map(|input| match state.code_height {
+                    Some(height) => input
+                        .h(height)
+                        .focus(move |input| input.border_color(rgb(colors.accent))),
+                    None => input.h_full(),
+                })
                 .w_full()
                 .rounded(px(9.))
                 .border_1()
@@ -633,7 +652,6 @@ impl TextField {
                 .when_some(state.family.clone(), |input, family| {
                     input.font_family(family)
                 })
-                .focus(move |input| input.border_color(rgb(colors.accent)))
                 .on_key_down(cx.listener(Self::key))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -682,12 +700,19 @@ impl TextField {
                                 cx,
                             );
                             entity.update(cx, |field, cx| {
+                                if !code
+                                    && !field.value.is_empty()
+                                    && viewport != scroll.bounds().size
+                                {
+                                    field.follow_cursor();
+                                    cx.notify();
+                                }
                                 field.paint_multiline(bounds, &colors, window, cx)
                             });
                         },
                     )
                     .min_w_full()
-                    .w(px(GUTTER + 8.2 * longest as f32 + 14.))
+                    .w(px(state.inset() + 8.2 * longest as f32 + 14.))
                     .h(px(LINE_HEIGHT * rows as f32 + 16.)),
                 ),
         )
@@ -730,36 +755,42 @@ impl TextField {
                 };
                 let selection = range(&self.selection);
                 let marked = self.marked.as_ref().map(range);
-                let label = (row + 1).to_string();
-                let label_run = TextRun {
-                    len: label.len(),
-                    font: window.text_style().font(),
-                    color: rgb(colors.muted).into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let number =
-                    window
-                        .text_system()
-                        .shape_line(label.into(), px(11.), &[label_run], None);
-                let _ = number.paint(
-                    point(bounds.left() + px(GUTTER - 12.) - number.width, y),
-                    px(LINE_HEIGHT),
-                    window,
-                    cx,
-                );
+                if state.code_height.is_some() {
+                    let label = (row + 1).to_string();
+                    let label_run = TextRun {
+                        len: label.len(),
+                        font: window.text_style().font(),
+                        color: rgb(colors.muted).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let number =
+                        window
+                            .text_system()
+                            .shape_line(label.into(), px(11.), &[label_run], None);
+                    let _ = number.paint(
+                        point(bounds.left() + px(GUTTER - 12.) - number.width, y),
+                        px(LINE_HEIGHT),
+                        window,
+                        cx,
+                    );
+                }
                 let layout = paint_field(
                     FieldText {
                         value,
-                        placeholder: "",
+                        placeholder: if state.code_height.is_none() && self.value.is_empty() {
+                            "Type a message"
+                        } else {
+                            ""
+                        },
                         selection: &selection,
                         marked: marked.as_ref(),
                         reversed: self.reversed,
                     },
                     Bounds::new(
-                        point(bounds.left() + px(GUTTER), y),
-                        gpui::size(bounds.size.width - px(GUTTER), px(LINE_HEIGHT)),
+                        point(bounds.left() + px(state.inset()), y),
+                        gpui::size(bounds.size.width - px(state.inset()), px(LINE_HEIGHT)),
                     ),
                     Paint {
                         text: colors.text,
