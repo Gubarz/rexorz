@@ -214,6 +214,9 @@ action	settings	-	client.setting.terminal.typography.font	-	-	unresolved	registe
 action	settings	-	client.setting.terminal.typography.size	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_settings.py
 action	settings	-	client.setting.terminal.typography.style	-	-	unresolved	registered	terminal-settings	tests/desktop/render_options.py
 action	settings	-	client.setting.terminal.typography.line_height	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
+linux-action	settings	-	client.setting.terminal.permissions.clipboard_read	-	-	unresolved	registered	terminal	src/bin/desktop/terminal/terminal_pane/input.rs
+linux-action	settings	-	client.setting.terminal.selection.middle_click	-	-	unresolved	registered	terminal	src/bin/desktop/terminal/terminal_pane/input.rs
+linux-action	settings	-	client.setting.terminal.selection.trim_trailing_whitespace	-	-	unresolved	registered	terminal	src/bin/desktop/terminal/terminal_pane/input.rs
 action	settings	-	client.setting.terminal.advanced_fonts.character_spacing	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.advanced_fonts.ligatures	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.advanced_fonts.bold_italic	-	-	unresolved	registered	terminal-settings	tests/desktop/render_options.py

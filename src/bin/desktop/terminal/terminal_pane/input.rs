@@ -85,6 +85,13 @@ fn single_char(s: &str) -> Option<char> {
     chars.next().is_none().then_some(ch)
 }
 
+fn trim_single_line_paste(text: &mut String) {
+    let command = text.trim_end_matches([' ', '\t', '\n', '\r']);
+    if !command.contains(['\r', '\n']) {
+        text.truncate(command.len());
+    }
+}
+
 fn paste_needs_confirmation(text: &str, bracketed: bool) -> bool {
     text.chars().any(|ch| match ch {
         '\r' | '\n' => !bracketed,
@@ -93,8 +100,6 @@ fn paste_needs_confirmation(text: &str, bracketed: bool) -> bool {
     })
 }
 
-// GPUI exposes the logical key and typed text. Only a standard US layout has a
-// known ASCII-to-physical mapping. Other layouts still supply text for Rex bindings.
 pub(crate) fn us_base(ch: char) -> char {
     SHIFTED
         .find(ch)
@@ -145,6 +150,29 @@ pub(crate) fn event_key_code(stroke: &Keystroke, us: bool) -> String {
         let code = format!("numpad_{key}");
         if nonprinting_key(&code) {
             return code;
+        }
+    }
+    if let Some(name) = stroke.xkb_key_name {
+        let row: &[u8] = match &name[..2] {
+            b"AE" => b"1234567890-=",
+            b"AD" => b"qwertyuiop[]",
+            b"AC" => b"asdfghjkl;'",
+            b"AB" => b"zxcvbnm,./",
+            _ => b"",
+        };
+        if name[2].is_ascii_digit() && name[3].is_ascii_digit() {
+            let index = usize::from((name[2] - b'0') * 10 + name[3] - b'0');
+            if let Some(ch) = index.checked_sub(1).and_then(|index| row.get(index)) {
+                return key_code(&char::from(*ch).to_string(), true);
+            }
+        }
+        match &name {
+            b"TLDE" => return "backquote".into(),
+            b"BKSL" => return "backslash".into(),
+            b"LSGT" => return "intl_backslash".into(),
+            b"AB11" => return "intl_ro".into(),
+            b"AE13" => return "intl_yen".into(),
+            _ => {}
         }
     }
     key_code(&stroke.key, us)
@@ -567,7 +595,87 @@ impl TerminalPane {
         self.paste_text(text, window, cx);
     }
 
-    fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn answer_clipboard_query(
+        &mut self,
+        target: u8,
+        received: std::time::Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = |pane: &Self, window: &Window| {
+            !pane.read_only
+                && pane.visible
+                && pane.focus.is_focused(window)
+                && window.is_window_active()
+        };
+        let continuously_focused =
+            move |pane: &Self| pane.last_focus == Some(true) && pane.focus_changed_at <= received;
+        if self.clipboard_prompt || !focused(self, window) || !continuously_focused(self) {
+            return;
+        }
+        let policy = cx
+            .global::<crate::Preferences>()
+            .text(crate::settings::options::terminal::CLIPBOARD_READ);
+        let allow = policy == "allow";
+        let choice = (policy == "ask").then(|| {
+            window.prompt(
+                gpui::PromptLevel::Info,
+                "Allow this terminal program to read your clipboard?",
+                Some(&format!(
+                    "Host {} · pane {}",
+                    self.endpoint.socket.display(),
+                    self.endpoint.block
+                )),
+                &["Deny", "Allow Once"],
+                cx,
+            )
+        });
+        let prompted = choice.is_some();
+        self.clipboard_prompt = prompted;
+        cx.spawn_in(window, async move |pane, cx| {
+            let allowed = if let Some(choice) = choice {
+                choice.await == Ok(1)
+            } else {
+                allow
+            };
+            let _ = pane.update_in(cx, |pane, window, cx| {
+                pane.clipboard_prompt = false;
+                // The permission dialog takes focus and restores that same pane when dismissed.
+                if !focused(pane, window) || (!prompted && !continuously_focused(pane)) {
+                    return;
+                }
+                let text = if allowed {
+                    #[cfg(target_os = "linux")]
+                    let item = if target == b'p' {
+                        cx.read_from_primary()
+                    } else {
+                        cx.read_from_clipboard()
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let item = (target == b'c').then(|| cx.read_from_clipboard()).flatten();
+                    item.and_then(|item| item.text()).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                pane.send(
+                    Input::ClipboardReply {
+                        selection: target,
+                        text,
+                    },
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    fn paste_text(&mut self, mut text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if cx
+            .global::<crate::Preferences>()
+            .flag(crate::settings::options::terminal::TRIM_PASTE)
+        {
+            trim_single_line_paste(&mut text);
+        }
         if text.is_empty() || self.paste_pending {
             return;
         }
@@ -867,7 +975,14 @@ impl TerminalPane {
             }
             cx.notify();
         } else if event.button == MouseButton::Middle {
-            self.paste_primary(window, cx);
+            match cx
+                .global::<crate::Preferences>()
+                .text(crate::settings::options::terminal::MIDDLE_PASTE)
+            {
+                "clipboard" => self.paste_clipboard(window, cx),
+                "primary" => self.paste_primary(window, cx),
+                _ => (),
+            }
         }
     }
 
@@ -1146,6 +1261,7 @@ impl TerminalPane {
                 ),
                 ScrollDelta::Lines(delta) => (-delta.x, -delta.y, WheelDeltaMode::Line),
             };
+            self.clear_all_selection(cx);
             self.send(
                 Input::Wheel(WheelInput {
                     mods: modifiers(event.modifiers, window.capslock().on),
@@ -1168,6 +1284,7 @@ impl TerminalPane {
                 &mut self.input.alternate_wheel_remainder,
             );
             if rows != 0 {
+                self.clear_all_selection(cx);
                 let key = KeyInput::press(if rows < 0 { "arrow_up" } else { "arrow_down" });
                 for _ in 0..rows.unsigned_abs() {
                     self.send(Input::DirectKey(key.clone()), cx);
@@ -1426,6 +1543,41 @@ mod tests {
     }
 
     #[test]
+    fn physical_binding_and_text_are_distinct_on_an_azerty_keyboard() {
+        let stroke = Keystroke {
+            xkb_key_name: Some(*b"AD01"),
+            key: "a".into(),
+            key_char: Some("a".into()),
+            ..Keystroke::default()
+        };
+        assert_eq!(event_key_code(&stroke, false), "key_q");
+        let event = key_event(
+            &stroke,
+            Modifiers::default(),
+            false,
+            false,
+            KeyAction::Press,
+        );
+        assert_eq!(event.key, "key_q");
+        assert_eq!(event.text, "a");
+    }
+
+    #[test]
+    fn single_line_paste_preserves_leading_space_and_multiline_input() {
+        for (text, expected) in [
+            ("  cargo test  \r\n", "  cargo test"),
+            ("one\ntwo \n", "one\ntwo \n"),
+            ("\necho\n", "\necho\n"),
+            ("é \t", "é"),
+            ("  ", ""),
+        ] {
+            let mut text = text.to_owned();
+            trim_single_line_paste(&mut text);
+            assert_eq!(text, expected);
+        }
+    }
+
+    #[test]
     fn only_risky_terminal_text_requires_paste_confirmation() {
         for text in ["", "git status", "café\tΩ"] {
             assert!(!paste_needs_confirmation(text, false));
@@ -1555,6 +1707,7 @@ mod tests {
 
     fn stroke(key: &str, text: Option<&str>, modifiers: Modifiers) -> Keystroke {
         Keystroke {
+            xkb_key_name: None,
             is_keypad: false,
             key: key.into(),
             key_char: text.map(str::to_owned),

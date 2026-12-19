@@ -1545,6 +1545,7 @@ mod tests {
         ] {
             let stroke = Stroke::new(
                 &Keystroke {
+                    xkb_key_name: None,
                     is_keypad: native == "up",
                     key: native.into(),
                     ..Default::default()

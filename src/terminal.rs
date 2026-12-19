@@ -81,6 +81,19 @@ pub struct TerminalMirror {
     exit_code: Option<i64>,
     progress: Option<TerminalProgress>,
     output_revision: u64,
+    clipboard_query: Option<u8>,
+}
+
+fn clipboard_query_target(reply: &[u8]) -> Option<u8> {
+    let target = reply.strip_prefix(b"\x1b]52;")?;
+    let target = target
+        .strip_suffix(b";\x1b\\")
+        .or_else(|| target.strip_suffix(b";\x07"))?;
+    match target {
+        b"c" | b"" => Some(b'c'),
+        b"p" => Some(b'p'),
+        _ => None,
+    }
 }
 
 impl TerminalMirror {
@@ -94,8 +107,14 @@ impl TerminalMirror {
             exit_code: None,
             progress: None,
             output_revision: 0,
+            clipboard_query: None,
         }
     }
+    #[cfg(feature = "desktop")]
+    pub fn take_clipboard_query(&mut self) -> Option<u8> {
+        self.clipboard_query.take()
+    }
+
     pub fn is_ready(&self) -> bool {
         self.terminal.is_some()
     }
@@ -264,6 +283,7 @@ impl TerminalMirror {
                 #[cfg(feature = "desktop")]
                 let terminal = {
                     let mut terminal = terminal;
+                    terminal.observe_clipboard_queries()?;
                     inline_images::configure(&mut terminal)?;
                     terminal
                 };
@@ -288,6 +308,11 @@ impl TerminalMirror {
                     self.output_revision = self.output_revision.wrapping_add(1);
                     self.shell_context.write(term, bytes)?;
                     for event in term.events() {
+                        if let Event::PtyWrite(bytes) = &event
+                            && let Some(target) = clipboard_query_target(bytes)
+                        {
+                            self.clipboard_query = Some(target);
+                        }
                         if let Event::ProgressReport { state, progress } = event
                             && self.exit_code.is_none()
                         {
@@ -411,6 +436,28 @@ mod tests {
             assert_eq!(restored.scrollbar()?.total, plain.scrollbar()?.total);
             assert_eq!(restored.scrollbar()?.offset, plain.scrollbar()?.offset);
             assert!(snapshot::encode(restored)?.as_ref() == snapshot::encode(&plain)?.as_ref());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn replica_distinguishes_clipboard_queries_from_writes() -> Result<()> {
+        let mut term = Terminal::new(ghostty_vt::terminal::Options::default())?;
+        term.observe_clipboard_queries()?;
+        for (command, target) in [
+            (b"c;?".as_slice(), Some(b'c')),
+            (b"p;?", Some(b'p')),
+            (b"c;eA==", None),
+        ] {
+            for bytes in [b"\x1b]52;".as_slice(), command, b"\x07"] {
+                term.vt_write(bytes);
+            }
+            let events: Vec<_> = term.events().collect();
+            let result = events.iter().find_map(|event| match event {
+                Event::PtyWrite(bytes) => clipboard_query_target(bytes),
+                _ => None,
+            });
+            assert_eq!(result, target, "{events:?}");
         }
         Ok(())
     }

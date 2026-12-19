@@ -152,6 +152,7 @@ pub(crate) struct TerminalPane {
     pub(crate) selection: Option<(GridPoint, GridPoint)>,
     pub(crate) preedit: String,
     paste_pending: bool,
+    clipboard_prompt: bool,
     pub(crate) read_only: bool,
     pub(crate) visible: bool,
     pub(crate) output_watch: Arc<worker::OutputWatch>,
@@ -494,6 +495,10 @@ impl TerminalPane {
                                 pane.copied_at = Some(std::time::Instant::now());
                             }
                             Update::MouseClipboard(text) => pane.copy_mouse_selection(text, cx),
+                            Update::ClipboardQuery(target, received) => {
+                                pane.answer_clipboard_query(target, received, window, cx);
+                                return;
+                            }
                             Update::ProgramClipboard(text, received) => {
                                 if !pane.read_only
                                     && pane.visible
@@ -563,6 +568,7 @@ impl TerminalPane {
             selection: None,
             preedit: String::new(),
             paste_pending: false,
+            clipboard_prompt: false,
             read_only,
             visible: true,
             commands,

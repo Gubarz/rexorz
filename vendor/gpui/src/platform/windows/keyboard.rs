@@ -358,6 +358,7 @@ mod tests {
 
         // Normal case
         let keystroke = Keystroke {
+            xkb_key_name: None,
             is_keypad: false,
             modifiers: Modifiers::control(),
             key: "a".to_string(),
@@ -370,6 +371,7 @@ mod tests {
 
         // Shifted case, ctrl-$
         let keystroke = Keystroke {
+            xkb_key_name: None,
             is_keypad: false,
             modifiers: Modifiers::control(),
             key: "$".to_string(),
@@ -382,6 +384,7 @@ mod tests {
 
         // Shifted case, but shift is true
         let keystroke = Keystroke {
+            xkb_key_name: None,
             is_keypad: false,
             modifiers: Modifiers::control_shift(),
             key: "$".to_string(),
@@ -394,6 +397,7 @@ mod tests {
 
         // Windows style
         let keystroke = Keystroke {
+            xkb_key_name: None,
             is_keypad: false,
             modifiers: Modifiers::control_shift(),
             key: "4".to_string(),

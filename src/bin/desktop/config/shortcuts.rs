@@ -891,6 +891,7 @@ mod tests {
         let mut keys = Vec::new();
         let event = |key: &str| KeyDownEvent {
             keystroke: Keystroke {
+                xkb_key_name: None,
                 is_keypad: false,
                 modifiers: Default::default(),
                 key: key.into(),
@@ -918,6 +919,7 @@ mod tests {
         let mut keys = Vec::new();
         let event = |key: &str, modifiers| KeyDownEvent {
             keystroke: Keystroke {
+                xkb_key_name: None,
                 is_keypad: false,
                 modifiers,
                 key: key.into(),

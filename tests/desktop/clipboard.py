@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import signal
 import subprocess
@@ -337,6 +338,27 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
         expect_paste(external)
         print("PASS risky paste canceled and paste shortcut worked again", flush=True)
 
+        click(90, 145)
+        until("clipboard query source focus", lambda: focused() == source)
+        undimmed = backdrop()
+        receipt = directory / "clipboard-query-response"
+        send(
+            source,
+            shlex.join([sys.executable, str(script), "--query", str(receipt)]) + "\n",
+        )
+        until("clipboard read permission dialog", lambda: backdrop() != undimmed)
+        key("Tab")
+        key("Return")
+        until("approved clipboard query reply", receipt.exists)
+        assert (
+            receipt.read_bytes()
+            == b"\x1b]52;c;" + base64.b64encode(external.encode()) + b"\x1b\\"
+        )
+        print(
+            "PASS Allow Once returns the focused program its clipboard reply",
+            flush=True,
+        )
+
     click(90, 118)
     until("image target shell focused", lambda: focused() == source)
     source_image = Image.new("RGB", (3, 2), "#3169d2")
@@ -390,6 +412,22 @@ if __name__ == "__main__":
                     [str(image), actual.size, actual.convert("RGB").tobytes().hex()]
                 )
             )
+    elif sys.argv[1] == "--query":
+        old = termios.tcgetattr(0)
+        try:
+            tty.setraw(0)
+            os.write(1, b"\x1b]52;c;?\x07")
+            response = bytearray()
+            deadline = time.monotonic() + 8
+            while not response.endswith(b"\x1b\\"):
+                if not select.select(
+                    [0], [], [], max(0.0, deadline - time.monotonic())
+                )[0]:
+                    break
+                response.extend(os.read(0, 4096))
+            Path(sys.argv[2]).write_bytes(response)
+        finally:
+            termios.tcsetattr(0, termios.TCSANOW, old)
     elif sys.argv[1] == "--osc":
         payload = base64.b64encode(sys.argv[2].encode() * int(sys.argv[4]))
         os.write(1, b"\x1b[?1049h")
