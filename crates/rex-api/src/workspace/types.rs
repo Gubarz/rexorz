@@ -206,10 +206,24 @@ pub struct WorkspaceBlock {
     pub flavor: String,
     #[serde(default)]
     pub ui: Option<Vec<String>>,
+    #[serde(default)]
+    pub availability: Option<BlockAvailability>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct BlockAvailability {
+    pub state: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub message: String,
 }
 
 impl WorkspaceBlock {
     pub fn is_terminal(&self) -> bool {
+        if self.availability.is_some() {
+            return false;
+        }
         self.ui.as_ref().map_or_else(
             || self.creator_name == "com.superlogical.terminal",
             |kinds| kinds.iter().any(|kind| kind == "terminal"),
@@ -338,6 +352,7 @@ pub enum WorkspaceAction {
         block_id: String,
         direction: Direction,
         flavor: String,
+        options: serde_json::Map<String, serde_json::Value>,
     },
     ResizeSplit {
         direction: Direction,

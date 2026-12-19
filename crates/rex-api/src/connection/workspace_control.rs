@@ -117,6 +117,7 @@ pub struct TerminalClipboardWrite {
     pub session: String,
     pub block: String,
     content: ClipboardContent,
+    builtin_terminal: bool,
     received: std::time::Instant,
 }
 
@@ -135,10 +136,7 @@ impl TerminalClipboardWrite {
         let session = &envelope["payload"];
         let event = &session["event"];
         let block = &event["payload"];
-        if event["type"] != "block_event"
-            || block["creator_name"] != "com.superlogical.terminal"
-            || block["name"] != "clipboard_written"
-        {
+        if event["type"] != "block_event" || block["name"] != "clipboard_written" {
             return None;
         }
         let data = &block["payload"];
@@ -167,6 +165,7 @@ impl TerminalClipboardWrite {
             session: session["session_id"].as_str()?.to_owned(),
             block: block["block_id"].as_str()?.to_owned(),
             content,
+            builtin_terminal: block["creator_name"] == "com.superlogical.terminal",
             received: std::time::Instant::now(),
         })
     }
@@ -210,15 +209,22 @@ impl TerminalClipboardEvents {
         let mut text = String::new();
         loop {
             let (result, reply) = oneshot::channel();
+            let mut payload = json!({
+                "session_id": write.session, "block_id": write.block,
+                "args": {"id":id, "offset":text.len(), "max_bytes": 256 * 1024},
+            });
+            let method = if write.builtin_terminal {
+                "com.superlogical.terminal.clipboard_read"
+            } else {
+                payload["method"] = json!("clipboard_read");
+                "block.method"
+            };
             self.requests
                 .upgrade()?
                 .send(Outgoing::TrackedRequest {
                     id: format!("clipboard-{}", uuid::Uuid::new_v4()),
-                    method: "com.superlogical.terminal.clipboard_read",
-                    payload: json!({
-                        "session_id": write.session, "block_id": write.block,
-                        "args": {"id":id, "offset":text.len(), "max_bytes": 256 * 1024},
-                    }),
+                    method,
+                    payload,
                     result: TrackedReply::Payload(result),
                 })
                 .ok()?;

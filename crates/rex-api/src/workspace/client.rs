@@ -37,6 +37,7 @@ pub struct Workspace {
     next_id: u64,
     pub(super) pending: Pending,
     catalog_at: u64,
+    creators_generation: u64,
     keymap_at: u64,
     pub(super) key_defaults: Option<Value>,
     server_keymap: Option<bool>,
@@ -80,6 +81,7 @@ impl Workspace {
             next_id: 0,
             pending: Pending::default(),
             catalog_at: 0,
+            creators_generation: 0,
             keymap_at: 0,
             key_defaults: None,
             server_keymap: None,
@@ -182,17 +184,7 @@ impl Workspace {
                 if version {
                     workspace.state.server.build = serde_json::from_value(value).ok();
                 } else {
-                    workspace.state.block_flavors = session_layout::flavor_names(&value);
-                    workspace.state.supports_terminal_env =
-                        session_layout::supports_terminal_env(&value);
-                    workspace.resume_available = workspace.state.server.supports_program_resume()
-                        && value["creators"].as_array().is_some_and(|creators| {
-                            creators.iter().any(|creator| {
-                                creator["name"] == "com.superlogical.terminal"
-                                    && creator["api"]["methods"]["program_resume_records"]
-                                        .is_object()
-                            })
-                        });
+                    workspace.update_creators(&value);
                 }
                 Ok(())
             },
@@ -201,6 +193,20 @@ impl Workspace {
         self.state.server.same_account_server_peer = local.await?;
         self.bootstrap_pending = false;
         self.refresh().await
+    }
+
+    fn update_creators(&mut self, value: &Value) {
+        self.creators_generation = value["generation"].as_u64().unwrap_or_default();
+        self.state.terminal_plugins = session_layout::terminal_plugins(value);
+        self.state.block_flavors = session_layout::flavor_names(value);
+        self.state.supports_terminal_env = session_layout::supports_terminal_env(value);
+        self.resume_available = self.state.server.supports_program_resume()
+            && value["creators"].as_array().is_some_and(|creators| {
+                creators.iter().any(|creator| {
+                    creator["name"] == "com.superlogical.terminal"
+                        && creator["api"]["methods"]["program_resume_records"].is_object()
+                })
+            });
     }
 
     pub fn enable_prompts(
@@ -626,8 +632,10 @@ impl Workspace {
             && self.pending.block_events.is_empty()
             && self.pending.terminal_exits.is_empty()
             && self.pending.catalog_seq <= self.catalog_at
+            && self.pending.changed_block_sessions.is_empty()
             && !self.view_dirty()
             && !self.keys_dirty()
+            && self.pending.creators_generation <= self.creators_generation
             && (self.bootstrap_pending
                 || !self.other_views_dirty()
                     && !self.metadata_dirty()
@@ -680,6 +688,22 @@ impl Workspace {
     /// and choose a surviving session, including the empty-server case.
     pub(super) async fn reconcile(&mut self, mut list: bool, mut read_view: bool) -> Result<()> {
         for pass in 0..4 {
+            for session in std::mem::take(&mut self.pending.changed_block_sessions) {
+                if self
+                    .state
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.session_id == session)
+                {
+                    read_view = true;
+                } else {
+                    self.state.other_views.remove(&session);
+                }
+            }
+            if self.pending.creators_generation > self.creators_generation {
+                let (_, creators) = self.rpc("block_creator.list", json!({})).await?;
+                self.update_creators(&creators);
+            }
             if list || self.pending.catalog_seq > self.catalog_at {
                 let (seq, mut response) = self.rpc("session.list", json!({})).await?;
                 let active_removed = self.state.replace_sessions(sessions(&mut response)?);
@@ -1378,9 +1402,14 @@ impl Workspace {
                 block_id,
                 direction,
                 flavor,
+                options,
             } => (
                 "session.new_split",
-                split_payload(&block_id, direction, json!({"block":{"flavor":flavor}})),
+                split_payload(
+                    &block_id,
+                    direction,
+                    json!({"block":{"flavor":flavor,"options":options}}),
+                ),
             ),
             ResizeSplit {
                 direction,

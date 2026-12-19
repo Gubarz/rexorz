@@ -1221,7 +1221,14 @@ impl WorkspaceUi {
                         .bg(gpui::rgba((header_color << 8) | u32::from(header_alpha)))
                 },
             );
-        if block.creator_name == "com.superlogical.onboarding" {
+        if let Some(status) = &block.availability {
+            let message = [&status.message, &status.reason, &status.state]
+                .into_iter()
+                .find(|text| !text.is_empty())
+                .cloned()
+                .unwrap_or_default();
+            body = body.child(div().p_2().text_color(rgb(c.muted)).child(message));
+        } else if block.creator_name == "com.superlogical.onboarding" {
             body = body.child(self.onboarding_pane(block, c, cx));
         } else if block.creator_name == "com.superlogical.tunnel"
             && let Some(view) = self

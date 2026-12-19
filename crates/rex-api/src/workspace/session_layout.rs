@@ -454,3 +454,62 @@ pub(super) fn flavor_names(creators: &Value) -> HashSet<String> {
         .filter_map(|flavor| flavor["flavor"].as_str().map(str::to_owned))
         .collect()
 }
+
+pub(super) fn terminal_plugins(
+    creators: &Value,
+) -> std::collections::BTreeMap<String, super::state::TerminalPluginFlavor> {
+    creators["creators"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|creator| {
+            creator["availability"].is_null() && creator["name"] != "com.superlogical.terminal"
+        })
+        .filter_map(|creator| creator["flavors"].as_array())
+        .flatten()
+        .filter(|flavor| {
+            flavor["ui"]
+                .as_array()
+                .is_some_and(|ui| ui.iter().any(|entry| entry == "terminal"))
+        })
+        .filter_map(|flavor| {
+            let id = flavor["flavor"].as_str()?;
+            Some((
+                id.to_owned(),
+                super::state::TerminalPluginFlavor {
+                    title: flavor["title"].as_str().unwrap_or(id).to_owned(),
+                    required_options: flavor["options_schema"]["required"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|entry| entry.as_str().map(str::to_owned))
+                        .collect(),
+                },
+            ))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod plugin_tests {
+    use super::terminal_plugins;
+    use serde_json::json;
+
+    #[test]
+    fn palette_lists_available_terminal_flavors_and_their_required_options() {
+        let creators = json!({"creators":[
+            {"name":"com.superlogical.terminal","flavors":[{"flavor":"shell","ui":["terminal"]}]},
+            {"name":"com.superlogical.fs","flavors":[
+                {"flavor":"com.superlogical.fs.fs"},
+                {"flavor":"com.superlogical.fs.browser","title":"File Browser","ui":["terminal"]}]},
+            {"name":"test.plugin","flavors":[{"flavor":"test.editor","ui":["future","terminal"],
+                "options_schema":{"required":["file"]}}]},
+            {"name":"test.offline","availability":{"state":"unavailable"},"flavors":[
+                {"flavor":"offline.editor","ui":["terminal"]}]}
+        ]});
+        let plugins = terminal_plugins(&creators);
+        assert_eq!(plugins.len(), 2);
+        assert_eq!(plugins["com.superlogical.fs.browser"].title, "File Browser");
+        assert_eq!(plugins["test.editor"].required_options, ["file"]);
+    }
+}

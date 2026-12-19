@@ -392,6 +392,10 @@ pub(crate) fn keymap_request(preset: KeybindPreset) -> Value {
                 }),
                 vec!["id"],
             )),
+            "rexorz.block.split" => Some((
+                json!({"flavor":{"type":"string"},"options":{"type":"object"}}),
+                vec!["flavor"],
+            )),
             "client.url.open" => Some((
                 json!({
                     "url": {"type": "string", "minLength": 1},
@@ -692,6 +696,7 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
     documented.insert("client.browser.open");
     documented.insert("client.url.open");
     documented.insert("rexorz.browser.split");
+    documented.insert("rexorz.block.split");
     documented.insert(crate::settings::options::appearance::SIDEBAR_STATE);
     documented.insert(crate::settings::options::appearance::UNDO_CLOSE_ENABLED);
     documented.insert(crate::settings::options::appearance::UNDO_CLOSE_SECONDS);

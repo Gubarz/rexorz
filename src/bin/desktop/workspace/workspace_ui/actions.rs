@@ -137,6 +137,17 @@ impl WorkspaceUi {
             "pane.send_key" => editable && terminal && self.copy_input.is_none(),
             "client.url.open" => editable,
             "client.browser.open" => editable && pane,
+            "rexorz.block.split" => {
+                editable
+                    && pane
+                    && args["flavor"].as_str().is_some_and(|flavor| {
+                        self.connection
+                            .session
+                            .state
+                            .as_ref()
+                            .is_some_and(|state| state.terminal_plugins.contains_key(flavor))
+                    })
+            }
             "rexorz.browser.split" => {
                 editable
                     && pane
@@ -391,7 +402,24 @@ impl WorkspaceUi {
                 block_id: pane_id,
                 direction: Direction::Right,
                 flavor: super::browser::FLAVOR.into(),
+                options: Default::default(),
             },
+            "rexorz.block.split" => {
+                let Some(flavor) = args["flavor"].as_str() else {
+                    return;
+                };
+                let options = match args.get("options") {
+                    Some(Value::Object(options)) => options.clone(),
+                    Some(_) => return,
+                    None => Default::default(),
+                };
+                WorkspaceAction::SplitBlock {
+                    block_id: pane_id,
+                    direction: Direction::Right,
+                    flavor: flavor.to_owned(),
+                    options,
+                }
+            }
             "client.browser.open" => {
                 let address = args["url"].as_str();
                 if address.is_none() && origin != "api" {
