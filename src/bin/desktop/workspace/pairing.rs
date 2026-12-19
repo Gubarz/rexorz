@@ -444,6 +444,15 @@ fn close_enrollment(socket: PathBuf, executor: &gpui::BackgroundExecutor) {
         .detach();
 }
 
+pub(crate) const APP_STORE: &str = "https://apps.apple.com/app/id6813649254";
+
+pub(crate) fn app_store_qr() -> impl IntoElement {
+    static CODE: std::sync::LazyLock<QrCode> = std::sync::LazyLock::new(|| {
+        QrCode::encode_text(APP_STORE, QrCodeEcc::Medium).expect("App Store URL fits a QR code")
+    });
+    qr_code(CODE.clone())
+}
+
 fn qr_code(code: QrCode) -> impl IntoElement {
     let width = code.size() + 8;
     let cell = (244 / width).max(1);

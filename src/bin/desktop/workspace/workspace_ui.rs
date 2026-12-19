@@ -100,6 +100,7 @@ pub(crate) struct WorkspaceUi {
     external_call: Option<rex_api::prompt::PerformRequest>,
     picker: Option<Picker>,
     downloads: file_actions::PendingDownloads,
+    pub(crate) first_launch: bool,
     context_menu: Option<context_menu::ContextMenu>,
     navigation_history: navigation_history::History,
     copy_input: Option<copy_keys::CopyInput>,
@@ -243,6 +244,7 @@ impl WorkspaceUi {
             external_call: None,
             picker: None,
             downloads: Default::default(),
+            first_launch: false,
             context_menu: None,
             navigation_history: Default::default(),
             copy_input: None,
@@ -297,6 +299,9 @@ impl WorkspaceUi {
                 self.record_navigation();
                 let targets = std::mem::take(&mut self.pending_targets);
                 self.open_targets(targets, window, cx);
+                if std::mem::take(&mut self.first_launch) {
+                    self.first_run_tour(cx);
+                }
             }
             WorkspaceUpdate::Snapshot(state) => {
                 self.prune_manual_splits(&state);
@@ -1135,11 +1140,7 @@ impl WorkspaceUi {
             self.tab_hints.clear();
             cx.notify();
         }
-        if event.keystroke.key == "escape"
-            && (pane_drag::PaneDrag::active(cx).is_some()
-                || tabs::TabDrag::active(cx).is_some()
-                || tabs::session_drag_active(cx))
-        {
+        if event.keystroke.key == "escape" && cx.has_active_drag() {
             cx.stop_active_drag(window);
             cx.stop_propagation();
             return;
@@ -1148,7 +1149,7 @@ impl WorkspaceUi {
             self.picker_key(event, window, cx);
             return;
         }
-        if self.context_menu_key(event, window, cx) {
+        if self.context_menu_key(event, window, cx) || self.onboarding_key(event, cx) {
             cx.stop_propagation();
             return;
         }

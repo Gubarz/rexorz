@@ -939,6 +939,33 @@ impl TerminalPane {
                 cx,
             )
         {
+            if !self.read_only && self.frame.as_ref().is_some_and(|frame| frame.at_live_edge) {
+                // Rex resolves the OSC 8 URL at the live cell on Ctrl+left release.
+                let mods = Modifiers {
+                    control: true,
+                    ..Default::default()
+                };
+                self.input.mouse_buttons.push(MouseButton::Left);
+                self.mouse_event(
+                    event.position,
+                    Some(MouseButton::Left),
+                    mods,
+                    MouseAction::Press,
+                    window,
+                    cx,
+                );
+                self.input
+                    .mouse_buttons
+                    .retain(|button| *button != MouseButton::Left);
+                self.mouse_event(
+                    event.position,
+                    Some(MouseButton::Left),
+                    mods,
+                    MouseAction::Release,
+                    window,
+                    cx,
+                );
+            }
             cx.stop_propagation();
             return;
         }

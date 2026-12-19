@@ -684,7 +684,27 @@ impl Settings {
             });
         }
         if group == "remote_hosts" {
-            list = list.child(self.agent_status_row(c, cx));
+            use crate::workspace::pairing;
+            list = list.child(self.agent_status_row(c, cx)).child(
+                Self::section("Install Rex on Other Devices")
+                    .child(Self::button(
+                        "server-install-guide",
+                        "Set Up a New Server…",
+                        false,
+                        c,
+                        cx,
+                        |_, cx| cx.open_url("https://www.superlogical.com/rex/docs/installation"),
+                    ))
+                    .child(Self::button(
+                        "ios-app-store",
+                        "Get Rex for iPhone or iPad",
+                        false,
+                        c,
+                        cx,
+                        |_, cx| cx.open_url(pairing::APP_STORE),
+                    ))
+                    .child(pairing::app_store_qr()),
+            );
         }
         list
     }

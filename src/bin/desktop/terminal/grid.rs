@@ -572,7 +572,9 @@ impl GridRenderer {
         }
         let cursor = snapshot.cursor()?;
         let mouse_motion = terminal.mode(Mode::ANY_MOUSE)?;
+        let scrollbar = terminal.scrollbar()?;
         let frame = GridFrame {
+            at_live_edge: scrollbar.offset + scrollbar.len >= scrollbar.total,
             images: self.images.capture(terminal, &snapshot).unwrap_or_default(),
             overscan: None,
             scroll_fraction: 0.,
@@ -609,6 +611,7 @@ impl GridRenderer {
 
 #[derive(Clone, Debug)]
 pub struct GridFrame {
+    pub(crate) at_live_edge: bool,
     images: images::ImageFrame,
     overscan: Option<Arc<GridRow>>,
     pub scroll_fraction: f32,

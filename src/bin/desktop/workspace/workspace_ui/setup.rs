@@ -1,7 +1,260 @@
 use super::*;
 use rex_api::workspace::LayoutAction;
 
+const ONBOARDING_STEPS: [&str; 6] = [
+    "welcome",
+    "styling",
+    "integrations",
+    "migrate",
+    "pair",
+    "finish",
+];
+
+struct ShellProfile {
+    name: String,
+    command: Vec<String>,
+}
+
+fn shell_profiles(prefs: &Preferences, local: bool) -> Vec<ShellProfile> {
+    let mut profiles = std::collections::BTreeMap::new();
+    if local {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            static DISCOVERED: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+            for path in DISCOVERED.get_or_init(|| {
+                let shells = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+                shells
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| line.starts_with('/'))
+                    .map(PathBuf::from)
+                    .chain(std::env::var_os("SHELL").map(PathBuf::from))
+                    .filter(|path| {
+                        path.is_absolute()
+                            && path
+                                .metadata()
+                                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                    })
+                    .collect()
+            }) {
+                if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                    profiles.insert(name.to_owned(), vec![path.to_string_lossy().into_owned()]);
+                }
+            }
+        }
+        #[cfg(windows)]
+        for (name, shell) in [
+            ("Command Prompt", "cmd.exe"),
+            ("PowerShell", "powershell.exe"),
+            ("Windows Subsystem for Linux", "wsl.exe"),
+        ] {
+            profiles.insert(name.into(), vec![shell.into()]);
+        }
+    }
+    if let Some(entries) = prefs
+        .value(crate::settings::options::terminal::SHELL_PROFILES)
+        .as_array()
+    {
+        for entry in entries.iter().filter_map(Value::as_str) {
+            let (name, command) = entry.split_once('=').unwrap_or((entry, entry));
+            if let Some(argv) = shlex::split(command.trim()).filter(|v| !v.is_empty())
+                && !name.trim().is_empty()
+            {
+                profiles.insert(name.trim().into(), argv);
+            }
+        }
+    }
+    profiles
+        .into_iter()
+        .map(|(name, command)| ShellProfile { name, command })
+        .collect()
+}
+
 impl WorkspaceUi {
+    pub(super) fn first_run_tour(&mut self, cx: &mut Context<Self>) {
+        if !self.connection.identity.is_local() || self.connection.identity.read_only {
+            return;
+        }
+        let Ok(path) = crate::config::config_file::path("onboarding-seen") else {
+            return;
+        };
+        let Some(parent) = path.parent() else { return };
+        if std::fs::create_dir_all(parent).is_ok() && std::fs::File::create_new(path).is_ok() {
+            self.send(WorkspaceAction::Layout(LayoutAction::Onboarding), cx);
+        }
+    }
+
+    pub(super) fn choose_shell(
+        &mut self,
+        action: &str,
+        args: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let profiles = shell_profiles(
+            cx.global::<Preferences>(),
+            self.connection.identity.is_local(),
+        );
+        if action == "client.shells.list" {
+            if let (Some(request), Some(commands)) = (
+                self.external_call.take(),
+                self.connection.session.commands.as_ref(),
+            ) {
+                let shells: Vec<_> = profiles
+                    .iter()
+                    .map(|p| json!({"name":p.name,"command":p.command}))
+                    .collect();
+                let _ = commands.reply_perform(request.call_id, Ok(json!({"shells":shells})));
+            } else {
+                self.connection_notice(
+                    Some(
+                        profiles
+                            .iter()
+                            .map(|p| p.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    ),
+                    cx,
+                );
+            }
+            return;
+        }
+        if let Some(name) = args.get("shell") {
+            if let Some(profile) = profiles.into_iter().find(|p| name == p.name.as_str()) {
+                self.send(
+                    WorkspaceAction::WithStartupCommand(
+                        Box::new(WorkspaceAction::NewWindow),
+                        profile.command,
+                    ),
+                    cx,
+                );
+            } else {
+                if let (Some(r), Some(c)) = (
+                    self.external_call.take(),
+                    self.connection.session.commands.as_ref(),
+                ) {
+                    let _ =
+                        c.reply_perform(r.call_id, Err(("invalid_args", "Unknown shell profile")));
+                }
+                self.connection_notice(Some("Unknown shell profile".into()), cx);
+            }
+            return;
+        }
+        if profiles.is_empty() {
+            self.open_option(
+                crate::settings::options::find(crate::settings::options::terminal::SHELL_PROFILES)
+                    .unwrap(),
+                window,
+                cx,
+            );
+            return;
+        }
+        let labels: Vec<_> = std::iter::once("Cancel")
+            .chain(profiles.iter().map(|p| p.name.as_str()))
+            .collect();
+        let choice = window.prompt(
+            gpui::PromptLevel::Info,
+            "New Tab with Shell",
+            None,
+            &labels,
+            cx,
+        );
+        let origin = self.connection.identity.id;
+        let session = self
+            .connection
+            .session
+            .state
+            .as_ref()
+            .and_then(|s| s.view.as_ref())
+            .map(|v| v.session_id.clone());
+        let pending = self
+            .external_call
+            .take()
+            .zip(self.connection.session.commands.clone());
+        cx.spawn_in(window, async move |view, cx| {
+            let index = choice.await.ok().and_then(|i| i.checked_sub(1));
+            let _ = view.update_in(cx, |ui, _, cx| {
+                let profile = index.and_then(|i| profiles.into_iter().nth(i));
+                if let Some(profile) = profile.filter(|_| {
+                    ui.connection.identity.id == origin
+                        && ui
+                            .connection
+                            .session
+                            .state
+                            .as_ref()
+                            .and_then(|s| s.view.as_ref())
+                            .map(|v| &v.session_id)
+                            == session.as_ref()
+                }) {
+                    let action = WorkspaceAction::WithStartupCommand(
+                        Box::new(WorkspaceAction::NewWindow),
+                        profile.command,
+                    );
+                    if let Some((request, commands)) = pending {
+                        let _ = commands.perform_action(request, action);
+                    } else {
+                        ui.send(action, cx);
+                    }
+                } else if let Some((request, commands)) = pending {
+                    let _ = commands.reply_perform(
+                        request.call_id,
+                        Err(("cancelled", "Shell selection cancelled")),
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn onboarding_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let mods = event.keystroke.modifiers;
+        if self.connection.identity.read_only || mods.control || mods.platform || mods.alt {
+            return false;
+        }
+        let forward = match event.keystroke.key.as_str() {
+            "right" | "down" if !mods.shift => true,
+            "left" | "up" if !mods.shift => false,
+            "space" => !mods.shift,
+            _ => return false,
+        };
+        let Some(block) = self.active_id() else {
+            return false;
+        };
+        if !self.tab().is_some_and(|tab| {
+            Self::blocks(tab).iter().any(|(b, _)| {
+                b.block_id == block && b.creator_name == "com.superlogical.onboarding"
+            })
+        }) {
+            return false;
+        }
+        let step = self
+            .connection
+            .session
+            .state
+            .as_ref()
+            .map_or("", |s| s.onboarding_step(block));
+        let index = ONBOARDING_STEPS
+            .iter()
+            .position(|s| *s == step)
+            .unwrap_or(0);
+        let next = if forward {
+            index.checked_add(1)
+        } else {
+            index.checked_sub(1)
+        };
+        if let Some(step) = next.and_then(|i| ONBOARDING_STEPS.get(i)) {
+            self.send(
+                WorkspaceAction::Layout(LayoutAction::OnboardingStep {
+                    block: block.to_owned(),
+                    step: (*step).into(),
+                }),
+                cx,
+            );
+        }
+        true
+    }
+
     pub(super) fn detach_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tab() {
             self.detach_tab_by_id(&tab.window_id.clone(), window, cx);
@@ -114,7 +367,7 @@ impl WorkspaceUi {
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let steps = ["welcome", "styling", "integrations", "migrate", "finish"];
+        let steps = ONBOARDING_STEPS;
         let step = self
             .connection
             .session
@@ -140,6 +393,12 @@ impl WorkspaceUi {
                 "Copy a migration prompt for your agent. Review the suggested bindings before applying them.",
                 "copy_migration",
                 "Copy Migration Prompt",
+            ),
+            "pair" => (
+                "Use Rex on iPhone or iPad",
+                "Scan to install Rex, then pair your device with this server.",
+                "client.pair_device",
+                "Pair a Device…",
             ),
             "finish" => (
                 "Ready to use Rexorz",
@@ -174,11 +433,17 @@ impl WorkspaceUi {
                     .text_color(rgb(c.muted))
                     .child(description),
             );
-        if !action.is_empty() && !self.connection.identity.read_only {
+        if steps[index] == "pair" {
+            card = card.child(crate::workspace::pairing::app_store_qr());
+        }
+        if !action.is_empty()
+            && !self.connection.identity.read_only
+            && (action != "client.pair_device" || self.can(action, &Value::Null))
+        {
             card = card.child(div().id("onboarding-primary").cursor_pointer().rounded_md().bg(rgb(c.selected)).px_3().py_2().child(caption)
                 .on_click(cx.listener(move |ui,_,window,cx| {
                     if action == "copy_migration" {
-                        cx.write_to_clipboard(ClipboardItem::new_string("Review my existing terminal shortcuts and suggest equivalent Rex key bindings. Run `rex skill show` to learn how Rex is configured. Show the proposed changes before editing my configuration.".into()));
+                        cx.write_to_clipboard(ClipboardItem::new_string("Review my installed terminal and multiplexer configurations (Windows Terminal, WezTerm, Alacritty, Ghostty, kitty, tmux, or Zellij). Run `rex skill show`, then propose equivalent Rex settings and key bindings for my init.lua. Preserve my existing Rex customizations and show me the changes.".into()));
                     } else { ui.act(action,&Value::Null,window,cx); }
                 })));
         }

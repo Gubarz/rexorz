@@ -548,11 +548,13 @@ fn main() -> Result<()> {
                     },
                 )
             });
+            let first_launch = !explicit && first.is_none() && !awaiting_takeover;
             open_started_workspace(socket.clone(), args.read_only, None, work, first, cx).and_then(
                 |handle| {
                     if !targets.is_empty() {
                         handle.update(cx, |ui, window, cx| ui.open_targets(targets, window, cx))?;
                     }
+                    handle.update(cx, |ui, _, _| ui.first_launch = first_launch)?;
                     for saved in previous {
                         let work = WorkspaceWorker::start(
                             socket.clone(),

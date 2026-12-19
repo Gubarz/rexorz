@@ -396,6 +396,9 @@ pub(crate) fn keymap_request(preset: KeybindPreset) -> Value {
                 json!({"flavor":{"type":"string"},"options":{"type":"object"}}),
                 vec!["flavor"],
             )),
+            "client.tab.new.shell" => {
+                Some((json!({"shell":{"type":"string","minLength":1}}), vec![]))
+            }
             "client.url.open" => Some((
                 json!({
                     "url": {"type": "string", "minLength": 1},
