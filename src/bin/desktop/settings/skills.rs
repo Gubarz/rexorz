@@ -1,30 +1,26 @@
 use super::*;
-use crate::config::agent_integrations::{self, Agent, Operation as Integration};
+use crate::config::agent_integrations::{self, Agent, Operation as Integration, SkillGroup};
 use crate::config::agent_skills::Operation;
 
 #[derive(Default)]
 pub(super) struct State {
     pub(super) report: Option<serde_json::Value>,
     pub(super) busy: bool,
-    pub(super) agents: Vec<Agent>,
+    pub(super) groups: Vec<SkillGroup>,
     pub(super) integrating: bool,
     pub(super) integration_error: Option<String>,
 }
 
-impl State {
+impl SkillGroup {
     pub(super) fn shared_notice(&self) -> Option<String> {
-        let names: Vec<_> = self
-            .agents
-            .iter()
-            .filter(|a| a.shared())
-            .map(Agent::name)
-            .collect();
-        (names.len() > 1).then(|| format!(
-            "{} share a skill. Installing or removing it and changing automatic session naming affect all of them.",
-            names.join(", ")
+        (self.agents.len() > 1).then(|| format!(
+            "{} share one Rex skill and one naming setting. Installing or removing the skill affects the whole group.",
+            self.names()
         ))
     }
+}
 
+impl State {
     pub(super) fn summary(&self) -> (bool, bool, &'static str) {
         let Some(report) = &self.report else {
             return (
@@ -75,32 +71,26 @@ pub(super) fn integration_label(agent: &Agent) -> String {
 
 pub(super) fn integration_controls(
     agent: &Agent,
-) -> Vec<(&'static str, Option<bool>, Integration)> {
+    shared: bool,
+) -> Vec<(&'static str, Integration)> {
     let mut controls = Vec::new();
-    let setup = |session_naming| Integration::Setup {
-        id: agent.id.clone(),
-        session_naming,
-    };
-    if agent.can_setup() && agent.detected {
-        if !agent.current() {
-            let label = if agent.installed() {
-                "Update"
-            } else {
-                "Install"
-            };
-            controls.push((label, None, setup(None)));
-        } else if let Some(enabled) = agent.session_naming {
-            controls.push((
-                "Automatic Session Naming",
-                Some(enabled),
-                setup(Some(!enabled)),
-            ));
-        }
+    if agent.can_setup() && agent.detected && !agent.current() {
+        let label = if agent.installed() {
+            "Update"
+        } else {
+            "Install"
+        };
+        controls.push((
+            label,
+            Integration::Setup {
+                ids: vec![agent.id.clone()],
+                session_naming: None,
+            },
+        ));
     }
-    if agent.installed() && (agent.detected || !agent.shared()) {
+    if agent.installed() && (agent.detected || !shared) {
         controls.push((
             "Remove",
-            None,
             Integration::Remove {
                 id: agent.id.clone(),
             },
@@ -132,9 +122,9 @@ impl Settings {
             }
         });
         cx.spawn(async move |view, cx| {
-            let (agents, error) = task.await;
+            let (groups, error) = task.await;
             let _ = view.update(cx, |view, cx| {
-                view.skills.agents = agents;
+                view.skills.groups = groups;
                 view.skills.integration_error = error;
                 view.skills.integrating = false;
                 cx.notify();
@@ -165,40 +155,37 @@ impl Settings {
         }
         page = page
             .child(heading)
-            .children(self.skills.integration_error.clone())
-            .when_some(self.skills.shared_notice(), |page, notice| {
-                page.child(div().text_color(rgb(c.muted)).text_sm().child(notice))
-            });
-        for agent in &self.skills.agents {
-            let mut buttons = div().flex().items_center().gap(px(6.));
-            let mut naming = None;
-            for (label, checked, operation) in integration_controls(agent) {
-                let id = format!("{}-{label}", agent.id);
-                let activate = move |view: &mut Self, cx: &mut Context<Self>| {
-                    view.run_integration(operation.clone(), cx)
-                };
-                if let Some(enabled) = checked {
-                    naming = Some(Self::list_button(
-                        id,
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(label)
-                            .child(Self::switch(enabled, c)),
-                        c,
-                        cx,
-                        activate,
-                    ));
-                } else {
-                    buttons = buttons.child(Self::button(id, label, false, c, cx, activate));
-                }
+            .children(self.skills.integration_error.clone());
+        for group in &self.skills.groups {
+            let mut rows = Self::list_group(c);
+            if let Some(notice) = group.shared_notice() {
+                page = page.child(div().text_color(rgb(c.muted)).text_sm().child(notice));
             }
-            let mut rows =
-                Self::list_group(c).child(Self::value_row(integration_label(agent), buttons));
-            if let Some(naming) = naming {
-                rows = rows.child(naming);
+            for agent in &group.agents {
+                let mut buttons = div().flex().items_center().gap(px(6.));
+                for (label, operation) in integration_controls(agent, group.agents.len() > 1) {
+                    let id = format!("{}-{label}", agent.id);
+                    buttons =
+                        buttons.child(Self::button(id, label, false, c, cx, move |view, cx| {
+                            view.run_integration(operation.clone(), cx)
+                        }));
+                }
+                rows = rows.child(Self::value_row(integration_label(agent), buttons));
+            }
+            if let Some((enabled, operation)) = group.naming_control() {
+                rows = rows.child(Self::list_button(
+                    format!("session-naming-{}", group.agents[0].id),
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child("Automatic Session Naming")
+                        .child(Self::switch(enabled, c)),
+                    c,
+                    cx,
+                    move |view, cx| view.run_integration(operation.clone(), cx),
+                ));
             }
             page = page.child(
                 div()

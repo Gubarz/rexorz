@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub(crate) enum Operation {
     Status,
     Setup {
-        id: String,
+        ids: Vec<String>,
         session_naming: Option<bool>,
     },
     Remove {
@@ -22,8 +22,6 @@ pub(crate) struct Agent {
     pub detected: bool,
     pub session_naming: Option<bool>,
     pub(super) items: Vec<Item>,
-    #[serde(skip)]
-    shared: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -46,6 +44,7 @@ impl Agent {
             "codex" => "Codex",
             "opencode" => "OpenCode",
             "pi" => "Pi",
+            "agy" => "Antigravity CLI",
             other => other,
         }
     }
@@ -56,10 +55,6 @@ impl Agent {
             .find(|item| item.kind == "skill")?
             .path
             .as_deref()
-    }
-
-    pub fn shared(&self) -> bool {
-        self.shared
     }
 
     pub fn installed(&self) -> bool {
@@ -109,18 +104,64 @@ pub(super) fn parse(report: &[u8]) -> Result<Vec<Agent>> {
         harnesses: Vec<Agent>,
     }
 
-    let mut agents = serde_json::from_slice::<Report>(report)
+    Ok(serde_json::from_slice::<Report>(report)
         .context("Read Rex agent status")?
-        .harnesses;
-    for i in 0..agents.len() {
-        let agent = &agents[i];
-        agents[i].shared = agent.skill_path().is_some_and(|path| {
-            agents
-                .iter()
-                .any(|other| other.id != agent.id && other.skill_path() == Some(path))
-        });
+        .harnesses)
+}
+
+pub(crate) struct SkillGroup {
+    pub agents: Vec<Agent>,
+}
+
+impl SkillGroup {
+    fn from_agents(agents: Vec<Agent>) -> Vec<Self> {
+        let mut groups: Vec<Self> = Vec::new();
+        for agent in agents {
+            let existing = agent.skill_path().and_then(|path| {
+                groups
+                    .iter_mut()
+                    .find(|group| group.agents[0].skill_path() == Some(path))
+            });
+            if let Some(group) = existing {
+                group.agents.push(agent);
+            } else {
+                groups.push(Self {
+                    agents: vec![agent],
+                });
+            }
+        }
+        groups
     }
-    Ok(agents)
+
+    pub fn names(&self) -> String {
+        self.agents
+            .iter()
+            .map(Agent::name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    pub fn naming_control(&self) -> Option<(bool, Operation)> {
+        let mut agents = self
+            .agents
+            .iter()
+            .filter(|agent| {
+                agent.detected
+                    && agent.current()
+                    && agent.can_setup()
+                    && agent.session_naming.is_some()
+            })
+            .peekable();
+        let enabled = agents.peek()?.session_naming?;
+        let ids = agents.map(|agent| agent.id.clone()).collect();
+        Some((
+            enabled,
+            Operation::Setup {
+                ids,
+                session_naming: Some(!enabled),
+            },
+        ))
+    }
 }
 
 fn invoke(operation: &Operation) -> Result<Vec<u8>> {
@@ -130,8 +171,14 @@ fn invoke(operation: &Operation) -> Result<Vec<u8>> {
         Operation::Status => {
             command.arg("status");
         }
-        Operation::Setup { id, session_naming } => {
-            command.args(["setup", "--agent", id]);
+        Operation::Setup {
+            ids,
+            session_naming,
+        } => {
+            command.arg("setup");
+            for id in ids {
+                command.args(["--agent", id]);
+            }
             if let Some(enabled) = session_naming {
                 command.arg(format!("--session-naming={enabled}"));
             }
@@ -155,11 +202,11 @@ pub(super) fn status_output() -> Result<Vec<u8>> {
     invoke(&Operation::Status)
 }
 
-pub(crate) fn run(operation: &Operation) -> Result<Vec<Agent>> {
+pub(crate) fn run(operation: &Operation) -> Result<Vec<SkillGroup>> {
     if !matches!(operation, Operation::Status) {
         invoke(operation)?;
     }
-    parse(&status_output()?)
+    Ok(SkillGroup::from_agents(parse(&status_output()?)?))
 }
 
 #[cfg(test)]
@@ -182,16 +229,38 @@ mod tests {
                 {"kind":"hook","state":"missing"}]}
         ]}"#,
         )?;
-        let codex = &agents[0];
-        assert!(codex.shared() && codex.installed() && !codex.current());
+        let groups = SkillGroup::from_agents(agents);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].names(), "Codex, Pi");
+        assert!(groups[0].naming_control().is_none());
+        let codex = &groups[0].agents[0];
+        assert!(codex.installed() && !codex.current());
         assert_eq!(codex.status(), "Incomplete");
         assert_eq!(codex.session_naming, Some(true));
-        let pi = &agents[1];
-        assert!(pi.shared() && pi.current() && !pi.detected);
-        let claude = &agents[2];
-        assert!(!claude.shared() && !claude.installed() && !claude.can_setup());
+        let pi = &groups[0].agents[1];
+        assert!(pi.current() && !pi.detected);
+        let claude = &groups[1].agents[0];
+        assert!(!claude.installed() && !claude.can_setup());
         assert_eq!(claude.session_naming, None);
         assert_eq!(claude.status(), "Conflict");
+        Ok(())
+    }
+
+    #[test]
+    fn naming_follows_the_skill_path_and_only_updates_current_integrations() -> Result<()> {
+        let agents = parse(br#"{"harnesses":[
+            {"id":"codex","detected":true,"session_naming":true,"items":[{"kind":"skill","path":"shared","state":"current"}]},
+            {"id":"claude","detected":true,"session_naming":false,"items":[{"kind":"skill","path":"separate","state":"current"}]},
+            {"id":"pi","detected":true,"session_naming":true,"items":[{"kind":"skill","path":"shared","state":"current"}]},
+            {"id":"opencode","detected":true,"session_naming":true,"items":[{"kind":"skill","path":"shared","state":"current"}]},
+            {"id":"agy","detected":true,"session_naming":true,"items":[{"kind":"skill","path":"shared","state":"current"},{"kind":"hook","state":"missing"}]}
+        ]}"#)?;
+        let groups = SkillGroup::from_agents(agents);
+        assert_eq!(groups.len(), 2);
+        assert!(matches!(groups[0].naming_control(),
+            Some((true, Operation::Setup { ids, session_naming: Some(false) })) if ids == ["codex","pi","opencode"]));
+        assert!(matches!(groups[1].naming_control(),
+            Some((false, Operation::Setup { ids, session_naming: Some(true) })) if ids == ["claude"]));
         Ok(())
     }
 }
