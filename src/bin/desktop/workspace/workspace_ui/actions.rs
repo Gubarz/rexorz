@@ -218,6 +218,78 @@ impl WorkspaceUi {
         }
     }
 
+    pub(crate) fn open_targets(
+        &mut self,
+        targets: Vec<crate::launch_target::Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::launch_target::Target;
+        if self.connection.session.commands.is_none() {
+            self.pending_targets.extend(targets);
+            return;
+        }
+        for target in targets {
+            match target {
+                Target::Folder(path) => {
+                    if !self.connection.identity.is_local() || self.connection.identity.read_only {
+                        if let Err(error) = rex_api::endpoint::local_socket(None)
+                            .map_err(anyhow::Error::from)
+                            .and_then(|socket| {
+                                self.open_host_here(socket, None, false, false, window, cx)
+                            })
+                        {
+                            self.connection_notice(Some(error.to_string()), cx);
+                            continue;
+                        }
+                        if self.connection.session.commands.is_none() {
+                            self.pending_targets.push(Target::Folder(path));
+                            continue;
+                        }
+                    }
+                    if let Some(cwd) = path.to_str() {
+                        self.send(WorkspaceAction::NewWindowIn(cwd.to_owned()), cx);
+                    }
+                }
+                Target::Setup => self.act("client.onboarding", &Value::Null, window, cx),
+                Target::Settings(section) => {
+                    let action = match section.as_str() {
+                        "" => "client.settings".to_owned(),
+                        "terminal.cursor" => "client.setting.terminal.cursor.style".to_owned(),
+                        value => format!("client.setting.{value}"),
+                    };
+                    self.open_settings(Some(&action), cx);
+                }
+                Target::Session(_) | Target::Tab(_) => {
+                    let selection = {
+                        let mut matches = self.host_connections().filter_map(|host| {
+                            Some((
+                                host.identity.id,
+                                target.navigation(host.session.state.as_ref()?)?,
+                            ))
+                        });
+                        match (matches.next(), matches.next()) {
+                            (Some(found), None) => Ok(found),
+                            (Some(_), Some(_)) => {
+                                Err("This Rex link matches more than one connected host.")
+                            }
+                            _ => Err(
+                                "The server, session, tab or pane in this Rex link is unavailable.",
+                            ),
+                        }
+                    };
+                    match selection {
+                        Ok((host, action)) => {
+                            self.select_attached_host(host, window, cx);
+                            self.send(WorkspaceAction::Layout(action), cx);
+                        }
+                        Err(message) => self.connection_notice(Some(message.into()), cx),
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn act(
         &mut self,
         action: &str,

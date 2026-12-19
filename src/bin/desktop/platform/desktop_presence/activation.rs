@@ -27,19 +27,26 @@ impl Drop for Listener {
     }
 }
 
+pub(super) fn runtime_directory() -> io::Result<Option<PathBuf>> {
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
+        return Ok(None);
+    };
+    let directory = dir.metadata()?;
+    if !dir.is_absolute()
+        || !directory.is_dir()
+        || directory.uid() != rustix::process::geteuid().as_raw()
+        || directory.mode() & 0o077 != 0
+    {
+        return Ok(None);
+    }
+    Ok(Some(dir))
+}
+
 impl Activation {
     pub(super) fn connect(toggle: bool, forward: bool) -> io::Result<Self> {
-        let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
+        let Some(dir) = runtime_directory()? else {
             return Ok(Self::Unavailable);
         };
-        let directory = dir.metadata()?;
-        if !dir.is_absolute()
-            || !directory.is_dir()
-            || directory.uid() != rustix::process::geteuid().as_raw()
-            || directory.mode() & 0o077 != 0
-        {
-            return Ok(Self::Unavailable);
-        }
         let path = dir.join("rexorz-activate.sock");
         let lock = OpenOptions::new()
             .read(true)
@@ -91,18 +98,18 @@ impl Activation {
 impl Listener {
     pub(super) async fn serve(self, events: &async_channel::Sender<Request>) -> anyhow::Result<()> {
         let socket = tokio::net::UnixDatagram::from_std(self.socket.try_clone()?)?;
-        let mut message = [0u8; 8];
+        let mut message = vec![0u8; 65536];
         loop {
             tokio::select! {
                 () = events.closed() => return Ok(()),
                 result = socket.recv(&mut message) => {
-                    if result? == 1 && let Some(request) = match message[0] {
-                        0 => Some(Request::Activate),
-                        1 => Some(Request::Toggle),
-                        _ => None,
-                    } {
-                        let _ = events.try_send(request);
-                    }
+                    let size = result?;
+                    let request = match &message[..size] {
+                        [0] => Some(Request::Activate),
+                        [1] => Some(Request::Toggle),
+                        data => serde_json::from_slice(data).ok().map(Request::Open),
+                    };
+                    if let Some(request) = request { events.send(request).await?; }
                 }
             }
         }

@@ -247,6 +247,10 @@ fn install_rejects_in_tree_symlinks_and_preserves_a_source_inside_its_destinatio
 
 #[test]
 fn plugin_subcommand_conflicts_with_desktop_launch_flags() -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    for name in ["plugin", "ls"] {
+        fs::create_dir(fixture.path().join(name))?;
+    }
     for flag in [
         &["--socket", "/tmp/rex.sock"][..],
         &["--ssh", "example"],
@@ -255,8 +259,10 @@ fn plugin_subcommand_conflicts_with_desktop_launch_flags() -> Result<()> {
         &["--block", "example"],
         &["--read-only"],
         &["--toggle-visibility"],
+        &["--quick-terminal"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_rexorz"))
+            .current_dir(fixture.path())
             .args(flag)
             .args(["plugin", "ls"])
             .output()?;

@@ -36,6 +36,7 @@ enum Command {
     MergeTabs,
     MuteTabs,
     MoveTabs(bool),
+    CopyLink,
     Rename,
     Close,
     ToggleFloating,
@@ -160,6 +161,7 @@ impl WorkspaceUi {
                 let index = state.sessions.iter().position(|s| &s.session_id == id)?;
                 vec![
                     item("Rename Session", Command::Rename),
+                    item("Copy Session Link", Command::CopyLink),
                     Item {
                         label: "Move Up",
                         command: Command::Move(false),
@@ -183,6 +185,7 @@ impl WorkspaceUi {
                 let mut items = Vec::new();
                 if !grouped {
                     items.push(item("Rename Tab", Command::Rename));
+                    items.push(item("Copy Tab Link", Command::CopyLink));
                 }
                 items.push(item("Toggle Mute", Command::MuteTabs));
                 if self.connection.pane_registry.detached.contains_key(id) {
@@ -326,6 +329,26 @@ impl WorkspaceUi {
                     }
                     _ => unreachable!(),
                 }
+            }
+            Command::CopyLink => {
+                let (session, window) = match target {
+                    MenuTarget::Session(id) => (id, None),
+                    MenuTarget::Tab { session, id } => (session, Some(id)),
+                    _ => return,
+                };
+                let instance = self
+                    .connection
+                    .session
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.server.instance_id.clone());
+                let link = crate::launch_target::SessionLink {
+                    session,
+                    instance,
+                    window,
+                    block: None,
+                };
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.url().into()));
             }
             Command::Rename => {
                 let Some((sheet, initial)) = self.rename_target(&target) else {

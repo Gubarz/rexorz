@@ -127,6 +127,9 @@ impl Workspace {
         workspace.state.client_id = boot["client_id"].as_str().map(str::to_owned);
         workspace.state.server = ServerIdentity {
             pid: boot["server_status"]["pid"].as_u64(),
+            instance_id: boot["server_status"]["instance_id"]
+                .as_str()
+                .map(str::to_owned),
             api_revision,
             started_at: boot["server_status"]["started_at"]
                 .as_str()
@@ -1177,6 +1180,7 @@ impl Workspace {
                         NewSession
                             | NewSessionWithLayout(_)
                             | NewWindow
+                            | NewWindowIn(_)
                             | NewFloating { .. }
                             | Split { .. }
                             | ToggleScratchpad(_)
@@ -1309,6 +1313,11 @@ impl Workspace {
                 "session.new_window",
                 json!({"layout":self.terminal_layout_from(startup.as_deref(), source.as_ref()).await?}),
             ),
+            NewWindowIn(cwd) => {
+                let mut layout = terminal_layout(startup.as_deref())?;
+                layout["block"]["options"]["cwd"] = json!(cwd);
+                ("session.new_window", json!({"layout":layout}))
+            }
             FocusWindow(id) => ("session.focus_window", json!({"window_id":id})),
             MoveWindow {
                 window_id,

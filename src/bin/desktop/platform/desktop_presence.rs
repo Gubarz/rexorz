@@ -15,10 +15,11 @@ mod bus;
 mod permissions;
 mod sway;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Request {
     Activate,
     Toggle,
+    Open(Vec<crate::launch_target::Target>),
 }
 pub(crate) struct Launch {
     service: Option<bus::Service>,
@@ -299,7 +300,60 @@ pub(crate) fn keep_alive(cx: &App) -> bool {
     })
 }
 
+pub(crate) fn forward_targets(targets: &[crate::launch_target::Target]) -> anyhow::Result<bool> {
+    use std::os::unix::net::UnixDatagram;
+    let Some(dir) = activation::runtime_directory()? else {
+        return Ok(false);
+    };
+    let socket = dir.join("rexorz-activate.sock");
+    let data = serde_json::to_vec(targets)?;
+    anyhow::ensure!(
+        data.len() < 65536,
+        "Too many folders or links in one request"
+    );
+    match UnixDatagram::unbound()?.send_to(&data, socket) {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn activate(request: Request, cx: &mut App) {
+    if let Request::Open(targets) = request {
+        let existing = cx
+            .active_window()
+            .into_iter()
+            .chain(cx.windows())
+            .find_map(|h| h.downcast::<WorkspaceUi>());
+        let handle = if let Some(handle) = existing {
+            Ok(handle)
+        } else {
+            crate::workspace_window(
+                cx.global::<Presence>().socket.clone(),
+                None,
+                false,
+                None,
+                cx,
+            )
+        };
+        if let Err(error) = handle.and_then(|h| {
+            h.update(cx, |ui, window, cx| {
+                window.activate_window();
+                cx.activate(true);
+                ui.open_targets(targets, window, cx);
+            })
+        }) {
+            eprintln!("rexorz: {error:#}");
+        }
+        return;
+    }
     if sway::switch(
         matches!(request, Request::Toggle),
         &mut cx.global_mut::<Presence>().sway_placements,

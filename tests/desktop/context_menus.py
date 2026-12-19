@@ -4,6 +4,8 @@ import io
 import json
 import subprocess
 import time
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from PIL import ImageGrab
 from Xlib import X, XK
@@ -126,6 +128,64 @@ def check_context_menus(
                 and point[1] < y < point[1] + 33,
             ),
         )
+
+    clients = json.loads(rex("api", "call", "client.list", '{"kinds":["app"]}'))[
+        "clients"
+    ]
+    client = next(
+        c["client_id"] for c in clients if c["principal"].get("pid") == process.pid
+    )
+    instance = json.loads(rex("api", "call", "server.status", "{}"))["instance_id"]
+
+    def shown_pane():
+        rex("-C", client, "do", "pane.copy_id")
+        return read_clipboard(display)
+
+    def copy_link(label, kind, session_id, window_id=None):
+        menu(sidebar_row(label), kind)
+        key("Down")
+        key("Down")
+        key("Return")
+        expected = {"instance_id": [instance]}
+        if window_id is not None:
+            expected["window_id"] = [window_id]
+
+        def copied():
+            value = read_clipboard(display)
+            parts = urlsplit(value or "")
+            return (
+                parts.scheme == "rex"
+                and parts.netloc == "session"
+                and unquote(parts.path) == "/" + session_id
+                and parse_qs(parts.query) == expected
+                and value
+            )
+
+        return until(f"copy {kind} link for {label}", copied)
+
+    current_link = copy_link("jupiter", "session", first)
+    target_link = copy_link(
+        "orbit",
+        "tab",
+        second,
+        next(
+            w["window_id"]
+            for w in call(second, "session.view")["windows"]
+            if w["label"] == "Orbit"
+        ),
+    )
+    binary = Path(f"/proc/{process.pid}/exe").resolve(strict=True)
+    subprocess.run([binary, target_link], check=True, timeout=5)
+    until(
+        "copied tab link opens the requested tab",
+        lambda: call(second, "session.view")["active_window_id"]
+        == parse_qs(urlsplit(target_link).query)["window_id"][0],
+    )
+    subprocess.run([binary, current_link], check=True, timeout=5)
+    until(
+        "copied session link returns to its focused pane", lambda: shown_pane() == right
+    )
+    print("PASS copied native session and tab links round-trip", flush=True)
 
     empty = json.loads(
         rex(
@@ -274,12 +334,6 @@ def check_context_menus(
     until("session closes without asking again", lambda: extra not in catalog())
     assert first in catalog()
 
-    clients = json.loads(rex("api", "call", "client.list", '{"kinds":["app"]}'))[
-        "clients"
-    ]
-    client = next(
-        c["client_id"] for c in clients if c["principal"].get("pid") == process.pid
-    )
     rex("-C", client, "do", "-s", first, "client.tab_style.toggle")
     top_tab = until(
         "tab visible in the top toolbar", lambda: word("anchor", lambda x, y: y < 42)
@@ -350,7 +404,7 @@ def check_context_menus(
         lambda: call(first, "session.view")["active_window_id"] == base_tab,
     )
     menu(strip("summit"), "source tab")
-    for _ in range(3):
+    for _ in range(4):
         key("Down")
     key("Return")
     moved = added[-1]["block_ids"][0]
@@ -394,10 +448,6 @@ def check_context_menus(
         "PASS group tab selection, reorder, mute, close, and live tab merge", flush=True
     )
 
-    def shown_pane():
-        rex("-C", client, "do", "pane.copy_id")
-        return read_clipboard(display)
-
     original_pane = shown_pane()
     assert original_pane == view()["focused_block_id"]
     outpost = new_session("Outpost")
@@ -410,7 +460,7 @@ def check_context_menus(
         return {w["window_id"] for w in call(outpost, "session.view")["windows"]}
 
     menu(strip("maple"), "top tab")
-    for _ in range(3):
+    for _ in range(4):
         key("Down")
     key("Return")
     until(
