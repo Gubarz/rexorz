@@ -217,6 +217,19 @@ pub(crate) fn opacity(prefs: &crate::config::preferences::Preferences, pane: boo
     }
 }
 
+pub(crate) fn apply_backdrop_color(window: &gpui::Window, prefs: &crate::Preferences) {
+    if window.supports_backdrop_color() {
+        let setting = |id| {
+            if prefs.text(opt::STYLE) == "glass" {
+                prefs.integer(id) as f64 / 100.
+            } else {
+                1.
+            }
+        };
+        window.set_backdrop_color(setting(opt::BRIGHTNESS), setting(opt::SATURATION));
+    }
+}
+
 pub(crate) fn alpha(opacity: u8) -> u8 {
     let scaled = u16::from(opacity) * 255;
     ((scaled + 50) / 100) as u8

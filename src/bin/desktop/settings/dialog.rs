@@ -106,7 +106,8 @@ impl Edit {
     pub(super) fn dropdown(&self) -> bool {
         match self {
             Self::Option(spec) => {
-                matches!(spec.kind, Kind::Choice(..)) || spec.id == options::terminal::FONT_STYLE
+                matches!(spec.kind, Kind::Choice(..))
+                    || options::terminal::FONT_FACES.contains(&spec.id)
             }
             Self::Padding(_) | Self::Font => false,
             Self::Plugin(plugin) => matches!(plugin.spec.kind, SettingKind::Choice { .. }),
@@ -369,13 +370,13 @@ impl Draft {
                         .as_str()
                         .map(|text| Selection::Option(text.to_owned()))
                 };
-                if spec.id == options::terminal::FONT_STYLE {
+                if options::terminal::FONT_FACES.contains(&spec.id) {
                     return Self::choices(
-                        options::terminal::font_styles(prefs)
+                        options::terminal::font_styles(prefs, spec.id)
                             .into_iter()
                             .map(|style| (style.clone(), Selection::Option(style))),
                         selection(&value).as_ref(),
-                        &Selection::Option("Regular".into()),
+                        &Selection::Option(default.as_str().unwrap_or_default().into()),
                     );
                 }
                 if let Kind::Choice(choices, default) = spec.kind {

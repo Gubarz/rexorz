@@ -372,6 +372,10 @@ impl Preferences {
         let sidebar_change = (self.sidebar_visible != initial_sidebar)
             .then_some(Change::SidebarVisible(initial_sidebar));
         self.sidebar_visible = initial_sidebar;
+        gpui::Window::set_max_fps(
+            self.integer(crate::settings::options::appearance::MAX_FPS) as u16,
+            cx,
+        );
         cx.set_global(self);
         let Ok(writer) = WRITER.get_or_init(|| PreferenceWriter::start(config_path()?)) else {
             return;
@@ -389,7 +393,16 @@ impl Preferences {
             }) = publications.recv().await
             {
                 if let Some(preferences) = preferences
-                    && cx.update(|cx| cx.set_global(preferences)).is_err()
+                    && cx
+                        .update(|cx| {
+                            gpui::Window::set_max_fps(
+                                preferences.integer(crate::settings::options::appearance::MAX_FPS)
+                                    as u16,
+                                cx,
+                            );
+                            cx.set_global(preferences);
+                        })
+                        .is_err()
                 {
                     break;
                 }
@@ -764,9 +777,9 @@ impl Preferences {
                 let spec = crate::settings::options::find(id).context("Unknown settings action")?;
                 spec.validate(&value)?;
                 let current = Self::decode(object)?;
-                if id == crate::settings::options::terminal::FONT_STYLE {
+                if crate::settings::options::terminal::FONT_FACES.contains(&id) {
                     crate::settings::options::terminal::ensure_faces();
-                    let styles = crate::settings::options::terminal::font_styles(&current);
+                    let styles = crate::settings::options::terminal::font_styles(&current, id);
                     ensure!(
                         value
                             .as_str()
@@ -844,17 +857,22 @@ impl Preferences {
             Change::PluginSidebarWidth(value) => ("plugin_sidebar_width", value.into()),
             Change::FontSize(value) => ("font_size", serde_json::to_value(value)?),
             Change::FontFamily(family) => {
-                use crate::settings::options::terminal::{FONT_STYLE, font_styles};
+                use crate::settings::options::terminal::{FONT_FACES, ensure_faces, font_styles};
                 let mut current = Self::decode(object)?;
                 current.font_family = family.clone();
-                if current.text(FONT_STYLE) != "Regular" {
-                    crate::settings::options::terminal::ensure_faces();
-                }
-                if !font_styles(&current)
+                if FONT_FACES
                     .iter()
-                    .any(|face| face == current.text(FONT_STYLE))
+                    .any(|id| current.options.contains_key(*id))
                 {
-                    current.options.remove(FONT_STYLE);
+                    ensure_faces();
+                    for id in FONT_FACES {
+                        if !font_styles(&current, id)
+                            .iter()
+                            .any(|face| face == current.text(id))
+                        {
+                            current.options.remove(id);
+                        }
+                    }
                     object.insert("options".into(), Value::Object(current.options));
                 }
                 ("font_family", serde_json::to_value(family)?)
@@ -1038,7 +1056,7 @@ mod tests {
         );
         assert!(prefs.set_at(&path, invalid).is_err());
         // Linux hosts can have minimal font installations.
-        let styles = terminal::font_styles(&prefs);
+        let styles = terminal::font_styles(&prefs, terminal::FONT_STYLE);
         if let Some(face) = styles.iter().find(|face| face.as_str() != "Regular") {
             let chosen = Change::Option(terminal::FONT_STYLE, face.as_str().into());
             prefs.set_at(&path, chosen).unwrap();

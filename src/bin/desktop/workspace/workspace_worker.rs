@@ -294,6 +294,7 @@ pub enum WorkspaceUpdate {
     Snapshot(WorkspaceState),
     Notifications(Vec<DesktopNotification>),
     BlockEvents(Vec<BlockEvent>),
+    SplitRatioOverridden,
     CustomActionDelivered(String),
     FocusSettled {
         request: u64,
@@ -1210,6 +1211,9 @@ async fn follow_workspace(
                         false
                     }
                 };
+                if workspace.take_split_ratio_notice() {
+                    let _ = updates.send(WorkspaceUpdate::SplitRatioOverridden).await;
+                }
                 let queued = workspace.take_client_actions();
                 if !draining && !queued.is_empty() {
                     let _ = updates.send(WorkspaceUpdate::ClientActions(queued)).await;

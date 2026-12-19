@@ -24,6 +24,7 @@ use wayland_protocols::{
     xdg::shell::client::xdg_toplevel::XdgToplevel,
 };
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
+use wayland_protocols_plasma::contrast::client::org_kde_kwin_contrast::OrgKdeKwinContrast;
 
 use crate::{
     AnyWindowHandle, Bounds, Decorations, Globals, GpuSpecs, Modifiers, Output, Pixels,
@@ -92,6 +93,7 @@ pub struct WaylandWindowState {
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     app_id: Option<String>,
     appearance: WindowAppearance,
+    backdrop_filter: Option<(OrgKdeKwinContrast, (f64, f64))>,
     blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
     toplevel: xdg_toplevel::XdgToplevel,
     viewport: Option<wp_viewport::WpViewport>,
@@ -168,6 +170,7 @@ impl WaylandWindowState {
             decoration,
             app_id: None,
             blur: None,
+            backdrop_filter: None,
             toplevel,
             viewport,
             globals,
@@ -247,6 +250,7 @@ impl Drop for WaylandWindow {
         if let Some(blur) = &state.blur {
             blur.release();
         }
+        if let Some((filter, _)) = state.backdrop_filter.take() { filter.release(); }
         state.toplevel.destroy();
         if let Some(viewport) = &state.viewport {
             viewport.destroy();
@@ -958,6 +962,29 @@ impl PlatformWindow for WaylandWindow {
         let mut state = self.borrow_mut();
         state.toplevel.set_app_id(app_id.to_owned());
         state.app_id = Some(app_id.to_owned());
+    }
+
+    fn supports_backdrop_color(&self) -> bool { self.borrow().globals.contrast_manager.is_some() }
+
+    fn set_backdrop_color(&self, brightness: f64, saturation: f64) {
+        let mut state = self.borrow_mut();
+        let Some(manager) = state.globals.contrast_manager.as_ref() else { return; };
+        let values = (brightness, saturation);
+        if values == (1.0, 1.0) {
+            if state.backdrop_filter.is_some() {
+                manager.unset(&state.surface);
+                if let Some((filter, _)) = state.backdrop_filter.take() { filter.release(); }
+            }
+            return;
+        }
+        if state.backdrop_filter.as_ref().is_some_and(|(_, current)| *current == values) { return; }
+        let filter = state.backdrop_filter.as_ref().map(|(filter, _)| filter.clone()).unwrap_or_else(|| manager.create(&state.surface, &state.globals.qh, ()));
+        filter.set_intensity(brightness);
+        filter.set_saturation(saturation);
+        filter.set_contrast(1.);
+        filter.set_region(None);
+        filter.commit();
+        state.backdrop_filter = Some((filter, values));
     }
 
     fn supports_background_blur(&self) -> bool {

@@ -85,6 +85,7 @@ pub enum LayoutAction {
         placement: Option<(String, super::Direction)>,
     },
     AutoBalance {
+        previous_splits: HashSet<String>,
         window_id: String,
         preserved: HashSet<String>,
     },
@@ -219,7 +220,7 @@ fn find_split<'a>(node: &'a LayoutNode, id: &str) -> Option<&'a super::LayoutSpl
 /// representative leaf that can identify this subtree to session.resize_pane.
 fn balanced_splits<'a>(
     node: &'a LayoutNode,
-    resizes: &mut Vec<Value>,
+    resizes: &mut Vec<(&'a super::LayoutSplit, Value)>,
     preserved: Option<&HashSet<String>>,
 ) -> Option<([usize; 2], &'a str)> {
     if let Some(id) = &node.block_id {
@@ -239,7 +240,7 @@ fn balanced_splits<'a>(
     if (split.ratio - ratio).abs() > f32::EPSILON
         && preserved.is_none_or(|ids| !ids.contains(&split.split_id))
     {
-        resizes.push(json!({"direction":split.direction,"before_block_id":before,"after_block_id":after,"ratio":ratio}));
+        resizes.push((split, json!({"direction":split.direction,"before_block_id":before,"after_block_id":after,"ratio":ratio})));
     }
     Some((span, before))
 }
@@ -509,12 +510,13 @@ impl Workspace {
                 result?;
             }
             ref action @ (LayoutAction::Balance { .. } | LayoutAction::AutoBalance { .. }) => {
-                let (window_id, preserved) = match action {
-                    LayoutAction::Balance { window_id } => (window_id, None),
+                let (window_id, preserved, previous) = match action {
+                    LayoutAction::Balance { window_id } => (window_id, None, None),
                     LayoutAction::AutoBalance {
                         window_id,
                         preserved,
-                    } => (window_id, Some(preserved)),
+                        previous_splits,
+                    } => (window_id, Some(preserved), Some(previous_splits)),
                     _ => unreachable!(),
                 };
                 let mut resizes = Vec::new();
@@ -523,9 +525,14 @@ impl Workspace {
                         balanced_splits(root, &mut resizes, preserved);
                     }
                 }
-                for mut args in resizes {
+                for (split, mut args) in resizes {
                     args["session_id"] = json!(session);
                     self.rpc("session.resize_pane", args).await?;
+                    if (split.ratio - 0.5).abs() > f32::EPSILON
+                        && previous.is_some_and(|ids| !ids.contains(&split.split_id))
+                    {
+                        self.split_ratio_overridden = true;
+                    }
                 }
             }
             LayoutAction::CloseOtherTabs { ref confirmed, .. }

@@ -98,7 +98,14 @@ pub(crate) fn available() -> Vec<std::sync::Arc<Theme>> {
 
 pub(crate) fn current(window: &Window, cx: &App) -> std::sync::Arc<Theme> {
     let prefs = cx.global::<Preferences>();
-    let dark = prefs.appearance.is_dark(window.appearance());
+    let appearance = if prefs.flag(crate::settings::options::appearance::SYSTEM_INACTIVE)
+        && !window.is_window_active()
+    {
+        crate::config::preferences::Appearance::System
+    } else {
+        prefs.appearance
+    };
+    let dark = appearance.is_dark(window.appearance());
     import::selected(prefs.theme(dark), dark)
 }
 

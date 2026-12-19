@@ -26,7 +26,7 @@ impl Monitor {
         }
     }
 }
-pub(super) fn animations_enabled() -> bool {
+pub(crate) fn animations_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 pub(super) fn text_scale() -> f32 {

@@ -428,10 +428,9 @@ fn main() -> Result<()> {
         cx.set_global(forwards::ForwardCleanup::default());
         preferences.install(cx);
         restore::init(cx);
-        if cx
-            .global::<Preferences>()
-            .text(options::terminal::FONT_STYLE)
-            != "Regular"
+        if options::terminal::FONT_FACES
+            .iter()
+            .any(|id| cx.global::<Preferences>().options.contains_key(*id))
         {
             options::terminal::load_in_background(cx);
         }

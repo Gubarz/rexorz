@@ -485,6 +485,8 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn is_out_of_sight(&self) -> bool { false }
     fn is_hovered(&self) -> bool;
     fn set_title(&mut self, title: &str);
+    fn supports_backdrop_color(&self) -> bool { false }
+    fn set_backdrop_color(&self, _brightness: f64, _saturation: f64) {}
     fn supports_background_blur(&self) -> bool {
         false
     }
@@ -962,7 +964,7 @@ impl PlatformInputHandler {
 
     fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
         self.cx
-            .update(|window, cx| self.handler.bounds_for_range(range_utf16, window, cx))
+            .update(|window, cx| self.handler.bounds_for_range(range_utf16, window, cx).map(|bounds| bounds.map(|px| px * window.content_zoom)))
             .ok()
             .flatten()
     }
@@ -992,7 +994,7 @@ impl PlatformInputHandler {
     #[allow(unused)]
     pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
         self.cx
-            .update(|window, cx| self.handler.character_index_for_point(point, window, cx))
+            .update(|window, cx| self.handler.character_index_for_point(point * window.content_zoom.recip(), window, cx))
             .ok()
             .flatten()
     }

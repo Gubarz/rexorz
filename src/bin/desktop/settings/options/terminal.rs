@@ -9,6 +9,9 @@ macro_rules! terminal_settings {
 }
 
 terminal_settings! {
+    FONT_BOLD, "client.setting.terminal.typography.bold_face", "Bold Font Face", Text("Automatic");
+    FONT_ITALIC, "client.setting.terminal.typography.italic_face", "Italic Font Face", Text("Automatic");
+    FONT_BOLD_ITALIC, "client.setting.terminal.typography.bold_italic_face", "Bold Italic Font Face", Text("Automatic");
     FONT_STYLE, "client.setting.terminal.typography.style", "Terminal Font Style", Text("Regular");
     LINE_HEIGHT, "client.setting.terminal.typography.line_height", "Line Height", Text("0");
     CHARACTER_SPACING, "client.setting.terminal.advanced_fonts.character_spacing", "Character Spacing", Text("0");
@@ -18,8 +21,12 @@ terminal_settings! {
     SMOOTHING, "client.setting.terminal.advanced_fonts.smoothing", "Terminal Font Smoothing", Bool(true);
     FALLBACK_FONTS, "client.setting.terminal.advanced_fonts.fallback_fonts", "Fallback Fonts", Strings(&[]);
     CONTRAST, "client.setting.terminal.colors.contrast", "Improve Text Contrast", Bool(false);
+    BOLD_BRIGHT, "client.setting.terminal.colors.bold_bright", "Bold Text Uses Bright Colors", Choice(&["off", "always", "light_themes", "dark_themes"], "off");
     PALETTE, "client.setting.terminal.colors.palette", "Force Theme Palette for Text", Bool(false);
     DISPLAY_P3, "client.setting.terminal.colors.display_p3", "Use Display P3 Color Space", Bool(false);
+    CURSOR_THICKNESS, "client.setting.terminal.cursor.thickness", "Cursor Thickness (pixels)", Choice(&["0.5", "1", "1.5", "2", "2.5", "3"], "1");
+    CURSOR_ROUNDED, "client.setting.terminal.cursor.rounded", "Rounded Cursor Corners", Bool(false);
+    CURSOR_SMOOTH, "client.setting.terminal.cursor.smooth", "Smooth Cursor Movement", Bool(false);
     CURSOR_SHADERS, "client.setting.terminal.cursor.shaders", "Cursor Shaders", Bool(false);
     SHADER, "client.setting.terminal.cursor.shader", "Cursor Shader", Choice(&["warp","sweep","comet","blaze","blazeTapered","blazeNoTrail","rainbow","gradient","frozen"],"warp");
     SEQUENCE_HINTS, "client.setting.terminal.keyboard.sequence_hints", "Show Key Sequence Hints", Bool(true);
@@ -166,7 +173,7 @@ fn load_faces() -> Vec<Face> {
         .collect()
 }
 
-fn selected_family(prefs: &crate::Preferences) -> &str {
+pub(crate) fn selected_family(prefs: &crate::Preferences) -> &str {
     let default_family = if faces().any(|face| face.family == "Menlo") {
         "Menlo"
     } else {
@@ -186,7 +193,9 @@ pub(crate) fn has_missing_styles(prefs: &crate::Preferences) -> bool {
     !bold || !italic
 }
 
-pub(crate) fn font_styles(prefs: &crate::Preferences) -> Vec<String> {
+pub(crate) const FONT_FACES: [&str; 4] = [FONT_STYLE, FONT_BOLD, FONT_ITALIC, FONT_BOLD_ITALIC];
+
+pub(crate) fn font_styles(prefs: &crate::Preferences, id: &str) -> Vec<String> {
     let family = selected_family(prefs);
     let mut values = faces()
         .filter(|face| face.family.eq_ignore_ascii_case(family))
@@ -196,6 +205,9 @@ pub(crate) fn font_styles(prefs: &crate::Preferences) -> Vec<String> {
     values.dedup();
     if !values.iter().any(|s| s == "Regular") {
         values.insert(0, "Regular".into());
+    }
+    if id != FONT_STYLE {
+        values.insert(0, "Automatic".into());
     }
     values
 }
@@ -215,7 +227,7 @@ mod tests {
         let prefs: crate::Preferences =
             serde_json::from_value(serde_json::json!({ "font_family": MONOSPACE }))?;
         assert!(!has_missing_styles(&prefs));
-        let styles = font_styles(&prefs);
+        let styles = font_styles(&prefs, FONT_STYLE);
         for name in ["Bold", "Bold Italic", "Italic", "Regular"] {
             assert!(styles.iter().any(|style| style == name));
         }

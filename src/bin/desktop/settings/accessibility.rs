@@ -979,6 +979,11 @@ impl Settings {
             prefs.text(crate::settings::options::appearance::STYLE),
         ) || (spec.id == crate::settings::options::appearance::TINT && !colors.tint_enabled)
             || (spec.id == crate::settings::options::appearance::BLUR && !colors.blur_supported)
+            || (matches!(
+                spec.id,
+                crate::settings::options::appearance::BRIGHTNESS
+                    | crate::settings::options::appearance::SATURATION
+            ) && !colors.backdrop_color_supported)
         {
             node.set_disabled();
             (id, node, None)

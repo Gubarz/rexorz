@@ -109,8 +109,7 @@ impl WorkspaceUi {
                 };
                 let mut result = snapshot(cx.global::<Preferences>(), &names)?;
                 result["defaults"] = snapshot(&Preferences::default(), &names)?["values"].take();
-                result["capabilities"] =
-                    json!({"blur_supported":window.supports_background_blur()});
+                result["capabilities"] = json!({"blur_supported":window.supports_background_blur(), "backdrop_color_supported":window.supports_backdrop_color()});
                 if args
                     .get("include_choices")
                     .and_then(Value::as_bool)

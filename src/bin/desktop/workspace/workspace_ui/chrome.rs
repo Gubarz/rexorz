@@ -15,6 +15,7 @@ pub(super) const ACTION_HEIGHT: f32 = 25.;
 #[derive(Clone, Copy)]
 pub(crate) struct Chrome {
     pub(super) dark: bool,
+    pub(super) specular: bool,
     active_window: bool,
     pub(crate) background_alpha: u8,
     pub(crate) accent: u32,
@@ -51,6 +52,7 @@ impl Chrome {
         Self {
             dark,
             active_window,
+            specular: prefs.text(opt::STYLE) == "glass" && prefs.flag(opt::SPECULAR),
             background_alpha,
             accent: colors.accent,
             progress_error: theme.palette_color(1),
@@ -67,6 +69,20 @@ impl Chrome {
             hover: colors.hover,
         }
     }
+}
+
+pub(super) fn specular_edge() -> gpui::Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(1.))
+        .bg(gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(gpui::rgba(0xffffff60), 0.),
+            gpui::linear_color_stop(gpui::rgba(0xffffff00), 1.),
+        ))
 }
 
 fn progress_bar(progress: TerminalProgress, c: Chrome, top: bool, inset: Pixels) -> gpui::Div {
@@ -1005,6 +1021,10 @@ impl WorkspaceUi {
         let inactive = !selected || (!c.active_window && prefs.flag(opt::INACTIVE_WINDOW));
         let fade_surface = inactive && matches!(prefs.text(opt::FADE), "both" | "surface");
         let fade_content = inactive && matches!(prefs.text(opt::FADE), "both" | "content");
+        let surface_opacity = prefs.integer(opt::INACTIVE_SURFACE_OPACITY) as f32 / 100.;
+        let content_tint = crate::config::theme::appearance::alpha(
+            (100 - prefs.integer(opt::INACTIVE_CONTENT_OPACITY)) as u8,
+        );
         let fill = prefs.text(opt::PADDING_COLOR);
         let pane = self
             .connection
@@ -1020,20 +1040,17 @@ impl WorkspaceUi {
             .map_or(c.terminal_bg, |frame| frame.background);
         let edges = colors.unwrap_or([terminal_background; 4]).map(|color| {
             if fade_surface {
-                blend(color, c.panel, 0.27)
+                blend(color, c.panel, 1. - surface_opacity)
             } else {
                 color
             }
         });
         let header_color = if prefs.flag(opt::PROGRAM_HEADER) && colors.is_some() {
             edges[2]
+        } else if fade_surface {
+            blend(c.terminal_bg, c.panel, 1. - surface_opacity)
         } else {
             c.terminal_bg
-        };
-        let header_color = if fade_surface {
-            blend(header_color, c.panel, 0.27)
-        } else {
-            header_color
         };
         let id = block.block_id.clone();
         let hover_id = id.clone();
@@ -1168,7 +1185,7 @@ impl WorkspaceUi {
         let header = header
             .rounded_t(inner_radius)
             .bg(gpui::rgba((header_color << 8) | u32::from(header_alpha)))
-            .when(fade_surface, |header| header.opacity(0.7))
+            .when(fade_surface, |header| header.opacity(surface_opacity))
             .when_some(progress.filter(|_| dock_header), |header, progress| {
                 header
                     .relative()
@@ -1353,12 +1370,9 @@ impl WorkspaceUi {
                                     .when(fade_content, |s| {
                                         // Tint the finished grid once so opaque Kitty patches
                                         // still cover older images underneath them.
-                                        s.child(
-                                            div()
-                                                .absolute()
-                                                .inset_0()
-                                                .bg(gpui::rgba((header_color << 8) | 0x4d)),
-                                        )
+                                        s.child(div().absolute().inset_0().bg(gpui::rgba(
+                                            (header_color << 8) | u32::from(content_tint),
+                                        )))
                                     }),
                             )
                             .child(div().w(px(padding_x)).h_full().flex_shrink_0()),
@@ -1453,22 +1467,25 @@ impl WorkspaceUi {
                     ),
             );
         }
-        let content = content.child(body).when(has_footer, |card| {
-            card.child(
-                div()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .flex_shrink_0()
-                    .rounded_b(inner_radius)
-                    .border_t_1()
-                    .border_color(rgb(c.line))
-                    .bg(rgb(c.panel))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .children(pane_footers),
-            )
-        });
+        let content = content
+            .child(body)
+            .when(c.specular, |card| card.child(specular_edge()))
+            .when(has_footer, |card| {
+                card.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(3.))
+                        .flex_shrink_0()
+                        .rounded_b(inner_radius)
+                        .border_t_1()
+                        .border_color(rgb(c.line))
+                        .bg(rgb(c.panel))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .children(pane_footers),
+                )
+            });
         div()
             .absolute()
             .left(relative(rect[0]))
