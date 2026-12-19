@@ -125,6 +125,10 @@ pub enum Input {
         prefix: Vec<String>,
     },
     Paste(String),
+    ClipboardReply {
+        selection: u8,
+        text: String,
+    },
     Theme(TerminalTheme),
     Mouse(MouseInput),
     Wheel(WheelInput),
@@ -157,6 +161,16 @@ impl Input {
             Input::KeySequence { key, prefix } => {
                 payload["prefix"] = json!(prefix);
                 ("client.key", "key", serde_json::to_value(key)?)
+            }
+            Input::ClipboardReply { selection, text } => {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                let target = if selection == b'p' { "p" } else { "c" };
+                let encoded = STANDARD.encode(text);
+                (
+                    "com.superlogical.terminal.write",
+                    "args",
+                    json!({"data": format!("\x1b]52;{target};{encoded}\x1b\\")}),
+                )
             }
             Input::Paste(text) => event("paste", json!({"text": text})),
             Input::Theme(theme) => {

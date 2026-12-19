@@ -124,6 +124,7 @@ pub enum Update {
     Clipboard(String),
     MouseClipboard(String),
     ProgramClipboard(String, std::time::Instant),
+    ClipboardQuery(u8, std::time::Instant),
     Frame(GridFrame),
     Progress(Option<TerminalProgress>),
     Session(String),
@@ -798,6 +799,7 @@ async fn follow(
         connection.received_snapshot();
     }
     let animation_clock = time::Instant::now();
+    mirror.take_clipboard_query();
     let mut frames = FrameCapture::attach(&mut mirror, animation_clock)?;
     let mut search: Option<Search> = None;
     let mut cursor_defaults = None;
@@ -1000,6 +1002,11 @@ async fn follow(
                 let output_revision = mirror.output_revision();
                 match attachment.accept_chunk(chunk, &mut mirror).await? {
                     DataStep::Continue => {
+                        if let Some(target) = mirror.take_clipboard_query()
+                            && visible && !read_only && mirror.exit_code().is_none()
+                        {
+                            output.send(Update::ClipboardQuery(target, std::time::Instant::now())).await?;
+                        }
                         if mirror.output_revision() != output_revision {
                             output_watch.received_output();
                         }
@@ -1035,6 +1042,7 @@ async fn follow(
                             mirror.set_cursor_defaults(style, blink)?;
                         }
                         let next_frame = frames.borrow().schedule.next_frame();
+                        mirror.take_clipboard_query();
                         frames = FrameCapture::attach(&mut mirror, next_frame)?;
                         compression = ScrollbackCompression::default();
                         let terminal = mirror.terminal().context("terminal missing after snapshot")?;
@@ -1184,7 +1192,7 @@ async fn follow(
                     dirty = true;
                 }
                 Some(Command::Input { event, reply, preview_resize }) => {
-                    if read_only || (copy.is_some() && matches!(&event,
+                    if read_only || (matches!(&event, Input::ClipboardReply { .. }) && (mirror.exit_code().is_some() || !visible)) || (copy.is_some() && matches!(&event,
                         Input::Key(_) | Input::DirectKey(_) | Input::KeySequence{..} | Input::Mouse(_) | Input::Wheel(_) | Input::Paste(_))) {
                         if let Some(reply) = reply {
                             let _ = reply.send(Err(anyhow::anyhow!("Terminal input is unavailable")));

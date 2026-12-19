@@ -26,6 +26,10 @@ pub struct Keystroke {
     /// and the typed character will be present in key_char.
     pub key: String,
 
+    /// Four-character XKB key name, independent of the active keyboard layout.
+    #[serde(default)]
+    pub xkb_key_name: Option<[u8; 4]>,
+
     /// A keypad key can have the same logical name as a dedicated navigation key.
     #[serde(default)]
     pub is_keypad: bool,
@@ -217,6 +221,7 @@ impl Keystroke {
         })?;
 
         Ok(Keystroke {
+            xkb_key_name: None,
             is_keypad: false,
             modifiers,
             key,

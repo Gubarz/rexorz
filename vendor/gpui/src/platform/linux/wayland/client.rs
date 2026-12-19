@@ -1626,6 +1626,7 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                     if commit_text.len() == 1 {
                         window.handle_input(PlatformInput::KeyDown(KeyDownEvent {
                             keystroke: Keystroke {
+                                xkb_key_name: None,
                                 is_keypad: false,
                                 modifiers: Modifiers::default(),
                                 key: commit_text.clone(),

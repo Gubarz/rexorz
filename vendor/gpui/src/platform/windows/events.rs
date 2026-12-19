@@ -1521,7 +1521,27 @@ fn parse_normal_key(
         | VK_INSERT | VK_DELETE | VK_CLEAR => !extended,
         _ => (VK_NUMPAD0.0..=VK_DIVIDE.0).contains(&vkey.0),
     };
+    let scan = (lparam.hiword() & 0xff) as u8;
+    let xkb_key_name = (!extended).then(|| match scan {
+        0x02..=0x0d | 0x10..=0x1b | 0x1e..=0x28 | 0x2c..=0x35 => {
+            let (row, offset) = match scan {
+                0x02..=0x0d => (b'E', 0x01),
+                0x10..=0x1b => (b'D', 0x0f),
+                0x1e..=0x28 => (b'C', 0x1d),
+                _ => (b'B', 0x2b),
+            };
+            let index = scan - offset;
+            Some([b'A', row, b'0' + index / 10, b'0' + index % 10])
+        }
+        0x29 => Some(*b"TLDE"),
+        0x2b => Some(*b"BKSL"),
+        0x56 => Some(*b"LSGT"),
+        0x73 => Some(*b"AB11"),
+        0x7d => Some(*b"AE13"),
+        _ => None,
+    }).flatten();
     Some(Keystroke {
+        xkb_key_name,
         is_keypad,
         modifiers,
         key,

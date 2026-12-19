@@ -28,6 +28,9 @@ terminal_settings! {
     CTRL_SCROLL_FONT, "client.setting.terminal.scrolling.ctrl_scroll_font", "Ctrl+Scroll Changes Font Size", Bool(true);
     SMOOTH_RESIZE, "client.setting.terminal.resizing.smooth", "Smooth Terminal Resizing", Bool(false);
     COPY_ON_SELECT, "client.setting.terminal.selection.copy_on_select", "Copy on Selection", Bool(true);
+    CLIPBOARD_READ, "client.setting.terminal.permissions.clipboard_read", "Clipboard Read Access", Choice(&["ask", "allow", "deny"], "ask");
+    MIDDLE_PASTE, "client.setting.terminal.selection.middle_click", "Middle Click Paste", Choice(&["off", "primary", "clipboard"], if cfg!(target_os = "linux") { "primary" } else { "clipboard" });
+    TRIM_PASTE, "client.setting.terminal.selection.trim_trailing_whitespace", "Trim Trailing Whitespace When Pasting", Bool(true);
     WARN_BEFORE_PASTING, "client.setting.terminal.selection.warn_before_pasting", "Warn Before Pasting", Bool(true);
     COPY_ANIMATION, "client.setting.terminal.selection.play_animation_on_copy", "Play Animation on Copy", Bool(false);
     SELECTION_FG, "client.setting.terminal.selection.foreground", "Selection Foreground", Color("");

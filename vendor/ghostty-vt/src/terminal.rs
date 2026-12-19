@@ -946,6 +946,14 @@ impl Terminal {
         self.shared().render_hold = callback;
     }
 
+    /// Enable empty clipboard replies in this replica so the application can
+    /// recognize a live OSC 52 query from its PtyWrite events.
+    pub fn observe_clipboard_queries(&self) -> Result<()> {
+        unsafe extern "C" fn empty_reply(_: ffi::Terminal, _: *mut c_void, _: *const ffi::ClipboardRead) {}
+        let callback: ffi::TerminalClipboardReadFn = Some(empty_reply);
+        self.set_ptr(Opt::CLIPBOARD_READ, callback.map_or(std::ptr::null(), |p| p as *const c_void))
+    }
+
     fn install_callbacks(&self) -> Result<()> {
         macro_rules! install {
             ($opt:ident, $ty:ty, $cb:expr) => {{
