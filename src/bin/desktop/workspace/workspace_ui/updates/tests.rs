@@ -34,6 +34,7 @@ fn publish(
         channel: channel.into(),
         sequence,
         artifact: "rexorz".into(),
+        delta: None,
         sha256,
         size: bytes.len() as u64,
     };
@@ -109,17 +110,24 @@ pathlib.Path(sys.argv[1]).write_text({version:?})
     assert_eq!(store.status()?["phase"], "waiting_for_idle");
     assert_eq!(fs::read(&location.executable)?, b"original");
     assert!(!marker.exists());
-    assert!(store.configure("channel", "snapshot").is_err());
+    assert!(store.configure("channel", "snapshot", false).is_err());
     drop(store);
     let mut store = location.open()?; // Deferred install survives closing the app and losing its feed.
     fs::remove_file(preview.join(&r.artifact))?;
     assert_eq!(store.install(&args)?["phase"], "relaunching");
     wait("2")?;
     assert_eq!(fs::read(&location.executable)?, two);
-    store.configure("channel", "snapshot")?;
+    store.configure("channel", "snapshot", false)?;
     let third = publish(&snapshot, &key, 3, "snapshot", &three)?;
-    store.configure("automation", "download")?;
-    store.background()?;
+    let full = snapshot.join(&third.artifact);
+    fs::remove_file(&full)?;
+    store.background(true)?;
+    store.configure("automation", "download", true)?;
+    store.background(true)?;
+    assert_eq!(store.status()?["phase"], "available");
+    assert_eq!(store.status()?["update_downloaded"], false);
+    fs::write(&full, &three)?;
+    store.background(false)?;
     assert_eq!(store.status()?["phase"], "downloaded");
     fs::write(location.state.join("download"), b"tampered ready file")?;
     assert!(store.install(&args).is_err());
@@ -234,5 +242,59 @@ s.recv(1)
             .to_string_lossy()
             .starts_with(".rexorz-previous-")
     }));
+    Ok(())
+}
+
+#[test]
+fn preview_can_install_from_a_delta_or_a_full_artifact() -> anyhow::Result<()> {
+    use super::feed::{Config, Delta};
+    use std::io::{Read, Seek};
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let base = root.join("installed");
+    let original = (0..65536).map(|n| (n % 199) as u8).collect::<Vec<_>>();
+    fs::write(&base, &original)?;
+    let mut next = original;
+    next[999..1002].copy_from_slice(b"new");
+    let key = Ed25519KeyPair::from_seed_unchecked(&[83; 32]).unwrap();
+    let mut release = publish(root, &key, 2, "preview", &next)?;
+    let patch = root.join("update.zst");
+    let mut reference = std::ffi::OsString::from("--patch-from=");
+    reference.push(&base);
+    let status = std::process::Command::new("zstd")
+        .arg("-q")
+        .arg(reference)
+        .arg(root.join("rexorz"))
+        .arg("-o")
+        .arg(&patch)
+        .status()?;
+    assert!(status.success());
+    release.delta = Some(Delta {
+        from_sequence: 1,
+        artifact: "update.zst".into(),
+        size: fs::metadata(&patch)?.len(),
+    });
+    write_signed(root, &key, &release)?;
+    let config = Config {
+        public_key: STANDARD.encode(key.public_key().as_ref()),
+        executable: base,
+        initial_sequence: 1,
+        feeds: [("preview".to_owned(), root.to_str().unwrap().to_owned())].into(),
+    };
+    let (_, verified) = config.check("preview")?;
+    fs::remove_file(root.join("rexorz"))?;
+    let read = || -> anyhow::Result<Vec<u8>> {
+        let mut output = tempfile::tempfile()?;
+        config.download(&verified, 1, &mut output)?;
+        output.rewind()?;
+        let mut bytes = Vec::new();
+        output.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    assert_eq!(read()?, next);
+    fs::write(&patch, b"damaged")?;
+    assert!(read().is_err());
+    fs::write(root.join("rexorz"), &next)?;
+    assert_eq!(read()?, next);
     Ok(())
 }
