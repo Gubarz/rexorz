@@ -542,6 +542,9 @@ impl WorkspaceUi {
             .to_owned();
         let mut option = div()
             .id(("choice", i))
+            .when(command && !self.can(&row.action, &row.args), |row| {
+                row.opacity(0.5)
+            })
             .w_full()
             .h(px(if !command && (project || detail.is_some()) {
                 43.

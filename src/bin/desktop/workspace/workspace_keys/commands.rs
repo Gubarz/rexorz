@@ -1,5 +1,8 @@
 //! Commands outside the initial workspace catalog, with names and defaults from the Mac reference.
 pub(super) const COMMANDS: &[super::ActionEntry] = &[
+    ("client.list.next", "Highlight Next List Row", &[]),
+    ("client.list.previous", "Highlight Previous List Row", &[]),
+    ("client.key_hints.show", "Show Key Hints", &[]),
     (
         crate::config::custom_actions::ACTION,
         "Run Custom Action",
@@ -62,6 +65,16 @@ pub(super) const COMMANDS: &[super::ActionEntry] = &[
         "Move Tab to New Window",
         &[],
     ),
+    (
+        "client.tab.move_to_next_session",
+        "Move Tab to Next Session",
+        &[],
+    ),
+    (
+        "client.tab.move_to_previous_session",
+        "Move Tab to Previous Session",
+        &[],
+    ),
     ("client.tab.move_to_session", "Move Tab to Session…", &[]),
     ("client.navigate.back", "Navigate Back", &["alt+cmd+["]),
     (
@@ -83,7 +96,11 @@ pub(super) const COMMANDS: &[super::ActionEntry] = &[
     ("client.url.open", "Open URL", &[]),
     ("client.browser.open", "Open Browser in Split", &[]),
     ("rexorz.browser.split", "New Browser Split", &[]),
-    ("client.quick_look", "Quick Look", &["cmd+y"]),
+    (
+        "client.quick_look",
+        "Quick Look",
+        &["cmd+y", "ctrl+shift+y"],
+    ),
     (
         "client.sidebar.activity.toggle",
         "Toggle Activity",

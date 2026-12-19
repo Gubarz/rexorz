@@ -91,6 +91,8 @@ pub(crate) struct WorkspaceUi {
     developer_mode: bool,
     keybind_preset: KeybindPreset,
     focus: FocusHandle,
+    tab_hint_timer: Option<gpui::Task<()>>,
+    tab_hints: std::collections::HashMap<i64, String>,
     last_tab_present: Option<Instant>,
     tab_presentation: presentation::TabPresentation,
     last_drag_present: Option<Instant>,
@@ -207,6 +209,8 @@ impl WorkspaceUi {
             cx.notify();
             if !window.is_window_active() {
                 ui.context_menu = None;
+                ui.tab_hint_timer = None;
+                ui.tab_hints.clear();
                 ui.connection.session.keys.reset();
                 ui.finish_divider(cx);
                 ui.finish_floating(cx);
@@ -231,6 +235,8 @@ impl WorkspaceUi {
             keybind_preset: cx.global::<Preferences>().keybind_preset,
             pinned_tab: None,
             focus,
+            tab_hint_timer: None,
+            tab_hints: Default::default(),
             last_tab_present: None,
             tab_presentation: Default::default(),
             last_drag_present: None,
@@ -1103,6 +1109,11 @@ impl WorkspaceUi {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_hint_timer = None;
+        if !self.tab_hints.is_empty() {
+            self.tab_hints.clear();
+            cx.notify();
+        }
         if event.keystroke.key == "escape"
             && (pane_drag::PaneDrag::active(cx).is_some()
                 || tabs::TabDrag::active(cx).is_some()
@@ -1181,10 +1192,20 @@ impl WorkspaceUi {
             |action, args| {
                 matches!(
                     action,
-                    "client.mode.enter" | "client.mode.exit" | "client.mode.exit_all"
+                    "client.mode.enter"
+                        | "client.mode.exit"
+                        | "client.mode.exit_all"
+                        | "client.key_hints.show"
                 ) || self.can(action, args)
             },
         );
+        if let Some(delay) = keys.hint_delay() {
+            cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = view.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
         self.connection.session.keys = keys;
         // Plain terminal typing changes the pane when its PTY echoes.
         if shortcut.is_some() {
@@ -1509,6 +1530,36 @@ impl Render for WorkspaceUi {
             .text_color(rgb(c.text))
             .text_size(px(12.))
             .on_drag_move::<pane_drag::PaneDrag>(pane_drag::PaneDrag::track_window)
+            .on_modifiers_changed(
+                cx.listener(|ui, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    ui.tab_hint_timer = None;
+                    if !ui.tab_hints.is_empty() {
+                        ui.tab_hints.clear();
+                        cx.notify();
+                    }
+                    let prefs = cx.global::<Preferences>();
+                    let held = event.modifiers;
+                    if held == gpui::Modifiers::default()
+                        || !prefs.flag(crate::settings::options::appearance::TAB_HINTS)
+                    {
+                        return;
+                    }
+                    let labels = ui.connection.session.keys.tab_shortcuts(held);
+                    if !labels.is_empty() {
+                        let delay = Duration::from_millis(
+                            prefs.integer(crate::settings::options::appearance::TAB_HINT_DELAY)
+                                as u64,
+                        );
+                        ui.tab_hint_timer = Some(cx.spawn(async move |view, cx| {
+                            cx.background_executor().timer(delay).await;
+                            let _ = view.update(cx, |ui, cx| {
+                                ui.tab_hints = labels;
+                                cx.notify();
+                            });
+                        }));
+                    }
+                }),
+            )
             .capture_key_down(cx.listener(Self::key_down))
             .on_key_down(cx.listener(|ui, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && ui.dismiss_plugin_overlay(window, cx) {
@@ -1691,14 +1742,16 @@ impl Render for WorkspaceUi {
             let show_hints = cx
                 .global::<Preferences>()
                 .flag(crate::settings::options::terminal::SEQUENCE_HINTS);
-            let sequence_hints = if show_hints {
-                self.connection
-                    .session
-                    .keys
-                    .sequence_hints(|action, args| self.can(action, args))
-            } else {
-                Vec::new()
-            };
+            let keys = &self.connection.session.keys;
+            let sequence_hints =
+                if (show_hints || keys.hints_forced()) && keys.hint_delay().is_none() {
+                    self.connection
+                        .session
+                        .keys
+                        .sequence_hints(|action, args| self.can(action, args))
+                } else {
+                    Vec::new()
+                };
             if !sequence_hints.is_empty() {
                 workspace = workspace.child(
                     div()

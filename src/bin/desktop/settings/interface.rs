@@ -59,6 +59,9 @@ const SECTIONS: &[(&str, &[Row])] = &[
         "Tabs",
         &[
             Row::Option(FILL),
+            Row::Option(HIDE_SINGLE_TAB),
+            Row::Option(TAB_HINTS),
+            Row::Option(TAB_HINT_DELAY),
             Row::Option(ICON_COUNT),
             Row::Option(GO_TO_TAB_CURRENT_SESSION),
             Row::Option(LAST_TAB),
@@ -79,6 +82,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
             Row::Option(UNDO_CLOSE_SECONDS),
         ],
     ),
+    ("Keyboard and Trackpad", &[Row::Option(VIM_LIST)]),
     ("Panes", &[Row::Option(DENSITY), Row::Option(HEADERS)]),
     (
         "Sidebar",

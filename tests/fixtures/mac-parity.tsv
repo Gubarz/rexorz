@@ -378,3 +378,13 @@ setting	developer	experimental-features	setting-experimental-features-new-quick-
 setting	developer	local-api	setting-local-api-local-api-url	-	developer	n/a	n/a	n/a	n/a
 setting	developer	web-client-origins	setting-web-client-origins-allowed-origins	-	developer	n/a	n/a	n/a	n/a
 setting	developer	web-client-origins	setting-web-client-origins-origin-pattern	-	developer	n/a	n/a	n/a	n/a
+action	app	-	client.list.next	-	-	n/a	registered	navigation	src/bin/desktop/workspace/workspace_keys.rs
+action	app	-	client.list.previous	-	-	n/a	registered	navigation	src/bin/desktop/workspace/workspace_keys.rs
+action	app	-	client.key_hints.show	-	-	n/a	registered	navigation	src/bin/desktop/workspace/workspace_keys.rs
+action	app	-	client.tab.move_to_next_session	-	-	n/a	registered	navigation	src/bin/desktop/workspace/workspace_keys.rs
+action	app	-	client.tab.move_to_previous_session	-	-	n/a	registered	navigation	src/bin/desktop/workspace/workspace_keys.rs
+setting	interface	keyboard-and-trackpad	setting-keyboard-and-trackpad-vim-motions-in-list-search-fields	-	-	n/a	n/a	n/a	n/a
+linux-action	settings	-	client.setting.interface.tab_behavior.show_shortcut_hints	-	-	n/a	registered	navigation	src/bin/desktop/workspace/workspace_ui.rs
+linux-action	settings	-	client.setting.interface.tab_behavior.shortcut_delay_ms	-	-	n/a	registered	navigation	src/bin/desktop/workspace/workspace_ui.rs
+linux-action	settings	-	client.setting.interface.tab_behavior.hide_single_tab	-	-	n/a	registered	navigation	src/bin/desktop/workspace/workspace_ui.rs
+linux-action	settings	-	client.setting.interface.keyboard_trackpad.vim_list_motions	-	-	n/a	registered	navigation	src/bin/desktop/workspace/workspace_ui.rs

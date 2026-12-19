@@ -327,6 +327,9 @@ pub(crate) fn palette_commands() -> impl Iterator<Item = (&'static str, &'static
                 | "pane.move"
                 | "pane.resize"
                 | "client.key.forward"
+                | "client.key_hints.show"
+                | "client.list.next"
+                | "client.list.previous"
                 | "client.palette.toggle"
         ) || crate::workspace::workspace_ui::settings_actions::automation_action(
             id,
@@ -368,7 +371,7 @@ pub(crate) fn keymap_defaults(preset: KeybindPreset) -> Value {
     let mut layers = vec![json!({
         "name": "default",
         "bindings": bindings,
-        "modes": [{"name": COPY_MODE, "exclusive": true}],
+        "modes": [{"name": COPY_MODE, "exclusive": true}, {"name":"switcher"}, {"name":"palette"}, {"name":"activity"}],
     })];
     layers.extend(presets::extra_layers(preset));
     Value::Array(layers)
@@ -1003,6 +1006,8 @@ pub(crate) struct WorkspaceKeymap {
     active: Vec<ActiveMode>,
     repeating_actions: HashSet<String>,
     prefix: Vec<Stroke>,
+    hint_due: Option<std::time::Instant>,
+    force_hints: bool,
     held: HashSet<String>,
 }
 
@@ -1019,6 +1024,23 @@ impl WorkspaceKeymap {
                 .or_insert(binding.keys.as_slice());
         }
         CommandShortcuts(shortcuts)
+    }
+
+    pub(crate) fn tab_shortcuts(&self, held: Modifiers) -> HashMap<i64, String> {
+        let mut labels = HashMap::new();
+        for binding in &self.bindings {
+            if let [chord] = binding.keys.as_slice()
+                && binding.mode.is_none()
+                && binding.action == "client.tab.goto"
+                && chord.modifiers == held
+                && let Some(index) = binding.args["index"].as_i64()
+            {
+                let mut key = chord.clone();
+                key.modifiers = Modifiers::default();
+                labels.entry(index).or_insert_with(|| key.to_string());
+            }
+        }
+        labels
     }
 
     fn has_zellij_mode(&self, mode: &str) -> bool {
@@ -1168,6 +1190,61 @@ impl WorkspaceKeymap {
         self.held.remove(&press_id(key));
     }
 
+    pub(crate) fn list_binding(
+        &mut self,
+        mode: &str,
+        event: &KeyDownEvent,
+        shift: bool,
+        us: bool,
+    ) -> Option<Shortcut> {
+        let stroke = Stroke::new(&event.keystroke, shift, us);
+        if stroke.logical == "esc" && !self.prefix.is_empty() {
+            self.reset();
+            return Some(Shortcut::Consumed);
+        }
+        self.prefix.push(stroke);
+        let found = self.bindings.iter().find(|binding| {
+            binding.mode.as_deref() == Some(mode)
+                && binding.keys.len() >= self.prefix.len()
+                && self
+                    .prefix
+                    .iter()
+                    .zip(&binding.keys)
+                    .all(|(stroke, key)| stroke.matches(key))
+        });
+        if found.is_some_and(|binding| binding.keys.len() > self.prefix.len()) {
+            return Some(Shortcut::Consumed);
+        }
+        let incomplete = self.prefix.len() > 1;
+        self.prefix.clear();
+        found
+            .map(|binding| Shortcut::Perform {
+                action: binding.action.clone(),
+                args: binding.args.clone(),
+            })
+            .or_else(|| incomplete.then_some(Shortcut::Consumed))
+    }
+
+    pub(crate) fn hint_delay(&self) -> Option<std::time::Duration> {
+        if self.prefix.is_empty() || self.force_hints {
+            return None;
+        }
+        self.hint_due?
+            .checked_duration_since(std::time::Instant::now())
+    }
+
+    pub(crate) fn has_pending_sequence(&self) -> bool {
+        !self.prefix.is_empty()
+    }
+
+    pub(crate) fn show_hints(&mut self) {
+        self.force_hints = true;
+    }
+
+    pub(crate) fn hints_forced(&self) -> bool {
+        self.force_hints && !self.prefix.is_empty()
+    }
+
     pub(crate) fn resolve(
         &mut self,
         event: &KeyDownEvent,
@@ -1197,6 +1274,9 @@ impl WorkspaceKeymap {
         if escape && !self.prefix.is_empty() {
             self.prefix.clear();
             return Some(Shortcut::Consumed);
+        }
+        if self.prefix.is_empty() {
+            self.force_hints = false;
         }
         self.prefix.push(key);
         let mut choice = None;
@@ -1253,6 +1333,13 @@ impl WorkspaceKeymap {
             return incomplete.then_some(Shortcut::Consumed);
         };
         if binding.keys.len() > self.prefix.len() {
+            self.hint_due = Some(std::time::Instant::now() + std::time::Duration::from_millis(350));
+            self.held.insert(id);
+            return Some(Shortcut::Consumed);
+        }
+        if binding.action == "client.key_hints.show" && self.prefix.len() > 1 {
+            self.prefix.pop();
+            self.force_hints = true;
             self.held.insert(id);
             return Some(Shortcut::Consumed);
         }
@@ -1600,6 +1687,52 @@ mod tests {
         assert_eq!(press(&mut map, &key("x")), None);
         map.update(&json!({"bindings": []}));
         assert_eq!(press(&mut map, &key("super-d")), None);
+    }
+
+    #[test]
+    fn list_bindings_are_local_to_the_open_list_and_leave_search_typing_alone() {
+        let mut map = WorkspaceKeymap::default();
+        map.update(&json!({"bindings":[
+            {"mode":"palette", "keys":["j"],"action":"client.list.next"},
+            {"mode":"activity", "keys":["k"],"action":"client.list.previous"},
+            {"keys":["j"],"action":"pane.close"}
+        ]}));
+        assert_eq!(
+            map.list_binding("palette", &key("j"), false, true),
+            Some(Shortcut::Perform {
+                action: "client.list.next".into(),
+                args: Value::Null
+            })
+        );
+        assert_eq!(map.list_binding("switcher", &key("j"), false, true), None);
+        assert_eq!(map.list_binding("palette", &key("a"), false, true), None);
+        assert_eq!(
+            press(&mut map, &key("j")),
+            Some(Shortcut::Perform {
+                action: "pane.close".into(),
+                args: Value::Null
+            })
+        );
+    }
+
+    #[test]
+    fn opening_key_hints_keeps_the_sequence_pending() {
+        let mut map = WorkspaceKeymap::default();
+        map.update(&json!({"bindings":[
+            {"keys":["ctrl+b","h"],"action":"client.key_hints.show"},
+            {"keys":["ctrl+b","x"],"action":"pane.close"}
+        ]}));
+        assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
+        assert_eq!(press(&mut map, &key("h")), Some(Shortcut::Consumed));
+        assert!(map.hints_forced());
+        assert_eq!(
+            press(&mut map, &key("x")),
+            Some(Shortcut::Perform {
+                action: "pane.close".into(),
+                args: Value::Null
+            })
+        );
+        assert!(!map.hints_forced());
     }
 
     #[test]

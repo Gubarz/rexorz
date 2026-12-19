@@ -67,6 +67,17 @@ pub(super) enum Sheet {
     SendKey,
 }
 
+impl Sheet {
+    pub(super) fn list_mode(self) -> Option<&'static str> {
+        match self {
+            Sheet::Commands => Some("palette"),
+            Sheet::Sessions | Sheet::Navigate | Sheet::SessionMenu => Some("switcher"),
+            Sheet::ActivityFilter => Some("activity"),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct Picker {
     pub(super) id: uuid::Uuid,
     origin: gpui::WindowId,
@@ -521,7 +532,6 @@ impl WorkspaceUi {
                 })
                 .collect(),
             Sheet::Commands => crate::workspace::workspace_keys::palette_commands()
-                .filter(|(action, _)| self.can(action, &Value::Null))
                 .filter(|(action, _)| {
                     crate::settings::options::find(action)
                         .is_none_or(|spec| cx.global::<Preferences>().shows_option(spec))
@@ -557,12 +567,11 @@ impl WorkspaceUi {
                     }),
             );
         }
-        if picker.kind == Sheet::Commands && !self.connection.identity.read_only {
+        if picker.kind == Sheet::Commands {
             for action in self.extra_actions() {
                 if let (Some(name), Some(title)) =
                     (action["name"].as_str(), action["title"].as_str())
                     && !title.is_empty()
-                    && self.can(name, &Value::Null)
                 {
                     items.push(Choice {
                         title: title.to_owned(),
@@ -584,7 +593,8 @@ impl WorkspaceUi {
         let query = picker.query.to_lowercase();
         if matches!(
             picker.kind,
-            Sheet::Sessions
+            Sheet::Commands
+                | Sheet::Sessions
                 | Sheet::SessionMenu
                 | Sheet::Navigate
                 | Sheet::NavigateSession
@@ -1072,6 +1082,33 @@ impl WorkspaceUi {
 
     fn choose_row(&mut self, row: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let kind = self.picker.as_ref().map(|p| p.kind);
+        if kind == Some(Sheet::Commands) && !self.can(&row.action, &row.args) {
+            let reason = if row.action == "client.notice.dismiss" {
+                "There is no notice to dismiss."
+            } else if self.connection.session.commands.is_none() {
+                "Connect to a Rex server to use this command."
+            } else if self.connection.identity.read_only {
+                "This window is read-only."
+            } else if row.action.starts_with("client.tab.move_to_") {
+                "Moving a tab requires an attached tab, another session, and a server that supports tab transfers."
+            } else if row.action.starts_with("client.navigate.") {
+                "There is no destination in this direction in navigation history."
+            } else if row.action.starts_with("pane.copy_mode.") {
+                "Select a terminal that supports copy mode."
+            } else if self.active_id().is_none() {
+                "Select a pane to use this command."
+            } else {
+                "The current pane or session does not support this command."
+            };
+            drop(window.prompt(
+                gpui::PromptLevel::Info,
+                &row.title,
+                Some(reason),
+                &["OK"],
+                cx,
+            ));
+            return;
+        }
         if kind == Some(Sheet::EditIcon) {
             self.commit_host_edit(row, window, cx);
             return;
@@ -1320,6 +1357,34 @@ impl WorkspaceUi {
         }
     }
 
+    pub(super) fn move_picker_row(&mut self, previous: bool, cx: &mut Context<Self>) {
+        let rows = self.choices(cx).len();
+        let Some(picker) = self.picker.as_mut().filter(|_| rows != 0) else {
+            return;
+        };
+        picker.chosen = cycle(picker.chosen, rows, previous).unwrap_or_default();
+        if let Some(scroll) = picker
+            .command_scroll
+            .as_ref()
+            .filter(|_| palette::needs_virtual_list(rows))
+        {
+            if scroll.item_count() != rows {
+                scroll.reset(rows);
+            }
+            if scroll.bounds_for_item(picker.chosen).is_some() {
+                scroll.scroll_to_reveal_item(picker.chosen);
+            } else {
+                scroll.scroll_to(gpui::ListOffset {
+                    item_ix: picker.chosen,
+                    offset_in_item: px(0.),
+                });
+            }
+        } else {
+            picker.scroll.scroll_to_item(picker.chosen);
+        }
+        cx.notify();
+    }
+
     pub(super) fn picker_key(
         &mut self,
         event: &KeyDownEvent,
@@ -1392,11 +1457,51 @@ impl WorkspaceUi {
         }
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
-        let rows = if matches!(key, "up" | "down") {
-            self.choices(cx).len()
-        } else {
-            0
-        };
+        if let Some(mode) = self
+            .picker
+            .as_ref()
+            .filter(|p| p.marked.is_none())
+            .and_then(|p| p.kind.list_mode())
+            && let Some(shortcut) = self.connection.session.keys.list_binding(
+                mode,
+                event,
+                window.modifiers().shift,
+                cx.keyboard_layout().name() == "English (US)",
+            )
+        {
+            if let Shortcut::Perform { action, args } = shortcut {
+                self.perform(&action, &args, "key", window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if mods.control
+            && !mods.shift
+            && !mods.alt
+            && !mods.platform
+            && matches!(key, "j" | "k")
+            && self
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.marked.is_none() && p.kind.list_mode().is_some())
+        {
+            if cx
+                .global::<Preferences>()
+                .flag(crate::settings::options::appearance::VIM_LIST)
+            {
+                self.move_picker_row(key == "k", cx);
+                cx.stop_propagation();
+                return;
+            }
+            if key == "k"
+                && let Some(p) = self.picker.as_ref()
+            {
+                let range = p.selection.start..p.query.encode_utf16().count();
+                self.edit(Some(range), "", None, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
         let Some(picker) = &mut self.picker else {
             return;
         };
@@ -1432,29 +1537,7 @@ impl WorkspaceUi {
             "up" | "down" if picker.kind == Sheet::ListeningPorts => {
                 self.move_listening_port_selection(key == "up", cx);
             }
-            "up" | "down" if rows > 0 => {
-                picker.chosen = cycle(picker.chosen, rows, key == "up").unwrap_or_default();
-                if let Some(scroll) = picker
-                    .command_scroll
-                    .as_ref()
-                    .filter(|_| palette::needs_virtual_list(rows))
-                {
-                    if scroll.item_count() != rows {
-                        scroll.reset(rows);
-                    }
-                    if scroll.bounds_for_item(picker.chosen).is_some() {
-                        scroll.scroll_to_reveal_item(picker.chosen);
-                    } else {
-                        scroll.scroll_to(gpui::ListOffset {
-                            item_ix: picker.chosen,
-                            offset_in_item: px(0.),
-                        });
-                    }
-                } else {
-                    picker.scroll.scroll_to_item(picker.chosen);
-                }
-                cx.notify();
-            }
+            "up" | "down" => self.move_picker_row(key == "up", cx),
             "a" if mods.platform || mods.control => {
                 picker.reversed = false;
                 picker.selection = 0..picker.query.encode_utf16().count();

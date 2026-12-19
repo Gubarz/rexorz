@@ -578,7 +578,9 @@ impl WorkspaceUi {
                             .is_some_and(|state| state.server.supports_undo_close()),
                 );
             }
-            "client.tab.move_to_session" => {
+            "client.tab.move_to_next_session"
+            | "client.tab.move_to_previous_session"
+            | "client.tab.move_to_session" => {
                 return Some(self.transfer_source(args).is_some_and(|(session, tab)| {
                     self.can_transfer_tabs(session, &self.transfer_tabs_for_action(session, tab))
                 }));
@@ -692,7 +694,9 @@ impl WorkspaceUi {
                 self.send(WorkspaceAction::UndoClose, cx);
                 return true;
             }
-            "client.tab.move_to_session" => {
+            "client.tab.move_to_next_session"
+            | "client.tab.move_to_previous_session"
+            | "client.tab.move_to_session" => {
                 if let Some((session, tab)) = self.transfer_source(args) {
                     let windows = self.transfer_tabs_for_action(session, tab);
                     if !self.can_transfer_tabs(session, &windows) {
@@ -700,7 +704,25 @@ impl WorkspaceUi {
                     }
                     let session_id = session.to_owned();
                     let window_id = tab.to_owned();
-                    if let Some(to) = args["to_session_id"].as_str() {
+                    let to = match action {
+                        "client.tab.move_to_next_session"
+                        | "client.tab.move_to_previous_session" => {
+                            self.connection.session.state.as_ref().and_then(|state| {
+                                let sessions = &state.sessions;
+                                let current = sessions
+                                    .iter()
+                                    .position(|item| item.session_id == session)?;
+                                let next = cycle(
+                                    current,
+                                    sessions.len(),
+                                    action == "client.tab.move_to_previous_session",
+                                )?;
+                                Some(sessions[next].session_id.as_str())
+                            })
+                        }
+                        _ => args["to_session_id"].as_str(),
+                    };
+                    if let Some(to) = to {
                         self.send_tabs(
                             session_id,
                             windows,
