@@ -3,6 +3,7 @@
 mod block_drag;
 pub(crate) mod input;
 mod paste;
+mod scrollbar;
 mod uploads;
 
 use crate::{
@@ -735,6 +736,10 @@ impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = cx.entity();
         let view = cx.entity();
+        let scrollbar = self.scrollbar(cx);
+        if scrollbar.is_none() {
+            self.input.scrollbar_grab = None;
+        }
         div()
             .id("terminal")
             .map(|element| self.file_drag_handlers(element, window, cx))
@@ -742,6 +747,10 @@ impl Render for TerminalPane {
             .size_full()
             .relative()
             .overflow_hidden()
+            .when(window.window_handle().downcast::<workspace_ui::WorkspaceUi>().is_some(), |el| {
+                // Keep the workspace's right padding available for the scrollbar, even when hidden.
+                el.pr(px(f32::from(cx.global::<Preferences>().padding_x)))
+            })
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_any_mouse_down(cx.listener(Self::on_mouse_down))
@@ -771,9 +780,12 @@ impl Render for TerminalPane {
                                   phase: gpui::DispatchPhase,
                                   _,
                                   cx| {
-                                if phase.capture() && selection.read(cx).is_selecting() {
-                                    selection
-                                        .update(cx, |pane, cx| pane.on_selection_move(event, cx));
+                                if phase.capture() {
+                                    if selection.read(cx).input.scrollbar_grab.is_some() {
+                                        selection.update(cx, |pane, cx| pane.move_scrollbar(event, cx));
+                                    } else if selection.read(cx).is_selecting() {
+                                        selection.update(cx, |pane, cx| pane.on_selection_move(event, cx));
+                                    }
                                 }
                             },
                         );
@@ -842,6 +854,7 @@ impl Render for TerminalPane {
                 )
                 .size_full(),
             )
+            .children(scrollbar)
             .when(!self.uploads.is_empty(), |el| {
                 el.child(self.upload_list(window, cx))
             })

@@ -9,7 +9,7 @@ use ghostty_vt::{
     screen::{GridRef, Screen, TrackedGridRef},
     search::{Search, Status},
     selection::{SelectLineOptions, SelectWordBetweenOptions, Selection},
-    terminal::{CursorStyle, Mode, Point, PointCoordinate, PointSpace},
+    terminal::{CursorStyle, Mode, Point, PointCoordinate, PointSpace, ScrollViewport},
 };
 use rex_api::Result as ApiResult;
 use rex_api::connection::{Attachment, DataInterruption, Input, PaneControl, TerminalData};
@@ -66,6 +66,7 @@ pub enum Command {
         blink: bool,
     },
     Scroll(isize),
+    ScrollTo(usize),
     ScrollEdge {
         bottom: bool,
     },
@@ -96,8 +97,8 @@ impl Command {
     }
 }
 
-/// When the worker falls behind a drag, only its latest consecutive grid size
-/// matters. Typing, mouse events and commands with receipts keep their order.
+/// Only consecutive absolute positions or sizes can be collapsed. Relative
+/// scrolls, typing and commands with receipts must keep their order.
 async fn next_command(
     commands: &mut mpsc::UnboundedReceiver<Command>,
     buffered: &mut Option<Command>,
@@ -106,14 +107,17 @@ async fn next_command(
         Some(command) => command,
         None => commands.recv().await?,
     };
-    if command.is_layout_resize() {
-        while let Ok(next) = commands.try_recv() {
-            if !next.is_layout_resize() {
-                *buffered = Some(next);
-                break;
-            }
-            command = next;
+    let replaces: fn(&Command) -> bool = match &command {
+        Command::ScrollTo(_) => |next| matches!(next, Command::ScrollTo(_)),
+        cmd if cmd.is_layout_resize() => Command::is_layout_resize,
+        _ => return Some(command),
+    };
+    while let Ok(next) = commands.try_recv() {
+        if !replaces(&next) {
+            *buffered = Some(next);
+            break;
         }
+        command = next;
     }
     Some(command)
 }
@@ -969,7 +973,7 @@ async fn follow(
                     };
                     let mut frame = frames.borrow_mut().renderer.capture(terminal)?;
                     if scroll_fraction != 0. {
-                        let bar = terminal.scrollbar()?;
+                        let bar = frame.scrollbar;
                         let direction = if scroll_fraction < 0. { -1 } else { 1 };
                         if (direction < 0 && bar.offset > 0) || (direction > 0 && bar.offset+bar.len < bar.total) {
                             mirror.scroll_rows(direction);
@@ -1184,7 +1188,7 @@ async fn follow(
                     let result = copy.as_ref().map_or(Ok(None), |mode| mode.link_at_cursor(live));
                     let _ = reply.send(result);
                 }
-                Some(Command::Scroll(_) | Command::ScrollEdge { .. } | Command::ScrollPixels { .. } | Command::JumpPrompt { .. }) if copy.is_some()=>(),
+                Some(Command::Scroll(_) | Command::ScrollTo(_) | Command::ScrollEdge { .. } | Command::ScrollPixels { .. } | Command::JumpPrompt { .. }) if copy.is_some()=>(),
                 Some(Command::ScrollPixels {rows, fraction}) => {
                     if rows != 0 { mirror.scroll_rows(rows); }
                     scroll_fraction = fraction;
@@ -1237,6 +1241,17 @@ async fn follow(
                     mirror.scroll_rows(delta);
                     scrolled = true;
                     dirty = true;
+                }
+                Some(Command::ScrollTo(row)) => {
+                    if let Some(terminal) = mirror.terminal_mut()
+                        && terminal.active_screen()? != Screen::Alternate
+                    {
+                        compression.history_accessed();
+                        terminal.scroll_viewport(ScrollViewport::Row(row));
+                        scroll_fraction = 0.;
+                        scrolled = !terminal.is_viewport_active()?;
+                        dirty = true;
+                    }
                 }
                 Some(Command::ScrollEdge { bottom }) => {
                     scroll_fraction = 0.;
@@ -1614,6 +1629,33 @@ mod tests {
         assert!(matches!(last?, Update::Progress(None)));
         assert!(updates.recv().await.is_err());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn scrollbar_drag_keeps_the_latest_row_without_skipping_wheel_input() {
+        let (send, mut receive) = mpsc::unbounded_channel();
+        for command in [
+            Command::ScrollTo(20),
+            Command::ScrollTo(50),
+            Command::Scroll(-3),
+            Command::ScrollTo(100),
+        ] {
+            send.send(command).unwrap();
+        }
+        drop(send);
+        let mut buffered = None;
+        assert!(matches!(
+            next_command(&mut receive, &mut buffered).await,
+            Some(Command::ScrollTo(50))
+        ));
+        assert!(matches!(
+            next_command(&mut receive, &mut buffered).await,
+            Some(Command::Scroll(-3))
+        ));
+        assert!(matches!(
+            next_command(&mut receive, &mut buffered).await,
+            Some(Command::ScrollTo(100))
+        ));
     }
 
     #[tokio::test]

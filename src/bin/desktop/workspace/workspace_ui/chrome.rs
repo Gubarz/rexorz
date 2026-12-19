@@ -1376,8 +1376,7 @@ impl WorkspaceUi {
                                             (header_color << 8) | u32::from(content_tint),
                                         )))
                                     }),
-                            )
-                            .child(div().w(px(padding_x)).h_full().flex_shrink_0()),
+                            ),
                     )
                     .child(div().h(px(padding_y)).flex_shrink_0())
                     .overflow_hidden(),

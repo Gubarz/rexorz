@@ -19,6 +19,7 @@ def check_settings_effects(directory, perform, rex, session, view, key, until):
         ("interface.window.sidebar_swipe", ["off", "optionSwipe", "swipe"]),
         ("interface.gestures.use_gestures", [False, True]),
         ("terminal.scrolling.smooth", [True, False]),
+        ("terminal.scrolling.show_scrollbar", [False, True]),
     ):
         for value in values:
             set_value(option, value)

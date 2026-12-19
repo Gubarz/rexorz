@@ -17,7 +17,7 @@ use ghostty_vt::{
     },
     screen::{CellContentTag, CellWide, GridRef, Screen},
     style::{RgbColor, StyleColor, Underline},
-    terminal::Mode,
+    terminal::{Mode, Scrollbar},
 };
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Font, FontFeatures, Hsla, Pixels, Point,
@@ -572,9 +572,8 @@ impl GridRenderer {
         }
         let cursor = snapshot.cursor()?;
         let mouse_motion = terminal.mode(Mode::ANY_MOUSE)?;
-        let scrollbar = terminal.scrollbar()?;
         let frame = GridFrame {
-            at_live_edge: scrollbar.offset + scrollbar.len >= scrollbar.total,
+            scrollbar: terminal.scrollbar()?,
             images: self.images.capture(terminal, &snapshot).unwrap_or_default(),
             overscan: None,
             scroll_fraction: 0.,
@@ -610,7 +609,7 @@ impl GridRenderer {
 
 #[derive(Clone, Debug)]
 pub struct GridFrame {
-    pub(crate) at_live_edge: bool,
+    pub(super) scrollbar: Scrollbar,
     images: images::ImageFrame,
     overscan: Option<Arc<GridRow>>,
     pub scroll_fraction: f32,
@@ -630,7 +629,7 @@ pub struct GridFrame {
     pub cursor_blinking: bool,
     cursor_color: u32,
     pub(crate) background: u32,
-    foreground: u32,
+    pub(super) foreground: u32,
     palette: [u32; 16],
     lines: Arc<[Arc<GridRow>]>,
 }
@@ -674,6 +673,10 @@ impl FindMarks {
 }
 
 impl GridFrame {
+    pub(super) fn at_live_edge(&self) -> bool {
+        self.scrollbar.offset >= self.scrollbar.total.saturating_sub(self.scrollbar.len)
+    }
+
     pub(crate) fn accessibility_rows(
         &self,
         selection: Option<(GridPoint, GridPoint)>,

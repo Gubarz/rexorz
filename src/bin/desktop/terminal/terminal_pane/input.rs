@@ -22,9 +22,10 @@ const BASE: &str = "`1234567890-=[]\\;',./";
 pub(crate) struct InputState {
     pressed_keys: HashMap<String, bool>,
     mouse_buttons: Vec<MouseButton>,
-    workspace_focus_click: bool,
+    pub(super) workspace_focus_click: bool,
     ignored_click_count: usize,
     drag_anchor: Option<SelectionDrag>,
+    pub(super) scrollbar_grab: Option<Pixels>,
     pub(crate) wheel_remainder: f32,
     alternate_wheel_remainder: f32,
     font_wheel_remainder: f32,
@@ -931,7 +932,7 @@ impl TerminalPane {
                 cx,
             )
         {
-            if !self.read_only && self.frame.as_ref().is_some_and(|frame| frame.at_live_edge) {
+            if !self.read_only && self.frame.as_ref().is_some_and(GridFrame::at_live_edge) {
                 // Rex resolves the OSC 8 URL at the live cell on Ctrl+left release.
                 let mods = Modifiers {
                     control: true,
@@ -1110,6 +1111,10 @@ impl TerminalPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.button == MouseButton::Left && self.input.scrollbar_grab.take().is_some() {
+            cx.notify();
+            return;
+        }
         if let Some(index) = self
             .input
             .mouse_buttons
@@ -1246,7 +1251,8 @@ impl TerminalPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.bounds.contains(&event.position) {
+        let over_grid = self.bounds.contains(&event.position);
+        if !over_grid && self.scrollable_frame(cx).is_none() {
             return;
         }
         if event.modifiers.control
@@ -1268,7 +1274,7 @@ impl TerminalPane {
         let Some(frame) = &self.frame else {
             return;
         };
-        if !self.read_only && !event.modifiers.shift && frame.mouse_reporting {
+        if over_grid && !self.read_only && !event.modifiers.shift && frame.mouse_reporting {
             let cell =
                 self.metrics
                     .point_at(self.grid_bounds(), event.position, frame.cols, frame.rows);
