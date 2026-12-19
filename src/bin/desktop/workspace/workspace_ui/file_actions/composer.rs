@@ -66,7 +66,7 @@ impl Composer {
                 continue;
             }
             if self.paths.len() == 10 {
-                self.error = Some("A message can have up to 10 attachments".into());
+                self.error = Some("Attachment limit reached (10)".into());
                 break;
             }
             self.paths.push(path.clone());
@@ -207,18 +207,28 @@ impl Composer {
             }))
     }
 
-    fn attachment_row(&self, i: usize, c: Colors, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn attachment_row(
+        &self,
+        i: usize,
+        c: Colors,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let path = &self.paths[i];
         let full_path = path.to_string_lossy().into_owned();
         let name = path
             .file_name()
             .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
+            .to_string_lossy();
+        let width = window.viewport_size().width - px(12. * 2. + 8. + 8. + 26.);
+        let label = cx
+            .text_system()
+            .line_wrapper(window.text_style().font(), px(13.))
+            .truncate_line(name.into_owned().into(), width, "…", &mut Vec::new());
         div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(8.))
             .h(px(28.))
             .pl(px(8.))
             .child(
@@ -227,7 +237,9 @@ impl Composer {
                     .flex_1()
                     .min_w_0()
                     .tooltip(move |w, cx| hint(full_path.clone(), w, cx))
-                    .child(div().w_full().truncate().child(name)),
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(label),
             )
             .child(
                 div()
@@ -315,10 +327,16 @@ impl Render for Composer {
                         .id("compose-attachments")
                         .min_h_0()
                         .overflow_y_scroll()
-                        .max_h(px(90.))
+                        .max_h(px(if window.viewport_size().height < px(224.) {
+                            56.
+                        } else {
+                            84.
+                        }))
                         .px(px(12.))
-                        .pb(px(6.))
-                        .children((0..self.paths.len()).map(|i| self.attachment_row(i, c, cx))),
+                        .when(self.error.is_none(), |list| list.mb(px(6.)))
+                        .children(
+                            (0..self.paths.len()).map(|i| self.attachment_row(i, c, window, cx)),
+                        ),
                 )
             })
             .when_some(self.error.clone(), |el, error| {

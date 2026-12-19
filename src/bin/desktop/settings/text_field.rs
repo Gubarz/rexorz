@@ -705,7 +705,7 @@ impl TextField {
                                     && viewport != scroll.bounds().size
                                 {
                                     field.follow_cursor();
-                                    cx.notify();
+                                    window.request_animation_frame();
                                 }
                                 field.paint_multiline(bounds, &colors, window, cx)
                             });
