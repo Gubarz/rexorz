@@ -1,6 +1,7 @@
 //! The settings window is shared by all workspaces in this process.
 mod accessibility;
 mod client_updates;
+pub(crate) mod confirmation;
 mod controls;
 mod custom_actions;
 mod dialog;

@@ -3,9 +3,6 @@ use crate::settings::options::appearance::{CONFIRM_PANES, CONFIRM_SESSION};
 use rex_api::prompt::PerformRequest;
 use rex_api::workspace::{LayoutAction, SessionInfo, TabOperation, TabPosition};
 
-pub(super) const OPT_OUT: &str = "Don’t ask again";
-pub(super) const CHECKBOX: usize = 2;
-
 pub(super) struct CloseConfirmation {
     pub(super) question: &'static str,
     pub(super) button: &'static str,
@@ -396,67 +393,26 @@ impl WorkspaceUi {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        use crate::settings::{Colors, list_action_button, modal_backdrop, modal_panel};
+        use crate::settings::{confirmation::Confirmation, modal_backdrop};
 
         let Some((confirm, chosen)) = self.close_confirmation() else {
             return div().into_any_element();
         };
-        let c = Colors::appearance(window, cx);
-        let footer = div().flex().flex_wrap().justify_end().gap(px(8.)).children(
-            confirm
-                .buttons()
-                .into_iter()
-                .enumerate()
-                .map(|(index, label)| {
-                    list_action_button(format!("close-confirmation-{index}"), label, c)
-                        .when(index == 1, |button| button.bg(rgb(c.selected)))
-                        .when(chosen == index, |button| button.border_color(rgb(c.accent)))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.answer_bulk_close(index == 1, window, cx)
-                        }))
-                }),
-        );
+        let panel = Confirmation {
+            question: confirm.question,
+            detail: confirm.detail.clone().into(),
+            preview: None,
+            buttons: confirm.buttons(),
+            chosen,
+            opt_out: confirm.opt_out,
+        };
         modal_backdrop("close-confirmation-backdrop", Self::close_sheet, cx)
-            .child(
-                modal_panel("close-confirmation", c)
-                    .text_color(rgb(c.text))
-                    .text_size(px(14.))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(confirm.question),
-                    )
-                    .child(div().text_color(rgb(c.muted)).child(confirm.detail.clone()))
-                    .child(
-                        div()
-                            .id("close-opt-out")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .size(px(17.))
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(rgb(if chosen == CHECKBOX {
-                                        c.accent
-                                    } else {
-                                        c.muted
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(confirm.opt_out, |box_| {
-                                        box_.bg(rgb(c.selected)).child("✓")
-                                    }),
-                            )
-                            .child(OPT_OUT)
-                            .on_click(cx.listener(|ui, _, _, cx| ui.toggle_close_opt_out(cx))),
-                    )
-                    .child(footer),
-            )
+            .child(panel.panel(
+                window,
+                cx,
+                Self::toggle_close_opt_out,
+                Self::answer_bulk_close,
+            ))
             .into_any_element()
     }
 

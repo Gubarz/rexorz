@@ -1,5 +1,6 @@
 use super::*;
 use crate::platform::accessibility::{Event, ROOT, node_id};
+use crate::settings::confirmation;
 use accesskit::{Action, Node, NodeId, Rect, Role, TextPosition, TextSelection};
 
 impl WorkspaceUi {
@@ -32,11 +33,11 @@ impl WorkspaceUi {
                         .map(|(index, _)| index)
                         .or_else(|| {
                             (request.target_node == node_id("close-opt-out", "", 0))
-                                .then_some(layout_actions::CHECKBOX)
+                                .then_some(confirmation::CHECKBOX)
                         });
                     if let Some(index) = choice {
                         match request.action {
-                            Action::Click if index == layout_actions::CHECKBOX => {
+                            Action::Click if index == confirmation::CHECKBOX => {
                                 self.toggle_close_opt_out(cx)
                             }
                             Action::Click => self.answer_bulk_close(index == 1, window, cx),
@@ -113,7 +114,7 @@ impl WorkspaceUi {
                 nodes.push((node_id("close-confirmation-button", "", index), button));
             }
             let mut checkbox = Node::new(Role::CheckBox);
-            checkbox.set_label(layout_actions::OPT_OUT);
+            checkbox.set_label(confirmation::OPT_OUT);
             checkbox.set_toggled(if confirm.opt_out {
                 accesskit::Toggled::True
             } else {
@@ -127,7 +128,7 @@ impl WorkspaceUi {
             nodes.push((ROOT, root));
             self.accessibility.publish(
                 nodes,
-                if chosen == layout_actions::CHECKBOX {
+                if chosen == confirmation::CHECKBOX {
                     checkbox_id
                 } else {
                     node_id("close-confirmation-button", "", chosen)

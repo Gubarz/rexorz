@@ -426,6 +426,38 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
     until("approved multiline paste", lambda: plain.read_bytes() == b"first\rsecond")
     print("PASS unbracketed multiline paste canceled, then approved once", flush=True)
 
+    expected_raw = b"first\rsecond"
+    undimmed = backdrop()
+    for approve in (False, True):
+        key("Control_L", "Shift_L", "v")
+        until("paste warning still enabled", lambda: backdrop() != undimmed)
+        key("Left")
+        key("space")
+        assert plain.read_bytes() == expected_raw
+        if approve:
+            key("Left")
+            key("Return")
+        else:
+            key("Escape")
+        until("checkbox prompt dismissed", lambda: backdrop() == undimmed)
+
+    until(
+        "checked Paste delivered once", lambda: plain.read_bytes() == expected_raw * 2
+    )
+    prefs = directory / "rexorz" / "preferences.json"
+    setting = "client.setting.terminal.selection.warn_before_pasting"
+    until(
+        "paste opt-out saved",
+        lambda: prefs.exists()
+        and json.loads(prefs.read_text())["options"].get(setting) is False,
+    )
+    key("Control_L", "Shift_L", "v")
+    until(
+        "opted-out paste bypassed prompt",
+        lambda: plain.read_bytes() == expected_raw * 3,
+    )
+    print("PASS only checked Paste disables subsequent warnings", flush=True)
+
 
 if __name__ == "__main__":
     if sys.argv[1] == "--record":
