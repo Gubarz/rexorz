@@ -1,8 +1,10 @@
 use super::*;
 use anyhow::{Context, Result, bail, ensure};
+use rex_api::server_executable::managed_file;
 use rex_api::server_executable::{private_root, root, selected};
 use ring::digest;
 use rustix::fs::{FlockOperation, flock};
+use std::fs;
 use std::{
     fs::{DirBuilder, File, OpenOptions},
     io::{Read, Write, copy},
@@ -13,8 +15,7 @@ use std::{
 use tempfile::{NamedTempFile, TempDir};
 
 const APT: &str = "https://pkgs.superlogical.com/rex/apt";
-const PACKAGE_STORAGE: &str =
-    "https://wthziax2yejsqc4k.public.blob.vercel-storage.com/public/pkgs/rex/apt";
+const PACKAGE_STORAGE: &str = "https://dl.superlogical.com/public/pkgs/rex/apt";
 const SIGNING_KEY: &[u8] = include_bytes!("../../assets/rex-archive-keyring.gpg");
 const FINGERPRINT: &str = "E28636AC71905C6DDE40C1EDFAA6B80F641307A7";
 const MAX_METADATA: u64 = 256 * 1024;
@@ -31,9 +32,9 @@ pub struct Release {
 
 impl Release {
     pub fn is_selected(&self, path: &Path) -> bool {
-        path.file_name()
+        path.parent()
+            .and_then(Path::file_name)
             .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix("rex-"))
             == Some(self.signed.sha256.as_str())
     }
 }
@@ -281,44 +282,30 @@ fn open_store() -> Result<PathBuf> {
     private_root().context("The Rex server installation directory must be private")
 }
 
-fn extract(package: &Path, binary: &mut File) -> Result<()> {
-    let mut archive = Command::new("dpkg-deb")
-        .arg("--fsys-tarfile")
+fn extract(package: &Path, stage: &Path) -> Result<PathBuf> {
+    let output = Command::new("dpkg-deb")
+        .arg("--extract")
         .arg(package)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+        .arg(stage)
+        .output()
         .context("Install dpkg-deb to unpack signed Superlogical packages")?;
-    let result = (|| -> Result<u64> {
-        let mut tar = Command::new("tar")
-            .args(["-xOf", "-", "./usr/bin/rex"])
-            .env_remove("TAR_OPTIONS")
-            .stdin(archive.stdout.take().context("Open the package archive")?)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("Install tar to unpack signed Superlogical packages")?;
-        let streamed = copy(
-            &mut tar
-                .stdout
-                .take()
-                .context("Open the package binary")?
-                .take(MAX_PACKAGE + 1),
-            binary,
-        );
-        let result = tar.wait()?;
-        ensure!(result.success(), "Cannot extract the Rex executable");
-        Ok(streamed?)
-    })();
-    if result.is_err() {
-        let _ = archive.kill();
-    }
-    let status = archive.wait()?;
     ensure!(
-        (1..=MAX_PACKAGE).contains(&result?) && status.success(),
-        "Invalid Rex executable archive"
+        output.status.success(),
+        "Cannot unpack Rex: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    Ok(())
+    let directory = stage.join("usr/bin");
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    if !directory.join("rex-open").try_exists()? {
+        std::os::unix::fs::symlink("rex", directory.join("rex-open"))?;
+    }
+    Ok(directory)
 }
 
 fn lock_store(root: &Path) -> Result<File> {
@@ -353,8 +340,9 @@ pub fn install(release: &Release) -> Result<String> {
     let root = open_store()?;
     let _lock = lock_store(&root)?;
     let stage = TempDir::new_in(&root)?;
-    let name = format!("rex-{}", release.signed.sha256);
-    let installed = root.join(&name);
+    let name = &release.signed.sha256;
+    let bundle = root.join(name);
+    let installed = bundle.join("rex");
     let version = if managed_file(&root, &installed) {
         binary_version(&installed)?
     } else {
@@ -363,18 +351,12 @@ pub fn install(release: &Release) -> Result<String> {
         release
             .signed
             .copy(Archive::new().download(&release.artifact)?, &mut download)?;
-        let mut binary = NamedTempFile::new_in(&stage)?;
-        extract(&package, binary.as_file_mut())?;
-        binary
-            .as_file()
-            .set_permissions(fs::Permissions::from_mode(0o700))?;
-        binary.as_file().sync_all()?;
-        let (_, path) = binary.keep()?;
-        let version = binary_version(&path)?;
-        fs::rename(path, &installed)?;
+        let directory = extract(&package, stage.path())?;
+        let version = binary_version(&directory.join("rex"))?;
+        fs::rename(directory, bundle)?;
         version
     };
-    select(&root, &name)?;
+    select(&root, name)?;
     Ok(version)
 }
 
@@ -405,7 +387,8 @@ pub fn activate(socket: &Path, running: Option<u64>, candidate: &Path) -> Result
         let restarted = crate::remote::operations::restart_local(socket, pid);
         if restarted.is_err() && previous != candidate {
             let previous = previous
-                .file_name()
+                .parent()
+                .and_then(Path::file_name)
                 .and_then(|name| name.to_str())
                 .context("Cannot identify the previous Rex server release")?;
             select(&root, previous)
@@ -433,6 +416,33 @@ pub fn activate(socket: &Path, running: Option<u64>, candidate: &Path) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "downloads an official server package"]
+    fn current_preview_bundle_includes_network_helpers() -> Result<()> {
+        let archive = Archive::new();
+        let release = archive
+            .catalog(Channel::Preview)?
+            .into_iter()
+            .next()
+            .context("No preview package")?;
+        let stage = TempDir::new()?;
+        let package = stage.path().join("test.deb");
+        release.signed.copy(
+            archive.download(&release.artifact)?,
+            File::create(&package)?,
+        )?;
+        let bundle = extract(&package, stage.path())?;
+        let installed = binary_version(&bundle.join("rex"))?;
+        for helper in ["rex-net-tailscale", "rex-net-pair"] {
+            ensure!(
+                fs::metadata(bundle.join(helper))?.permissions().mode() & 0o100 != 0,
+                "Missing {helper} in {installed}"
+            );
+        }
+        assert_eq!(fs::read_link(bundle.join("rex-open"))?, Path::new("rex"));
+        Ok(())
+    }
 
     #[test]
     fn only_untampered_official_metadata_authenticates() -> Result<()> {

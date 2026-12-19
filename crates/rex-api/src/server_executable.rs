@@ -34,18 +34,17 @@ pub fn private_root() -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn binary_name(name: &str) -> bool {
-    name.strip_prefix("rex-")
-        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-#[cfg(unix)]
 pub fn managed_file(root: &Path, path: &Path) -> bool {
-    path.parent() == Some(root)
-        && path
+    let Some(bundle) = path.parent() else {
+        return false;
+    };
+    path.file_name().is_some_and(|name| name == "rex")
+        && bundle.parent() == Some(root)
+        && bundle
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(binary_name)
+            .is_some_and(|name| name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+        && fs::symlink_metadata(bundle).is_ok_and(|m| m.is_dir() && private(&m))
         && fs::symlink_metadata(path).is_ok_and(|metadata| {
             metadata.is_file() && private(&metadata) && metadata.permissions().mode() & 0o100 != 0
         })
@@ -60,11 +59,11 @@ pub fn is_managed(path: &Path) -> bool {
 pub fn selected(root: &Path) -> Option<PathBuf> {
     let selection = root.join("selected");
     let metadata = fs::symlink_metadata(&selection).ok()?;
-    if !metadata.is_file() || !private(&metadata) || metadata.len() != 68 {
+    if !metadata.is_file() || !private(&metadata) || metadata.len() != 64 {
         return None;
     }
     let name = fs::read_to_string(selection).ok()?;
-    let path = root.join(&name);
+    let path = root.join(&name).join("rex");
     managed_file(root, &path).then_some(path)
 }
 
@@ -171,8 +170,11 @@ mod tests {
     #[test]
     fn selection_accepts_only_private_executables_beneath_the_store() -> crate::Result<()> {
         let root = tempfile::tempdir()?;
-        let name = format!("rex-{}", "1".repeat(64));
-        let binary = root.path().join(&name);
+        let name = "1".repeat(64);
+        let bundle = root.path().join(&name);
+        fs::create_dir(&bundle)?;
+        fs::set_permissions(&bundle, fs::Permissions::from_mode(0o700))?;
+        let binary = bundle.join("rex");
         fs::write(&binary, [])?;
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
         let selection = root.path().join("selected");

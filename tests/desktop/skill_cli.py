@@ -81,8 +81,9 @@ def check_skill_cli(binary, directory):
 
     store = directory / "data/rexorz/server"
     store.mkdir(parents=True, mode=0o700)
-    name = "rex-" + "a" * 64
-    managed = store / name
+    name = "a" * 64
+    (store / name).mkdir(mode=0o700)
+    managed = store / name / "rex"
     managed.write_text(rex.read_text())
     managed.chmod(0o700)
     selection = store / "selected"
