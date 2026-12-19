@@ -340,3 +340,144 @@ async fn relay_file_connections(
         }
     }
 }
+
+#[tokio::test]
+async fn browser_drag_forwards_refs_and_exports_verified_files() -> Result<()> {
+    use rex_api::files::block_drag::{DragOffer, DropEndpoint};
+    use serde_json::json;
+    let source = Server::start()?;
+    let target = Server::start()?;
+    let version: Value =
+        serde_json::from_str(&source.rex(&["api", "call", "server.version", "{}"])?)?;
+    if version["api_revision"].as_u64().unwrap_or(0) < 49 {
+        return Ok(());
+    }
+    fn browser(server: &Server, root: &Path) -> Result<DropEndpoint> {
+        let session = server.rex(&["new", "drag-files"])?.trim().to_owned();
+        let result: Value = serde_json::from_str(&server.rex(&[
+            "block",
+            "new",
+            "-s",
+            &session,
+            "--json",
+            "com.superlogical.fs.browser",
+            &json!({"working_dir": root}).to_string(),
+        ])?)?;
+        let block = result["block_ids"][0]
+            .as_str()
+            .context("missing file browser")?
+            .to_owned();
+        server.rex(&[
+            "api",
+            "call",
+            "-s",
+            &session,
+            "block.method",
+            &json!({"block_id":block,"method":"resize","args":{"columns":80,"rows":24}})
+                .to_string(),
+        ])?;
+        Ok(DropEndpoint {
+            socket: server.socket.clone(),
+            session,
+            block,
+            host_id: None,
+        })
+    }
+    let source_dir = tempfile::tempdir()?;
+    let target_dir = tempfile::tempdir()?;
+    let src_root = source_dir.path();
+    let dst_root = target_dir.path();
+    let data: Vec<u8> = (0..180_000).map(|i| (i % 251) as u8).collect();
+    let name = "a drag sample.bin";
+    fs::write(src_root.join(name), &data)?;
+    let src = browser(&source, src_root)?;
+    let dst = browser(&target, dst_root)?;
+    let mut row = None;
+    for y in 0..24 {
+        let args =
+            json!({"block_id":src.block,"method":"drag","args":{"at":{"x":5,"y":y}}}).to_string();
+        let result: Value = serde_json::from_str(&source.rex(&[
+            "api",
+            "call",
+            "-s",
+            &src.session,
+            "block.method",
+            &args,
+        ])?)?;
+        if result["items"][0]["name"] == name {
+            row = Some(y);
+            break;
+        }
+    }
+    let at = (5, row.context("file not displayed by the browser")?);
+    let offer = DragOffer::from_cell(src.clone(), at).await?;
+    offer.drop_on(dst, &["file".to_owned()], (5, 22)).await?;
+    assert_eq!(fs::read(dst_root.join(name))?, data);
+    for (server, local, label) in [
+        (&source, true, "same-host"),
+        (&target, false, "across-hosts"),
+    ] {
+        let shell_root = tempfile::tempdir()?;
+        let session: Value = serde_json::from_str(&server.rex(&[
+            "new",
+            "--json",
+            "--cwd",
+            shell_root.path().to_str().unwrap(),
+            "--shell=none",
+            "--",
+            "/bin/sh",
+        ])?)?;
+        let sid = session["session_id"].as_str().context("missing session")?;
+        let block = session["initial_windows"][0]["block_ids"][0]
+            .as_str()
+            .context("missing terminal")?;
+        let status: Value =
+            serde_json::from_str(&server.rex(&["api", "call", "server.status", "{}"])?)?;
+        let mut origin = src.clone();
+        let host = status["host_id"].as_str().map(str::to_owned);
+        if local {
+            ensure!(host.is_some());
+            origin.host_id = host.clone();
+        }
+        let terminal = DropEndpoint {
+            socket: server.socket.clone(),
+            session: sid.to_owned(),
+            block: block.to_owned(),
+            host_id: host,
+        };
+        let write = |text: &str| {
+            server.rex(&[
+                "api",
+                "call",
+                "-s",
+                sid,
+                "com.superlogical.terminal.write",
+                &json!({"block_id":block,"args":{"data":text}}).to_string(),
+            ])
+        };
+        write("printf '%s' ")?;
+        DragOffer::from_cell(origin, at)
+            .await?
+            .drop_on(terminal, &["file".to_owned()], (0, 0))
+            .await?;
+        write(" > receipt.tmp && mv receipt.tmp receipt\n")?;
+        let receipt = shell_root.path().join("receipt");
+        wait_for(&receipt).await?;
+        let name_on_host = shell_root.path().join(fs::read_to_string(receipt)?);
+        assert_eq!(fs::read(&name_on_host)?, data, "{label}");
+        assert_eq!(
+            name_on_host.canonicalize()? == src_root.join(name),
+            local,
+            "{label}"
+        );
+    }
+    let export = tempfile::tempdir()?;
+    let paths = DragOffer::from_cell(src, at)
+        .await?
+        .export_files(export.path())
+        .await?;
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].file_name().unwrap(), name);
+    assert_eq!(fs::read(&paths[0])?, data);
+    Ok(())
+}

@@ -1099,7 +1099,15 @@ impl PlatformWindow for WaylandWindow {
             let state = self.borrow();
             (state.client.clone(), state.surface.clone())
         };
-        client.drag_across_windows(&surface);
+        client.drag_across_windows(&surface, None);
+    }
+
+    fn drag_files_across_windows(&self, paths: crate::FileDragPaths) {
+        let (client, surface) = {
+            let state = self.borrow();
+            (state.client.clone(), state.surface.clone())
+        };
+        client.drag_across_windows(&surface, Some(paths));
     }
 
     fn cancel_drag_across_windows(&self) {

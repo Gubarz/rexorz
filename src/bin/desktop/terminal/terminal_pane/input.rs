@@ -911,6 +911,9 @@ impl TerminalPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.button == MouseButton::Left {
+            self.drag_origin = self.hit_cell(event.position);
+        }
         let workspace_focus_click = std::mem::take(&mut self.input.workspace_focus_click);
         if !self.bounds.contains(&event.position) || self.copy_input {
             return;

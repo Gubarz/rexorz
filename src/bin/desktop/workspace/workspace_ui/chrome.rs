@@ -1275,6 +1275,12 @@ impl WorkspaceUi {
             body = body.child(browser.clone());
         } else if let Some(pane) = self.connection.pane_registry.terminals.get(&id) {
             let defer = visual.moving || self.appearance.sidebar_motion.is_some();
+            if !pane.read(cx).file_drag.matches(block) {
+                pane.update(cx, |pane, cx| {
+                    pane.file_drag.update(block);
+                    cx.notify();
+                });
+            }
             let deferred = pane.read(cx).defer_resize;
             if deferred != defer {
                 pane.update(cx, |pane, _| pane.defer_resize = defer);

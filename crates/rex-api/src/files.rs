@@ -1,5 +1,6 @@
 //! File and path operations on the machine that runs the selected terminal.
 //! The ticket-issuing control connection remains attached until its data streams finish.
+pub mod block_drag;
 use crate::Result;
 use crate::connection::{
     Input, Socket, control_socket_with_revision, data_handshake, request_with_events, revision,

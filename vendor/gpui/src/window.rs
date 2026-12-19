@@ -1885,6 +1885,11 @@ impl Window {
         self.platform_window.drag_across_windows();
     }
 
+    /// Offer files to a native drop target and keep GPUI's in-process drop targets active.
+    pub fn drag_files_across_windows(&self, paths: crate::FileDragPaths) {
+        self.platform_window.drag_files_across_windows(paths);
+    }
+
     pub(crate) fn cancel_drag_across_windows(&self) {
         self.platform_window.cancel_drag_across_windows();
     }
