@@ -247,11 +247,11 @@ impl Property {
     pub(super) const ALL: [Self; 4] = [Self::Title, Self::Cwd, Self::Status, Self::Process];
     pub(super) fn method(self) -> &'static str {
         match self {
-            Self::OnboardingStep => "com.superlogical.onboarding.state",
-            Self::Title => "com.superlogical.terminal.title",
-            Self::Cwd => "com.superlogical.terminal.pwd",
-            Self::Status => "com.superlogical.terminal.program_status",
-            Self::Process => "com.superlogical.terminal.process",
+            Self::OnboardingStep => "state",
+            Self::Title => "title",
+            Self::Cwd => "pwd",
+            Self::Status => "program_status",
+            Self::Process => "process",
         }
     }
 }
@@ -326,7 +326,6 @@ impl Pending {
                                     payload: block["payload"].clone(),
                                 });
                             }
-                            return;
                         }
                         if block["name"] == "desktop_notification"
                             && block["creator_name"] == "com.superlogical.terminal"
@@ -373,7 +372,6 @@ impl Pending {
                         };
                         if let Some(id) = block["block_id"].as_str() {
                             if property == Property::Status
-                                && creator == Some("com.superlogical.terminal")
                                 && let Some(name) = block["name"].as_str()
                             {
                                 self.program_status
@@ -546,6 +544,7 @@ mod tests {
             label: String::new(),
             creator_name: String::new(),
             flavor: SHELL_FLAVOR.into(),
+            ui: None,
         };
         for (foreground, expected) in [
             (json!({"pid": 42, "name": "tail"}), Some(42)),
@@ -572,6 +571,7 @@ mod tests {
             label: String::new(),
             creator_name: String::new(),
             flavor: SHELL_FLAVOR.into(),
+            ui: None,
         };
         let mut state = WorkspaceState::default();
         let mut meta = PaneMetadata {

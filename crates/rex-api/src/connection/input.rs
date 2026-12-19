@@ -159,11 +159,10 @@ impl Input {
                 ("client.key", "key", serde_json::to_value(key)?)
             }
             Input::Paste(text) => event("paste", json!({"text": text})),
-            Input::Theme(theme) => (
-                "com.superlogical.terminal.set_theme",
-                "args",
-                serde_json::to_value(theme)?,
-            ),
+            Input::Theme(theme) => {
+                payload["method"] = json!("set_theme");
+                ("block.method", "args", serde_json::to_value(theme)?)
+            }
             Input::Mouse(mouse) => event("mouse", serde_json::to_value(mouse)?),
             Input::Wheel(wheel) => event("wheel", serde_json::to_value(wheel)?),
             Input::Focus(focused) => event(
@@ -191,7 +190,8 @@ impl Input {
                     "columns": cols, "rows": rows,
                     "cell_width_px": cell_width_px, "cell_height_px": cell_height_px,
                 });
-                ("com.superlogical.terminal.resize", "args", args)
+                payload["method"] = json!("resize");
+                ("block.method", "args", args)
             }
         };
         payload[field] = value;

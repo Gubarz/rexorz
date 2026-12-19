@@ -203,9 +203,18 @@ pub struct WorkspaceBlock {
     pub creator_name: String,
     #[serde(default)]
     pub flavor: String,
+    #[serde(default)]
+    pub ui: Option<Vec<String>>,
 }
 
 impl WorkspaceBlock {
+    pub fn is_terminal(&self) -> bool {
+        self.ui.as_ref().map_or_else(
+            || self.creator_name == "com.superlogical.terminal",
+            |kinds| kinds.iter().any(|kind| kind == "terminal"),
+        )
+    }
+
     pub fn has_custom_label(&self) -> bool {
         if self.label.is_empty() || self.flavor.rsplit('.').next() == Some(&self.label) {
             return false;
@@ -361,6 +370,36 @@ impl WorkspaceAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_view_selects_the_advertised_terminal_interface() {
+        for (creator, ui, terminal) in [
+            ("com.superlogical.terminal", None, true),
+            ("com.superlogical.fs", None, false),
+            (
+                "com.superlogical.fs",
+                Some(serde_json::json!(["terminal"])),
+                true,
+            ),
+            (
+                "example.plugin",
+                Some(serde_json::json!(["future", "terminal"])),
+                true,
+            ),
+            (
+                "com.superlogical.terminal",
+                Some(serde_json::json!([])),
+                false,
+            ),
+        ] {
+            let mut value = serde_json::json!({"block_id": "block:1", "creator_name": creator});
+            if let Some(ui) = ui {
+                value["ui"] = ui;
+            }
+            let block: super::WorkspaceBlock = serde_json::from_value(value).unwrap();
+            assert_eq!(block.is_terminal(), terminal);
+        }
+    }
 
     #[test]
     fn workspace_capabilities_start_at_their_negotiated_revisions() {
