@@ -19,10 +19,17 @@ pub struct WorkspaceState {
     pub keymap: Value,
     pub server: ServerIdentity,
     pub block_flavors: HashSet<String>,
+    pub terminal_plugins: std::collections::BTreeMap<String, TerminalPluginFlavor>,
     pub supports_terminal_env: bool,
     pub(super) metadata: HashMap<String, PaneMetadata>,
     pub(super) program_resumes: HashMap<String, ProgramResumeSummary>,
     pub(super) other_views: HashMap<String, SessionView>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalPluginFlavor {
+    pub title: String,
+    pub required_options: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -265,6 +272,8 @@ pub(super) struct Pending {
     pub(super) terminal_exits: VecDeque<TerminalExit>,
     pub(super) catalog_seq: u64,
     pub(super) keymap_seq: u64,
+    pub(super) creators_generation: u64,
+    pub(super) changed_block_sessions: HashSet<String>,
     pub(super) views: HashMap<String, u64>,
     pub(super) properties: HashMap<String, [u64; 5]>,
     pub(super) program_resumes: HashMap<String, (u64, Option<ProgramResumeSummary>)>,
@@ -280,6 +289,11 @@ impl Pending {
         match envelope["type"].as_str() {
             Some("session_created" | "session_destroyed" | "session_moved") => {
                 self.catalog_seq = self.catalog_seq.max(seq);
+            }
+            Some("block_creators_changed") => {
+                if let Some(generation) = envelope["payload"]["generation"].as_u64() {
+                    self.creators_generation = self.creators_generation.max(generation);
+                }
             }
             Some("keymap_changed") => self.keymap_seq = self.keymap_seq.max(seq),
             Some("session_event") => {
@@ -385,6 +399,11 @@ impl Pending {
                             };
                             let at = &mut watermarks[property as usize];
                             *at = (*at).max(seq);
+                        }
+                    }
+                    Some("block_availability_changed") => {
+                        if let Some(id) = session["session_id"].as_str() {
+                            self.changed_block_sessions.insert(id.to_owned());
                         }
                     }
                     Some("session_view_changed") => {
@@ -545,6 +564,7 @@ mod tests {
             creator_name: String::new(),
             flavor: SHELL_FLAVOR.into(),
             ui: None,
+            availability: None,
         };
         for (foreground, expected) in [
             (json!({"pid": 42, "name": "tail"}), Some(42)),
@@ -572,6 +592,7 @@ mod tests {
             creator_name: String::new(),
             flavor: SHELL_FLAVOR.into(),
             ui: None,
+            availability: None,
         };
         let mut state = WorkspaceState::default();
         let mut meta = PaneMetadata {

@@ -108,13 +108,14 @@ impl WorkspaceUi {
             && snapshot.has_block_renderers()
         {
             for (block, _) in Self::blocks(tab) {
-                if matches!(
-                    block.creator_name.as_str(),
-                    "com.superlogical.terminal"
-                        | "com.superlogical.onboarding"
-                        | "com.superlogical.tunnel"
-                        | super::browser::CREATOR
-                ) {
+                if block.is_terminal()
+                    || matches!(
+                        block.creator_name.as_str(),
+                        "com.superlogical.onboarding"
+                            | "com.superlogical.tunnel"
+                            | super::browser::CREATOR
+                    )
+                {
                     continue;
                 }
                 if let Some((plugin, surface)) = snapshot.block_renderer(&block.creator_name) {
@@ -191,7 +192,7 @@ impl WorkspaceUi {
                         view.map(|v| v.label.as_str()),
                         block.and_then(|b| state.pane_cwd(b)),
                         block.and_then(|b| state.pane_program(b)),
-                        block.is_some_and(|b| b.creator_name == "com.superlogical.terminal"),
+                        block.is_some_and(|b| b.is_terminal()),
                     )
                 }
                 (None, _) => (None, None, None, None, false),

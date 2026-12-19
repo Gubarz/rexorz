@@ -18,6 +18,7 @@ use interface_setting::InterfaceSetting;
 pub(super) enum Sheet {
     Browser,
     BrowserAddress,
+    BlockOptions,
     DownloadProgress,
     ActivityFilter,
     ActivityStatus(&'static str),
@@ -87,6 +88,7 @@ pub(super) struct Picker {
     ports: Option<PortsPicker>,
     projects: projects::ProjectPicker,
     shortcut_args: Value,
+    block_flavor: Option<String>,
     recorded: Vec<String>,
     pub(super) confirmation: Option<super::layout_actions::CloseConfirmation>,
     pub(super) kind: Sheet,
@@ -568,6 +570,15 @@ impl WorkspaceUi {
             );
         }
         if picker.kind == Sheet::Commands {
+            if let Some(state) = &self.connection.session.state
+                && self.active_id().is_some()
+            {
+                items.extend(state.terminal_plugins.iter().map(|(flavor, spec)| Choice {
+                    title: format!("Open {} in Split", spec.title),
+                    action: "rexorz.block.split".into(),
+                    args: json!({"flavor": flavor}),
+                }));
+            }
             for action in self.extra_actions() {
                 if let (Some(name), Some(title)) =
                     (action["name"].as_str(), action["title"].as_str())
@@ -659,6 +670,7 @@ impl WorkspaceUi {
         let target_id = match kind {
             Sheet::MovePaneToTab
             | Sheet::BrowserAddress
+            | Sheet::BlockOptions
             | Sheet::Find
             | Sheet::RenamePane
             | Sheet::SendKey => self.active_id().map(str::to_owned),
@@ -694,6 +706,7 @@ impl WorkspaceUi {
             ports: None,
             projects: Default::default(),
             shortcut_args: Value::Null,
+            block_flavor: None,
             recorded: Vec::new(),
             confirmation: None,
             target_id,
@@ -820,7 +833,7 @@ impl WorkspaceUi {
             Sheet::SocketForward { .. } | Sheet::ForwardPort => {
                 p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
             }
-            Sheet::BrowserAddress => {
+            Sheet::BrowserAddress | Sheet::BlockOptions => {
                 p.target_id.as_deref() != self.active_id()
                     || p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
             }
@@ -892,6 +905,29 @@ impl WorkspaceUi {
         let action = match picker.kind {
             Sheet::ProjectPath(host, setting) => {
                 self.edit_project(host, setting, picker.query.clone(), true, window, cx);
+                return;
+            }
+            Sheet::BlockOptions => {
+                let Some(flavor) = picker.block_flavor.clone() else {
+                    return;
+                };
+                match serde_json::from_str::<serde_json::Map<String, Value>>(&new_label) {
+                    Ok(options) => {
+                        self.close_sheet(window, cx);
+                        self.act(
+                            "rexorz.block.split",
+                            &json!({"flavor":flavor, "options":options}),
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        if let Some(picker) = &mut self.picker {
+                            picker.key_error = Some(err.to_string());
+                        }
+                        cx.notify();
+                    }
+                }
                 return;
             }
             Sheet::DownloadProgress => return,
@@ -1107,6 +1143,28 @@ impl WorkspaceUi {
                 &["OK"],
                 cx,
             ));
+            return;
+        }
+        if row.action == "rexorz.block.split"
+            && let Some(flavor) = row.args["flavor"].as_str()
+            && let Some(spec) = self
+                .connection
+                .session
+                .state
+                .as_ref()
+                .and_then(|s| s.terminal_plugins.get(flavor))
+            && !spec.required_options.is_empty()
+        {
+            let options: serde_json::Map<_, _> = spec
+                .required_options
+                .iter()
+                .cloned()
+                .map(|key| (key, Value::Null))
+                .collect();
+            self.open_sheet(Sheet::BlockOptions, json!(options).to_string(), window, cx);
+            if let Some(picker) = &mut self.picker {
+                picker.block_flavor = Some(flavor.to_owned());
+            }
             return;
         }
         if kind == Some(Sheet::EditIcon) {
@@ -1693,6 +1751,7 @@ impl WorkspaceUi {
         let name = match picker.kind {
             Sheet::Browser => picker.browser.as_ref().map_or("Files", |b| b.title()),
             Sheet::BrowserAddress => "Address or search (optional)",
+            Sheet::BlockOptions => "Plugin options (JSON object)",
             Sheet::DownloadProgress => "Downloading File…",
             Sheet::Option(id) => crate::settings::options::find(id).map_or("Setting", |s| s.title),
             Sheet::Themes(_) => "Change Theme…",

@@ -95,6 +95,7 @@ pub(super) const COMMANDS: &[super::ActionEntry] = &[
     ("client.host.discover", "Discover Rex Server…", &[]),
     ("client.url.open", "Open URL", &[]),
     ("client.browser.open", "Open Browser in Split", &[]),
+    ("rexorz.block.split", "New Plugin Pane", &[]),
     ("rexorz.browser.split", "New Browser Split", &[]),
     (
         "client.quick_look",

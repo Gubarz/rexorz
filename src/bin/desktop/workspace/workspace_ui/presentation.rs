@@ -70,7 +70,7 @@ impl WorkspaceUi {
             || self.prompt.is_some()
             || tab.is_none_or(|tab| {
                 Self::blocks(tab).into_iter().all(|(block, _)| {
-                    block.creator_name != "com.superlogical.terminal"
+                    !block.is_terminal()
                         || self
                             .connection
                             .pane_registry

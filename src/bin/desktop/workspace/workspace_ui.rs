@@ -643,7 +643,7 @@ impl WorkspaceUi {
             .collect();
         let visible = visible_blocks
             .into_iter()
-            .filter(|(b, _)| b.creator_name == "com.superlogical.terminal")
+            .filter(|(b, _)| b.is_terminal())
             .map(|(b, _)| b.block_id.clone())
             .collect::<HashSet<_>>();
         self.sync_browsers(session.as_deref(), browsers, window, cx);
@@ -664,7 +664,7 @@ impl WorkspaceUi {
             })
             .flat_map(|w| &w.layers)
             .flat_map(|l| &l.blocks)
-            .filter(|b| b.creator_name == "com.superlogical.terminal")
+            .filter(|b| b.is_terminal())
             .map(|b| b.block_id.as_str())
             .collect();
         if let Some(state) = &self.connection.session.state {
