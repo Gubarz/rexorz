@@ -1,5 +1,6 @@
 //! Linux grants screen capture per session and applies the user's filesystem access.
 use super::*;
+use crate::settings::{Colors, list_action_button};
 use gpui::{Bounds, Render, WindowBounds, WindowOptions, div, px, rgb, size};
 use std::process::Command;
 use zbus::{Connection, Proxy};
@@ -86,15 +87,7 @@ impl Permissions {
 
 impl Render for Permissions {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = cx
-            .global::<Preferences>()
-            .appearance
-            .is_dark(window.appearance());
-        let (background, text, button) = if dark {
-            (0x22242a, 0xececf0, 0x444854)
-        } else {
-            (0xf6f5f4, 0x242429, 0xe1e0e3)
-        };
+        let c = Colors::appearance(window, cx);
         let mut body = div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
@@ -111,21 +104,15 @@ impl Render for Permissions {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .bg(rgb(background))
-            .text_color(rgb(text))
+            .bg(rgb(c.background))
+            .text_color(rgb(c.text))
             .child(div().text_xl().child("System Permissions"))
             .child(self.facts.clone());
         if let Some(message) = self.error.clone() {
             body = body.child(message);
         }
         body.child(
-            div()
-                .id("open-system-settings")
-                .cursor_pointer()
-                .p(px(7.))
-                .bg(rgb(button))
-                .rounded_md()
-                .child("Open System Settings")
+            list_action_button("open-system-settings", "Open System Settings", c)
                 .on_click(cx.listener(|view, _, _, cx| view.open_settings(cx))),
         )
     }
@@ -155,10 +142,16 @@ pub(super) fn show(window: &mut Window, cx: &mut App) {
             window_opened(w, cx);
             let focus = cx.focus_handle();
             focus.focus(w);
-            let view = cx.new(|_| Permissions {
-                focus,
-                facts: "Checking this desktop session…".into(),
-                error: None,
+            let view = cx.new(|cx| {
+                cx.observe_global_in::<Preferences>(w, |_, _, cx| cx.notify())
+                    .detach();
+                cx.observe_window_appearance(w, |_, _, cx| cx.notify())
+                    .detach();
+                Permissions {
+                    focus,
+                    facts: "Checking this desktop session…".into(),
+                    error: None,
+                }
             });
             let task = cx.background_spawn(facts());
             cx.spawn({
