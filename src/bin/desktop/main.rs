@@ -427,6 +427,7 @@ fn main() -> Result<()> {
         cx.set_global(running_workers);
         cx.set_global(forwards::ForwardCleanup::default());
         preferences.install(cx);
+        cx.set_prompt_builder(settings::confirmation::prompt);
         restore::init(cx);
         if options::terminal::FONT_FACES
             .iter()
