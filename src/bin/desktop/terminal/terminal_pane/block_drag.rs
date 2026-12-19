@@ -118,10 +118,9 @@ impl TerminalPane {
                 })
             },
         );
-        element.when(
-            !self.read_only && !self.file_drag.accepts.is_empty(),
-            |el| el.on_drop(cx.listener(Self::drop_block_files)),
-        )
+        element.when(!self.read_only && !self.copy_input, |el| {
+            el.on_drop(cx.listener(Self::drop_block_files))
+        })
     }
 
     fn drop_block_files(&mut self, drag: &FileDrag, window: &mut Window, cx: &mut Context<Self>) {
@@ -133,6 +132,8 @@ impl TerminalPane {
             return;
         };
         let accepted = self.file_drag.accepts.clone();
+        self.focus.focus(window);
+        cx.emit(FilesDropped);
         let job = cx.background_spawn(async move {
             crate::platform::runtime::shared()?.block_on(async {
                 let offer = offer.await.map_err(anyhow::Error::msg)?;

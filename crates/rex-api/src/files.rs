@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 const WAIT: Duration = Duration::from_secs(30);
 const PROTOCOL: &str = "rex.data.bytes.v1";
+const FILES_ONLY: &str = "This terminal accepts individual files only. To transfer a folder, update Rex Server on the destination host.";
 
 struct Files<'a> {
     control: Socket,
@@ -87,7 +88,52 @@ struct Requested {
     r#ref: String,
 }
 
+#[derive(Debug, PartialEq)]
+enum UploadTarget {
+    Drop { host_id: Option<String> },
+    Terminal,
+}
+
+impl UploadTarget {
+    fn from_description(description: &Value) -> Result<Self> {
+        let block = &description["block"];
+        if block["drop"]
+            .as_array()
+            .is_some_and(|kinds| !kinds.is_empty())
+        {
+            return Ok(Self::Drop {
+                host_id: block["host_id"].as_str().map(str::to_owned),
+            });
+        }
+        ensure!(
+            block["creator_name"] == "com.superlogical.terminal"
+                && !description["api"]["methods"]["upload_begin"].is_null(),
+            "This pane does not accept file uploads."
+        );
+        Ok(Self::Terminal)
+    }
+}
+
 impl Files<'_> {
+    async fn upload_target(&mut self) -> Result<UploadTarget> {
+        if self.revision < 49 {
+            return Ok(UploadTarget::Terminal);
+        }
+        // A remote pane can support fewer file operations than its session's server.
+        let (_, description) = timeout(
+            WAIT,
+            request_with_events(
+                &mut self.control,
+                "block",
+                "session.describe_block",
+                json!({"session_id":self.session,"block_id":self.block}),
+                |_| {},
+            ),
+        )
+        .await??;
+        UploadTarget::from_description(&description)
+    }
+
     async fn request_drop(&mut self, args: Value) -> Result<Vec<Requested>> {
         let (_, result)=timeout(WAIT, request_with_events(&mut self.control,"drop-items","block.method",
             json!({"session_id":self.session,"block_id":self.block,"method":"drop","args":args}), |_|{})).await??;
@@ -376,9 +422,33 @@ pub async fn drop_items(
 ) -> Result<Vec<PathBuf>> {
     ensure!(!paths.is_empty(), "Choose files or folders to upload");
     let mut files = Files::open(socket, session, block).await?;
-    if files.revision >= 49 {
-        return drop_paths(socket, &mut files, paths, at, concurrency, report).await;
+    match files.upload_target().await? {
+        UploadTarget::Drop { host_id } => {
+            drop_paths(
+                socket,
+                &mut files,
+                host_id.as_deref(),
+                paths,
+                at,
+                concurrency,
+                report,
+            )
+            .await
+        }
+        UploadTarget::Terminal => {
+            upload_regular_files(socket, &mut files, paths, concurrency, report).await?;
+            Ok(Vec::new())
+        }
     }
+}
+
+async fn upload_regular_files(
+    socket: &Path,
+    files: &mut Files<'_>,
+    paths: &[PathBuf],
+    concurrency: usize,
+    report: impl Fn(usize, u64) + Clone + Send + Sync + 'static,
+) -> Result<()> {
     // Open all user selections before creating any server reservations.
     let mut inputs = Vec::with_capacity(paths.len());
     for path in paths {
@@ -389,6 +459,7 @@ pub async fn drop_items(
         #[cfg(windows)]
         {
             let metadata = tokio::fs::metadata(path).await?;
+            ensure!(!metadata.is_dir(), "{FILES_ONLY}");
             ensure!(
                 metadata.is_file(),
                 "Choose a regular file: {}",
@@ -400,6 +471,7 @@ pub async fn drop_items(
             .await
             .with_context(|| format!("Opening {}", path.display()))?;
         let metadata = file.metadata().await?;
+        ensure!(!metadata.is_dir(), "{FILES_ONLY}");
         ensure!(
             metadata.is_file(),
             "Choose a regular file: {}",
@@ -412,8 +484,7 @@ pub async fn drop_items(
             .to_owned();
         inputs.push((name, file, metadata.len()));
     }
-    upload_inputs(socket, &mut files, inputs, concurrency, report).await?;
-    Ok(Vec::new())
+    upload_inputs(socket, files, inputs, concurrency, report).await
 }
 
 /// Stage an in-memory file on the terminal's host and insert its path in the pane.
@@ -442,7 +513,7 @@ pub async fn upload_clipboard(
     );
     let len = bytes.len() as u64;
     let mut files = Files::open(socket, session, block).await?;
-    if files.revision >= 49 {
+    if matches!(files.upload_target().await?, UploadTarget::Drop { .. }) {
         let requested = files
             .request_drop(json!({"items":[{"kind":"file","name":name,"size":len}]}))
             .await?;
@@ -523,6 +594,7 @@ async fn upload_inputs<R: AsyncRead + Unpin + Send + 'static>(
 async fn drop_paths(
     socket: &Path,
     files: &mut Files<'_>,
+    host_id: Option<&str>,
     paths: &[PathBuf],
     at: Option<(u16, u16)>,
     concurrency: usize,
@@ -540,21 +612,10 @@ async fn drop_paths(
             ),
         )
         .await??;
-        let (_, description) = timeout(
-            WAIT,
-            request_with_events(
-                &mut files.control,
-                "block",
-                "session.describe_block",
-                json!({"session_id":files.session,"block_id":files.block}),
-                |_| {},
-            ),
-        )
-        .await??;
         status["host_id"]
             .as_str()
             .filter(|id| !id.is_empty())
-            .is_some_and(|id| description["block"]["host_id"] == id)
+            .is_some_and(|id| host_id == Some(id))
     } else {
         false
     };
@@ -890,6 +951,37 @@ pub async fn change_directory(socket: &Path, session: &str, block: &str, path: &
             "enter",
         )))
         .await
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_host_transfers_follow_the_destination_panes_methods() -> Result<()> {
+        let mut pane = json!({
+            "block": {"creator_name":"com.superlogical.terminal","host_id":"peer"},
+            "api":{"methods":{"upload_begin":{}}}
+        });
+        assert_eq!(
+            UploadTarget::from_description(&pane)?,
+            UploadTarget::Terminal
+        );
+        pane["block"]["drop"] = json!(["file", "directory"]);
+        assert_eq!(
+            UploadTarget::from_description(&pane)?,
+            UploadTarget::Drop {
+                host_id: Some("peer".into())
+            }
+        );
+        pane["block"]["drop"] = json!([]);
+        pane["block"]["creator_name"] = json!("com.superlogical.fs");
+        assert!(UploadTarget::from_description(&pane).is_err());
+        pane["block"]["creator_name"] = json!("com.superlogical.terminal");
+        pane["api"]["methods"] = json!({});
+        assert!(UploadTarget::from_description(&pane).is_err());
+        Ok(())
+    }
 }
 
 #[cfg(test)]
