@@ -45,8 +45,24 @@ impl DragOffer {
         accepts: &[String],
         at: (u16, u16),
     ) -> Result<()> {
-        if self.items.is_empty() {
-            return Ok(());
+        ensure!(
+            !self.items.is_empty(),
+            "Drag a file or folder from the file browser."
+        );
+        if accepts.is_empty() {
+            let mut receiver = Files::open(&target.socket, &target.session, &target.block).await?;
+            ensure!(
+                matches!(receiver.upload_target().await?, UploadTarget::Terminal),
+                "This pane does not accept the selected items."
+            );
+            ensure!(
+                self.items.iter().all(|item| item["kind"] == "file"),
+                "{FILES_ONLY}"
+            );
+            // Browser streams are tar archives. Terminal uploads take the unpacked file bytes.
+            let dir = tempfile::tempdir()?;
+            let paths = self.export_files(dir.path()).await?;
+            return upload_regular_files(&target.socket, &mut receiver, &paths, 1, |_, _| {}).await;
         }
         let same_host = self
             .source
