@@ -83,7 +83,9 @@ impl Render for Dialog {
             .when(!list, |row| row.flex_wrap().justify_end())
             .children(self.buttons.iter().enumerate().map(|(index, action)| {
                 dialog_button(index, action.label().clone(), c, self.chosen == index)
-                    .when(list, |button| button.w_full().py(px(4.)))
+                    .when(list, |button| {
+                        button.block().w_full().whitespace_normal().py(px(4.))
+                    })
                     .when(!list, |button| button.min_w(px(64.)).justify_center())
                     .when(!list && Some(index) != self.cancel, |button| {
                         button.bg(rgb(c.selected))
