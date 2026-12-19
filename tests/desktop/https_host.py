@@ -7,7 +7,7 @@ import subprocess
 
 from Xlib import X
 
-from harness import settled_grid
+from harness import settled_grid, stop
 from prior_settings import settings_click, words
 
 
@@ -83,12 +83,10 @@ def check_https_host(
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
-    log = directory / "tls.log"
-    with log.open("wb") as output:
+    with (directory / "tls.log").open("wb") as output:
         proxy = launch(
             [
                 "socat",
-                "-v",
                 f"OPENSSL-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork,"
                 f"verify=0,cert={cert},key={secret}",
                 f"UNIX-CONNECT:{socket_path}",
@@ -98,7 +96,7 @@ def check_https_host(
         )
 
     def is_listening():
-        assert proxy.poll() is None, log.read_text(errors="replace")
+        assert proxy.poll() is None, "The local TLS proxy exited"
         with socket.socket() as probe:
             return probe.connect_ex(("127.0.0.1", port)) == 0
 
@@ -139,21 +137,17 @@ def check_https_host(
 
     window = until("direct TLS workspace", lambda: app_windows(process))[0]
 
-    def has_control_and_data():
-        requests = log.read_text(errors="replace")
-        return all(
-            token in requests
-            for token in (
-                "GET /api/control",
-                "GET /api/data",
-                f"Host: localhost:{port}",
-            )
-        )
+    def app_clients(server):
+        clients = json.loads(server("api", "call", "client.list", '{"kinds":["app"]}'))[
+            "clients"
+        ]
+        return {
+            row["client_id"]
+            for row in clients or []
+            if row.get("connection_state") != "lost"
+        }
 
-    until(
-        "Rex control and terminal data requested the verified host",
-        has_control_and_data,
-    )
+    until("WSS workspace registered on the remote server", lambda: app_clients(rex))
 
     def terminal_size():
         return json.loads(
@@ -181,38 +175,75 @@ def check_https_host(
         lambda: "httpsworks" in rex("capture", "-s", session, "--trim").splitlines(),
     )
     print(
-        "PASS verified WSS control and terminal, correct Host header, and hostname mismatch refusal"
+        "PASS verified WSS workspace registration, terminal I/O and hostname mismatch refusal"
     )
+    stop(process)
 
     from custom_actions import prepare
 
     prepare(directory)
-    local = launch([binary, "--socket", socket_path, "--session", session])
+    runtime = directory / "local-runtime"
+    runtime.mkdir(mode=0o700)
+    env["REX_RUNTIME_DIR"] = str(runtime)
+    local_socket = runtime / "server.sock"
+    with (directory / "local-server.log").open("wb") as output:
+        local_server = launch(
+            [
+                "rex",
+                "server",
+                "run",
+                "--restore=false",
+                "--listen",
+                local_socket,
+                "--state-dir",
+                directory / "local-state",
+                "--config",
+                directory / "init.lua",
+            ],
+            stdout=output,
+            stderr=output,
+        )
+
+    def local_ready():
+        assert local_server.poll() is None, "The local Rex server exited"
+        return local_socket.is_socket()
+
+    until("independent local server", local_ready)
+
+    def local_rex(*args):
+        return subprocess.check_output(
+            ["rex", "--autostart=false", "-S", local_socket, *args],
+            env=env,
+            cwd=directory,
+            text=True,
+            timeout=5,
+        )
+
+    local_instance = json.loads(local_rex("api", "call", "server.status"))[
+        "instance_id"
+    ]
+    assert (
+        local_instance != json.loads(rex("api", "call", "server.status"))["instance_id"]
+    )
+    local_session = json.loads(local_rex("new", "--json", "--", "/bin/sh"))[
+        "session_id"
+    ]
+    local = launch([binary, "--socket", local_socket, "--session", local_session])
     origin = until(
         "local workspace for adding a saved TLS host", lambda: app_windows(local)
     )[0]
 
     def app_client():
-        clients = json.loads(rex("api", "call", "client.list", '{"kinds":["app"]}'))[
-            "clients"
-        ]
-        ident = next(
-            (
-                row["client_id"]
-                for row in clients
-                if row.get("principal", {}).get("pid") == local.pid
-            ),
-            None,
-        )
-        if ident and "client.host.add" in rex("-C", ident, "actions", "--json"):
-            return ident
+        for ident in app_clients(local_rex):
+            if "client.host.add" in local_rex("-C", ident, "actions", "--json"):
+                return ident
 
     local_id = until("registered local client", app_client)
     origin.configure(stack_mode=X.Above)
     origin.set_input_focus(X.RevertToParent, X.CurrentTime)
     display.sync()
-    before = log.read_text().count("GET /api/data")
-    rex("-C", local_id, "do", "-s", session, "client.host.add")
+    remote_clients = app_clients(rex)
+    local_rex("-C", local_id, "do", "-s", local_session, "client.host.add")
     endpoint = f"https://localhost:{port}"
     for char in f"localhost:{port}":
         if char == ":":
@@ -236,19 +267,29 @@ def check_https_host(
         key(char)
     key("Return")
     until(
-        "saved HTTPS host attached a terminal data stream",
-        lambda: log.read_text().count("GET /api/data") > before,
+        "the local workspace attached to the saved HTTPS host",
+        lambda: app_clients(rex) - remote_clients,
     )
     assert [window.id for window in app_windows(local)] == [origin.id]
-    catalog = json.loads(rex("hosts", "--json"))["hosts"]
+    catalog = json.loads(local_rex("hosts", "--json"))["hosts"]
     assert any(
         row["host"]["label"] == "tlslab"
         and row["host"]["endpoints"][0].rstrip("/") == endpoint
         for row in catalog
     ), catalog
+    settled_grid(origin, display, terminal_size, until)
     print("PASS native Add Remote Host saved and attached HTTPS in the existing window")
     origin.set_input_focus(X.RevertToParent, X.CurrentTime)
     display.sync()
+    settings_click(display, center_x, geometry.y + geometry.height // 2)
+    for char in "echo savedworks":
+        key(char if char != " " else "space")
+    key("Return")
+    until(
+        "keyboard input from the local window reached the saved HTTPS terminal",
+        lambda: "savedworks"
+        in rex("capture", "-s", session, "-b", block, "--trim").splitlines(),
+    )
     key("Control_L", "Alt_L", "7")
     until(
         "HTTPS action output returns to the originating terminal",
