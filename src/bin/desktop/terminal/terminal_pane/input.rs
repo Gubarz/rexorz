@@ -823,7 +823,7 @@ impl TerminalPane {
             return;
         };
         if event.button == MouseButton::Left
-            && (event.modifiers.platform || event.modifiers.control)
+            && (event.modifiers.platform || event.modifiers.control || event.modifiers.shift)
             && self.open_terminal_link(
                 self.links_at_pointer(event.position),
                 event.modifiers.shift,

@@ -101,6 +101,11 @@ impl WorkspaceUi {
             return editable && tab;
         }
         match action {
+            "client.key_hints.show" => self.connection.session.keys.has_pending_sequence(),
+            "client.list.next" | "client.list.previous" => self
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.kind.list_mode().is_some()),
             "client.permissions"
             | "client.visibility.toggle"
             | "client.toolbar.reveal"
@@ -311,6 +316,15 @@ impl WorkspaceUi {
         if !self.can(action, args) {
             return;
         }
+        if action == "client.key_hints.show" {
+            self.connection.session.keys.show_hints();
+            cx.notify();
+            return;
+        }
+        if matches!(action, "client.list.next" | "client.list.previous") {
+            self.move_picker_row(action == "client.list.previous", cx);
+            return;
+        }
         if self.perform_settings_action(action, args, window, cx)
             || self.perform_config_action(action, args, window, cx)
             || self.perform_document_action(action, args, window, cx)
@@ -519,10 +533,9 @@ impl WorkspaceUi {
             "client.tab.next" | "client.tab.previous" | "client.tab.goto" => {
                 let across = self.sidebar
                     && self.pinned_tab.is_none()
-                    && (action != "client.tab.goto"
-                        || !cx
-                            .global::<Preferences>()
-                            .flag(crate::settings::options::appearance::GO_TO_TAB_CURRENT_SESSION));
+                    && !cx
+                        .global::<Preferences>()
+                        .flag(crate::settings::options::appearance::GO_TO_TAB_CURRENT_SESSION);
                 let tabs = self.tab_destinations(across, cx);
                 let previous = action == "client.tab.previous";
                 let index = if action == "client.tab.goto" {

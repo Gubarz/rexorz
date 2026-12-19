@@ -15,6 +15,10 @@ appearance_settings! {
     WINDOW_OPACITY, "appearance.window_opacity", "Window Background Opacity", Integer(0,100,92);
     PANE_OPACITY, "appearance.pane_opacity", "Terminal Background Opacity", Integer(0,100,77);
     TOOLBAR, "toolbar.auto_hide_toolbar", "Toolbar Behavior", Choice(&["always", "onHover", "never"], "always");
+    TAB_HINTS, "tab_behavior.show_shortcut_hints", "Show Tab Shortcuts While Holding Modifiers", Bool(true);
+    TAB_HINT_DELAY, "tab_behavior.shortcut_delay_ms", "Tab Shortcut Delay (ms)", Integer(0, 3000, 350);
+    HIDE_SINGLE_TAB, "tab_behavior.hide_single_tab", "Hide Tab Bar When There Is Only One Tab", Bool(false);
+    VIM_LIST, "keyboard_trackpad.vim_list_motions", "Vim Motions in List Search Fields", Bool(false);
     FILL, "tab_behavior.fill", "Tabs Fill Available Space", Bool(false);
     GO_TO_TAB_CURRENT_SESSION, "tab_behavior.go_to_tab_current_session", "Keep Go to Tab in the Current Session", Bool(false);
     LAST_TAB, "tab_closing.last_tab", "Closing Last Tab", Choice(&["close_session", "keep_session"], "keep_session");

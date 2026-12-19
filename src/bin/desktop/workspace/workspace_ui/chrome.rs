@@ -466,6 +466,15 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let prefs = cx.global::<Preferences>();
+        if prefs.flag(opt::HIDE_SINGLE_TAB) && self.tab_destinations(vertical, cx).len() == 1 {
+            return div().into_any_element();
+        }
+        let destinations = (!self.tab_hints.is_empty()).then(|| {
+            let across = self.sidebar
+                && self.pinned_tab.is_none()
+                && !prefs.flag(opt::GO_TO_TAB_CURRENT_SESSION);
+            self.tab_destinations(across, cx)
+        });
         let fill = !vertical && prefs.flag(opt::FILL);
         let prefer_generated = prefs.flag(crate::settings::options::terminal::PREFER_GENERATED);
         let host_id = host.identity.id;
@@ -534,6 +543,16 @@ impl WorkspaceUi {
                 let selected = active.is_some_and(|t| t.window_id == tab.window_id);
                 let id = tab.window_id.clone();
                 let session = view.session_id.clone();
+                let tab_hint = destinations.as_ref().and_then(|tabs| {
+                    let index = tabs
+                        .iter()
+                        .position(|(h, s, t)| *h == host_id && *s == session && *t == id)?;
+                    self.tab_hints.get(&(index as i64 + 1)).or_else(|| {
+                        (index + 1 == tabs.len())
+                            .then(|| self.tab_hints.get(&-1))
+                            .flatten()
+                    })
+                });
                 let grouped = host.session.tab_selection.includes(&session, &id);
                 let first = tab.title_block();
                 let name = host.tab_display_title(state, tab, prefer_generated);
@@ -607,6 +626,16 @@ impl WorkspaceUi {
                         .text_color(rgb(if selected || grouped { c.text } else { c.muted }))
                         .when(!selected && !grouped, |s| {
                             s.hover(move |h| h.bg(rgb(c.hover)))
+                        })
+                        .when_some(tab_hint, |pill, key| {
+                            pill.child(
+                                div()
+                                    .rounded_sm()
+                                    .px_1()
+                                    .bg(rgb(c.panel))
+                                    .text_size(px(11.))
+                                    .child(key.clone()),
+                            )
                         })
                         .children(tab_icons(tab, state, c, &icons, selected, cx))
                         .child(

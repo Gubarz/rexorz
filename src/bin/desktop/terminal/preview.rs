@@ -488,6 +488,25 @@ struct Preview {
     revision: u64,
 }
 impl Preview {
+    fn selected_file(&self) -> Option<&String> {
+        self.items.get(self.selected).filter(|item| {
+            is_file_link(item)
+                && !matches!(self.content, Content::Directory(_) if !self.source.local)
+        })
+    }
+
+    fn open_selected_file(&self, window: &mut Window, cx: &mut App) {
+        if let Some(file) = self.selected_file() {
+            open_file_link(
+                (*self.source).clone(),
+                std::slice::from_ref(file),
+                self.forwards.clone(),
+                window,
+                cx,
+            );
+        }
+    }
+
     fn select(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(i).cloned() else {
             return;
@@ -545,9 +564,7 @@ impl Render for Preview {
                 self.items.len(),
                 self.items[self.selected]
             ));
-            if is_file_link(&self.items[self.selected])
-                && !matches!(self.content, Content::Directory(_) if !self.source.local)
-            {
+            if self.selected_file().is_some() {
                 control = control.child(
                     div()
                         .id("open-preview-file")
@@ -555,13 +572,7 @@ impl Render for Preview {
                         .cursor_pointer()
                         .child("Open")
                         .on_click(cx.listener(|view, _, window, cx| {
-                            open_file_link(
-                                (*view.source).clone(),
-                                std::slice::from_ref(&view.items[view.selected]),
-                                view.forwards.clone(),
-                                window,
-                                cx,
-                            );
+                            view.open_selected_file(window, cx);
                         })),
                 );
             }
@@ -629,6 +640,7 @@ impl Render for Preview {
             .on_key_down(cx.listener(
                 |v, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
                     "escape" => w.remove_window(),
+                    "enter" => v.open_selected_file(w, cx),
                     "left" if v.selected > 0 => v.select(v.selected - 1, cx),
                     "right" if v.selected + 1 < v.items.len() => v.select(v.selected + 1, cx),
                     _ => (),

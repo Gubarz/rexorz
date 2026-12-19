@@ -180,6 +180,8 @@ def check_files(
     dismiss_window,
     until,
 ):
+    from prior_settings import settings_click, settings_words
+
     block = view()["focused_block_id"]
     target = ("-s", session, "-b", block)
 
@@ -351,7 +353,7 @@ def check_files(
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
             show_uri(f"http://127.0.0.1:{http.server_address[1]}/proof")
-            perform("client.quick_look")
+            key("Control_L", "Shift_L", "y")
             quick = until("Quick Look window", lambda: titled_window("Quick Look"))
             assert fetched.wait(4), "preview did not resolve visible OSC 8 target"
             dismiss_window(quick)
@@ -485,8 +487,6 @@ def check_files(
     xtest.fake_input(x, X.MotionNotify, x=selected[0] + 14, y=selected[1] + 2)
     x.sync()
     if shutil.which("tesseract"):
-        from prior_settings import settings_click, settings_words
-
         perform("client.quick_look")
         quick = until(
             "pointer-seeded Quick Look opened", lambda: titled_window("Quick Look")
@@ -503,6 +503,22 @@ def check_files(
         )
         window.set_input_focus(X.RevertToParent, X.CurrentTime)
         x.sync()
+    shift = x.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+    xtest.fake_input(x, X.KeyPress, shift)
+    settings_click(x, selected[0] + 2, selected[1] + 2)
+    xtest.fake_input(x, X.KeyRelease, shift)
+    x.sync()
+    quick = until("Shift-click preview", lambda: titled_window("Quick Look"))
+    quick.set_input_focus(X.RevertToParent, X.CurrentTime)
+    x.sync()
+    key("Return")
+    until("Enter opened the clicked file", activated_files.exists)
+    assert activated_files.read_text().splitlines() == [str(chosen)]
+    activated_files.unlink()
+    dismiss_window(quick)
+    until("Shift-click preview closed", lambda: not titled_window("Quick Look"))
+    window.set_input_focus(X.RevertToParent, X.CurrentTime)
+    x.sync()
     ctrl_click(selected)
     until(
         "native application received the exact file and no line suffix",
