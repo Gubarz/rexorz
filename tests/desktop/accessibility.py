@@ -420,7 +420,9 @@ def check_integrations(home, rex, find, click, until):
     naming = until(
         "Codex session naming checkbox",
         lambda: find(
-            lambda item: item.name == "Automatic Session Naming for Codex"
+            lambda item: (item.name or "").startswith(
+                "Automatic Session Naming for Codex"
+            )
             and item.getRole() == pyatspi.ROLE_CHECK_BOX
         ),
     )

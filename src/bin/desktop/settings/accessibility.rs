@@ -762,26 +762,37 @@ impl Settings {
             alert.set_label(error.clone());
             nodes.push((node_id("integrations", "error", 0), alert, None));
         }
-        if let Some(notice) = self.skills.shared_notice() {
-            let mut note = Node::new(Role::Label);
-            note.set_value(notice);
-            nodes.push((node_id("integrations", "shared", 0), note, None));
-        }
-        for agent in &self.skills.agents {
-            let mut status = Node::new(Role::Label);
-            status.set_value(skills::integration_label(agent));
-            nodes.push((node_id("agent-status", &agent.id, 0), status, None));
-            for (label, checked, operation) in skills::integration_controls(agent) {
-                let target = Target::Integration(operation);
-                if let Some(enabled) = checked {
-                    let label = format!("{label} for {}", agent.name());
-                    nodes.push(Self::accessible_toggle(&label, &label, enabled, target));
-                } else {
+        for group in &self.skills.groups {
+            if let Some(notice) = group.shared_notice() {
+                let mut note = Node::new(Role::Label);
+                note.set_value(notice);
+                nodes.push((node_id("shared-skill", &group.agents[0].id, 0), note, None));
+            }
+            for agent in &group.agents {
+                let mut status = Node::new(Role::Label);
+                status.set_value(skills::integration_label(agent));
+                nodes.push((node_id("agent-status", &agent.id, 0), status, None));
+                for (label, operation) in
+                    skills::integration_controls(agent, group.agents.len() > 1)
+                {
                     let mut button = Node::new(Role::Button);
                     let label = format!("{label} {}", agent.name());
                     button.set_label(&label);
-                    nodes.push((node_id("agent-action", &label, 0), button, Some(target)));
+                    nodes.push((
+                        node_id("agent-action", &label, 0),
+                        button,
+                        Some(Target::Integration(operation)),
+                    ));
                 }
+            }
+            if let Some((enabled, operation)) = group.naming_control() {
+                let label = format!("Automatic Session Naming for {}", group.names());
+                nodes.push(Self::accessible_toggle(
+                    &label,
+                    &label,
+                    enabled,
+                    Target::Integration(operation),
+                ));
             }
         }
         nodes
