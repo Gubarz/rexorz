@@ -92,7 +92,7 @@ impl Render for PastePrompt {
         })
         .track_focus(&self.focus)
         .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-            match confirmation::key(&event.keystroke, &mut view.chosen) {
+            match confirmation::key(&event.keystroke, &mut view.chosen, 3, Some(0)) {
                 Some(confirmation::CHECKBOX) => view.toggle(cx),
                 Some(index) => view.answer(index == 1, window, cx),
                 None => cx.notify(),

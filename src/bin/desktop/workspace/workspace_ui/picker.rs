@@ -1562,7 +1562,7 @@ impl WorkspaceUi {
             .filter(|p| p.kind == Sheet::ConfirmClose)
         {
             use crate::settings::confirmation;
-            match confirmation::key(&event.keystroke, &mut picker.chosen) {
+            match confirmation::key(&event.keystroke, &mut picker.chosen, 3, Some(0)) {
                 Some(confirmation::CHECKBOX) => self.toggle_close_opt_out(cx),
                 Some(index) => self.answer_bulk_close(index == 1, window, cx),
                 None => cx.notify(),

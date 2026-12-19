@@ -622,7 +622,10 @@ impl TerminalPane {
                     self.endpoint.socket.display(),
                     self.endpoint.block
                 )),
-                &["Deny", "Allow Once"],
+                &[
+                    gpui::PromptButton::cancel("Deny"),
+                    gpui::PromptButton::ok("Allow Once"),
+                ],
                 cx,
             )
         });

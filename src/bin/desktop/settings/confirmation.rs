@@ -1,20 +1,76 @@
 use super::{Colors, list_action_button, modal_panel};
-use gpui::{Context, FontWeight, Keystroke, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, FontWeight, Keystroke, SharedString, Stateful, Window, div, prelude::*, px, rgb,
+};
+
+mod prompt;
+pub(crate) use prompt::prompt;
 
 pub(crate) const OPT_OUT: &str = "Don’t ask again";
 pub(crate) const CHECKBOX: usize = 2;
 
-pub(crate) fn key(stroke: &Keystroke, chosen: &mut usize) -> Option<usize> {
+pub(crate) fn key(
+    stroke: &Keystroke,
+    chosen: &mut usize,
+    count: usize,
+    cancel: Option<usize>,
+) -> Option<usize> {
     match stroke.key.as_str() {
-        "escape" => Some(0),
-        "enter" | "return" | "space" => Some(*chosen),
-        "up" | "down" | "tab" | "left" | "right" => {
+        "escape" => cancel,
+        "enter" | "return" | "space" if *chosen < count => Some(*chosen),
+        "up" | "down" | "tab" | "left" | "right" if count > 1 => {
             let reverse = matches!(stroke.key.as_str(), "up" | "left") || stroke.modifiers.shift;
-            *chosen = (*chosen + if reverse { 2 } else { 1 }) % 3;
+            *chosen = (*chosen + if reverse { count - 1 } else { 1 }) % count;
             None
         }
         _ => None,
     }
+}
+
+fn dialog_panel(
+    window: &Window,
+    c: Colors,
+    title: SharedString,
+    detail: Option<SharedString>,
+) -> Stateful<Div> {
+    let height = window.viewport_size().height;
+    let compact = height < px(300.);
+    modal_panel("confirmation", c)
+        .max_h_full()
+        .overflow_y_scroll()
+        .when(compact, |panel| panel.px(px(12.)).py(px(8.)).gap(px(6.)))
+        .text_color(rgb(c.text))
+        .text_size(px(14.))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(15.))
+                .font_weight(FontWeight::BOLD)
+                .child(title),
+        )
+        .when_some(detail, |panel, detail| {
+            panel.child(
+                div()
+                    .id("confirmation-detail")
+                    .flex_shrink_0()
+                    .max_h((height - px(if compact { 124. } else { 208. })).max(px(42.)))
+                    .overflow_scroll()
+                    .text_color(rgb(c.muted))
+                    .child(detail),
+            )
+        })
+}
+
+fn dialog_button(
+    index: usize,
+    label: impl Into<SharedString>,
+    c: Colors,
+    selected: bool,
+) -> Stateful<Div> {
+    list_action_button(format!("confirmation-{index}"), label, c)
+        .flex_shrink_0()
+        .max_w_full()
+        .when(selected, |button| button.border_color(rgb(c.accent)))
 }
 
 pub(crate) struct Confirmation {
@@ -42,29 +98,14 @@ impl Confirmation {
         let footer =
             div().flex().flex_wrap().justify_end().gap(px(8.)).children(
                 self.buttons.into_iter().enumerate().map(|(index, label)| {
-                    list_action_button(format!("confirmation-{index}"), label, c)
+                    dialog_button(index, label, c, self.chosen == index)
                         .when(index == 1, |button| button.bg(rgb(c.selected)))
-                        .when(self.chosen == index, |button| {
-                            button.border_color(rgb(c.accent))
-                        })
                         .on_click(cx.listener(move |view, _, window, cx| {
                             answer(view, index == 1, window, cx)
                         }))
                 }),
             );
-        modal_panel("confirmation", c)
-            .max_h_full()
-            .overflow_y_scroll()
-            .when(compact, |panel| panel.px(px(12.)).py(px(8.)).gap(px(6.)))
-            .text_color(rgb(c.text))
-            .text_size(px(14.))
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(self.question),
-            )
-            .child(div().text_color(rgb(c.muted)).child(self.detail))
+        dialog_panel(window, c, self.question.into(), Some(self.detail))
             .when_some(self.preview, |panel, preview| {
                 panel.child(
                     div()

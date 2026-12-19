@@ -243,6 +243,12 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
         image = ImageGrab.grab(bbox=(45, 475, 46, 476), xdisplay=os.environ["DISPLAY"])
         return image.getpixel((0, 0))
 
+    def dialog_fill():
+        # Sample the left padding shared by the paste and permission dialogs.
+        return ImageGrab.grab(
+            bbox=(250, 305, 251, 306), xdisplay=os.environ["DISPLAY"]
+        ).getpixel((0, 0))
+
     def confirm_multiline_paste(recorder, before, *chord):
         undimmed = backdrop()
         for approve in (False, True):
@@ -337,6 +343,8 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
         until("clipboard contains risky text", lambda: copied("clipboard") == risky)
         key("Control_L", "v")
         until("unsafe paste prompt opened", lambda: backdrop() != undimmed)
+        paste_fill = dialog_fill()
+        assert paste_fill != backdrop()
         assert received.read_bytes() == expected
         key("Return")
         until("default Cancel closed the paste prompt", lambda: backdrop() == undimmed)
@@ -357,6 +365,9 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
             shlex.join([sys.executable, str(script), "--query", str(receipt)]) + "\n",
         )
         until("clipboard read permission dialog", lambda: backdrop() != undimmed)
+        assert (
+            dialog_fill() == paste_fill
+        ), "clipboard dialog did not use the paste theme"
         key("Tab")
         key("Return")
         until("approved clipboard query reply", receipt.exists)
