@@ -1,7 +1,9 @@
 //! Read-only file and web previews for links on the visible terminal screen.
 use crate::{
-    config::preferences::Preferences, settings::options::desktop::LINKS,
-    workspace::forward_link::ForwardLink, workspace::forwards::Forwards,
+    config::preferences::Preferences,
+    settings::{Colors, list_action_button, options::desktop::LINKS},
+    workspace::forward_link::ForwardLink,
+    workspace::forwards::Forwards,
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
@@ -456,6 +458,10 @@ pub(crate) fn open_with_pointer(
     cx.open_window(options, |window, cx| {
         window.set_window_title("Quick Look");
         cx.new(|cx| {
+            cx.observe_global_in::<Preferences>(window, |_, _, cx| cx.notify())
+                .detach();
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                .detach();
             let focus = cx.focus_handle();
             focus.focus(window);
             let mut view = Preview {
@@ -535,10 +541,7 @@ impl Preview {
 }
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = cx
-            .global::<Preferences>()
-            .appearance
-            .is_dark(window.appearance());
+        let c = Colors::appearance(window, cx);
         let mut control = div().flex().items_center().gap_3().p_3();
         if !self.items.is_empty() {
             for (label, at) in [
@@ -566,11 +569,8 @@ impl Render for Preview {
             ));
             if self.selected_file().is_some() {
                 control = control.child(
-                    div()
-                        .id("open-preview-file")
+                    list_action_button("open-preview-file", "Open", c)
                         .ml_auto()
-                        .cursor_pointer()
-                        .child("Open")
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.open_selected_file(window, cx);
                         })),
@@ -614,11 +614,8 @@ impl Render for Preview {
             Content::Link(url) => {
                 let url = url.clone();
                 div().child(url.clone()).child(
-                    div()
-                        .id("open-url")
-                        .cursor_pointer()
-                        .child("Open Link")
-                        .on_click(cx.listener(move |view, _, window, cx| {
+                    list_action_button("open-url", "Open Link", c).on_click(cx.listener(
+                        move |view, _, window, cx| {
                             open_workspace_link(
                                 &url,
                                 view.forwards.as_ref(),
@@ -628,7 +625,8 @@ impl Render for Preview {
                                 window,
                                 cx,
                             );
-                        })),
+                        },
+                    )),
                 )
             }
         };
@@ -646,8 +644,8 @@ impl Render for Preview {
                     _ => (),
                 },
             ))
-            .bg(rgb(if dark { 0x202124 } else { 0xf7f7f7 }))
-            .text_color(rgb(if dark { 0xffffff } else { 0x222222 }))
+            .bg(rgb(c.background))
+            .text_color(rgb(c.text))
             .child(control)
             .child(
                 div()
