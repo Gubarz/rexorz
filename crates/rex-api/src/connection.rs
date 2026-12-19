@@ -540,13 +540,10 @@ impl SessionView {
             let block = all
                 .find(|b| b.block_id == id)
                 .with_context(|| format!("block {id} not found in the selected session view"))?;
-            ensure!(
-                block.creator_name == "com.superlogical.terminal",
-                "selected block is not a Rex terminal"
-            );
+            ensure!(block.is_terminal(), "selected block is not a Rex terminal");
             return Ok(&block.block_id);
         }
-        let terminals = all.filter(|b| b.creator_name == "com.superlogical.terminal");
+        let terminals = all.filter(|b| b.is_terminal());
         let focused = active.and_then(|w| w.focused_block_id.as_ref());
         let block = terminals
             .clone()

@@ -237,7 +237,7 @@ impl Workspace {
                     .iter()
                     .flat_map(|w| &w.layers)
                     .flat_map(|l| &l.blocks)
-                    .any(|b| b.block_id == block && b.creator_name == "com.superlogical.terminal")
+                    .any(|b| b.block_id == block && b.is_terminal())
             });
         if !exists {
             return Err(RequestRejected::local(
@@ -788,12 +788,7 @@ impl Workspace {
                     .iter()
                     .flat_map(|w| &w.layers)
                     .flat_map(|l| &l.blocks)
-                    .filter(|b| {
-                        matches!(
-                            b.creator_name.as_str(),
-                            "com.superlogical.terminal" | "com.superlogical.onboarding"
-                        )
-                    })
+                    .filter(|b| b.is_terminal() || b.creator_name == "com.superlogical.onboarding")
                     .map(|b| {
                         (
                             b.block_id.as_str(),
@@ -844,8 +839,9 @@ impl Workspace {
         let requests = dirty
             .into_iter()
             .map(|(id, session_id, property, dirty_seq)| {
-                let payload = json!({"session_id":session_id, "block_id":id, "args":{}});
-                ((id, property, dirty_seq), property.method(), payload)
+                let payload =
+                    json!({"session_id":session_id, "block_id":id, "method":property.method()});
+                ((id, property, dirty_seq), "block.method", payload)
             });
         self.read_snapshots(requests, |workspace, (id, property, dirty_seq), reply| {
             if property == Property::Status {
@@ -1148,8 +1144,8 @@ impl Workspace {
         }
         let process = match self
             .rpc(
-                Property::Process.method(),
-                json!({"session_id":source.session_id,"block_id":source.block_id,"args":{}}),
+                "block.method",
+                json!({"session_id":source.session_id,"block_id":source.block_id,"method":Property::Process.method()}),
             )
             .await
         {

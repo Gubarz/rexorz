@@ -19,6 +19,65 @@ fn headless(path: &Path, args: &[&str]) -> Result<std::process::Output> {
         .output()?)
 }
 
+#[tokio::test]
+async fn displays_and_resizes_a_file_browser_terminal() -> Result<()> {
+    use rex_api::{connection::Input, workspace::Workspace};
+
+    let server = Server::start()?;
+    let session: Value = serde_json::from_str(&server.rex(&["new", "--json", "files"])?)?;
+    let session = session["session_id"].as_str().context("missing session")?;
+    let mut workspace = Workspace::open(&server.socket, Some(session)).await?;
+    let flavor = "com.superlogical.fs.browser";
+    if !workspace.state().block_flavors.contains(flavor) {
+        return Ok(());
+    }
+    let root = server.socket.parent().context("missing test directory")?;
+    fs::write(root.join("protocol-fixture"), [])?;
+    let created: Value =
+        serde_json::from_str(&server.rex(&["block", "new", "-s", session, flavor, "--json"])?)?;
+    let block = created["block_ids"][0]
+        .as_str()
+        .context("missing browser")?;
+    workspace.refresh_active_view().await?;
+    workspace
+        .terminal_input(
+            session,
+            block,
+            Input::Resize {
+                cols: 73,
+                rows: 18,
+                cell_width_px: 8,
+                cell_height_px: 16,
+            },
+        )
+        .await?;
+    let size: Value =
+        serde_json::from_str(&server.rex(&["block", "call", "-s", session, "-b", block, "size"])?)?;
+    assert_eq!(
+        (size["columns"].as_u64(), size["rows"].as_u64()),
+        (Some(73), Some(18))
+    );
+    let mut data = workspace.open_terminal(session, block).await?;
+    let mut browser = rex_client::terminal::TerminalMirror::new(data.channel_nonce());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !browser.is_ready() || !browser.viewport()?.contains("protocol-fixture") {
+            browser.push(&data.next_chunk().await?.context("file browser closed")?)?;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    data.close().await?;
+    let capture = headless(&server.socket, &["--session", session, "--block", block])?;
+    ensure!(
+        capture.status.success(),
+        "{}",
+        String::from_utf8_lossy(&capture.stderr)
+    );
+    assert!(String::from_utf8(capture.stdout)?.contains("protocol-fixture"));
+    workspace.close().await?;
+    Ok(())
+}
+
 #[test]
 fn captures_real_terminal() -> Result<()> {
     let server = Server::start()?;
