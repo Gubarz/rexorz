@@ -38,6 +38,8 @@ x11rb::atom_manager! {
     pub XcbAtoms: AtomsCookie {
         XA_ATOM,
         XdndAware,
+        XdndProxy,
+        TARGETS,
         XdndStatus,
         XdndEnter,
         XdndLeave,
@@ -1545,7 +1547,15 @@ impl PlatformWindow for X11Window {
             .state
             .borrow()
             .client
-            .drag_across_windows(self.0.x_window);
+            .drag_across_windows(self.0.x_window, None);
+    }
+
+    fn drag_files_across_windows(&self, paths: crate::FileDragPaths) {
+        self.0
+            .state
+            .borrow()
+            .client
+            .drag_across_windows(self.0.x_window, Some(paths));
     }
 
     fn cancel_drag_across_windows(&self) {

@@ -1,3 +1,5 @@
+#[path = "drag_source.rs"]
+mod drag_source;
 use crate::{Capslock, xcb_flush};
 use anyhow::{Context as _, anyhow};
 use ashpd::WindowIdentifier;
@@ -260,6 +262,7 @@ pub struct X11ClientState {
     pub(crate) atoms: XcbAtoms,
     pub(crate) windows: HashMap<xproto::Window, WindowRef>,
     local_drag: Option<LocalDrag>,
+    file_drag: Option<drag_source::Source>,
     pub(crate) mouse_focused_window: Option<xproto::Window>,
     pub(crate) keyboard_focused_window: Option<xproto::Window>,
     activation_press: Option<ActivationPress>,
@@ -303,6 +306,7 @@ impl X11ClientState {
 
     fn take_local_drag(&mut self, notify: bool) -> Option<LocalDragEnd> {
         let drag = self.local_drag.take()?;
+        self.file_drag.take();
         let target = drag.target.and_then(|id| self.windows.get(&id));
         let cancelled = if notify {
             self.windows
@@ -319,8 +323,19 @@ impl X11ClientState {
         })
     }
 
-    fn local_drag_at(&mut self, root: xproto::Window, x: i32, y: i32) -> LocalDragUpdate {
-        let target = self.window_at(root, (x >> 16) as i16, (y >> 16) as i16);
+    fn local_drag_at(
+        &mut self,
+        root: xproto::Window,
+        x: i32,
+        y: i32,
+        time: u32,
+    ) -> LocalDragUpdate {
+        let (x, y) = ((x >> 16) as i16, (y >> 16) as i16);
+        let mut foreign = None;
+        let target = self.window_at(root, x, y, &mut foreign);
+        if let Some(source) = &mut self.file_drag {
+            source.motion(if target.is_some() { None } else { foreign }, x, y, time);
+        }
         let next = target.as_ref().map(|(id, _)| *id);
         let previous = std::mem::replace(&mut self.local_drag.as_mut().unwrap().target, next);
         LocalDragUpdate {
@@ -341,6 +356,7 @@ impl X11ClientState {
         root: xproto::Window,
         x: i16,
         y: i16,
+        foreign: &mut Option<drag_source::Target>,
     ) -> Option<(xproto::Window, Point<Pixels>)> {
         let mut candidate = root;
         loop {
@@ -359,6 +375,9 @@ impl X11ClientState {
                     ),
                 ));
             }
+            if self.file_drag.is_some() && candidate != root && foreign.is_none() {
+                *foreign = drag_source::Target::at(candidate, &self.xcb_connection, &self.atoms);
+            }
             if pos.child == x11rb::NONE {
                 return None;
             }
@@ -371,10 +390,16 @@ impl X11ClientState {
 pub struct X11ClientStatePtr(pub Weak<RefCell<X11ClientState>>);
 
 impl X11ClientStatePtr {
-    pub(super) fn drag_across_windows(&self, origin: xproto::Window) {
+    pub(super) fn drag_across_windows(
+        &self,
+        origin: xproto::Window,
+        files: Option<crate::FileDragPaths>,
+    ) {
         if let Some(client) = self.get_client() {
             let mut state = client.0.borrow_mut();
-            if state.windows.len() > 1 {
+            state.file_drag.take();
+            state.file_drag = files.map(|paths| drag_source::Source::new(&state, origin, paths));
+            if state.file_drag.is_some() || state.windows.len() > 1 {
                 state.local_drag = Some(LocalDrag {
                     origin,
                     target: Some(origin),
@@ -416,6 +441,13 @@ impl X11ClientStatePtr {
             }) = window_ref.refresh_state
         {
             state.loop_handle.remove(event_loop_token);
+        }
+        if state
+            .file_drag
+            .as_ref()
+            .is_some_and(|source| source.origin == x_window)
+        {
+            state.file_drag.take();
         }
         if state.mouse_focused_window == Some(x_window) {
             state.mouse_focused_window = None;
@@ -686,6 +718,7 @@ impl X11Client {
             windows: HashMap::default(),
             mouse_focused_window: None,
             local_drag: None,
+            file_drag: None,
             keyboard_focused_window: None,
             activation_press: None,
             xkb: xkb_state,
@@ -932,6 +965,11 @@ impl X11Client {
 
     fn handle_event(&self, event: Event) -> Option<()> {
         match event {
+            Event::SelectionRequest(request)
+                if request.selection == self.0.borrow().atoms.XdndSelection =>
+            {
+                drag_source::selection_request(&self.0.borrow(), request);
+            }
             Event::UnmapNotify(event) => {
                 let mut state = self.0.borrow_mut();
                 if let Some(window_ref) = state.windows.get_mut(&event.window) {
@@ -959,6 +997,17 @@ impl X11Client {
                 let [atom, arg1, arg2, arg3, arg4] = event.data.as_data32();
                 let mut state = self.0.borrow_mut();
 
+                if event.type_ == state.atoms.XdndFinished || event.type_ == state.atoms.XdndStatus
+                {
+                    if state
+                        .file_drag
+                        .as_mut()
+                        .is_some_and(|source| !source.response(&event))
+                    {
+                        state.file_drag.take();
+                    }
+                    return Some(());
+                }
                 if atom == state.atoms.WM_DELETE_WINDOW {
                     // window "x" button clicked by user
                     if window.should_close() {
@@ -1449,9 +1498,14 @@ impl X11Client {
                                 .as_ref()
                                 .is_some_and(|drag| drag.origin == event.event)
                         {
-                            let update =
-                                state.local_drag_at(event.root, event.root_x, event.root_y);
+                            let update = state.local_drag_at(
+                                event.root,
+                                event.root_x,
+                                event.root_y,
+                                event.time,
+                            );
                             state.local_drag = None;
+                            drag_source::release(self, &mut state, event.time);
                             drop(state);
                             if let Some(exited) = update.exited {
                                 exited.handle_input(PlatformInput::DragExited);
@@ -1527,7 +1581,8 @@ impl X11Client {
                         .as_ref()
                         .is_some_and(|drag| drag.origin == event.event)
                 {
-                    let update = state.local_drag_at(event.root, event.root_x, event.root_y);
+                    let update =
+                        state.local_drag_at(event.root, event.root_x, event.root_y, event.time);
                     drop(state);
                     if let Some(exited) = update.exited {
                         exited.handle_input(PlatformInput::DragExited);
