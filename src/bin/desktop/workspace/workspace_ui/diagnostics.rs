@@ -1,7 +1,8 @@
 //! Diagnostics follow the workspace that opened the window, including its SSH connection.
 use super::*;
+use crate::auxiliary;
 use crate::workspace::hosts::RemoteHosts;
-use gpui::{App, EntityId, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, size};
+use gpui::{App, EntityId, WindowBounds, WindowOptions, size};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Report {
@@ -189,15 +190,9 @@ impl Diagnostics {
             return Ok(());
         }
         let options = WindowOptions {
-            app_id: Some("rexorz".into()),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Rexorz Diagnostics".into()),
-                ..Default::default()
-            }),
-            window_decorations: Some(WindowDecorations::Client),
             window_bounds: Some(WindowBounds::centered(size(px(560.), px(540.)), cx)),
             window_min_size: Some(size(px(400.), px(280.))),
-            ..Default::default()
+            ..auxiliary::options()
         };
         cx.open_window(options, |window, cx| {
             window.set_window_title("Rexorz Diagnostics");
@@ -214,10 +209,7 @@ impl Diagnostics {
                 .detach();
                 cx.observe_release_in(source, window, |_, _, window, _| window.remove_window())
                     .detach();
-                cx.observe_global_in::<Preferences>(window, |_, _, cx| cx.notify())
-                    .detach();
-                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
-                    .detach();
+                auxiliary::observe_theme(window, cx);
                 Self {
                     source: id,
                     report,
@@ -247,6 +239,7 @@ impl Render for Diagnostics {
             .into_iter()
             .chain(self.report.details.iter().map(|(k, v)| (*k, v.as_str())))
         {
+            let value = gpui::SharedString::from(value.to_owned());
             rows = rows.child(
                 div()
                     .flex()
@@ -256,12 +249,25 @@ impl Render for Diagnostics {
                     .py(px(5.))
                     .border_b_1()
                     .border_color(rgb(colors.line))
-                    .child(div().text_color(rgb(colors.muted)).child(label))
-                    .child(div().child(value.to_owned())),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(rgb(colors.muted))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .id(label)
+                            .min_w_0()
+                            .truncate()
+                            .child(value.clone())
+                            .tooltip(move |window, cx| hint(value.clone(), window, cx)),
+                    ),
             );
         }
         let mut buttons = div()
             .flex()
+            .flex_shrink_0()
             .gap(px(8.))
             .justify_end()
             .px(px(16.))
@@ -291,14 +297,8 @@ impl Render for Diagnostics {
                     })),
             );
         }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
+        auxiliary::frame(window, colors.background, colors.text)
             .track_focus(&self.focus)
-            .bg(rgb(colors.background))
-            .text_color(rgb(colors.text))
-            .text_size(px(13.))
             .on_key_down(|event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 if stroke.modifiers.platform && stroke.key == "w" {
@@ -306,30 +306,12 @@ impl Render for Diagnostics {
                     cx.stop_propagation();
                 }
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(38.))
-                    .flex_shrink_0()
-                    .px(px(6.))
-                    .border_b_1()
-                    .border_color(rgb(colors.line))
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Diagnostics"),
-                    )
-                    .when(
-                        matches!(window.window_decorations(), Decorations::Client { .. })
-                            && !window.is_fullscreen(),
-                        |s| s.child(window_controls(window, colors.text, colors.hover)),
-                    ),
-            )
+            .child(auxiliary::titlebar(
+                window,
+                "Diagnostics",
+                colors.text,
+                colors.hover,
+            ))
             .child(rows)
             .child(buttons)
             .children(window_resize_handles(window))

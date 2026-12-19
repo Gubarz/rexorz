@@ -175,6 +175,8 @@ os.write(1, ('\\x1b[?2004h\\x1b[2J\\x1b[3J\\x1b[H'+'\\r\\n'.join(lines)).encode(
     opened = w.until("Copy Mode opened file", lambda: w.titled_window("Quick Look"))
     w.dismiss(opened)
     w.until("Copy Mode opened file closed", lambda: not w.titled_window("Quick Look"))
+    w.window.set_input_focus(X.RevertToParent, X.CurrentTime)
+    w.display.sync()
     copy("copy_to_line_end")
     clipboard(link_path.name)
     assert not received.read_bytes()
@@ -191,7 +193,15 @@ os.write(1, ('\\x1b[?2004h\\x1b[2J\\x1b[3J\\x1b[H'+'\\r\\n'.join(lines)).encode(
             else None
         ),
     )
+    backdrop = w.screenshot().getpixel((45, 475))
     w.action("pane.paste")
+    w.until(
+        "multiline history paste prompt",
+        lambda: w.screenshot().getpixel((45, 475)) != backdrop,
+    )
+    assert not received.read_bytes()
+    w.key("Tab")
+    w.key("Return")
     w.until(
         "system clipboard arrives at the PTY",
         lambda: "TOPX123X456X789" in received.read_text()

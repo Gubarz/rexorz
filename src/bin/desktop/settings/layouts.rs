@@ -644,58 +644,37 @@ impl Settings {
             LayoutDialog::Edit(_) => return None,
         };
         Some(
-            div()
-                .id("layout-dialog-backdrop")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(gpui::rgba(if c.background < 0x808080 {
-                    0x0000009a
-                } else {
-                    0x171a244d
-                }))
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(20.))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, window, cx| {
-                        view.dismiss_layout_dialog(window, cx);
-                        cx.stop_propagation();
-                    }),
-                )
-                .child(
-                    div()
-                        .id("layout-dialog")
-                        .tab_group()
-                        .w_full()
-                        .max_w(px(555.))
-                        .max_h_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.))
-                        .p(px(16.))
-                        .rounded(px(14.))
-                        .bg(rgb(c.field))
-                        .shadow_lg()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(Self::heading(heading))
-                        .child(
-                            div()
-                                .id("layout-dialog-controls")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .child(body),
-                        )
-                        .children(
-                            self.error
-                                .as_ref()
-                                .map(|error| div().text_color(rgb(c.muted)).child(error.clone())),
-                        )
-                        .child(footer),
-                ),
+            modal_backdrop("layout-dialog-backdrop", Self::dismiss_layout_dialog, cx).child(
+                div()
+                    .id("layout-dialog")
+                    .tab_group()
+                    .w_full()
+                    .max_w(px(555.))
+                    .max_h_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .p(px(16.))
+                    .rounded(px(14.))
+                    .bg(rgb(c.field))
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(Self::heading(heading))
+                    .child(
+                        div()
+                            .id("layout-dialog-controls")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
+                    .children(
+                        self.error
+                            .as_ref()
+                            .map(|error| div().text_color(rgb(c.muted)).child(error.clone())),
+                    )
+                    .child(footer),
+            ),
         )
     }
 

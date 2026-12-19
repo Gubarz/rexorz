@@ -245,94 +245,113 @@ impl TerminalPane {
 
     pub(super) fn upload_list(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let c = Colors::appearance(window, cx);
-        div()
+        let card = pane_overlay(workspace_ui::Chrome::appearance(window, cx))
             .absolute()
-            .top_0()
-            .right_0()
-            .p_2()
-            .bg(rgb(c.background))
+            .top(px(8.))
+            .right(px(8.))
+            .max_w(gpui::relative(0.94))
+            .max_h(gpui::relative(0.8))
+            .occlude()
+            .p_1()
             .flex()
             .flex_col()
+            .gap_1()
             .child(
                 list_action_button(
                     "pane-uploads",
                     format!("Uploads ({})", self.uploads.len()),
                     c,
                 )
+                .flex_shrink_0()
                 .on_click(cx.listener(|pane, _, _, cx| {
                     pane.upload_list_open = !pane.upload_list_open;
                     cx.notify();
                     cx.stop_propagation();
                 })),
-            )
-            .children(
-                self.uploads
-                    .iter()
-                    .filter(|_| self.upload_list_open)
-                    .map(|job| {
-                        let id = job.id;
-                        let sent = job.sent.load(Ordering::Relaxed);
-                        if job.finished {
-                            let path = job.path.clone();
-                            let button = list_action_button(
-                                format!("uploaded-{id}"),
-                                if path.is_some() {
-                                    "Insert Path"
-                                } else {
-                                    "Choose Path…"
-                                },
-                                c,
-                            );
-                            let workspace = window
-                                .window_handle()
-                                .downcast::<workspace_ui::WorkspaceUi>()
-                                .is_some();
-                            return div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(job.name.clone())
-                                .when(path.is_some() || workspace, |row| {
-                                    row.child(button.on_click(cx.listener(
-                                        move |pane, _, window, cx| {
-                                            if let Some(path) = &path {
-                                                pane.insert_uploaded_path(path, window, cx);
-                                            } else {
-                                                cx.emit(super::ChooseUploadedPath);
-                                            }
-                                            cx.stop_propagation();
-                                        },
-                                    )))
-                                })
-                                .child(
-                                    list_action_button(format!("dismiss-{id}"), "Dismiss", c)
-                                        .on_click(cx.listener(move |pane, _, _, cx| {
-                                            pane.uploads.retain(|row| row.id != id);
-                                            cx.notify();
-                                            cx.stop_propagation();
-                                        })),
-                                );
-                        }
+            );
+        if !self.upload_list_open {
+            return card;
+        }
+        card.w(px(380.)).child(
+            div()
+                .id("upload-jobs")
+                .min_h_0()
+                .max_h(px(280.))
+                .overflow_y_scroll()
+                .children(self.uploads.iter().map(|job| {
+                    let id = job.id;
+                    let name = job.name.clone();
+                    let row = div().flex().flex_wrap().items_center().gap_1().p_1().child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(format!("{} · {} KiB", job.name, sent / 1024))
-                            .child(
-                                list_action_button(format!("cancel-upload-{id}"), "Cancel", c)
-                                    .on_click(cx.listener(move |pane, _, _, cx| {
-                                        if let Some(cancel) = pane
-                                            .uploads
-                                            .iter_mut()
-                                            .find(|job| job.id == id)
-                                            .and_then(|job| job.cancel.take())
-                                        {
-                                            let _ = cancel.send(());
+                            .id(id)
+                            .flex_1()
+                            .min_w(px(72.))
+                            .truncate()
+                            .child(name.clone())
+                            .tooltip(move |window, cx| {
+                                workspace_ui::hint(name.clone(), window, cx)
+                            }),
+                    );
+                    if job.finished {
+                        let path = job.path.clone();
+                        let button = list_action_button(
+                            format!("uploaded-{id}"),
+                            if path.is_some() {
+                                "Insert Path"
+                            } else {
+                                "Choose Path…"
+                            },
+                            c,
+                        );
+                        let workspace = window
+                            .window_handle()
+                            .downcast::<workspace_ui::WorkspaceUi>()
+                            .is_some();
+                        return row
+                            .when(path.is_some() || workspace, |row| {
+                                row.child(button.flex_shrink_0().on_click(cx.listener(
+                                    move |pane, _, window, cx| {
+                                        if let Some(path) = &path {
+                                            pane.insert_uploaded_path(path, window, cx);
+                                        } else {
+                                            cx.emit(super::ChooseUploadedPath);
                                         }
                                         cx.stop_propagation();
+                                    },
+                                )))
+                            })
+                            .child(
+                                list_action_button(format!("dismiss-{id}"), "Dismiss", c)
+                                    .flex_shrink_0()
+                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                        pane.uploads.retain(|row| row.id != id);
+                                        cx.notify();
+                                        cx.stop_propagation();
                                     })),
-                            )
-                    }),
-            )
+                            );
+                    }
+                    let sent = job.sent.load(Ordering::Relaxed);
+                    row.child(
+                        div()
+                            .text_color(rgb(c.muted))
+                            .child(format!("{} KiB", sent / 1024)),
+                    )
+                    .child(
+                        list_action_button(format!("cancel-upload-{id}"), "Cancel", c)
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |pane, _, _, cx| {
+                                if let Some(cancel) = pane
+                                    .uploads
+                                    .iter_mut()
+                                    .find(|job| job.id == id)
+                                    .and_then(|job| job.cancel.take())
+                                {
+                                    let _ = cancel.send(());
+                                }
+                                cx.stop_propagation();
+                            })),
+                    )
+                })),
+        )
     }
 }

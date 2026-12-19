@@ -119,7 +119,38 @@ def check_window_surfaces(perform, window, display, titled_window, dismiss, unti
     )
     dismiss(settings)
     until("Settings surface closed", lambda: not titled_window("Rexorz Settings"))
+
+    def check_panel(action, title):
+        perform("client.setting.interface.appearance.scheme", value="dark")
+        perform(action)
+        panel = until(f"{title} opened", lambda: titled_window(title))
+        expect_surface(
+            panel,
+            display,
+            until,
+            {**corners, "center": 255},
+            f"{title} has transparent corners and an opaque body",
+        )
+
+        def titlebar():
+            return panel.get_image(7, 18, 1, 1, X.ZPixmap, 0xFFFFFFFF).data[:3]
+
+        dark = titlebar()
+        perform("client.setting.interface.appearance.scheme", value="light")
+        until(f"{title} follows theme changes", lambda: titlebar() != dark)
+        expect_surface(panel, display, until, corners, f"{title} keeps rounded corners")
+        dismiss(panel)
+        until(f"{title} closed", lambda: not titled_window(title))
+
+    for action, title in (
+        ("client.quick_look", "Quick Look"),
+        ("client.composer.open", "Compose Input"),
+        ("client.permissions", "Rexorz System Permissions"),
+        ("client.diagnostics", "Rexorz Diagnostics"),
+        ("client.pair_device", "Pair Device"),
+    ):
+        check_panel(action, title)
     print(
-        "PASS: rounded workspace corners on every toolbar edge and opaque Settings surfaces",
+        "PASS: rounded workspace, Settings and auxiliary windows with live theme changes",
         flush=True,
     )

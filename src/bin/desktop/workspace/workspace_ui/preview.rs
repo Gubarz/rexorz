@@ -1,4 +1,5 @@
 use super::*;
+use crate::auxiliary;
 use gpui::{App, MouseDownEvent, MouseMoveEvent, WeakEntity, WindowBounds, WindowOptions, size};
 use rex_api::workspace::WorkspaceBlock;
 
@@ -62,14 +63,18 @@ impl Preview {
         cx.defer(move |cx| {
             let options = WindowOptions {
                 window_bounds: Some(bounds),
-                ..Default::default()
+                window_min_size: Some(size(px(300.), px(180.))),
+                ..auxiliary::options()
             };
             if let Err(error) = cx.open_window(options, move |window, cx| {
                 window.set_window_title("Rexorz Activity");
                 if dragging {
                     window.start_window_move();
                 }
-                cx.new(|cx| Self::new(source, true, cx))
+                cx.new(|cx| {
+                    auxiliary::observe_theme(window, cx);
+                    Self::new(source, true, cx)
+                })
             }) {
                 eprintln!("rexorz: could not open activity preview: {error:#}");
             }
@@ -188,53 +193,63 @@ impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Chrome::appearance(window, cx);
         let panes = self.panes(c, cx);
-        let mut header = div()
+        let list = div()
+            .id("preview-panes")
+            .min_h_0()
+            .overflow_y_scroll()
+            .when(panes.is_empty(), |el| {
+                el.child(div().p_3().child("Pane no longer available"))
+            })
+            .children(panes);
+        if self.detached {
+            return auxiliary::frame(window, c.panel, c.text)
+                .pb(px(10.))
+                .child(auxiliary::titlebar(window, "Activity", c.text, c.hover))
+                .child(list.flex_1())
+                .children(window_resize_handles(window));
+        }
+        let view = cx.entity();
+        let header = div()
             .px_3()
             .py_2()
             .flex()
             .items_center()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Activity"));
-        if !self.detached {
-            let view = cx.entity();
-            header = header
-                .cursor_move()
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, (), window, _| {
-                            window.on_mouse_event(
-                                move |event: &MouseMoveEvent, phase, window, cx| {
-                                    if phase.capture()
-                                        && event.dragging()
-                                        && view
-                                            .read(cx)
-                                            .drag
-                                            .is_some_and(|p| (event.position - p).magnitude() > 6.)
-                                    {
-                                        view.update(cx, |preview, cx| preview.detach(window, cx));
-                                        cx.stop_propagation();
-                                    }
-                                },
-                            );
-                        },
-                    )
-                    .absolute(),
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Activity"))
+            .cursor_move()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase.capture()
+                                && event.dragging()
+                                && view
+                                    .read(cx)
+                                    .drag
+                                    .is_some_and(|p| (event.position - p).magnitude() > 6.)
+                            {
+                                view.update(cx, |preview, cx| preview.detach(window, cx));
+                                cx.stop_propagation();
+                            }
+                        });
+                    },
                 )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|preview, event: &MouseDownEvent, _, _| {
-                        preview.drag = Some(event.position)
-                    }),
-                )
-                .on_mouse_up_out(
-                    MouseButton::Left,
-                    cx.listener(|preview, _, _, _| preview.drag = None),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|preview, _, _, _| preview.drag = None),
-                );
-        }
+                .absolute(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|preview, event: &MouseDownEvent, _, _| {
+                    preview.drag = Some(event.position)
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|preview, _, _, _| preview.drag = None),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|preview, _, _, _| preview.drag = None),
+            );
         let card = div()
             .occlude()
             .flex()
@@ -242,31 +257,16 @@ impl Render for Preview {
             .bg(rgb(c.panel))
             .text_color(rgb(c.text))
             .text_size(px(13.))
-            .when(self.detached, |el| el.size_full())
-            .when(!self.detached, |el| {
-                el.w(px(340.))
-                    .max_h(px(360.))
-                    .rounded_lg()
-                    .shadow_lg()
-                    .border_1()
-                    .border_color(rgb(c.line))
-            })
+            .w(px(340.))
+            .max_h(px(360.))
+            .pb(px(6.))
+            .rounded_lg()
+            .shadow_lg()
+            .border_1()
+            .border_color(rgb(c.line))
             .child(header.flex_shrink_0())
-            .child(
-                div()
-                    .id("preview-panes")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .when(panes.is_empty(), |el| {
-                        el.child(div().p_3().child("Pane no longer available"))
-                    })
-                    .children(panes),
-            );
-        if !self.detached {
-            // GPUI anchors at the pointer. Leave adjacent tabs visible and clickable.
-            div().pt(px(chrome::TAB_HEIGHT)).child(card)
-        } else {
-            card
-        }
+            .child(list);
+        // GPUI anchors at the pointer. Leave adjacent tabs visible and clickable.
+        div().pt(px(chrome::TAB_HEIGHT)).child(card)
     }
 }

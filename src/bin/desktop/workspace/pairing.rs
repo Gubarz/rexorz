@@ -1,9 +1,10 @@
+use crate::auxiliary;
 use crate::settings::{Colors, list_action_button};
-use crate::workspace::workspace_ui::run_file_task;
+use crate::workspace::workspace_ui::{run_file_task, window_resize_handles};
 use anyhow::{Context as _, Result};
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, canvas, div, fill, point, prelude::*, px, rgb, size,
+    App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Window, WindowBounds,
+    WindowOptions, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 use rex_api::workspace::pairing::{self as api, PairingAction, PairingState, PairingStatus};
@@ -19,19 +20,16 @@ pub(crate) fn open(socket: PathBuf, cx: &mut App) -> Result<()> {
         handle.update(cx, |_, window, _| window.activate_window())?;
         return Ok(());
     }
+    let initial = crate::initial_window_size(size(px(520.), px(640.)), cx);
     let options = WindowOptions {
-        app_id: Some("rexorz".into()),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Pair Device".into()),
-            ..Default::default()
-        }),
-        window_bounds: Some(WindowBounds::centered(size(px(520.), px(640.)), cx)),
-        window_min_size: Some(size(px(420.), px(400.))),
-        ..Default::default()
+        window_bounds: Some(WindowBounds::centered(initial, cx)),
+        window_min_size: Some(size(px(420.), px(400.)).min(&initial)),
+        ..auxiliary::options()
     };
     cx.open_window(options, |window, cx| {
         window.set_window_title("Pair Device");
         cx.new(|cx| {
+            auxiliary::observe_theme(window, cx);
             cx.on_release(|panel: &mut Pairing, cx| {
                 if panel.owned_until.is_some()
                     && panel.owned_until
@@ -380,7 +378,18 @@ impl Pairing {
     }
 
     fn devices(&self, status: &PairingStatus, c: Colors, cx: &mut Context<Self>) -> Div {
-        let mut list = div().flex().flex_col().gap(px(12.)).child("Paired Devices");
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .pt(px(14.))
+            .border_t_1()
+            .border_color(rgb(c.line))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Paired Devices"),
+            );
         if status.devices.is_empty() {
             return list.child(
                 div()
@@ -426,7 +435,13 @@ impl Pairing {
 impl Render for Pairing {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::appearance(window, cx);
-        let mut content = div().flex().flex_col().gap(px(24.)).p(px(20.));
+        let mut content = div()
+            .text_size(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .px(px(14.))
+            .py(px(8.));
         let token_pairing = cx
             .global::<crate::config::preferences::Preferences>()
             .flag(crate::settings::options::hosts::SUPERLOGICAL_NETWORKING);
@@ -488,45 +503,59 @@ impl Render for Pairing {
         if let Some(error) = &self.error {
             content = content.child(error.clone());
         }
-        content = content.child(
-            div()
-                .flex()
-                .gap(px(8.))
-                .when(self.error.is_some(), |row| {
-                    row.child(
-                        list_action_button("refresh-pairing", "Refresh", c).on_click(cx.listener(
-                            |panel, _, _, cx| {
-                                panel.error = None;
-                                panel.poll_error = false;
-                                panel.request(None, cx);
-                            },
-                        )),
-                    )
-                })
-                .child(
-                    list_action_button("close-pairing", "Close", c)
-                        .on_click(|_, window, _| window.remove_window()),
-                ),
-        );
-        div()
+        let footer = div()
+            .flex()
+            .flex_shrink_0()
+            .justify_end()
+            .p(px(10.))
+            .gap(px(8.))
+            .when(self.error.is_some(), |row| {
+                row.child(
+                    list_action_button("refresh-pairing", "Refresh", c).on_click(cx.listener(
+                        |panel, _, _, cx| {
+                            panel.error = None;
+                            panel.poll_error = false;
+                            panel.request(None, cx);
+                        },
+                    )),
+                )
+            })
+            .child(
+                list_action_button("close-pairing", "Close", c)
+                    .on_click(|_, window, _| window.remove_window()),
+            );
+        auxiliary::frame(window, c.background, c.text)
             .track_focus(&self.focus)
-            .size_full()
-            .bg(rgb(c.background))
-            .text_color(rgb(c.text))
-            .text_size(px(14.))
             .on_key_down(|event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     window.remove_window();
                     cx.stop_propagation();
                 }
             })
+            .child(auxiliary::titlebar(window, "Pair Device", c.text, c.hover))
             .child(
                 div()
-                    .id("pairing-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(content),
+                    .mx(px(10.))
+                    .py(px(6.))
+                    .bg(rgb(c.field))
+                    .border_1()
+                    .border_color(rgb(c.line))
+                    .rounded(px(9.))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("pairing-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(content),
+                    ),
             )
+            .child(footer)
+            .children(window_resize_handles(window))
     }
 }
 
