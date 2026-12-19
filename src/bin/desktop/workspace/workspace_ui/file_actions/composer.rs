@@ -1,27 +1,37 @@
 use super::{Target, run_file_task};
 use crate::config::preferences::Preferences;
 use crate::settings::{Colors, options::terminal, text_field::TextField};
-use crate::workspace::workspace_ui::{blend, hint, line_icon};
+use crate::workspace::workspace_ui::{
+    blend, hint, line_icon, window_controls, window_corner_radius, window_resize_handles,
+};
 use anyhow::Result;
 use gpui::{
-    App, Context, Entity, ExternalPaths, KeyDownEvent, Render, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    App, Context, Decorations, Entity, ExternalPaths, FontWeight, KeyDownEvent, MouseButton,
+    Render, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    WindowDecorations, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use std::path::PathBuf;
 
+const TITLE: &str = "Compose Input";
+const TITLEBAR_HEIGHT: f32 = 36.;
+
 pub(super) fn open(target: Target, cx: &mut App) -> Result<()> {
+    let initial_size = crate::initial_window_size(size(px(540.), px(230.)), cx);
     let options = WindowOptions {
         app_id: Some("rexorz".into()),
+        window_decorations: Some(WindowDecorations::Client),
+        window_background: WindowBackgroundAppearance::Transparent,
         titlebar: Some(TitlebarOptions {
-            title: Some("Compose Input".into()),
+            title: Some(TITLE.into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::centered(size(px(540.), px(230.)), cx)),
-        window_min_size: Some(size(px(280.), px(192.))),
+        window_bounds: Some(WindowBounds::centered(initial_size, cx)),
+        window_min_size: Some(size(px(280.), px(192.)).min(&initial_size)),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
-        window.set_window_title("Compose Input");
+        crate::platform::desktop_presence::window_opened(window, cx);
+        window.set_window_title(TITLE);
         let field = cx.new(|cx| {
             let prefs = cx.global::<Preferences>();
             let family = prefs
@@ -33,9 +43,12 @@ pub(super) fn open(target: Target, cx: &mut App) -> Result<()> {
         });
         cx.new(|cx| {
             cx.observe(&field, |_, _, cx| cx.notify()).detach();
+            cx.observe_global_in::<Preferences>(window, |_, _, cx| cx.notify())
+                .detach();
             Composer {
                 target,
                 field,
+                background: WindowBackgroundAppearance::Transparent,
                 paths: vec![],
                 busy: false,
                 submit_pending: false,
@@ -49,6 +62,7 @@ pub(super) fn open(target: Target, cx: &mut App) -> Result<()> {
 struct Composer {
     target: Target,
     field: Entity<TextField>,
+    background: WindowBackgroundAppearance,
     paths: Vec<PathBuf>,
     busy: bool,
     submit_pending: bool,
@@ -269,17 +283,61 @@ impl Composer {
     }
 }
 
+fn titlebar(window: &Window, c: Colors) -> gpui::Div {
+    div()
+        .h(px(TITLEBAR_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .pr(px(8.))
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .pl(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .window_control_area(WindowControlArea::Drag)
+                .on_mouse_down(MouseButton::Left, |event, window, _| {
+                    if event.click_count == 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                })
+                .child(TITLE),
+        )
+        .child(window_controls(window, c.text, c.hover))
+}
+
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::appearance(window, cx);
-        let enter = cx.global::<Preferences>().value(terminal::COMPOSE_SEND) == "enter";
+        let prefs = cx.global::<Preferences>();
+        crate::config::theme::appearance::apply_backdrop_color(window, prefs);
+        let radius = window_corner_radius(window);
+        let background = if radius > px(0.) {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        };
+        if self.background != background {
+            window.set_background_appearance(background);
+            self.background = background;
+        }
+        let controls = matches!(window.window_decorations(), Decorations::Client { .. })
+            && !window.is_fullscreen();
+        let enter = prefs.value(terminal::COMPOSE_SEND) == "enter";
         let compact = window.viewport_size().width < px(390.);
         let ready = self.can_send(cx);
         let shortcut = if enter { "Enter" } else { "Ctrl+Enter" };
         div()
             .id("compose-input")
+            .relative()
             .size_full()
             .overflow_hidden()
+            .rounded(radius)
             .text_size(px(13.))
             .flex()
             .flex_col()
@@ -310,11 +368,14 @@ impl Render for Composer {
             .on_drop(
                 cx.listener(|view, paths: &ExternalPaths, _, cx| view.attach(paths.paths(), cx)),
             )
+            .when(controls, |root| root.child(titlebar(window, c)))
             .child(
                 div()
                     .flex_1()
-                    .min_h(px(60.))
-                    .p(px(10.))
+                    .min_h(px(50.))
+                    .px(px(10.))
+                    .pb(px(10.))
+                    .when(!controls, |field| field.pt(px(10.)).min_h(px(60.)))
                     .overflow_hidden()
                     .when(!self.busy, |el| el.child(self.field.clone()))
                     .when(self.busy, |el| {
@@ -322,16 +383,21 @@ impl Render for Composer {
                     }),
             )
             .when(!self.paths.is_empty(), |el| {
+                let available = window.viewport_size().height
+                    - px(if controls { TITLEBAR_HEIGHT } else { 10. });
+                let rows = if available < px(182.) {
+                    1.
+                } else if available < px(214.) {
+                    2.
+                } else {
+                    3.
+                };
                 el.child(
                     div()
                         .id("compose-attachments")
                         .min_h_0()
                         .overflow_y_scroll()
-                        .max_h(px(if window.viewport_size().height < px(224.) {
-                            56.
-                        } else {
-                            84.
-                        }))
+                        .max_h(px(28. * rows))
                         .px(px(12.))
                         .when(self.error.is_none(), |list| list.mb(px(6.)))
                         .children(
@@ -398,5 +464,6 @@ impl Render for Composer {
                             .on_click(cx.listener(|v, _, window, cx| v.send(window, cx))),
                     ),
             )
+            .children(window_resize_handles(window))
     }
 }
