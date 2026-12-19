@@ -1,6 +1,7 @@
 //! Terminal pane lifecycle, rendering and window attachment.
 
 pub(crate) mod input;
+mod uploads;
 
 use crate::{
     config::preferences::{self, Preferences},
@@ -102,6 +103,9 @@ impl FontScale {
     }
 }
 
+pub(crate) struct ChooseUploadedPath;
+impl gpui::EventEmitter<ChooseUploadedPath> for TerminalPane {}
+
 pub(crate) struct FilesDropped;
 impl gpui::EventEmitter<FilesDropped> for TerminalPane {}
 
@@ -137,7 +141,8 @@ impl InputPresentation {
 pub(crate) struct TerminalPane {
     pub(crate) endpoint: PaneEndpoint,
     pub(crate) session: Option<String>,
-    uploading_files: usize,
+    uploads: Vec<uploads::Transfer>,
+    upload_list_open: bool,
     input: input::InputState,
     input_presentation: Option<InputPresentation>,
     pub(crate) focus: FocusHandle,
@@ -194,77 +199,6 @@ impl TerminalPane {
         self.selection = None;
         self.enqueue(Command::SelectAll, cx);
         cx.notify();
-    }
-
-    fn drop_files(
-        &mut self,
-        dropped: &gpui::ExternalPaths,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.upload(PaneUpload::Paths(dropped.paths().to_vec()), window, cx);
-    }
-
-    fn upload(&mut self, payload: PaneUpload, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        if self.read_only || self.copy_input {
-            return;
-        }
-        let count = match &payload {
-            PaneUpload::Paths(paths) if paths.is_empty() => return,
-            PaneUpload::Paths(paths) => {
-                self.focus.focus(window);
-                cx.emit(FilesDropped);
-                paths.len()
-            }
-            PaneUpload::Image(_) => 1,
-        };
-        let socket = self.endpoint.socket.clone();
-        let block = self.endpoint.block.clone();
-        self.uploading_files += count;
-        cx.notify();
-        let upload = cx.background_spawn(async move {
-            workspace_ui::run_file_task(async {
-                use rex_api::files;
-                match payload {
-                    PaneUpload::Paths(paths) => {
-                        files::upload(&socket, &session, &block, &paths).await
-                    }
-                    PaneUpload::Image(image) => {
-                        use gpui::ImageFormat;
-                        let name = match image.format {
-                            ImageFormat::Png => "clipboard.png",
-                            ImageFormat::Jpeg => "clipboard.jpg",
-                            ImageFormat::Webp => "clipboard.webp",
-                            ImageFormat::Gif => "clipboard.gif",
-                            ImageFormat::Svg => "clipboard.svg",
-                            ImageFormat::Bmp => "clipboard.bmp",
-                            ImageFormat::Tiff => "clipboard.tiff",
-                        };
-                        files::upload_bytes(&socket, &session, &block, name, image.bytes).await
-                    }
-                }
-            })
-        });
-        cx.spawn_in(window, async move |pane, cx| {
-            let result = upload.await;
-            let _ = pane.update_in(cx, |pane, window, cx| {
-                pane.uploading_files -= count;
-                if let Err(error) = result {
-                    drop(window.prompt(
-                        gpui::PromptLevel::Warning,
-                        "File upload failed",
-                        Some(&format!("{error:#}")),
-                        &["OK"],
-                        cx,
-                    ));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(crate) fn attach(
@@ -543,7 +477,8 @@ impl TerminalPane {
         Self {
             endpoint,
             session,
-            uploading_files: 0,
+            uploads: Vec::new(),
+            upload_list_open: false,
             input: Default::default(),
             input_presentation: raw_window_handle::HasWindowHandle::window_handle(window)
                 .is_ok_and(|handle| {
@@ -900,29 +835,25 @@ impl Render for TerminalPane {
                 )
                 .size_full(),
             )
-            .when_some(
-                self.status.clone().or_else(|| match self.uploading_files {
-                    0 => None,
-                    1 => Some("Uploading file…".into()),
-                    n => Some(format!("Uploading {n} files…").into()),
-                }),
-                |el, message| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .p_2()
-                            .bg(rgb(0x23262b))
-                            .text_color(rgb(0xf0f1f3))
-                            .child(workspace_ui::connection_notice::render(
-                                "pane-connection-status",
-                                &message,
-                                workspace_ui::Chrome::appearance(window, cx),
-                            )),
-                    )
-                },
-            )
+            .when(!self.uploads.is_empty(), |el| {
+                el.child(self.upload_list(window, cx))
+            })
+            .when_some(self.status.clone(), |el, message| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .p_2()
+                        .bg(rgb(0x23262b))
+                        .text_color(rgb(0xf0f1f3))
+                        .child(workspace_ui::connection_notice::render(
+                            "pane-connection-status",
+                            &message,
+                            workspace_ui::Chrome::appearance(window, cx),
+                        )),
+                )
+            })
     }
 }
 

@@ -80,6 +80,29 @@ impl<'a> Files<'a> {
     }
 }
 
+#[derive(Deserialize)]
+struct Requested {
+    item: usize,
+    r#ref: String,
+}
+
+impl Files<'_> {
+    async fn request_drop(&mut self, args: Value) -> Result<Vec<Requested>> {
+        let (_, result)=timeout(WAIT, request_with_events(&mut self.control,"drop-items","block.method",
+            json!({"session_id":self.session,"block_id":self.block,"method":"drop","args":args}), |_|{})).await??;
+        if result["send"].is_null() {
+            Ok(Vec::new())
+        } else {
+            Ok(serde_json::from_value(result["send"].clone())?)
+        }
+    }
+    async fn drop_ticket(&mut self, data_ref: &str) -> Result<Value> {
+        let (_, ticket)=timeout(WAIT,request_with_events(&mut self.control,"drop-data","data.connect",
+            json!({"session_id":self.session,"block_id":self.block,"data_ref_id":data_ref,"subprotocol":PROTOCOL}), |_|{})).await??;
+        Ok(ticket["ticket"].clone())
+    }
+}
+
 #[derive(Debug)]
 pub struct Entry {
     pub name: String,
@@ -264,7 +287,8 @@ async fn send_file(
     socket: PathBuf,
     ticket: Value,
     mut file: impl AsyncRead + Unpin,
-    expected: u64,
+    expected: Option<u64>,
+    report: impl Fn(u64),
 ) -> Result<()> {
     let data = timeout(WAIT, bytes(&socket, &ticket)).await??;
     let (mut tx, mut rx) = data.split();
@@ -277,10 +301,17 @@ async fn send_file(
                 break;
             }
             total += n as u64;
-            ensure!(total <= expected, "The file grew during upload");
+            ensure!(
+                expected.is_none_or(|size| total <= size),
+                "The file grew during upload"
+            );
             timeout(WAIT, tx.send(Message::Binary(buffer[..n].to_vec().into()))).await??;
+            report(total);
         }
-        ensure!(total == expected, "The file shrank during upload");
+        ensure!(
+            expected.is_none_or(|size| total == size),
+            "The file shrank during upload"
+        );
         timeout(WAIT, tx.send(Message::Binary(Vec::new().into()))).await??;
         Ok::<_, crate::ApiError>(tx)
     };
@@ -328,7 +359,25 @@ fn upload_ack(message: Option<Message>) -> Result<bool> {
 }
 
 pub async fn upload(socket: &Path, session: &str, block: &str, paths: &[PathBuf]) -> Result<()> {
-    ensure!(!paths.is_empty(), "Choose a file to upload");
+    drop_items(socket, session, block, paths, None, 4, |_, _| {})
+        .await
+        .map(|_| ())
+}
+
+pub async fn drop_items(
+    socket: &Path,
+    session: &str,
+    block: &str,
+    paths: &[PathBuf],
+    at: Option<(u16, u16)>,
+    concurrency: usize,
+    report: impl Fn(usize, u64) + Clone + Send + Sync + 'static,
+) -> Result<Vec<PathBuf>> {
+    ensure!(!paths.is_empty(), "Choose files or folders to upload");
+    let mut files = Files::open(socket, session, block).await?;
+    if files.revision >= 49 {
+        return drop_paths(socket, &mut files, paths, at, concurrency, report).await;
+    }
     // Open all user selections before creating any server reservations.
     let mut inputs = Vec::with_capacity(paths.len());
     for path in paths {
@@ -362,7 +411,8 @@ pub async fn upload(socket: &Path, session: &str, block: &str, paths: &[PathBuf]
             .to_owned();
         inputs.push((name, file, metadata.len()));
     }
-    upload_inputs(socket, session, block, inputs).await
+    upload_inputs(socket, &mut files, inputs, concurrency, report).await?;
+    Ok(Vec::new())
 }
 
 /// Stage an in-memory file on the terminal's host and insert its path in the pane.
@@ -373,33 +423,74 @@ pub async fn upload_bytes(
     name: &str,
     bytes: Vec<u8>,
 ) -> Result<()> {
+    upload_clipboard(socket, session, block, name, bytes, |_| {}).await
+}
+
+pub async fn upload_clipboard(
+    socket: &Path,
+    session: &str,
+    block: &str,
+    name: &str,
+    bytes: Vec<u8>,
+    report: impl Fn(u64) + Clone + Send + Sync + 'static,
+) -> Result<()> {
     ensure!(
         Path::new(name).file_name().and_then(|n| n.to_str()) == Some(name)
             && !name.chars().any(char::is_control),
         "Expected a filename for the upload"
     );
     let len = bytes.len() as u64;
+    let mut files = Files::open(socket, session, block).await?;
+    if files.revision >= 49 {
+        let requested = files
+            .request_drop(json!({"items":[{"kind":"file","name":name,"size":len}]}))
+            .await?;
+        ensure!(
+            requested.len() == 1 && requested[0].item == 0,
+            "Rex did not request the clipboard image"
+        );
+        let ticket = files.drop_ticket(&requested[0].r#ref).await?;
+        let name = name.to_owned();
+        let archive = tokio::task::spawn_blocking(move || {
+            let mut tar = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_gnu();
+            header.set_size(len);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, name, bytes.as_slice())?;
+            tar.into_inner()
+        })
+        .await??;
+        return send_file(
+            socket.to_owned(),
+            ticket,
+            std::io::Cursor::new(archive),
+            None,
+            report,
+        )
+        .await;
+    }
     upload_inputs(
         socket,
-        session,
-        block,
+        &mut files,
         vec![(name.to_owned(), std::io::Cursor::new(bytes), len)],
+        1,
+        move |_, n| report(n),
     )
     .await
 }
 
 async fn upload_inputs<R: AsyncRead + Unpin + Send + 'static>(
     socket: &Path,
-    session: &str,
-    block: &str,
+    files: &mut Files<'_>,
     inputs: Vec<(String, R, u64)>,
+    concurrency: usize,
+    report: impl Fn(usize, u64) + Clone + Send + Sync + 'static,
 ) -> Result<()> {
     let count = inputs.len();
-    let mut files = Files::open(socket, session, block).await?;
     let batch = Uuid::new_v4().to_string();
     let mut tasks = tokio::task::JoinSet::new();
     for (index, (name, file, len)) in inputs.into_iter().enumerate() {
-        if tasks.len() >= 8
+        if tasks.len() >= concurrency.clamp(1, 16)
             && let Some(done) = tasks.join_next().await
         {
             done??;
@@ -413,17 +504,137 @@ async fn upload_inputs<R: AsyncRead + Unpin + Send + 'static>(
         let result = files
             .method("com.superlogical.terminal.upload_begin", args)
             .await?;
+        let report = report.clone();
         tasks.spawn(send_file(
             socket.to_owned(),
             result["ticket"].clone(),
             file,
-            len,
+            Some(len),
+            move |sent| report(index, sent),
         ));
     }
     while let Some(done) = tasks.join_next().await {
         done??;
     }
     Ok(())
+}
+
+async fn drop_paths(
+    socket: &Path,
+    files: &mut Files<'_>,
+    paths: &[PathBuf],
+    at: Option<(u16, u16)>,
+    concurrency: usize,
+    report: impl Fn(usize, u64) + Clone + Send + Sync + 'static,
+) -> Result<Vec<PathBuf>> {
+    let local = if crate::endpoint::is_personal_server_socket(socket) {
+        let (_, status) = timeout(
+            WAIT,
+            request_with_events(
+                &mut files.control,
+                "server",
+                "server.status",
+                json!({}),
+                |_| {},
+            ),
+        )
+        .await??;
+        let (_, description) = timeout(
+            WAIT,
+            request_with_events(
+                &mut files.control,
+                "block",
+                "session.describe_block",
+                json!({"session_id":files.session,"block_id":files.block}),
+                |_| {},
+            ),
+        )
+        .await??;
+        status["host_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .is_some_and(|id| description["block"]["host_id"] == id)
+    } else {
+        false
+    };
+    let mut items = Vec::with_capacity(paths.len());
+    for path in paths {
+        let meta = tokio::fs::metadata(path).await?;
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Rex filenames must be UTF-8")?;
+        let mut item = if meta.is_dir() {
+            json!({"kind":"directory", "name":name})
+        } else {
+            ensure!(
+                meta.is_file(),
+                "Choose a file or folder: {}",
+                path.display()
+            );
+            json!({"kind":"file", "name":name, "size":meta.len()})
+        };
+        if local && path.is_absolute() {
+            item["path"] = json!(path);
+        }
+        items.push(item);
+    }
+    let mut args = json!({"items":items});
+    if let Some((x, y)) = at {
+        args["at"] = json!({"x":x,"y":y});
+    }
+    let requested = files.request_drop(args).await?;
+    let accepted_paths = paths
+        .iter()
+        .enumerate()
+        .filter(|(index, path)| {
+            local && path.is_absolute() && !requested.iter().any(|r| r.item == *index)
+        })
+        .map(|(_, path)| path.clone())
+        .collect();
+    let mut tasks = tokio::task::JoinSet::new();
+    for Requested {
+        item,
+        r#ref: data_ref,
+    } in requested
+    {
+        let path = paths
+            .get(item)
+            .context("Rex requested an unknown drop item")?
+            .clone();
+        if tasks.len() >= concurrency.clamp(1, 16)
+            && let Some(done) = tasks.join_next().await
+        {
+            done??;
+        }
+        let ticket = files.drop_ticket(&data_ref).await?;
+        let socket = socket.to_owned();
+        let report = report.clone();
+        tasks.spawn(async move {
+            // A drop stream is a tar with exactly one root named after the selected item.
+            let (reader, writer) = tokio::io::duplex(128 * 1024);
+            let writer = tokio_util::io::SyncIoBridge::new(writer);
+            let pack = tokio::task::spawn_blocking(move || {
+                let name = path.file_name().context("Missing file name")?;
+                let mut tar = tar::Builder::new(writer);
+                tar.follow_symlinks(false);
+                if std::fs::symlink_metadata(&path)?.is_dir() {
+                    tar.append_dir_all(name, &path)?;
+                } else {
+                    tar.append_path_with_name(&path, name)?;
+                }
+                tar.finish()?;
+                Ok::<(), crate::ApiError>(())
+            });
+            let stream = send_file(socket, ticket, reader, None, move |sent| report(item, sent));
+            tokio::try_join!(async { pack.await? }, stream)?;
+            Ok::<(), crate::ApiError>(())
+        });
+    }
+    while let Some(done) = tasks.join_next().await {
+        done??;
+    }
+    Ok(accepted_paths)
 }
 
 pub async fn download(
@@ -619,6 +830,52 @@ fn shell_word(path: &str) -> Result<String> {
 pub async fn insert_path(socket: &Path, session: &str, block: &str, path: &str) -> Result<()> {
     let mut files = Files::open(socket, session, block).await?;
     files.input(Input::Paste(shell_word(path)?)).await
+}
+
+/// Consume each part after Rex accepts it so retrying a failed upload does not paste the draft twice.
+pub async fn send_composed(
+    socket: &Path,
+    session: &str,
+    block: &str,
+    text: &mut String,
+    paths: &mut Vec<PathBuf>,
+    concurrency: usize,
+) -> Result<()> {
+    let mut files = Files::open(socket, session, block).await?;
+    if !paths.is_empty() {
+        if !text.is_empty() {
+            let mut prefix = text.clone();
+            if !prefix.ends_with(char::is_whitespace) {
+                prefix.push(' ');
+            }
+            files.input(Input::Paste(prefix)).await?;
+            text.clear();
+        }
+        drop_items(socket, session, block, paths, None, concurrency, |_, _| {}).await?;
+        paths.clear();
+    }
+    if files.revision >= revision::TERMINAL_INPUT {
+        let mut parts = Vec::with_capacity(2);
+        if !text.is_empty() {
+            parts.push(json!({"paste":text}));
+        }
+        parts.push(json!({"key":"enter"}));
+        files
+            .method("com.superlogical.terminal.input", json!({"parts":parts}))
+            .await?;
+    } else {
+        if !text.is_empty() {
+            files.input(Input::Paste(text.clone())).await?;
+            text.clear();
+        }
+        files
+            .input(Input::DirectKey(crate::connection::KeyInput::press(
+                "enter",
+            )))
+            .await?;
+    }
+    text.clear();
+    Ok(())
 }
 
 pub async fn change_directory(socket: &Path, session: &str, block: &str, path: &str) -> Result<()> {

@@ -45,6 +45,9 @@ terminal_settings! {
     SELECTION_CORNERS, "client.setting.terminal.selection.corners", "Rounded Selection Corners", Bool(false);
     PREFER_GENERATED, "client.setting.terminal.titles.prefer_generated", "Prefer Generated Titles", Bool(false);
     DEFAULT_FOLDER, "client.setting.terminal.new_sessions.default_folder", "Default Folder", Text("");
+    UPLOAD_CONCURRENCY, "client.setting.terminal.uploads.concurrency", "Files to Upload at Once", Integer(1,16,4);
+    COMPOSE_TERMINAL_FONT, "client.setting.terminal.compose_input.use_terminal_font", "Use Terminal Font in Compose Input", Bool(true);
+    COMPOSE_SEND, "client.setting.terminal.compose_input.send_with", "Send Composed Input With", Choice(&["ctrlEnter","enter"],"ctrlEnter");
     STARTUP_COMMAND, "client.setting.terminal.shell.command", "Startup Command", Strings(&[]);
     ANCHOR, "client.setting.developer.experimental.terminal_anchor", "Terminal Anchoring", Choice(&["top","bottom"],"top");
 }

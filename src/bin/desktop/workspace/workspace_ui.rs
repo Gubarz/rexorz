@@ -773,6 +773,26 @@ impl WorkspaceUi {
                             },
                         )
                         .detach();
+                        let upload_target = id.clone();
+                        cx.subscribe_in(
+                            &pane,
+                            window,
+                            move |ui,
+                                  _,
+                                  _: &crate::terminal::terminal_pane::ChooseUploadedPath,
+                                  window,
+                                  cx| {
+                                if ui.connection.identity.id == origin
+                                    && !ui.connection.identity.read_only
+                                {
+                                    ui.choose_pane(upload_target.clone(), window, cx);
+                                    if ui.active_id() == Some(&upload_target) {
+                                        ui.act("pane.insert_path", &Value::Null, window, cx);
+                                    }
+                                }
+                            },
+                        )
+                        .detach();
                         let observed_id = id.clone();
                         let mut progress = pane.read(cx).progress();
                         let mut presentable = pane.read(cx).displayed_frame().is_some();

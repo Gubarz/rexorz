@@ -1,0 +1,338 @@
+use super::*;
+use crate::settings::{Colors, list_action_button};
+use rex_api::files;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::{Semaphore, oneshot};
+
+pub(super) struct Transfer {
+    id: uuid::Uuid,
+    name: String,
+    sent: Arc<AtomicU64>,
+    cancel: Option<oneshot::Sender<()>>,
+    finished: bool,
+    path: Option<String>,
+}
+
+enum Item {
+    Path(PathBuf),
+    Image(gpui::Image),
+}
+
+impl Item {
+    fn name(&self) -> String {
+        match self {
+            Self::Path(path) => path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            Self::Image(image) => {
+                use gpui::ImageFormat::*;
+                let ext = match image.format {
+                    Png => "png",
+                    Jpeg => "jpg",
+                    Webp => "webp",
+                    Gif => "gif",
+                    Svg => "svg",
+                    Bmp => "bmp",
+                    Tiff => "tiff",
+                };
+                format!("clipboard.{ext}")
+            }
+        }
+    }
+}
+
+impl TerminalPane {
+    pub(super) fn drop_files(
+        &mut self,
+        dropped: &gpui::ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self
+            .hit_cell(window.mouse_position())
+            .map(|p| (p.col, p.row));
+        self.begin_upload(PaneUpload::Paths(dropped.paths().to_vec()), at, window, cx)
+            .detach();
+    }
+
+    pub(super) fn upload(
+        &mut self,
+        payload: PaneUpload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_upload(payload, None, window, cx).detach();
+    }
+
+    pub(crate) fn upload_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<()>> {
+        self.begin_upload(PaneUpload::Paths(paths), None, window, cx)
+    }
+
+    fn begin_upload(
+        &mut self,
+        payload: PaneUpload,
+        at: Option<(u16, u16)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<()>> {
+        let Some(session) = self
+            .session
+            .clone()
+            .filter(|_| !self.read_only && !self.copy_input)
+        else {
+            return gpui::Task::ready(Err(anyhow::anyhow!("Terminal is unavailable")));
+        };
+        let items: Vec<_> = match payload {
+            PaneUpload::Paths(paths) => {
+                self.focus.focus(window);
+                cx.emit(FilesDropped);
+                paths.into_iter().map(Item::Path).collect()
+            }
+            PaneUpload::Image(image) => vec![Item::Image(image)],
+        };
+        let concurrency = cx
+            .global::<Preferences>()
+            .value(options::terminal::UPLOAD_CONCURRENCY)
+            .as_u64()
+            .unwrap_or(4) as usize;
+        let permits = Arc::new(Semaphore::new(concurrency.clamp(1, 16)));
+        let mut work = Vec::new();
+        for item in items {
+            let id = uuid::Uuid::new_v4();
+            let name = item.name();
+            let sent = Arc::new(AtomicU64::new(0));
+            let (cancel, cancelled) = oneshot::channel();
+            self.uploads.push(Transfer {
+                id,
+                name: name.clone(),
+                sent: sent.clone(),
+                cancel: Some(cancel),
+                finished: false,
+                path: None,
+            });
+            let socket = self.endpoint.socket.clone();
+            let block = self.endpoint.block.clone();
+            let session = session.clone();
+            let permits = permits.clone();
+            let task = cx.background_spawn(async move {
+                workspace_ui::run_file_task(async {
+                    let transfer = async {
+                        let _permit = permits.acquire().await?;
+                        let result = match item {
+                            Item::Path(path) => files::drop_items(
+                                &socket,
+                                &session,
+                                &block,
+                                &[path],
+                                at,
+                                1,
+                                move |_, n| {
+                                    sent.store(n, Ordering::Relaxed);
+                                },
+                            )
+                            .await?
+                            .pop()
+                            .and_then(|path| path.into_os_string().into_string().ok()),
+                            Item::Image(image) => {
+                                files::upload_clipboard(
+                                    &socket,
+                                    &session,
+                                    &block,
+                                    &name,
+                                    image.bytes,
+                                    move |n| sent.store(n, Ordering::Relaxed),
+                                )
+                                .await?;
+                                None
+                            }
+                        };
+                        Ok::<_, anyhow::Error>(Some(result))
+                    };
+                    tokio::select! {
+                        biased;
+                        _ = cancelled => Ok(None),
+                        result = transfer => result,
+                    }
+                })
+            });
+            work.push(cx.spawn_in(window, async move |pane, cx| {
+                let result = task.await;
+                let _ = pane.update_in(cx, |pane, window, cx| {
+                    if let Ok(Some(path)) = &result {
+                        if let Some(job) = pane.uploads.iter_mut().find(|row| row.id == id) {
+                            job.cancel = None;
+                            job.finished = true;
+                            job.path = path.clone();
+                        }
+                        while pane.uploads.iter().filter(|row| row.finished).count() > 8 {
+                            if let Some(i) = pane.uploads.iter().position(|row| row.finished) {
+                                pane.uploads.remove(i);
+                            }
+                        }
+                    } else {
+                        pane.uploads.retain(|job| job.id != id);
+                    }
+                    if let Err(error) = &result {
+                        drop(window.prompt(
+                            gpui::PromptLevel::Warning,
+                            "File upload failed",
+                            Some(&format!("{error:#}")),
+                            &["OK"],
+                            cx,
+                        ));
+                    }
+                    cx.notify();
+                });
+                result?
+                    .map(|_| ())
+                    .ok_or_else(|| anyhow::anyhow!("Upload cancelled"))
+            }));
+        }
+        cx.notify();
+        cx.spawn(async move |pane, cx| {
+            let mut joined = Box::pin(futures_util::future::join_all(work));
+            loop {
+                let tick = cx.background_executor().timer(Duration::from_millis(150));
+                match futures_util::future::select(joined, tick).await {
+                    futures_util::future::Either::Left((outcomes, _)) => {
+                        return outcomes.into_iter().collect::<Result<Vec<_>>>().map(|_| ());
+                    }
+                    futures_util::future::Either::Right(((), remaining)) => {
+                        joined = remaining;
+                        let _ = pane.update(cx, |_, cx| cx.notify());
+                    }
+                }
+            }
+        })
+    }
+
+    fn insert_uploaded_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self
+            .session
+            .clone()
+            .filter(|_| !self.read_only && !self.copy_input)
+        else {
+            return;
+        };
+        let socket = self.endpoint.socket.clone();
+        let block = self.endpoint.block.clone();
+        let path = path.to_owned();
+        let task = cx.background_spawn(async move {
+            workspace_ui::run_file_task(files::insert_path(&socket, &session, &block, &path))
+        });
+        cx.spawn_in(window, async move |pane, cx| {
+            if let Err(error) = task.await {
+                let _ = pane.update_in(cx, |_, window, cx| {
+                    drop(window.prompt(
+                        gpui::PromptLevel::Warning,
+                        "Cannot insert path",
+                        Some(&error.to_string()),
+                        &["OK"],
+                        cx,
+                    ));
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn upload_list(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let c = Colors::appearance(window, cx);
+        div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .p_2()
+            .bg(rgb(c.background))
+            .flex()
+            .flex_col()
+            .child(
+                list_action_button(
+                    "pane-uploads",
+                    format!("Uploads ({})", self.uploads.len()),
+                    c,
+                )
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.upload_list_open = !pane.upload_list_open;
+                    cx.notify();
+                    cx.stop_propagation();
+                })),
+            )
+            .children(
+                self.uploads
+                    .iter()
+                    .filter(|_| self.upload_list_open)
+                    .map(|job| {
+                        let id = job.id;
+                        let sent = job.sent.load(Ordering::Relaxed);
+                        if job.finished {
+                            let path = job.path.clone();
+                            let button = list_action_button(
+                                format!("uploaded-{id}"),
+                                if path.is_some() {
+                                    "Insert Path"
+                                } else {
+                                    "Choose Path…"
+                                },
+                                c,
+                            );
+                            let workspace = window
+                                .window_handle()
+                                .downcast::<workspace_ui::WorkspaceUi>()
+                                .is_some();
+                            return div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(job.name.clone())
+                                .when(path.is_some() || workspace, |row| {
+                                    row.child(button.on_click(cx.listener(
+                                        move |pane, _, window, cx| {
+                                            if let Some(path) = &path {
+                                                pane.insert_uploaded_path(path, window, cx);
+                                            } else {
+                                                cx.emit(super::ChooseUploadedPath);
+                                            }
+                                            cx.stop_propagation();
+                                        },
+                                    )))
+                                })
+                                .child(
+                                    list_action_button(format!("dismiss-{id}"), "Dismiss", c)
+                                        .on_click(cx.listener(move |pane, _, _, cx| {
+                                            pane.uploads.retain(|row| row.id != id);
+                                            cx.notify();
+                                            cx.stop_propagation();
+                                        })),
+                                );
+                        }
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(format!("{} · {} KiB", job.name, sent / 1024))
+                            .child(
+                                list_action_button(format!("cancel-upload-{id}"), "Cancel", c)
+                                    .on_click(cx.listener(move |pane, _, _, cx| {
+                                        if let Some(cancel) = pane
+                                            .uploads
+                                            .iter_mut()
+                                            .find(|job| job.id == id)
+                                            .and_then(|job| job.cancel.take())
+                                        {
+                                            let _ = cancel.send(());
+                                        }
+                                        cx.stop_propagation();
+                                    })),
+                            )
+                    }),
+            )
+    }
+}

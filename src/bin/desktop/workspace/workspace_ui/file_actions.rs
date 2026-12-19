@@ -1,4 +1,5 @@
 //! Browse the terminal's filesystem and upload desktop files to its host.
+mod composer;
 use super::picker::Choice;
 use super::*;
 use crate::settings::options::desktop::RECENTS;
@@ -232,7 +233,8 @@ impl WorkspaceUi {
             .is_some_and(|b| self.connection.pane_registry.terminals.contains_key(b));
         match action {
             "client.quick_look" => Some(terminal),
-            "pane.insert_file"
+            "client.composer.open"
+            | "pane.insert_file"
             | "pane.insert_photo"
             | "pane.insert_path"
             | "pane.download"
@@ -260,6 +262,11 @@ impl WorkspaceUi {
             return true;
         };
         let pending = Completion::take(self);
+        if action == "client.composer.open" {
+            let error = pending.finish(composer::open(target, cx));
+            self.connection_notice(error, cx);
+            return true;
+        }
         let cwd = self
             .tab()
             .and_then(|t| {
@@ -402,21 +409,35 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let upload = cx.background_spawn(async move {
+        let validate = cx.background_spawn(async move {
             if photos {
                 for path in &paths {
                     ensure!(photo(path)?, "Select an image file: {}", path.display());
                 }
             }
-            run_file_task(files::upload(
-                &target.socket,
-                &target.session,
-                &target.block,
-                &paths,
-            ))
+            Ok::<_, anyhow::Error>(paths)
         });
         cx.spawn_in(window, async move |view, cx| {
-            let error = pending.finish(upload.await);
+            let result = async {
+                let paths = validate.await?;
+                let upload = view.update_in(cx, |ui, window, cx| {
+                    let host = ui
+                        .host_connection_mut(target.origin)
+                        .context("Host disconnected")?;
+                    ensure!(!host.identity.read_only, "This host is read-only");
+                    let pane = host
+                        .pane_registry
+                        .terminals
+                        .get(&target.block)
+                        .context("Terminal closed")?;
+                    Ok::<_, anyhow::Error>(
+                        pane.update(cx, |pane, cx| pane.upload_paths(paths, window, cx)),
+                    )
+                })??;
+                upload.await
+            }
+            .await;
+            let error = pending.finish(result);
             let _ = view.update_in(cx, |ui, _, cx| ui.connection_notice(error, cx));
         })
         .detach();

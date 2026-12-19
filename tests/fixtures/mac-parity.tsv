@@ -99,6 +99,10 @@ action	pane	-	pane.view_activity	-	-	cstring	registered	activity	tests/desktop/a
 action	pane	-	pane.insert_path	-	-	cstring	registered	desktop	tests/desktop/file_actions.py
 action	pane	-	pane.insert_photo	-	-	cstring	registered	desktop	tests/desktop/file_actions.py
 action	pane	-	pane.insert_file	-	-	cstring	registered	desktop	tests/desktop/file_actions.py
+linux-action	pane	-	client.composer.open	-	-	n/a	registered	terminal	tests/files.rs
+linux-action	settings	-	client.setting.terminal.uploads.concurrency	-	-	n/a	registered	terminal-settings	tests/files.rs
+linux-action	settings	-	client.setting.terminal.compose_input.use_terminal_font	-	-	n/a	registered	terminal-settings	tests/desktop/prior_settings.py
+linux-action	settings	-	client.setting.terminal.compose_input.send_with	-	-	n/a	registered	terminal-settings	tests/files.rs
 action	pane	-	pane.copy_id	-	-	bytes	registered	terminal	tests/desktop/workspace.py
 action	pane	-	pane.rename	-	-	bytes	registered	layout	tests/desktop/prior_actions.py
 action	pane	-	pane.paste	-	-	bytes	registered	terminal	tests/desktop/prior_terminal.py
