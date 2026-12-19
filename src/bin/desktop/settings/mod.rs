@@ -1253,6 +1253,9 @@ impl Render for Settings {
             Page::Terminal => self
                 .terminal(&prefs, c, cx)
                 .child(self.options_list("terminal", &prefs, c, cx)),
+            Page::Section("developer") => self
+                .options_list("developer", &prefs, c, cx)
+                .child(self.device_audio_panel(&prefs, c, cx)),
             Page::Section("server") => self.server_panel(c, cx),
             Page::ServerVersions => self.server_release_panel(&prefs, c, cx),
             Page::Section("general") => self
