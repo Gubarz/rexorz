@@ -65,10 +65,16 @@ struct HostEntry {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum CatalogWarning {
+    Text(String),
+    Server { server: String, message: String },
+}
+
+#[derive(Deserialize)]
 struct Catalog {
     hosts: Option<Vec<HostEntry>>,
-    #[serde(default)]
-    warnings: Option<Vec<String>>,
+    warnings: Option<Vec<CatalogWarning>>,
 }
 
 pub struct HostCatalog {
@@ -94,9 +100,11 @@ fn command(args: &[&str], prompt_mode: SshPromptMode) -> Result<Vec<u8>> {
 }
 
 pub fn saved_hosts() -> Result<HostCatalog> {
-    let table: Catalog =
-        serde_json::from_slice(&command(&["list", "--json"], SshPromptMode::Automatic)?)
-            .context("decoding rex hosts list")?;
+    parse_catalog(&command(&["list", "--json"], SshPromptMode::Automatic)?)
+}
+
+fn parse_catalog(bytes: &[u8]) -> Result<HostCatalog> {
+    let table: Catalog = serde_json::from_slice(bytes).context("decoding rex hosts list")?;
     Ok(HostCatalog {
         hosts: table
             .hosts
@@ -104,7 +112,15 @@ pub fn saved_hosts() -> Result<HostCatalog> {
             .into_iter()
             .map(|e| e.host)
             .collect(),
-        warnings: table.warnings.unwrap_or_default(),
+        warnings: table
+            .warnings
+            .unwrap_or_default()
+            .into_iter()
+            .map(|warning| match warning {
+                CatalogWarning::Text(message) => message,
+                CatalogWarning::Server { server, message } => format!("{server}: {message}"),
+            })
+            .collect(),
     })
 }
 
@@ -270,6 +286,21 @@ pub fn remove_saved_host(expected: &SavedHost) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn host_catalog_keeps_hosts_and_both_warning_forms() -> Result<()> {
+        let catalog = parse_catalog(br#"{
+            "hosts":[{"host":{"id":"host:lab","label":"Lab","endpoints":["ssh://lab"]}}],
+            "warnings":["Saved offline",{"server":"this machine","message":"Local server is unavailable"}]
+        }"#)?;
+        assert_eq!(catalog.hosts.len(), 1);
+        assert_eq!(catalog.hosts[0].label, "Lab");
+        assert_eq!(
+            catalog.warnings,
+            ["Saved offline", "this machine: Local server is unavailable"]
+        );
+        Ok(())
+    }
 
     #[test]
     fn saved_host_keeps_its_icon_in_picker_actions() -> Result<()> {
