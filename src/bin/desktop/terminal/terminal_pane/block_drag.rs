@@ -35,12 +35,10 @@ impl Global for DragFiles {}
 
 struct Badge;
 impl Render for Badge {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .bg(gpui::black())
-            .text_color(gpui::white())
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        pane_overlay(workspace_ui::Chrome::appearance(window, cx))
             .px_2()
-            .rounded_sm()
+            .py_1()
             .child("Copy")
     }
 }

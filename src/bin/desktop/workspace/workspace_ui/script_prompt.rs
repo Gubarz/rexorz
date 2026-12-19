@@ -280,6 +280,7 @@ impl WorkspaceUi {
         }
         let mut menu = div()
             .id("script-prompt")
+            .pb(px(5.))
             .w(px(400.))
             .max_w_full()
             .rounded(px(10.))
@@ -325,7 +326,7 @@ impl WorkspaceUi {
             .track_scroll(prompt.scroll.clone())
             .h(px((size.min(7) as f32) * 40.))
             .w_full();
-            menu = menu.child(list);
+            menu = menu.child(div().px(px(5.)).pt(px(5.)).child(list));
         }
         if matches!(
             &prompt.request.kind,
@@ -335,6 +336,8 @@ impl WorkspaceUi {
             menu = menu.child(
                 div()
                     .id("confirm-script-picks")
+                    .mx(px(5.))
+                    .rounded(px(6.))
                     .tab_index(0)
                     .cursor_pointer()
                     .px(px(12.))
@@ -387,6 +390,7 @@ impl WorkspaceUi {
         };
         let mut el = div()
             .id(("script-choice", index))
+            .rounded(px(6.))
             .h(px(40.))
             .px(px(10.))
             .flex()

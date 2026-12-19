@@ -732,6 +732,16 @@ impl TerminalPane {
     }
 }
 
+fn pane_overlay(c: workspace_ui::Chrome) -> gpui::Div {
+    div()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(rgb(c.line))
+        .bg(rgb(c.panel))
+        .text_color(rgb(c.text))
+        .text_size(px(13.))
+}
+
 impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = cx.entity();
@@ -859,18 +869,20 @@ impl Render for TerminalPane {
                 el.child(self.upload_list(window, cx))
             })
             .when_some(self.status.clone(), |el, message| {
+                let c = workspace_ui::Chrome::appearance(window, cx);
                 el.child(
-                    div()
+                    pane_overlay(c)
                         .absolute()
-                        .top_0()
-                        .left_0()
+                        .occlude()
+                        .when(self.uploads.is_empty(), |notice| notice.top(px(8.)))
+                        .when(!self.uploads.is_empty(), |notice| notice.bottom(px(8.)))
+                        .left(px(8.))
+                        .max_w(gpui::relative(0.94))
                         .p_2()
-                        .bg(rgb(0x23262b))
-                        .text_color(rgb(0xf0f1f3))
                         .child(workspace_ui::connection_notice::render(
                             "pane-connection-status",
                             &message,
-                            workspace_ui::Chrome::appearance(window, cx),
+                            c,
                         )),
                 )
             })

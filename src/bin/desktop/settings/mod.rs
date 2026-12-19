@@ -405,7 +405,25 @@ pub(crate) fn modal_backdrop<V: 'static>(
         .absolute()
         .inset_0()
         .occlude()
-        .bg(gpui::rgba(0x00000080))
+        .child(
+            gpui::canvas(
+                |_, _, _| (),
+                |bounds, (), window, cx| {
+                    let scrim = if theme::current(window, cx).dark {
+                        0x0000009a
+                    } else {
+                        0x171a244d
+                    };
+                    crate::workspace::workspace_ui::paint_window_surface(
+                        bounds,
+                        gpui::rgba(scrim),
+                        window,
+                    );
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
         .flex()
         .items_center()
         .justify_center()

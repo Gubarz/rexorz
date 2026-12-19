@@ -1,17 +1,21 @@
 //! Linux grants screen capture per session and applies the user's filesystem access.
 use super::*;
-use crate::settings::{Colors, list_action_button};
-use gpui::{Bounds, Render, WindowBounds, WindowOptions, div, px, rgb, size};
+use crate::{
+    auxiliary,
+    settings::{Colors, list_action_button},
+    workspace::workspace_ui::window_resize_handles,
+};
+use gpui::{Bounds, FontWeight, Render, WindowBounds, WindowOptions, div, px, rgb, size};
 use std::process::Command;
 use zbus::{Connection, Proxy};
 
 struct Permissions {
     focus: gpui::FocusHandle,
-    facts: String,
+    facts: Vec<(&'static str, String)>,
     error: Option<String>,
 }
 
-async fn facts() -> String {
+async fn facts() -> Vec<(&'static str, String)> {
     let bus = Connection::session().await.ok();
     let available = async |name: &str| {
         let Some(bus) = &bus else { return false };
@@ -42,9 +46,17 @@ async fn facts() -> String {
     } else {
         "Unavailable"
     };
-    format!(
-        "Screen recording\n{capture}\n\nFile access\n{files}\nDesktop file picker: {chooser}\n\nSystem audio\nYour desktop's sound controls manage devices and application streams."
-    )
+    vec![
+        ("Screen recording", capture.into()),
+        (
+            "File access",
+            format!("{files}\nDesktop file picker: {chooser}"),
+        ),
+        (
+            "System audio",
+            "Your desktop's sound controls manage devices and application streams.".into(),
+        ),
+    ]
 }
 
 fn system_settings() -> std::io::Result<()> {
@@ -88,7 +100,7 @@ impl Permissions {
 impl Render for Permissions {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Colors::appearance(window, cx);
-        let mut body = div()
+        auxiliary::frame(window, c.background, c.text)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
@@ -99,22 +111,58 @@ impl Render for Permissions {
                 }
                 cx.stop_propagation();
             }))
-            .size_full()
-            .p(px(24.))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .bg(rgb(c.background))
-            .text_color(rgb(c.text))
-            .child(div().text_xl().child("System Permissions"))
-            .child(self.facts.clone());
-        if let Some(message) = self.error.clone() {
-            body = body.child(message);
-        }
-        body.child(
-            list_action_button("open-system-settings", "Open System Settings", c)
-                .on_click(cx.listener(|view, _, _, cx| view.open_settings(cx))),
-        )
+            .child(auxiliary::titlebar(
+                window,
+                "System Permissions",
+                c.text,
+                c.hover,
+            ))
+            .child(
+                div()
+                    .id("permission-details")
+                    .flex_1()
+                    .min_h_0()
+                    .mx(px(10.))
+                    .overflow_y_scroll()
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(rgb(c.line))
+                    .bg(rgb(c.field))
+                    .when(self.facts.is_empty(), |panel| {
+                        panel.child(div().p(px(14.)).child("Checking this desktop session…"))
+                    })
+                    .children(
+                        self.facts
+                            .iter()
+                            .enumerate()
+                            .map(|(index, (name, detail))| {
+                                div()
+                                    .mx(px(14.))
+                                    .py(px(10.))
+                                    .when(index > 0, |row| {
+                                        row.border_t_1().border_color(rgb(c.line))
+                                    })
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(*name))
+                                    .child(
+                                        div()
+                                            .mt(px(3.))
+                                            .line_height(px(19.))
+                                            .text_color(rgb(c.muted))
+                                            .child(detail.clone()),
+                                    )
+                            }),
+                    )
+                    .when_some(self.error.as_ref(), |panel, message| {
+                        panel.child(div().p(px(14.)).child(message.clone()))
+                    }),
+            )
+            .child(
+                div().flex().flex_shrink_0().justify_end().p(px(10.)).child(
+                    list_action_button("open-system-settings", "Open System Settings", c)
+                        .on_click(cx.listener(|view, _, _, cx| view.open_settings(cx))),
+                ),
+            )
+            .children(window_resize_handles(window))
     }
 }
 
@@ -127,15 +175,13 @@ pub(super) fn show(window: &mut Window, cx: &mut App) {
         let _ = handle.update(cx, |_, w, _| w.activate_window());
         return;
     }
-    let bounds = Bounds::centered(
-        window.display(cx).map(|d| d.id()),
-        size(px(490.), px(375.)),
-        cx,
-    );
+    let initial = crate::initial_window_size(size(px(490.), px(390.)), cx);
+    let bounds = Bounds::centered(window.display(cx).map(|d| d.id()), initial, cx);
     let open = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..Default::default()
+            window_min_size: Some(size(px(300.), px(204.)).min(&initial)),
+            ..auxiliary::options()
         },
         |w, cx| {
             w.set_window_title("Rexorz System Permissions");
@@ -143,13 +189,10 @@ pub(super) fn show(window: &mut Window, cx: &mut App) {
             let focus = cx.focus_handle();
             focus.focus(w);
             let view = cx.new(|cx| {
-                cx.observe_global_in::<Preferences>(w, |_, _, cx| cx.notify())
-                    .detach();
-                cx.observe_window_appearance(w, |_, _, cx| cx.notify())
-                    .detach();
+                auxiliary::observe_theme(w, cx);
                 Permissions {
                     focus,
-                    facts: "Checking this desktop session…".into(),
+                    facts: Vec::new(),
                     error: None,
                 }
             });

@@ -4,13 +4,12 @@ use super::{
     images::ImageWidget,
     protocol::{Align, DrawOp, Justify, TextWeight, Tone, UiAction, UiNode},
 };
-use crate::workspace::workspace_ui::{
-    Chrome, blend, hint, window_controls, window_corner_radius, window_resize_handles,
-};
+use crate::auxiliary;
+use crate::workspace::workspace_ui::{Chrome, blend, hint, window_resize_handles};
 use gpui::{
-    AnyElement, App, Bounds, Context, Decorations, FontWeight, MouseButton, PathBuilder, Render,
-    SharedString, Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions, canvas,
-    div, point, prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, Context, FontWeight, MouseButton, PathBuilder, Render, SharedString,
+    Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, rgb,
+    size,
 };
 use std::rc::Rc;
 
@@ -785,6 +784,7 @@ impl PluginWindow {
             crate::platform::desktop_presence::window_opened(window, cx);
             window.set_window_title(&window_title);
             cx.new(|cx| {
+                auxiliary::observe_theme(window, cx);
                 cx.observe_global::<PluginsChanged>(|_, cx| cx.notify())
                     .detach();
                 Self {
@@ -865,11 +865,23 @@ impl Render for PluginWindow {
                 .into_any_element()
         };
 
-        surface_window(title, body, c.into(), window)
+        auxiliary::frame(window, c.background, c.text)
+            .child(auxiliary::titlebar(window, title, c.text, c.hover))
+            .child(
+                div()
+                    .id("plugin-window-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .text_size(px(12.))
+                    .p_3()
+                    .child(body),
+            )
+            .children(window_resize_handles(window))
     }
 }
 
-pub(super) fn surface_window_options(default_size: [f32; 2], cx: &App) -> WindowOptions {
+fn surface_window_options(default_size: [f32; 2], cx: &App) -> WindowOptions {
     let width = default_size[0].clamp(300., 2400.);
     let height = default_size[1].clamp(220., 1600.);
     WindowOptions {
@@ -878,95 +890,7 @@ pub(super) fn surface_window_options(default_size: [f32; 2], cx: &App) -> Window
             size(px(width), px(height)),
             cx,
         ))),
-        window_decorations: Some(gpui::WindowDecorations::Client),
-        app_id: Some("rexorz".into()),
-        ..Default::default()
+        window_min_size: Some(size(px(300.), px(220.))),
+        ..auxiliary::options()
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct SurfaceWindowColors {
-    pub(super) background: u32,
-    pub(super) header: u32,
-    pub(super) line: u32,
-    pub(super) text: u32,
-    pub(super) hover: u32,
-}
-
-impl From<Chrome> for SurfaceWindowColors {
-    fn from(c: Chrome) -> Self {
-        Self {
-            background: c.background,
-            header: c.panel,
-            line: c.line,
-            text: c.text,
-            hover: c.hover,
-        }
-    }
-}
-
-pub(super) fn surface_window(
-    title: String,
-    body: AnyElement,
-    c: SurfaceWindowColors,
-    window: &Window,
-) -> impl IntoElement + use<> {
-    let corner_radius = window_corner_radius(window);
-    div()
-        .size_full()
-        .relative()
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .rounded(corner_radius)
-        .bg(rgb(c.background))
-        .text_color(rgb(c.text))
-        .text_size(px(12.))
-        .child(
-            div()
-                .h(px(36.))
-                .px_3()
-                .flex()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(rgb(c.line))
-                .bg(rgb(c.header))
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .window_control_area(WindowControlArea::Drag)
-                        .on_mouse_down(MouseButton::Left, |event, window, _| {
-                            if event.click_count == 2 {
-                                window.zoom_window();
-                            } else {
-                                window.start_window_move();
-                            }
-                        })
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate()
-                                .child(title),
-                        ),
-                )
-                .when(
-                    matches!(window.window_decorations(), Decorations::Client { .. })
-                        && !window.is_fullscreen(),
-                    |header| header.child(window_controls(window, c.text, c.hover)),
-                ),
-        )
-        .child(
-            div()
-                .id("plugin-window-body")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_3()
-                .child(body),
-        )
-        .children(window_resize_handles(window))
 }

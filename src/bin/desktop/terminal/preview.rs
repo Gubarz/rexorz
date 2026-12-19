@@ -1,13 +1,15 @@
 //! Read-only file and web previews for links on the visible terminal screen.
 use crate::{
+    auxiliary,
     config::preferences::Preferences,
     settings::{Colors, list_action_button, options::desktop::LINKS},
     workspace::forward_link::ForwardLink,
     workspace::forwards::Forwards,
+    workspace::workspace_ui::{hint, line_icon, window_resize_handles},
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FocusHandle, Image, ImageFormat, KeyDownEvent,
+    App, AppContext, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, KeyDownEvent,
     PromptLevel, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
     prelude::*, px, rgb, size,
 };
@@ -442,26 +444,25 @@ pub(crate) fn open_with_pointer(
     forwards: Option<Entity<Forwards>>,
     cx: &mut App,
 ) -> Result<()> {
+    let preferred = if items.is_empty() {
+        size(px(420.), px(178.))
+    } else {
+        size(px(720.), px(500.))
+    };
+    let initial = crate::initial_window_size(preferred, cx);
     let options = WindowOptions {
-        app_id: Some("rexorz".into()),
         titlebar: Some(TitlebarOptions {
             title: Some("Quick Look".into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(720.), px(500.)),
-            cx,
-        ))),
-        ..Default::default()
+        window_bounds: Some(WindowBounds::centered(initial, cx)),
+        window_min_size: Some(size(px(300.), px(200.)).min(&initial)),
+        ..auxiliary::options()
     };
     cx.open_window(options, |window, cx| {
         window.set_window_title("Quick Look");
         cx.new(|cx| {
-            cx.observe_global_in::<Preferences>(window, |_, _, cx| cx.notify())
-                .detach();
-            cx.observe_window_appearance(window, |_, _, cx| cx.notify())
-                .detach();
+            auxiliary::observe_theme(window, cx);
             let focus = cx.focus_handle();
             focus.focus(window);
             let mut view = Preview {
@@ -538,102 +539,252 @@ impl Preview {
         .detach();
         cx.notify();
     }
-}
-impl Render for Preview {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = Colors::appearance(window, cx);
-        let mut control = div().flex().items_center().gap_3().p_3();
-        if !self.items.is_empty() {
-            for (label, at) in [
-                ("‹", self.selected.checked_sub(1)),
+
+    fn navigation(&self, c: Colors, cx: &Context<Self>) -> gpui::Div {
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(46.))
+            .px(px(12.))
+            .flex_shrink_0();
+        if self.items.len() > 1 {
+            for (label, at, icon) in [
                 (
-                    "›",
+                    "Previous (Left Arrow)",
+                    self.selected.checked_sub(1),
+                    line_icon(&[&[(10, 3), (5, 8), (10, 13)]]),
+                ),
+                (
+                    "Next (Right Arrow)",
                     (self.selected + 1 < self.items.len()).then_some(self.selected + 1),
+                    line_icon(&[&[(6, 3), (11, 8), (6, 13)]]),
                 ),
             ] {
-                if let Some(i) = at {
-                    control = control.child(
-                        div()
-                            .id(label)
-                            .cursor_pointer()
-                            .child(label)
-                            .on_click(cx.listener(move |v, _, _, cx| v.select(i, cx))),
-                    );
-                }
+                let button = div()
+                    .id(label)
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .child(icon);
+                bar = bar.child(if let Some(index) = at {
+                    button
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(c.hover)))
+                        .tooltip(move |w, cx| hint(label, w, cx))
+                        .on_click(cx.listener(move |view, _, _, cx| view.select(index, cx)))
+                } else {
+                    button.text_color(rgb(c.line))
+                });
             }
-            control = control.child(format!(
-                "{} / {}   {}",
+            bar = bar.child(div().text_color(rgb(c.muted)).child(format!(
+                "{} of {}",
                 self.selected + 1,
-                self.items.len(),
-                self.items[self.selected]
-            ));
-            if self.selected_file().is_some() {
-                control = control.child(
-                    list_action_button("open-preview-file", "Open", c)
-                        .ml_auto()
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.open_selected_file(window, cx);
-                        })),
-                );
-            }
+                self.items.len()
+            )));
         }
-        let body = match &self.content {
-            Content::Empty => div().child("Nothing to preview in the visible terminal."),
-            Content::Loading => div().child("Loading preview…"),
-            Content::Error(message) | Content::Text(message) => div().child(message.clone()),
-            Content::Directory(directory) => div()
+        if self.selected_file().is_some() {
+            bar = bar.child(
+                list_action_button("open-preview-file", "Open", c)
+                    .ml_auto()
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.open_selected_file(window, cx)),
+                    ),
+            );
+        } else if let Content::Link(url) = &self.content {
+            let url = url.clone();
+            bar = bar.child(
+                list_action_button("open-url", "Open Link", c)
+                    .ml_auto()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        open_workspace_link(
+                            &url,
+                            view.forwards.as_ref(),
+                            Some(&view.source.session),
+                            &view.source.block,
+                            view.source.read_only,
+                            window,
+                            cx,
+                        );
+                    })),
+            );
+        }
+        bar
+    }
+
+    fn heading(&self, item: &str, c: Colors) -> gpui::Div {
+        let (item, file) = match &self.content {
+            Content::Directory(dir) => (dir.path.as_str(), Some((dir.path.clone(), None))),
+            _ if is_file_link(item) => {
+                let file = file_operand(item, self.source.local)
+                    .unwrap_or_else(|_| (item.to_owned(), None));
+                (item, Some(file))
+            }
+            _ => (item, None),
+        };
+        let (name, detail) = if let Some((path, line)) = file {
+            let path = Path::new(&path);
+            let mut name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            if let Some(number) = line {
+                name.push_str(&format!(":{number}"));
+            }
+            (
+                name,
+                path.parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )
+        } else {
+            let name = url(item)
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_else(|| "Link".into());
+            (name, item.to_owned())
+        };
+        let full = item.to_owned();
+        div()
+            .flex_shrink_0()
+            .px(px(16.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(rgb(c.line))
+            .child(
+                div()
+                    .id("preview-source")
+                    .tooltip(move |w, cx| hint(full.clone(), w, cx))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.))
+                            .child(name),
+                    )
+                    .when(!detail.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(rgb(c.muted))
+                                .child(detail),
+                        )
+                    }),
+            )
+    }
+
+    fn body(&self, c: Colors, window: &Window, cx: &Context<Self>) -> gpui::Div {
+        let message = |title: &'static str, detail: String| {
+            div()
+                .my_auto()
+                .flex_shrink_0()
+                .p(px(20.))
                 .flex()
                 .flex_col()
-                .gap_2()
-                .child(directory.path.clone())
-                .children(directory.entries.iter().enumerate().map(|(index, entry)| {
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .text_center()
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(div().max_w_full().text_color(rgb(c.muted)).child(detail))
+        };
+        match &self.content {
+            Content::Empty => message(
+                "Nothing to preview",
+                "Show a file path or link in the terminal, then try again.".into(),
+            ),
+            Content::Loading => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(c.muted))
+                .child("Loading preview…"),
+            Content::Error(error) => message("Preview unavailable", error.clone()),
+            Content::Text(text) => div()
+                .px(px(16.))
+                .py(px(10.))
+                .text_size(px(14.))
+                .line_height(px(21.))
+                .child(text.clone()),
+            Content::Directory(dir) => div()
+                .px(px(6.))
+                .flex()
+                .flex_col()
+                .when(dir.entries.is_empty(), |list| {
+                    list.p(px(16.))
+                        .text_color(rgb(c.muted))
+                        .child("This folder is empty.")
+                })
+                .children(dir.entries.iter().enumerate().map(|(index, entry)| {
                     let path = entry.path.clone();
+                    let name = gpui::SharedString::from(entry.name.clone());
+                    let width =
+                        window.viewport_size().width - px(2. * (10. + 1. + 6. + 10.) + 16. + 10.);
+                    let label = auxiliary::file_label(name.clone(), width, window, cx);
+                    let icon = if entry.directory {
+                        line_icon(&[&[(1, 4), (6, 4), (8, 6), (15, 6), (15, 13), (1, 13), (1, 4)]])
+                    } else {
+                        line_icon(&[
+                            &[(3, 1), (9, 1), (13, 5), (13, 15), (3, 15), (3, 1)],
+                            &[(9, 1), (9, 5), (13, 5)],
+                        ])
+                    };
                     div()
                         .id(("preview-directory-entry", index))
                         .cursor_pointer()
-                        .child(if entry.directory {
-                            format!("{}/", entry.name)
-                        } else {
-                            entry.name.clone()
-                        })
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(10.))
+                        .h(px(32.))
+                        .flex_shrink_0()
+                        .tooltip(move |w, cx| hint(name.clone(), w, cx))
+                        .hover(move |s| s.bg(rgb(c.hover)))
+                        .child(
+                            div()
+                                .text_color(rgb(if entry.directory { c.accent } else { c.muted }))
+                                .child(icon),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(label))
                         .on_click(cx.listener(move |preview, _, _, cx| {
                             preview.items.insert(preview.selected + 1, path.clone());
                             preview.select(preview.selected + 1, cx);
                         }))
                 }))
-                .children(
-                    directory
-                        .truncated
-                        .then_some("More entries are available on the host."),
-                ),
-            Content::Image(image) => div().size_full().child(
+                .when(dir.truncated, |list| {
+                    list.child(
+                        div()
+                            .p(px(10.))
+                            .text_color(rgb(c.muted))
+                            .child("More entries are available on the host."),
+                    )
+                }),
+            Content::Image(image) => div().size_full().p(px(10.)).child(
                 img(image.clone())
                     .size_full()
                     .object_fit(gpui::ObjectFit::Contain),
             ),
-            Content::Link(url) => {
-                let url = url.clone();
-                div().child(url.clone()).child(
-                    list_action_button("open-url", "Open Link", c).on_click(cx.listener(
-                        move |view, _, window, cx| {
-                            open_workspace_link(
-                                &url,
-                                view.forwards.as_ref(),
-                                Some(&view.source.session),
-                                &view.source.block,
-                                view.source.read_only,
-                                window,
-                                cx,
-                            );
-                        },
-                    )),
-                )
-            }
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
+            Content::Link(url) => message("Open in another app", url.clone()),
+        }
+    }
+}
+impl Render for Preview {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = Colors::appearance(window, cx);
+        let navigation = self.items.len() > 1
+            || self.selected_file().is_some()
+            || matches!(self.content, Content::Link(_));
+        auxiliary::frame(window, c.background, c.text)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(
                 |v, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
@@ -644,19 +795,43 @@ impl Render for Preview {
                     _ => (),
                 },
             ))
-            .bg(rgb(c.background))
-            .text_color(rgb(c.text))
-            .child(control)
+            .child(auxiliary::titlebar(window, "Quick Look", c.text, c.hover))
             .child(
                 div()
-                    .id("preview-body")
+                    .mx(px(10.))
+                    .when(!navigation, |v| v.mb(px(10.)))
                     .flex_1()
                     .min_h_0()
-                    .p_4()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(body),
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(c.field))
+                    .border_1()
+                    .border_color(rgb(c.line))
+                    .rounded(px(9.))
+                    .overflow_hidden()
+                    .when_some(self.items.get(self.selected), |v, item| {
+                        v.child(self.heading(item, c))
+                    })
+                    .child(
+                        div()
+                            .id("preview-body")
+                            .flex_1()
+                            .min_h_0()
+                            .my(px(6.))
+                            .when(
+                                matches!(
+                                    self.content,
+                                    Content::Empty | Content::Error(_) | Content::Link(_)
+                                ),
+                                |body| body.flex().flex_col(),
+                            )
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(self.body(c, window, cx)),
+                    ),
             )
+            .when(navigation, |v| v.child(self.navigation(c, cx)))
+            .children(window_resize_handles(window))
     }
 }
 

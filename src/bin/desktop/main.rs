@@ -1,4 +1,5 @@
 //! Native Rex workspace and pinned terminal windows.
+mod auxiliary;
 mod config;
 mod launch_target;
 mod platform;
