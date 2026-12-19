@@ -35,6 +35,10 @@ impl Confirmation {
         answer: fn(&mut V, bool, &mut Window, &mut Context<V>),
     ) -> impl IntoElement + use<V> {
         let c = Colors::appearance(window, cx);
+        let height = window.viewport_size().height;
+        let compact = height < px(300.);
+        let preview_height =
+            (height - px(if compact { 160. } else { 250. })).clamp(px(40.), px(152.));
         let footer =
             div().flex().flex_wrap().justify_end().gap(px(8.)).children(
                 self.buttons.into_iter().enumerate().map(|(index, label)| {
@@ -51,9 +55,7 @@ impl Confirmation {
         modal_panel("confirmation", c)
             .max_h_full()
             .overflow_y_scroll()
-            .when(window.viewport_size().height < px(300.), |panel| {
-                panel.p(px(12.)).gap(px(8.))
-            })
+            .when(compact, |panel| panel.px(px(12.)).py(px(8.)).gap(px(6.)))
             .text_color(rgb(c.text))
             .text_size(px(14.))
             .child(
@@ -68,13 +70,12 @@ impl Confirmation {
                     div()
                         .id("paste-preview")
                         .flex_shrink_0()
-                        .max_h(
-                            px(152.).min((window.viewport_size().height - px(250.)).max(px(40.))),
-                        )
+                        .max_h(preview_height)
                         .overflow_scroll()
                         .rounded(px(8.))
                         .bg(rgb(c.background))
-                        .p(px(10.))
+                        .px(px(10.))
+                        .py(px(if compact { 3. } else { 10. }))
                         .font_family(
                             crate::terminal::grid::terminal_font(
                                 window,
@@ -83,7 +84,7 @@ impl Confirmation {
                             .family,
                         )
                         .text_size(px(13.))
-                        .line_height(px(19.))
+                        .line_height(px(if compact { 17. } else { 19. }))
                         .child(preview),
                 )
             })
