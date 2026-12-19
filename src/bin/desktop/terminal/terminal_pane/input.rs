@@ -5,9 +5,9 @@ use crate::terminal::{
     worker::Command,
 };
 use gpui::{
-    Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
-    Pixels, Point, ScrollDelta, ScrollWheelEvent, UTF16Selection, Window,
+    AppContext, Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, KeyUpEvent,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    NavigationDirection, Pixels, Point, ScrollDelta, ScrollWheelEvent, UTF16Selection, Window,
 };
 use rex_api::connection::{
     Input, KeyAction, KeyInput, MouseAction, MouseButton as RexMouseButton, MouseInput,
@@ -666,47 +666,41 @@ impl TerminalPane {
     }
 
     fn paste_text(&mut self, mut text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if cx
-            .global::<crate::Preferences>()
-            .flag(crate::settings::options::terminal::TRIM_PASTE)
-        {
+        use super::paste::{PASTE, PASTE_AND_DISABLE, PastePrompt};
+        use crate::config::preferences::Change;
+        use crate::settings::options::terminal::{TRIM_PASTE, WARN_BEFORE_PASTING};
+
+        let prefs = cx.global::<crate::Preferences>();
+        if prefs.flag(TRIM_PASTE) {
             trim_single_line_paste(&mut text);
         }
         if text.is_empty() || self.paste_pending {
             return;
         }
-        if !cx
-            .global::<crate::Preferences>()
-            .flag(crate::settings::options::terminal::WARN_BEFORE_PASTING)
-            || !paste_needs_confirmation(&text)
-        {
+        if !prefs.flag(WARN_BEFORE_PASTING) || !paste_needs_confirmation(&text) {
             self.send(Input::Paste(text), cx);
             return;
         }
 
-        let preview: String = text.chars().take(160).collect();
-        let suffix = if preview.len() < text.len() {
-            "…"
-        } else {
-            ""
-        };
-        let detail =
-            format!("This text may run commands as soon as it is pasted.\n\n{preview:?}{suffix}");
         self.paste_pending = true;
-        let choice = window.prompt(
-            gpui::PromptLevel::Warning,
-            "Paste into terminal?",
-            Some(&detail),
-            &["Cancel", "Paste"],
-            cx,
-        );
+        let prompt = cx.new(|cx| PastePrompt::new(&text, cx));
+        let choice = window.prompt_with_view(prompt, cx);
         cx.spawn_in(window, async move |pane, cx| {
-            let paste = choice.await == Ok(1);
+            let choice = choice.await;
             let _ = pane.update_in(cx, |pane, _, cx| {
                 pane.paste_pending = false;
-                if paste && pane.visible {
-                    pane.send(Input::Paste(text), cx);
+                if !pane.visible || !matches!(choice, Ok(PASTE | PASTE_AND_DISABLE)) {
+                    return;
                 }
+                if choice == Ok(PASTE_AND_DISABLE)
+                    && let Err(error) = cx
+                        .global::<crate::Preferences>()
+                        .set(Change::Option(WARN_BEFORE_PASTING, false.into()))
+                {
+                    pane.status = Some(error.to_string().into());
+                    cx.notify();
+                }
+                pane.send(Input::Paste(text), cx);
             });
         })
         .detach();

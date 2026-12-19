@@ -1561,22 +1561,11 @@ impl WorkspaceUi {
             .as_mut()
             .filter(|p| p.kind == Sheet::ConfirmClose)
         {
-            match event.keystroke.key.as_str() {
-                "escape" => self.close_sheet(window, cx),
-                "enter" | "space" if picker.chosen == layout_actions::CHECKBOX => {
-                    self.toggle_close_opt_out(cx);
-                }
-                "enter" | "space" => {
-                    let approved = picker.chosen == 1;
-                    self.answer_bulk_close(approved, window, cx);
-                }
-                "up" | "down" | "tab" | "left" | "right" => {
-                    let reverse = matches!(event.keystroke.key.as_str(), "up" | "left")
-                        || event.keystroke.modifiers.shift;
-                    picker.chosen = (picker.chosen + if reverse { 2 } else { 1 }) % 3;
-                    cx.notify();
-                }
-                _ => {}
+            use crate::settings::confirmation;
+            match confirmation::key(&event.keystroke, &mut picker.chosen) {
+                Some(confirmation::CHECKBOX) => self.toggle_close_opt_out(cx),
+                Some(index) => self.answer_bulk_close(index == 1, window, cx),
+                None => cx.notify(),
             }
             cx.stop_propagation();
             return;

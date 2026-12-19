@@ -2,6 +2,7 @@
 
 mod block_drag;
 pub(crate) mod input;
+mod paste;
 mod uploads;
 
 use crate::{
