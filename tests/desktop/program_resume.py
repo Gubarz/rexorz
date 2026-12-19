@@ -135,6 +135,20 @@ def check_program_resume(
         "Session Restore heading rendered",
         lambda: rendered(settings, ("session", "restore")),
     )
+    if revision >= 24:
+
+        def summary_fits():
+            words = settings_words(settings, display)
+            for word, x, y in words:
+                if word == "pane" and x > 218:
+                    line = {
+                        text.strip(".,:") for text, _, top in words if abs(top - y) < 7
+                    }
+                    if {"resume", "status", "ready", "eligible"} <= line:
+                        return True
+            return False
+
+        until("Pane Resume Status and counts share one line", summary_fits)
 
     def button(name):
         return find(

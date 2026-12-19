@@ -1,6 +1,6 @@
 use super::{Colors, Settings, SettingsRows};
 use anyhow::{Context, Result, bail};
-use gpui::{ParentElement, Styled, div, px, relative, rgb};
+use gpui::{ParentElement, Styled, div, px, rgb};
 use rex_api::server::DevicePolicy;
 use std::process::Stdio;
 
@@ -49,13 +49,7 @@ pub(super) fn rows(policy: &DevicePolicy, c: Colors) -> SettingsRows {
         (_, true, Some(owner)) => format!("Managed by {owner}"),
         (_, true, None) => "Managed".to_owned(),
     };
-    let mut rows = Settings::list_group(c).child(Settings::value_row(
-        "Policy Status",
-        div()
-            .max_w(relative(0.60))
-            .text_color(rgb(c.muted))
-            .child(summary),
-    ));
+    let mut rows = Settings::list_group(c).child(Settings::status_row("Policy Status", summary, c));
     if let Some(server) = &policy.server {
         let status = if !server.running {
             "Server offline"
@@ -69,10 +63,7 @@ pub(super) fn rows(policy: &DevicePolicy, c: Colors) -> SettingsRows {
             Settings::muted(status, c),
         ));
         for problem in server.problems.iter().flatten() {
-            rows = rows.child(Settings::value_row(
-                "Server Problem",
-                Settings::muted(problem, c),
-            ));
+            rows = rows.child(Settings::status_row("Server Problem", problem.clone(), c));
         }
     }
     if let Some(version) = &policy.minimum_version {
@@ -120,13 +111,7 @@ pub(super) fn rows(policy: &DevicePolicy, c: Colors) -> SettingsRows {
     } else {
         patterns.join(", ")
     };
-    rows = rows.child(Settings::value_row(
-        "WebSocket Origins",
-        div()
-            .max_w(relative(0.60))
-            .text_color(rgb(c.muted))
-            .child(origins),
-    ));
+    rows = rows.child(Settings::status_row("WebSocket Origins", origins, c));
     let mut details = Vec::new();
     for reason in decisions
         .iter()
@@ -162,7 +147,7 @@ pub(super) fn rows(policy: &DevicePolicy, c: Colors) -> SettingsRows {
                 || item.name.clone(),
                 |reason| format!("{} · {reason}", item.name),
             );
-            rows = rows.child(Settings::value_row(label, Settings::muted(&value, c)));
+            rows = rows.child(Settings::status_row(label, value, c));
         }
     }
     rows
