@@ -645,29 +645,18 @@ def exercise(binary, directory, cleanup, mode=None):
         process, window = workspace("--session", session)
         client = until("tab status client connected", lambda: client_id(process.pid))
         check_tab_status(rex, session, view, x, until, titled_window, dismiss_window)
-        from prior_settings import words
-
         active = view()["focused_block_id"]
-        dismiss_window(window)
+        close_window(process, window)
+        assert view()["focused_block_id"] == active
+        process, _ = workspace("--session", session)
+        client = until("reopened workspace connected", lambda: client_id(process.pid))
         until(
-            "workspace window close warning",
-            lambda: any(
-                word == "session" for word, _, _ in words((220, 200, 710, 410))
-            ),
+            "reopened workspace ready",
+            lambda: "client.window.close" in rex("-C", client, "actions", "--json"),
         )
-        key("Up")
-        key("space")
-        key("Up")
-        key("Return")
+        perform("client.window.close")
         assert process.wait(6) == 0
         assert view()["focused_block_id"] == active
-        saved = json.loads((directory / "rexorz" / "preferences.json").read_text())
-        assert (
-            saved["options"]["client.setting.interface.confirm_close.window"] is False
-        )
-        process, window = workspace("--session", session)
-        until("reopened workspace connected", lambda: client_id(process.pid))
-        close_window(process, window)
         return
 
     if mode == "--tab-controls":

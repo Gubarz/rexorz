@@ -133,7 +133,6 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        window.on_window_should_close(cx, Self::should_close_window);
         let focus = cx.focus_handle();
         // Prompts outside the workspace can take focus before the triggering key is released.
         cx.on_focus_out(&focus, window, |ui, _, _, _| {
