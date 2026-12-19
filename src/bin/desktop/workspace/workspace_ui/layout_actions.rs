@@ -1,5 +1,5 @@
 use super::*;
-use crate::settings::options::appearance::{CONFIRM_PANES, CONFIRM_SESSION, CONFIRM_WINDOW};
+use crate::settings::options::appearance::{CONFIRM_PANES, CONFIRM_SESSION};
 use rex_api::prompt::PerformRequest;
 use rex_api::workspace::{LayoutAction, SessionInfo, TabOperation, TabPosition};
 
@@ -12,15 +12,14 @@ pub(super) struct CloseConfirmation {
     pub(super) detail: String,
     commands: WorkspaceCommands,
     request: Option<PerformRequest>,
-    action: Option<WorkspaceAction>,
+    action: WorkspaceAction,
     pub(super) opt_out: bool,
 }
 
 impl CloseConfirmation {
     fn setting(&self) -> &'static str {
         match self.action {
-            None => CONFIRM_WINDOW,
-            Some(WorkspaceAction::Layout(LayoutAction::CloseSession { .. })) => CONFIRM_SESSION,
+            WorkspaceAction::Layout(LayoutAction::CloseSession { .. }) => CONFIRM_SESSION,
             _ => CONFIRM_PANES,
         }
     }
@@ -117,44 +116,6 @@ impl WorkspaceUi {
                         .map(move |tab| (session, tab))
                 })
         })
-    }
-
-    pub(super) fn should_close_window(window: &mut Window, cx: &mut gpui::App) -> bool {
-        window
-            .root::<Self>()
-            .flatten()
-            .is_none_or(|ui| ui.update(cx, |ui, cx| !ui.confirm_window_close(window, cx)))
-    }
-
-    pub(super) fn confirm_window_close(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.connection.identity.read_only {
-            return false;
-        }
-        let session = &self.connection.session;
-        let (Some(state), Some(commands)) = (&session.state, session.commands.clone()) else {
-            return false;
-        };
-        let activity = self
-            .active_accessible_tabs()
-            .flat_map(|tab| &tab.layers)
-            .flat_map(|layer| &layer.blocks)
-            .find_map(|block| busy_detail(state, block));
-        let Some(detail) = activity else { return false };
-        let confirmation = CloseConfirmation {
-            question: "Close this window?",
-            button: "Close Window",
-            detail: format!("{detail} The session will stay open."),
-            commands,
-            request: self.external_call.take(),
-            action: None,
-            opt_out: false,
-        };
-        self.request_close(confirmation, window, cx);
-        true
     }
 
     pub(super) fn close_session(
@@ -337,7 +298,7 @@ impl WorkspaceUi {
             detail,
             commands,
             request: current_host.then(|| self.external_call.take()).flatten(),
-            action: Some(action),
+            action,
             opt_out: false,
         };
         self.request_close(confirmation, window, cx);
@@ -405,7 +366,7 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         if !cx.global::<Preferences>().flag(confirmation.setting()) {
-            self.execute_close(confirmation, window, cx);
+            self.execute_close(confirmation, cx);
             return;
         }
         self.open_sheet(Sheet::ConfirmClose, String::new(), window, cx);
@@ -513,26 +474,13 @@ impl WorkspaceUi {
             if confirmation.opt_out {
                 self.save_preference(Change::Option(confirmation.setting(), json!(false)), cx);
             }
-            self.execute_close(confirmation, window, cx);
+            self.execute_close(confirmation, cx);
         }
     }
 
-    fn execute_close(
-        &mut self,
-        mut confirmation: CloseConfirmation,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn execute_close(&mut self, mut confirmation: CloseConfirmation, cx: &mut Context<Self>) {
         let request = confirmation.request.take();
-        let Some(action) = confirmation.action.take() else {
-            if let Some(request) = request {
-                let _ = confirmation
-                    .commands
-                    .reply_perform(request.call_id, Ok(Value::Null));
-            }
-            window.remove_window();
-            return;
-        };
+        let action = confirmation.action.clone();
         let result = match &request {
             Some(request) => confirmation
                 .commands
