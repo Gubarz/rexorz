@@ -239,8 +239,8 @@ async fn exercise(
             break (state, commands);
         }
     };
-    let view = state.view.context("session")?;
-    let session = view.session_id;
+    let view = state.view.as_ref().context("session")?;
+    let session = view.session_id.clone();
     let block = view.windows[0]
         .focused_block_id
         .clone()
@@ -412,7 +412,7 @@ async fn split_pane_gets_its_snapshot_while_the_focused_stream_is_opening() -> R
         let WorkspaceUpdate::Connected { state, commands } = updates.recv().await? else {
             anyhow::bail!("workspace did not connect");
         };
-        let view = state.view.context("missing split session")?;
+        let view = state.view.as_ref().context("missing split session")?;
         let tab = &view.windows[0];
         let focus = tab
             .focused_block_id
@@ -506,8 +506,8 @@ async fn interrupted_resume(shutdown: bool) -> Result<()> {
         let WorkspaceUpdate::Connected { state, commands } = updates.recv().await? else {
             anyhow::bail!("workspace did not connect");
         };
-        let view = state.view.context("missing session")?;
-        let session = view.session_id;
+        let view = state.view.as_ref().context("missing session")?;
+        let session = view.session_id.clone();
         let block = view.windows[0]
             .focused_block_id
             .clone()

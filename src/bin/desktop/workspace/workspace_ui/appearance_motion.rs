@@ -288,42 +288,36 @@ struct AnimationFrame<'a> {
     pill_size: [f32; 2],
 }
 
-impl WorkspaceUi {
-    pub(super) fn animate_panes(
+impl PaneAnimations {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn animate(
         &mut self,
-        preview: Option<&WorkspaceWindow>,
+        state: Option<&WorkspaceState>,
+        tab: Option<&WorkspaceWindow>,
+        blocks: &[(&WorkspaceBlock, [f32; 4])],
+        dragging: bool,
         now: Instant,
         window: &Window,
-        cx: &Context<Self>,
+        prefs: &Preferences,
     ) {
-        let prefs = cx.global::<Preferences>();
-        let dragging = preview.is_some()
-            || self.divider_drag.is_some()
-            || self.floating_drag.is_some()
-            || self.appearance.sidebar_drag_active()
-            || super::pane_drag::PaneDrag::active(cx).is_some();
-        let mut motion = std::mem::take(&mut self.appearance.panes);
-        let tab = preview.or_else(|| self.tab());
-        let state = self.connection.session.state.as_ref();
         let session = state.and_then(|state| state.view.as_ref());
-        let blocks = tab.map(Self::blocks).unwrap_or_default();
         let seconds = if dragging { 0. } else { duration(prefs) };
         let live = session
             .zip(tab)
             .map(|(view, tab)| (view.session_id.as_str(), tab.window_id.as_str()));
-        let previous = motion
+        let previous = self
             .layout_tab
             .as_ref()
             .map(|(session, tab)| (session.as_str(), tab.as_str()));
         if live == previous
-            && blocks.len() == motion.panes.len()
+            && blocks.len() == self.panes.len()
             && tab.and_then(|tab| {
                 tab.zoomed_block_id
                     .as_ref()
                     .or(tab.tiled_zoomed_block_id.as_ref())
-            }) == motion.zoomed.as_ref()
+            }) == self.zoomed.as_ref()
             && blocks.iter().all(|(block, rect)| {
-                motion.panes.get(&block.block_id).is_some_and(|pane| {
+                self.panes.get(&block.block_id).is_some_and(|pane| {
                     pane.target.rect == *rect
                         && floating_layer(tab, &block.block_id).map(|layer| &layer.layer_id)
                             == pane.target.float.as_ref()
@@ -335,21 +329,20 @@ impl WorkspaceUi {
                 .filter(|layer| {
                     layer.kind != "tiled" && layer.state.as_deref() == Some("minimized")
                 })
-                .map(|layer| motion.prev_minimized_layers.contains(&layer.layer_id))
+                .map(|layer| self.prev_minimized_layers.contains(&layer.layer_id))
                 .fold((0, true), |(count, matches), item| {
                     (count + 1, matches && item)
                 })
-                == (motion.prev_minimized_layers.len(), true)
+                == (self.prev_minimized_layers.len(), true)
         {
-            if motion.sample(now, seconds) {
+            if self.sample(now, seconds) {
                 super::appearance::request_frame(window, "pane");
             }
-            self.appearance.panes = motion;
             return;
         }
         let layout = live.map(|(session, tab)| (session.to_owned(), tab.to_owned()));
         let mut targets = HashMap::new();
-        for (block, rect) in blocks {
+        for &(block, rect) in blocks {
             let float = floating_layer(tab, &block.block_id);
             let title = float.and(state).map_or_else(String::new, |state| {
                 state.display_title(
@@ -378,10 +371,9 @@ impl WorkspaceUi {
                 f32::from(size.height).max(1.),
             ],
         };
-        if motion.update(targets, frame) {
+        if self.update(targets, frame) {
             super::appearance::request_frame(window, "pane");
         }
-        self.appearance.panes = motion;
     }
 }
 

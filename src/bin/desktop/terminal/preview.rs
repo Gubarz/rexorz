@@ -11,11 +11,12 @@ use anyhow::{Context as _, Result, ensure};
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, FontWeight, Image, ImageFormat, KeyDownEvent,
     PromptLevel, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
-    prelude::*, px, rgb, size,
+    prelude::*, px, rgb, size, uniform_list,
 };
 use std::{
     fs::File,
     io::Read,
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -249,6 +250,15 @@ enum Content {
     Empty,
     Loading,
     Error(String),
+}
+
+impl Content {
+    fn directory_entry(&self, index: usize) -> Option<&rex_api::files::Entry> {
+        match self {
+            Self::Directory(dir) => dir.entries.get(index),
+            _ => None,
+        }
+    }
 }
 
 fn web(url: &Url, source: &Source) -> Result<Content> {
@@ -676,7 +686,90 @@ impl Preview {
             )
     }
 
-    fn body(&self, c: Colors, window: &Window, cx: &Context<Self>) -> gpui::Div {
+    fn directory_list(
+        &self,
+        dir: &rex_api::files::Directory,
+        c: Colors,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        if dir.entries.is_empty() && !dir.truncated {
+            return div()
+                .p(px(16.))
+                .text_color(rgb(c.muted))
+                .child("This folder is empty.");
+        }
+        let count = dir.entries.len() + usize::from(dir.truncated);
+        div().size_full().px(px(6.)).overflow_hidden().child(
+            uniform_list(
+                ("preview-directory", self.revision),
+                count,
+                cx.processor(move |preview, range: Range<usize>, window, cx| {
+                    let width =
+                        window.viewport_size().width - px(2. * (10. + 1. + 6. + 10.) + 16. + 10.);
+                    range
+                        .map(|index| {
+                            let row = div()
+                                .id(("preview-directory-entry", index))
+                                .flex()
+                                .items_center()
+                                .px(px(10.))
+                                .h(px(32.));
+                            let Some(entry) = preview.content.directory_entry(index) else {
+                                return row.text_color(rgb(c.muted)).child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child("More entries are available on the host."),
+                                );
+                            };
+                            let name = gpui::SharedString::from(entry.name.clone());
+                            let label = auxiliary::file_label(name.clone(), width, window, cx);
+                            let icon = if entry.directory {
+                                line_icon(&[&[
+                                    (1, 4),
+                                    (6, 4),
+                                    (8, 6),
+                                    (15, 6),
+                                    (15, 13),
+                                    (1, 13),
+                                    (1, 4),
+                                ]])
+                            } else {
+                                line_icon(&[
+                                    &[(3, 1), (9, 1), (13, 5), (13, 15), (3, 15), (3, 1)],
+                                    &[(9, 1), (9, 5), (13, 5)],
+                                ])
+                            };
+                            row.cursor_pointer()
+                                .rounded(px(6.))
+                                .gap(px(10.))
+                                .tooltip(move |w, cx| hint(name.clone(), w, cx))
+                                .hover(move |s| s.bg(rgb(c.hover)))
+                                .child(
+                                    div()
+                                        .text_color(rgb(if entry.directory {
+                                            c.accent
+                                        } else {
+                                            c.muted
+                                        }))
+                                        .child(icon),
+                                )
+                                .child(div().flex_1().min_w_0().truncate().child(label))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if let Some(entry) = view.content.directory_entry(index) {
+                                        view.items.insert(view.selected + 1, entry.path.clone());
+                                        view.select(view.selected + 1, cx);
+                                    }
+                                }))
+                        })
+                        .collect()
+                }),
+            )
+            .size_full(),
+        )
+    }
+
+    fn body(&self, c: Colors, cx: &Context<Self>) -> gpui::Div {
         let message = |title: &'static str, detail: String| {
             div()
                 .my_auto()
@@ -715,60 +808,7 @@ impl Preview {
                 .text_size(px(14.))
                 .line_height(px(21.))
                 .child(text.clone()),
-            Content::Directory(dir) => div()
-                .px(px(6.))
-                .flex()
-                .flex_col()
-                .when(dir.entries.is_empty(), |list| {
-                    list.p(px(16.))
-                        .text_color(rgb(c.muted))
-                        .child("This folder is empty.")
-                })
-                .children(dir.entries.iter().enumerate().map(|(index, entry)| {
-                    let path = entry.path.clone();
-                    let name = gpui::SharedString::from(entry.name.clone());
-                    let width =
-                        window.viewport_size().width - px(2. * (10. + 1. + 6. + 10.) + 16. + 10.);
-                    let label = auxiliary::file_label(name.clone(), width, window, cx);
-                    let icon = if entry.directory {
-                        line_icon(&[&[(1, 4), (6, 4), (8, 6), (15, 6), (15, 13), (1, 13), (1, 4)]])
-                    } else {
-                        line_icon(&[
-                            &[(3, 1), (9, 1), (13, 5), (13, 15), (3, 15), (3, 1)],
-                            &[(9, 1), (9, 5), (13, 5)],
-                        ])
-                    };
-                    div()
-                        .id(("preview-directory-entry", index))
-                        .cursor_pointer()
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .px(px(10.))
-                        .h(px(32.))
-                        .flex_shrink_0()
-                        .tooltip(move |w, cx| hint(name.clone(), w, cx))
-                        .hover(move |s| s.bg(rgb(c.hover)))
-                        .child(
-                            div()
-                                .text_color(rgb(if entry.directory { c.accent } else { c.muted }))
-                                .child(icon),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child(label))
-                        .on_click(cx.listener(move |preview, _, _, cx| {
-                            preview.items.insert(preview.selected + 1, path.clone());
-                            preview.select(preview.selected + 1, cx);
-                        }))
-                }))
-                .when(dir.truncated, |list| {
-                    list.child(
-                        div()
-                            .p(px(10.))
-                            .text_color(rgb(c.muted))
-                            .child("More entries are available on the host."),
-                    )
-                }),
+            Content::Directory(dir) => self.directory_list(dir, c, cx),
             Content::Image(image) => div().size_full().p(px(10.)).child(
                 img(image.clone())
                     .size_full()
@@ -825,9 +865,10 @@ impl Render for Preview {
                                 ),
                                 |body| body.flex().flex_col(),
                             )
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(self.body(c, window, cx)),
+                            .when(!matches!(self.content, Content::Directory(_)), |body| {
+                                body.overflow_y_scroll().track_scroll(&self.scroll)
+                            })
+                            .child(self.body(c, cx)),
                     ),
             )
             .when(navigation, |v| v.child(self.navigation(c, cx)))
@@ -838,6 +879,29 @@ impl Render for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolled_directory_rows_keep_full_targets_and_skip_the_truncation_notice() {
+        let content = Content::Directory(rex_api::files::Directory {
+            path: "/docs".into(),
+            home: String::new(),
+            entries: (0..512)
+                .map(|i| rex_api::files::Entry {
+                    name: format!("report {i}.txt"),
+                    path: format!("/docs/report {i}.txt"),
+                    directory: false,
+                    symlink: false,
+                })
+                .collect(),
+            truncated: true,
+        });
+        let last = content.directory_entry(511).unwrap();
+        assert_eq!(last.name, "report 511.txt");
+        assert_eq!(last.path, "/docs/report 511.txt");
+        assert!(content.directory_entry(512).is_none());
+        assert!(Content::Loading.directory_entry(511).is_none());
+    }
+
     #[test]
     fn remote_file_urls_send_decoded_paths_to_the_terminal_host() -> Result<()> {
         for (link, path) in [

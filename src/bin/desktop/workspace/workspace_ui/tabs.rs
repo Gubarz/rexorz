@@ -4,7 +4,7 @@ use super::*;
 use gpui::{App, DispatchPhase, Div, Global, MouseUpEvent, Stateful, Task, WeakEntity, WindowId};
 use rex_api::workspace::{LayoutAction, TabOperation};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
     time::Duration,
 };
@@ -56,6 +56,9 @@ pub(super) struct TabDrag {
 
 struct ActiveTabDrag(WeakEntity<TabDrag>);
 impl Global for ActiveTabDrag {}
+
+// GPUI stores the drop payload at render time, before a drag has started.
+type TabPayload = OnceCell<TabDrag>;
 
 impl TabDrag {
     pub(super) fn local_to(&self, host: HostId, window: &Window) -> bool {
@@ -571,18 +574,21 @@ impl WorkspaceUi {
         let session = session.to_owned();
         let target = session.clone();
         let view = cx.weak_entity();
-        row.drag_over::<TabDrag>(move |row, drag, window, cx| {
-            if view
-                .upgrade()
-                .is_some_and(|view| view.read(cx).accepts_tab_transfer(drag, &target, window))
+        row.drag_over::<TabPayload>(move |row, payload, window, cx| {
+            if let Some(drag) = payload.get()
+                && view
+                    .upgrade()
+                    .is_some_and(|view| view.read(cx).accepts_tab_transfer(drag, &target, window))
             {
                 row.bg(rgb(Chrome::appearance(window, cx).selected))
             } else {
                 row
             }
         })
-        .on_drop(cx.listener(move |ui, drag: &TabDrag, window, cx| {
-            if ui.accepts_tab_transfer(drag, &session, window) {
+        .on_drop(cx.listener(move |ui, payload: &TabPayload, window, cx| {
+            if let Some(drag) = payload.get()
+                && ui.accepts_tab_transfer(drag, &session, window)
+            {
                 ui.transfer_dropped_tabs(drag, &session, cx);
             }
         }))
@@ -612,9 +618,10 @@ impl WorkspaceUi {
             return pill;
         }
         let geometry = Rc::new(TabDragGeometry::default());
+        let owner = cx.weak_entity();
         let drag = TabDrag {
             session: session.to_owned(),
-            windows: self.tab_group(session, &target),
+            windows: Vec::new(),
             id: target.clone(),
             title: name.into(),
             geometry: geometry.clone(),
@@ -634,26 +641,39 @@ impl WorkspaceUi {
                 .absolute()
                 .inset_0(),
             )
-            .on_drag(drag, |tab, _, window, cx: &mut App| {
-                let mut tab = tab.clone();
-                if tab.windows.len() > 1 {
-                    tab.title = format!("{} Tabs", tab.windows.len());
-                }
-                tab.geometry
-                    .origin
-                    .set(tab.geometry.bounds.get().map(|bounds| TabDragOrigin {
-                        window: window.window_handle().window_id(),
-                        bounds,
-                        merge: window.modifiers().platform,
-                    }));
-                let badge = cx.new(|_| tab);
-                cx.set_global(ActiveTabDrag(badge.downgrade()));
-                badge
-            })
-            .drag_over::<TabDrag>(|s, _, window, cx| {
+            .on_drag(
+                TabPayload::new(),
+                move |payload, _, window, cx: &mut App| {
+                    let tab = payload.get_or_init(|| {
+                        let mut tab = drag.clone();
+                        tab.windows = owner.upgrade().map_or_else(
+                            || vec![tab.id.clone()],
+                            |owner| owner.read(cx).tab_group(&tab.session, &tab.id),
+                        );
+                        if tab.windows.len() > 1 {
+                            tab.title = format!("{} Tabs", tab.windows.len());
+                        }
+                        tab.geometry
+                            .origin
+                            .set(tab.geometry.bounds.get().map(|bounds| TabDragOrigin {
+                                window: window.window_handle().window_id(),
+                                bounds,
+                                merge: window.modifiers().platform,
+                            }));
+                        tab
+                    });
+                    let badge = cx.new(|_| tab.clone());
+                    cx.set_global(ActiveTabDrag(badge.downgrade()));
+                    badge
+                },
+            )
+            .drag_over::<TabPayload>(|s, _, window, cx| {
                 s.bg(rgb(Chrome::appearance(window, cx).hover))
             })
-            .on_drop(cx.listener(move |ui, drag: &TabDrag, window, cx| {
+            .on_drop(cx.listener(move |ui, payload: &TabPayload, window, cx| {
+                let Some(drag) = payload.get() else {
+                    return;
+                };
                 if drag.session != session {
                     if ui.accepts_tab_transfer(drag, &session, window) {
                         ui.transfer_dropped_tabs(drag, &session, cx);

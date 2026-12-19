@@ -365,6 +365,9 @@ impl Activity {
     }
 
     fn waiting(&self, row: &Row, now: OffsetDateTime) -> Option<u64> {
+        if self.blocked_since.is_empty() {
+            return None;
+        }
         self.blocked_since
             .get(&(row.target.block.clone(), row.record.id.clone()))
             .map(|start| (now - *start).whole_seconds().max(0) as u64)
@@ -464,20 +467,25 @@ impl WorkspaceUi {
                     rows,
                 }
             })
-            .chain(self.hosts.iter().map(|host| ConnectedWorkspace {
-                name: host.identity.name.clone(),
-                destination: ActivityDestination::Host(host.identity.id),
-                rows: if self.connection.activity.pane.is_none() {
-                    host.activity
-                        .latest_rows
-                        .iter()
-                        .filter(|row| self.connection.activity.visible(row, prefs))
-                        .map(|row| (row.clone(), host.activity.waiting(row, now)))
-                        .collect()
-                } else {
-                    Vec::new()
-                },
-            }))
+            .chain(
+                self.hosts
+                    .iter()
+                    .filter(|_| self.connection.activity.status_only)
+                    .map(|host| ConnectedWorkspace {
+                        name: host.identity.name.clone(),
+                        destination: ActivityDestination::Host(host.identity.id),
+                        rows: if self.connection.activity.pane.is_none() {
+                            host.activity
+                                .latest_rows
+                                .iter()
+                                .filter(|row| self.connection.activity.visible(row, prefs))
+                                .map(|row| (row.clone(), host.activity.waiting(row, now)))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        },
+                    }),
+            )
             .collect()
     }
 
@@ -1236,7 +1244,7 @@ impl WorkspaceUi {
             );
         let prefs = cx.global::<Preferences>();
         let now = OffsetDateTime::now_utc();
-        let connected = self.connected_workspaces(current, prefs, now, cx);
+        let mut connected = self.connected_workspaces(current, prefs, now, cx);
         if self.connection.activity.status_only {
             let show_host = !connected.is_empty() && self.connection.activity.pane.is_none();
             let own = self
@@ -1253,10 +1261,13 @@ impl WorkspaceUi {
                         None,
                     )
                 });
-            let remote = connected.iter().flat_map(|other| {
-                other.rows.iter().map(|(row, waiting)| {
-                    (row.clone(), *waiting, &other.name, Some(other.destination))
-                })
+            let remote = connected.iter_mut().flat_map(|other| {
+                let host = &other.name;
+                let destination = Some(other.destination);
+                other
+                    .rows
+                    .drain(..)
+                    .map(move |(row, waiting)| (row, waiting, host, destination))
             });
             let mut entries: Vec<_> = own.chain(remote).collect();
             if prefs.activity_by_priority {
@@ -1339,10 +1350,6 @@ impl WorkspaceUi {
                 );
             }
         } else {
-            let connected: Vec<_> = connected
-                .into_iter()
-                .filter(|peer| matches!(peer.destination, ActivityDestination::Window(..)))
-                .collect();
             if !connected.is_empty() {
                 list = list.child(
                     div()

@@ -288,10 +288,10 @@ impl WorkspaceCommands {
 
 pub enum WorkspaceUpdate {
     Connected {
-        state: WorkspaceState,
+        state: Arc<WorkspaceState>,
         commands: WorkspaceCommands,
     },
-    Snapshot(WorkspaceState),
+    Snapshot(Arc<WorkspaceState>),
     Notifications(Vec<DesktopNotification>),
     BlockEvents(Vec<BlockEvent>),
     SplitRatioOverridden,
@@ -684,7 +684,7 @@ async fn follow_workspace(
     let (commands, mut actions) = mpsc::unbounded_channel();
     let actor = commands.downgrade();
     let first_snapshot = Arc::new(tokio::sync::Notify::new());
-    let mut last = workspace.state().clone();
+    let mut last = Arc::new(workspace.state().clone());
     let remote = launch.remote;
     let mut prefetched = remote
         .then(|| Preopened::start(workspace, launch.pinned_tab.as_deref()))
@@ -1266,12 +1266,14 @@ async fn follow_workspace(
             }
             custom.reconcile(workspace);
             let state = workspace.state();
-            if !geometry_receipts.is_empty() || state != &last {
+            let state_changed = state != last.as_ref();
+            if state_changed {
                 *preferred_session = state.view.as_ref().map(|view| view.session_id.clone());
-                last = state.clone();
-                if !draining {
-                    let _ = updates.send(WorkspaceUpdate::Snapshot(last.clone())).await;
-                }
+                last = Arc::new(state.clone());
+            }
+            // Even a refused drag needs the authoritative geometry before its receipt.
+            if !draining && (state_changed || !geometry_receipts.is_empty()) {
+                let _ = updates.send(WorkspaceUpdate::Snapshot(last.clone())).await;
             }
             let notifications = workspace.take_notifications();
             if !draining && !notifications.is_empty() {
@@ -1547,7 +1549,7 @@ mod tests {
         .context("no matching workspace update")?
     }
 
-    fn connected(update: WorkspaceUpdate) -> Option<(WorkspaceState, WorkspaceCommands)> {
+    fn connected(update: WorkspaceUpdate) -> Option<(Arc<WorkspaceState>, WorkspaceCommands)> {
         match update {
             WorkspaceUpdate::Connected { state, commands } => Some((state, commands)),
             _ => None,
@@ -1557,7 +1559,7 @@ mod tests {
     fn created(update: WorkspaceUpdate) -> Option<String> {
         match update {
             WorkspaceUpdate::Snapshot(state) if state.sessions.len() == 1 => {
-                state.view.map(|view| view.session_id)
+                state.view.as_ref().map(|view| view.session_id.clone())
             }
             _ => None,
         }
@@ -1582,18 +1584,20 @@ mod tests {
             WorkspaceLaunch::default(),
         )?;
         let (state, commands) = next_update(&updates, connected).await?;
-        let tab = state.view.context("missing session")?.windows.remove(0);
+        let tab = &state.view.as_ref().context("missing session")?.windows[0];
         commands.send(WorkspaceAction::NewFloating {
-            window_id: tab.window_id,
+            window_id: tab.window_id.clone(),
             bounds: [0.1, 0.1, 0.4, 0.4],
         })?;
-        let floating = |state: WorkspaceState| {
+        let floating = |state: Arc<WorkspaceState>| {
             state
-                .view?
+                .view
+                .as_ref()?
                 .windows
-                .into_iter()
-                .flat_map(|w| w.layers)
+                .iter()
+                .flat_map(|w| &w.layers)
                 .find(|l| l.kind != "tiled")
+                .cloned()
         };
         let layer = next_update(&updates, |update| match update {
             WorkspaceUpdate::Snapshot(state) => floating(state),
@@ -1609,6 +1613,7 @@ mod tests {
             WorkspaceLaunch::default(),
         )?;
         let (_, observer) = next_update(&observed, connected).await?;
+        let mut previous = None;
         for (commands, updates, target, expect_refusal) in [
             (&commands, &updates, layer.as_str(), false),
             (&commands, &updates, layer.as_str(), false),
@@ -1629,6 +1634,12 @@ mod tests {
                 loop {
                     match updates.recv().await? {
                         WorkspaceUpdate::Snapshot(state) => {
+                            if let Some(last) = previous.replace(state.clone())
+                                && !commands.0.same_channel(&observer.0)
+                                && state == last
+                            {
+                                assert!(Arc::ptr_eq(&state, &last));
+                            }
                             last_bounds = floating(state).map(|l| l.bounds)
                         }
                         WorkspaceUpdate::Error(_) => refused = true,
@@ -1677,8 +1688,8 @@ mod tests {
             WorkspaceLaunch::default(),
         )?;
         let (state, commands) = next_update(&updates, connected).await?;
-        let view = state.view.context("server has a session")?;
-        let session = view.session_id;
+        let view = state.view.as_ref().context("server has a session")?;
+        let session = view.session_id.clone();
         let block = view.windows[0]
             .focused_block_id
             .clone()
@@ -1692,13 +1703,14 @@ mod tests {
         })?;
         let sibling = next_update(&updates, |u| match u {
             WorkspaceUpdate::Snapshot(state) => state
-                .view?
+                .view
+                .as_ref()?
                 .windows
-                .into_iter()
-                .flat_map(|window| window.layers)
-                .flat_map(|layer| layer.blocks)
+                .iter()
+                .flat_map(|window| &window.layers)
+                .flat_map(|layer| &layer.blocks)
                 .find(|b| b.block_id != block)
-                .map(|b| b.block_id),
+                .map(|b| b.block_id.clone()),
             _ => None,
         })
         .await?;
@@ -1910,8 +1922,8 @@ end }
             WorkspaceLaunch::default(),
         )?;
         let (state, commands) = next_update(&updates, connected).await?;
-        let view = state.view.context("missing session")?;
-        let session = view.session_id;
+        let view = state.view.as_ref().context("missing session")?;
+        let session = view.session_id.clone();
         let block = view.windows[0]
             .focused_block_id
             .clone()

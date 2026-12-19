@@ -330,6 +330,7 @@ impl Row {
 /// The internal layout is opaque and must be queried via its methods.
 /// Obtain cell values from terminal query APIs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
 pub struct Cell(pub(crate) ffi::Cell);
 
 impl Cell {

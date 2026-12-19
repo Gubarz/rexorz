@@ -713,19 +713,34 @@ impl Worker {
     }
 }
 
+struct ResizePreview {
+    snapshot: ghostty_vt::alloc::Bytes,
+    renderer: GridRenderer,
+}
+
 /// Capture speculative geometry from a private VT. The authoritative VT and
 /// its scrollback still belong to the server which owns this size claim.
 fn resize_preview(
     live: &Terminal,
+    source: &mut Option<ResizePreview>,
     cols: u16,
     rows: u16,
     cell_width: u32,
     cell_height: u32,
 ) -> Result<GridFrame> {
-    let snapshot = ghostty_vt::snapshot::encode(live)?;
-    let mut local = ghostty_vt::snapshot::Decoder::from_slice(&snapshot).decode()?;
+    // Reflow each drag size from the same original. Reflowing the previous
+    // preview would accumulate wrapping and lost rows over a drag.
+    let preview = match source {
+        Some(preview) => preview,
+        empty => empty.insert(ResizePreview {
+            snapshot: ghostty_vt::snapshot::encode(live)?,
+            renderer: GridRenderer::new()?,
+        }),
+    };
+    let mut local = ghostty_vt::snapshot::Decoder::from_slice(&preview.snapshot).decode()?;
     local.resize(cols, rows, cell_width, cell_height)?;
-    GridRenderer::new()?.capture(&local)
+    preview.renderer.clear_cache();
+    preview.renderer.capture(&local)
 }
 
 struct FrameCapture {
@@ -818,6 +833,7 @@ async fn follow(
     let mut scrolled = false;
     let mut scroll_fraction = 0_f32;
     let mut pending_preview = None;
+    let mut preview_source = None;
     let mut preview_until: Option<(u16, u16, time::Instant)> = None;
     let terminal = mirror
         .terminal()
@@ -854,6 +870,9 @@ async fn follow(
         }
         let frame_wake = {
             let frames = frames.borrow();
+            let preview_due = preview_until
+                .filter(|&(cols, rows, _)| copy.is_none() && grid_size != (cols, rows))
+                .map(|(_, _, deadline)| deadline);
             frames.schedule.wake(FrameDemand {
                 visible,
                 slot_available: !output.is_full(),
@@ -861,7 +880,7 @@ async fn follow(
                 copy_mode: copy.is_some(),
                 completed: frames.completed.is_some(),
                 animation_due: image_frame_due,
-                resize_due: resize_redraw,
+                resize_due: resize_redraw.max(preview_due),
             })
         };
         let draw_at = match frame_wake {
@@ -927,13 +946,9 @@ async fn follow(
                 if draw == (FrameDraw::Current { expire_hold: true }) {
                     mirror.expire_synchronized_output()?;
                 }
-                if let Some((cols,rows,until)) = preview_until {
-                    if copy.is_none() && time::Instant::now()<until &&
-                        mirror.terminal().is_some_and(|t|t.cols().ok()!=Some(cols)||t.rows().ok()!=Some(rows)) {
-                        continue;
-                    }
-                    preview_until=None;
-                    dirty=true;
+                if preview_until.take().is_some() {
+                    preview_source = None;
+                    dirty = true;
                 }
                 if output.is_closed() {
                     dirty = false;
@@ -961,12 +976,13 @@ async fn follow(
                     if let Some((cols, rows, cell_width, cell_height)) = pending_preview.take()
                         && (cols != terminal.cols()? || rows != terminal.rows()?)
                         && terminal.active_screen()? != Screen::Alternate
-                        && let Ok(preview) = resize_preview(terminal, cols, rows, cell_width, cell_height)
+                        && let Ok(preview) = resize_preview(terminal, &mut preview_source, cols, rows, cell_width, cell_height)
                     {
                         output.send(Update::Frame(preview)).await?;
                         preview_until = Some((cols, rows, time::Instant::now() + Duration::from_millis(250)));
                         continue;
                     }
+                    preview_source = None;
                     let (marks, pending) = match search.as_mut() {
                         Some(search) => advance_find(search, terminal)?,
                         None => (FindMarks::default(), false),
@@ -989,6 +1005,7 @@ async fn follow(
                 }
             }
             chunk = attachment.next_chunk(), if !data_closed => {
+                preview_source = None;
                 if matches!(&chunk, Ok(Some(bytes)) if !bytes.is_empty()) {
                     preserve_copy(&mut copy, &mirror, output).await?;
                 }
@@ -1104,7 +1121,11 @@ async fn follow(
                     Err(error) => return Err(error.into()),
                 }
             }
-            command = next_command(commands, &mut buffered_command), if !closing && input_replies.len() < MAX_PENDING_INPUTS => match command {
+            command = next_command(commands, &mut buffered_command), if !closing && input_replies.len() < MAX_PENDING_INPUTS => {
+                if !command.as_ref().is_some_and(Command::is_layout_resize) {
+                    preview_source = None;
+                }
+                match command {
                 Some(Command::Visible(value)) => {
                     visible = value;
                     if !visible {
@@ -1172,7 +1193,11 @@ async fn follow(
                 Some(Command::Copy {action,args,count})=>{
                     compression.history_accessed();
                     let live=mirror.terminal().context("terminal missing after snapshot")?;
-                    match CopyMode::dispatch(&mut copy,live,&action,&args,count){
+                    let result = tokio::select! {
+                        _ = output.closed(), if action == "search" => continue,
+                        result = CopyMode::dispatch(&mut copy, live, &action, &args, count) => result,
+                    };
+                    match result {
                         Ok(Some(text))=>output.send(Update::Clipboard(text)).await?,
                         Ok(None)=>(),
                         Err(error)=>{
@@ -1294,6 +1319,7 @@ async fn follow(
                     }
                 }
                 Some(Command::Close) | None => closing = true,
+                }
             }
         }
     }
@@ -1319,21 +1345,25 @@ async fn preserve_copy(
     Ok(())
 }
 
-fn advance_find(search: &mut Search, terminal: &Terminal) -> Result<(FindMarks, bool)> {
-    search.feed(terminal)?;
+pub(super) fn search_slice(search: &mut Search, terminal: &Terminal) -> Result<bool> {
     let deadline = time::Instant::now() + Duration::from_millis(3);
     loop {
         match search.status()? {
-            Status::Complete => break,
+            Status::Complete => return Ok(true),
             Status::Running => {
                 search.tick()?;
             }
             Status::FeedRequired => search.feed(terminal)?,
         }
         if time::Instant::now() >= deadline {
-            break;
+            return Ok(false);
         }
     }
+}
+
+fn advance_find(search: &mut Search, terminal: &Terminal) -> Result<(FindMarks, bool)> {
+    search.feed(terminal)?;
+    search_slice(search, terminal)?;
     let count = search.total_matches()?;
     if count > 0 && search.selected_index()?.is_none() {
         search.select_next(terminal)?;
@@ -1720,13 +1750,22 @@ mod tests {
             ..Default::default()
         })?;
         terminal.vt_write(b"abcdefghijkl");
-        let frame = resize_preview(&terminal, 6, 4, 8, 18)?;
+        let mut source = None;
+        let frame = resize_preview(&terminal, &mut source, 6, 4, 8, 18)?;
         assert_eq!((frame.cols, frame.rows), (6, 4));
         assert_eq!(
             frame.selected_text(GridPoint { row: 0, col: 0 }, GridPoint { row: 1, col: 5 }),
             "abcdefghijkl"
         );
         assert_eq!((terminal.cols()?, terminal.rows()?), (12, 3));
+        let next = resize_preview(&terminal, &mut source, 8, 4, 8, 18)?;
+        let cold = resize_preview(&terminal, &mut None, 8, 4, 8, 18)?;
+        let start = GridPoint { row: 0, col: 0 };
+        let end = GridPoint { row: 3, col: 7 };
+        assert_eq!(
+            next.selected_text(start, end),
+            cold.selected_text(start, end)
+        );
         Ok(())
     }
 

@@ -549,6 +549,20 @@ impl RowIteration<'_> {
         };
         from_optional_result(result, value)
     }
+
+    /// Borrowed slice of raw cell values for the current row.
+    pub fn raw_cells(&self) -> Result<&[Cell]> {
+        let view = self.get::<ffi::CellsView>(ffi::RenderStateRowData::CELLS_RAW)?;
+        if view.len == 0 {
+            return Ok(&[]);
+        }
+        if view.ptr.is_null() {
+            return Err(Error::InvalidValue);
+        }
+        // SAFETY: `Cell` is `#[repr(transparent)]` over `ffi::Cell`, and the view
+        // borrows render-state storage valid for the lifetime of this row iteration.
+        Ok(unsafe { std::slice::from_raw_parts(view.ptr.cast::<Cell>(), view.len) })
+    }
 }
 
 impl CellIterator {

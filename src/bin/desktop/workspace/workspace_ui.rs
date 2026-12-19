@@ -486,39 +486,38 @@ impl WorkspaceUi {
     }
 
     fn tab(&self) -> Option<&WorkspaceWindow> {
-        let view = self.connection.session.state.as_ref()?.view.as_ref()?;
-        if let Some(id) = &self.pinned_tab {
-            return view.windows.iter().find(|w| w.window_id == *id);
+        Self::tab_in(&self.connection, self.pinned_tab.as_deref())
+    }
+
+    fn tab_in<'a>(
+        connection: &'a HostConnection,
+        pinned_tab: Option<&str>,
+    ) -> Option<&'a WorkspaceWindow> {
+        let view = connection.session.state.as_ref()?.view.as_ref()?;
+        if let Some(id) = pinned_tab {
+            return view.windows.iter().find(|w| w.window_id == id);
         }
-        self.connection
+        connection
             .session
             .pending_focus
             .tab
             .as_ref()
-            .or(self.connection.session.observer_tab.as_ref())
+            .or(connection.session.observer_tab.as_ref())
             .and_then(|id| {
                 view.windows.iter().find(|w| {
-                    &w.window_id == id && !self.connection.pane_registry.detached.contains_key(id)
+                    &w.window_id == id && !connection.pane_registry.detached.contains_key(id)
                 })
             })
             .or_else(|| {
                 view.windows.iter().find(|w| {
                     Some(&w.window_id) == view.active_window_id.as_ref()
-                        && !self
-                            .connection
-                            .pane_registry
-                            .detached
-                            .contains_key(&w.window_id)
+                        && !connection.pane_registry.detached.contains_key(&w.window_id)
                 })
             })
             .or_else(|| {
-                view.windows.iter().find(|w| {
-                    !self
-                        .connection
-                        .pane_registry
-                        .detached
-                        .contains_key(&w.window_id)
-                })
+                view.windows
+                    .iter()
+                    .find(|w| !connection.pane_registry.detached.contains_key(&w.window_id))
             })
     }
 
@@ -593,12 +592,20 @@ impl WorkspaceUi {
     fn active_id(&self) -> Option<&str> {
         let tab = self.tab()?;
         let blocks = Self::blocks(tab);
-        self.connection
+        Self::active_id_in(&self.connection, tab, &blocks)
+    }
+
+    fn active_id_in<'a>(
+        connection: &'a HostConnection,
+        tab: &'a WorkspaceWindow,
+        blocks: &[(&'a WorkspaceBlock, [f32; 4])],
+    ) -> Option<&'a str> {
+        connection
             .session
             .pending_focus
             .pane
             .as_deref()
-            .or(self.connection.session.observer_pane.as_deref())
+            .or(connection.session.observer_pane.as_deref())
             .filter(|id| blocks.iter().any(|(b, _)| b.block_id == *id))
             .or_else(|| {
                 tab.focused_block_id
@@ -713,7 +720,7 @@ impl WorkspaceUi {
                         self.connection
                             .pane_registry
                             .saved_screens
-                            .push_front((id.clone(), frame.clone()));
+                            .push_front((id.clone(), frame.for_saved_screen()));
                     }
                     false
                 }
@@ -1293,10 +1300,30 @@ impl Render for WorkspaceUi {
             })
         });
         let now = std::time::Instant::now();
-        self.animate_panes(preview.as_ref(), now, window, cx);
-        self.track_rects(preview.as_ref(), cx);
+        let tab = preview
+            .as_ref()
+            .or_else(|| Self::tab_in(&self.connection, self.pinned_tab.as_deref()));
+        let visible_blocks = tab.map(Self::blocks).unwrap_or_default();
+        let dragging = preview.is_some()
+            || self.divider_drag.is_some()
+            || self.floating_drag.is_some()
+            || self.appearance.sidebar_drag_active()
+            || pane_drag::PaneDrag::active(cx).is_some();
+        let prefs = cx.global::<Preferences>();
+        self.appearance.panes.animate(
+            self.connection.session.state.as_deref(),
+            tab,
+            &visible_blocks,
+            dragging,
+            now,
+            window,
+            prefs,
+        );
+        let active = tab.and_then(|tab| Self::active_id_in(&self.connection, tab, &visible_blocks));
+        self.appearance
+            .track_rects(tab, &visible_blocks, preview.is_some(), active, prefs);
         let c = Chrome::appearance(window, cx);
-        let layout = cx.global::<Preferences>().toolbar_layout;
+        let layout = prefs.toolbar_layout;
         let corner_radius = window_corner_radius(window);
         let panel_bounds = Rc::new(Cell::new(None));
         let measure_panels = panel_bounds.clone();
@@ -1314,17 +1341,14 @@ impl Render for WorkspaceUi {
                 .absolute()
                 .inset_0(),
             );
-        let tab = preview.as_ref().or_else(|| self.tab());
         let zooming = tab
             .and_then(|tab| tab.zoomed_block_id.as_deref())
             .filter(|id| self.appearance.panes.moving(id));
-        let blocks = tab.map_or_else(Vec::new, |tab| {
-            if zooming.is_some() {
-                Self::unzoomed_blocks(tab)
-            } else {
-                Self::blocks(tab)
-            }
-        });
+        let blocks = if zooming.is_some() {
+            tab.map(Self::unzoomed_blocks).unwrap_or_default()
+        } else {
+            visible_blocks
+        };
         let covers: Vec<_> = blocks
             .iter()
             .map(|(block, rect)| self.appearance.panes.visual(&block.block_id, *rect).rect)
@@ -1420,7 +1444,8 @@ impl Render for WorkspaceUi {
                         .any(|item| item.block_id == block.block_id)
                 }) {
                     let visual = self.appearance.panes.visual(&block.block_id, *rect);
-                    let card = self.pane_card(block, visual, c, window, cx);
+                    let selected = active == Some(block.block_id.as_str());
+                    let card = self.pane_card(block, visual, selected, c, window, cx);
                     if quick {
                         quick_terminal.push(card);
                     } else if zooming == Some(block.block_id.as_str())
@@ -1634,34 +1659,32 @@ impl Render for WorkspaceUi {
                                                     return;
                                                 };
                                                 let scale = window.scale_factor();
-                                                let mut covers: Vec<_> = covers
-                                                    .iter()
-                                                    .flat_map(|&rect| {
-                                                        appearance::rounded_pane_cover(
-                                                            appearance::pane_bounds(panels, rect)
-                                                                .inset(inset),
-                                                            pane_radius,
-                                                            scale,
-                                                        )
-                                                    })
-                                                    .collect();
-                                                if sidebar_width > 0. {
+                                                let covers = covers.iter().flat_map(|&rect| {
+                                                    appearance::rounded_pane_cover(
+                                                        appearance::pane_bounds(panels, rect)
+                                                            .inset(inset),
+                                                        pane_radius,
+                                                        scale,
+                                                    )
+                                                });
+                                                let sidebar = (sidebar_width > 0.).then(|| {
                                                     let left = if sidebar_on_right {
                                                         panels.right()
                                                     } else {
                                                         panels.left() - px(sidebar_width)
                                                     };
-                                                    covers.push(Bounds::new(
+                                                    Bounds::new(
                                                         gpui::point(left, panels.top()),
                                                         gpui::size(
                                                             px(sidebar_width),
                                                             panels.size.height,
                                                         ),
-                                                    ));
-                                                }
-                                                for background in
-                                                    appearance::uncovered_bounds(bounds, &covers)
-                                                {
+                                                    )
+                                                });
+                                                for background in appearance::uncovered_bounds(
+                                                    bounds,
+                                                    covers.chain(sidebar),
+                                                ) {
                                                     chrome::paint_window_surface(
                                                         background,
                                                         gpui::rgba(

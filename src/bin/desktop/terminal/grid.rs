@@ -13,10 +13,10 @@ use ghostty_vt::{
     Terminal,
     render::{
         CellIteration, CellIterator, Colors, CursorVisualStyle, Dirty, ImageLayer, RenderState,
-        RowIteration, RowIterator,
+        RowId, RowIteration, RowIterator,
     },
     screen::{CellContentTag, CellWide, GridRef, Screen},
-    style::{RgbColor, StyleColor, Underline},
+    style::{RgbColor, Style, StyleColor, Underline},
     terminal::{Mode, Scrollbar},
 };
 use gpui::{
@@ -293,10 +293,34 @@ impl RenderConfig {
 }
 
 impl CellStyle {
-    fn from_cell(cell: &CellIteration<'_>, colors: &Colors) -> Result<Self> {
-        let style = cell.style()?;
-        let mut fg = cell.fg_color()?.unwrap_or(colors.foreground);
-        let mut bg = cell.bg_color()?.unwrap_or(colors.background);
+    fn default_for(colors: &Colors) -> Self {
+        Self {
+            foreground: color(colors.foreground),
+            background: color(colors.background),
+            bold: false,
+            italic: false,
+            underline: Underline::None,
+            underline_color: None,
+            strike: false,
+            overline: false,
+            hidden: false,
+            bright_fg: None,
+            extended_fg: false,
+            selected: false,
+        }
+    }
+
+    fn from_style(style: Style, inline_bg: Option<RgbColor>, colors: &Colors) -> Self {
+        let mut fg = match style.fg_color {
+            StyleColor::None => colors.foreground,
+            StyleColor::Rgb(c) => c,
+            StyleColor::Palette(i) => colors.palette[usize::from(i.0)],
+        };
+        let mut bg = inline_bg.unwrap_or_else(|| match style.bg_color {
+            StyleColor::None => colors.background,
+            StyleColor::Rgb(c) => c,
+            StyleColor::Palette(i) => colors.palette[usize::from(i.0)],
+        });
         if style.inverse {
             std::mem::swap(&mut fg, &mut bg);
         }
@@ -313,7 +337,7 @@ impl CellStyle {
             StyleColor::Rgb(c) => Some(color(c)),
             StyleColor::Palette(i) => Some(color(colors.palette[usize::from(i.0)])),
         };
-        Ok(Self {
+        Self {
             foreground: color(fg),
             background: color(bg),
             bold: style.bold,
@@ -348,31 +372,61 @@ impl CellStyle {
                 _ => false,
             },
             selected: false,
-        })
+        }
+    }
+}
+
+struct HyperlinkBuffer {
+    inline: [u8; 512],
+    overflow: Vec<u8>,
+}
+
+impl HyperlinkBuffer {
+    fn new() -> Self {
+        Self {
+            inline: [0; 512],
+            overflow: Vec::new(),
+        }
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        if self.overflow.is_empty() {
+            &mut self.inline
+        } else {
+            &mut self.overflow
+        }
+    }
+
+    fn read(&mut self, grid: &GridRef<'_>) -> Option<&[u8]> {
+        let len = match grid.hyperlink_uri(self.bytes()) {
+            Ok(n) => n,
+            Err(ghostty_vt::Error::OutOfSpace { required }) if required <= 65536 => {
+                self.overflow.resize(required, 0);
+                grid.hyperlink_uri(&mut self.overflow).ok()?
+            }
+            _ => return None,
+        };
+        (len != 0).then_some(&self.bytes()[..len])
     }
 }
 
 pub(crate) fn hyperlink_at(grid: &GridRef<'_>) -> Option<String> {
-    let mut small = [0; 512];
-    let uri = match grid.hyperlink_uri(&mut small) {
-        Ok(n) => std::str::from_utf8(&small[..n]).ok().map(str::to_owned),
-        Err(ghostty_vt::Error::OutOfSpace { required }) if required <= 65536 => {
-            let mut bytes = vec![0; required];
-            let len = grid.hyperlink_uri(&mut bytes).ok()?;
-            bytes.truncate(len);
-            String::from_utf8(bytes).ok()
-        }
-        _ => None,
-    };
-    uri.filter(|s| !s.is_empty())
+    std::str::from_utf8(HyperlinkBuffer::new().read(grid)?)
+        .ok()
+        .map(str::to_owned)
 }
 
 impl GridRow {
+    #[allow(clippy::too_many_arguments)]
     fn capture(
         iter: &mut CellIterator,
+        uri_buffer: &mut HyperlinkBuffer,
+        style_cache: &mut Vec<(ghostty_vt::style::Id, CellStyle)>,
         row: &RowIteration<'_>,
         cols: u16,
         colors: &Colors,
+        default_style: CellStyle,
+        selection: Option<(u16, u16)>,
         terminal: &Terminal,
         y: u16,
     ) -> Result<Self> {
@@ -382,60 +436,44 @@ impl GridRow {
         let mut painted_columns = 0;
         let mut has_background = false;
         let raw_row = row.raw_row()?;
-        let has_links = raw_row.has_hyperlink()?;
-        let mut previous_style = None;
-        let default_background = color(colors.background);
-        let mut iter = iter.update(row)?;
-        while let Some(cell) = iter.next() {
-            let raw = cell.raw_cell()?;
-            if has_links && raw.has_hyperlink()? {
-                use ghostty_vt::terminal::{Point, PointCoordinate};
-                let x = cells.len() as u16;
-                let grid =
-                    terminal.grid_ref(Point::Viewport(PointCoordinate { x, y: u32::from(y) }))?;
-                if let Some(uri) = hyperlink_at(&grid) {
-                    if let Some((span, last)) = links.last_mut()
-                        && span.end == x
-                        && *last == uri
-                    {
-                        span.end = x + 1;
-                    } else {
-                        links.push((x..x + 1, uri));
+        let row_has_links = raw_row.has_hyperlink()?;
+        let row_styled = raw_row.is_styled()?;
+        let default_background = default_style.background;
+        style_cache.clear();
+        let raw_cells = row.raw_cells()?;
+        struct LazyCells<'a, 'b> {
+            pending: Option<&'a mut CellIterator>,
+            active: Option<CellIteration<'a>>,
+            row: &'a RowIteration<'b>,
+        }
+        impl<'a> LazyCells<'a, '_> {
+            fn select(&mut self, col: u16) -> Result<&mut CellIteration<'a>> {
+                let iter = match &mut self.active {
+                    Some(active) => active,
+                    slot @ None => {
+                        let pending = self.pending.take().ok_or(ghostty_vt::Error::InvalidValue)?;
+                        slot.insert(pending.update(self.row)?)
                     }
-                }
+                };
+                iter.select(col)?;
+                Ok(iter)
             }
-            let wide = raw.wide()?;
-            let tag = raw.content_tag()?;
-            let before = text.len();
-            match tag {
-                CellContentTag::Codepoint => {
-                    let cp = raw.codepoint()?;
-                    if cp != 0 {
-                        text.push(char::from_u32(cp).ok_or(ghostty_vt::Error::InvalidValue)?);
-                    }
-                }
-                CellContentTag::CodepointGrapheme => cell.graphemes_utf8(&mut text)?,
-                CellContentTag::BgColorPalette | CellContentTag::BgColorRgb => {}
-            }
-            let empty = text.len() == before;
-            if empty && wide == CellWide::Narrow {
-                text.push(' ');
-            }
-            // Style IDs belong to the current page. Background-only cells can
-            // also carry an inline RGB or palette color independently of that ID.
-            let inline_bg = matches!(
-                tag,
-                CellContentTag::BgColorPalette | CellContentTag::BgColorRgb
-            );
-            let key = (raw.style_id()?, inline_bg.then_some(raw));
-            let style = match previous_style {
-                Some((last, style)) if last == key => style,
-                _ => {
-                    let style = CellStyle::from_cell(cell, colors)?;
-                    previous_style = Some((key, style));
-                    style
-                }
-            };
+        }
+        let mut lazy_cells = LazyCells {
+            pending: Some(iter),
+            active: None,
+            row,
+        };
+        // Plain cells (non-grapheme, non-hyperlink) are fully determined by their raw cell value.
+        let mut last_plain: Option<(
+            ghostty_vt::screen::Cell,
+            CellWide,
+            Option<char>,
+            bool,
+            CellStyle,
+        )> = None;
+        let mut last_style_raw: Option<(ghostty_vt::screen::Cell, CellStyle)> = None;
+        let mut push_cell = |wide: CellWide, empty: bool, style: CellStyle, end: usize| {
             has_background |= style.background != default_background;
             if !empty
                 || style.background != default_background
@@ -446,11 +484,115 @@ impl GridRow {
                 painted_columns = cells.len() + if wide == CellWide::Wide { 2 } else { 1 };
             }
             cells.push(Cell {
-                end: text.len(),
+                end,
                 wide,
                 empty,
                 style,
             });
+        };
+        for (col_index, &raw) in raw_cells.iter().enumerate() {
+            if let Some((last_raw, wide, ch, empty, style)) = last_plain
+                && raw == last_raw
+            {
+                if let Some(ch) = ch {
+                    text.push(ch);
+                } else if wide == CellWide::Narrow {
+                    text.push(' ');
+                }
+                push_cell(wide, empty, style, text.len());
+                continue;
+            }
+            let has_hyperlink = row_has_links && raw.has_hyperlink()?;
+            if has_hyperlink {
+                use ghostty_vt::terminal::{Point, PointCoordinate};
+                let x = col_index as u16;
+                let grid =
+                    terminal.grid_ref(Point::Viewport(PointCoordinate { x, y: u32::from(y) }))?;
+                if let Some(uri) = uri_buffer.read(&grid) {
+                    if let Some((span, last)) = links.last_mut()
+                        && span.end == x
+                        && last.as_bytes() == uri
+                    {
+                        span.end = x + 1;
+                    } else if let Ok(uri) = std::str::from_utf8(uri) {
+                        links.push((x..x + 1, uri.to_owned()));
+                    }
+                }
+            }
+            let wide = raw.wide()?;
+            let tag = raw.content_tag()?;
+            let before = text.len();
+            let mut single_char = None;
+            match tag {
+                CellContentTag::Codepoint => {
+                    let cp = raw.codepoint()?;
+                    if cp != 0 {
+                        let ch = char::from_u32(cp).ok_or(ghostty_vt::Error::InvalidValue)?;
+                        text.push(ch);
+                        single_char = Some(ch);
+                    }
+                }
+                CellContentTag::CodepointGrapheme => {
+                    lazy_cells
+                        .select(col_index as u16)?
+                        .graphemes_utf8(&mut text)?;
+                }
+                CellContentTag::BgColorPalette | CellContentTag::BgColorRgb => {}
+            }
+            let empty = text.len() == before;
+            if empty && wide == CellWide::Narrow {
+                text.push(' ');
+            }
+            let inline_bg = match tag {
+                CellContentTag::BgColorPalette => {
+                    Some(colors.palette[usize::from(raw.bg_color_palette()?.0)])
+                }
+                CellContentTag::BgColorRgb => Some(raw.bg_color_rgb()?),
+                _ => None,
+            };
+            let style = if !row_styled && inline_bg.is_none() {
+                default_style
+            } else if let Some((last_raw, style)) = last_style_raw
+                && last_raw == raw
+            {
+                style
+            } else {
+                let has_styling = row_styled && raw.has_styling()?;
+                let style = if !has_styling {
+                    match inline_bg {
+                        Some(bg) => CellStyle {
+                            background: color(bg),
+                            ..default_style
+                        },
+                        None => default_style,
+                    }
+                } else if inline_bg.is_none() {
+                    let id = raw.style_id()?;
+                    if let Some((_, cached)) = style_cache.iter().find(|(k, _)| *k == id) {
+                        *cached
+                    } else {
+                        let resolved = CellStyle::from_style(
+                            lazy_cells.select(col_index as u16)?.style()?,
+                            None,
+                            colors,
+                        );
+                        style_cache.push((id, resolved));
+                        resolved
+                    }
+                } else {
+                    CellStyle::from_style(
+                        lazy_cells.select(col_index as u16)?.style()?,
+                        inline_bg,
+                        colors,
+                    )
+                };
+                last_style_raw = Some((raw, style));
+                style
+            };
+            if tag != CellContentTag::CodepointGrapheme && !has_hyperlink {
+                last_plain = Some((raw, wide, single_char, empty, style));
+            }
+            push_cell(wide, empty, style, text.len());
         }
         Ok(Self {
             links,
@@ -459,7 +601,7 @@ impl GridRow {
             painted_columns,
             has_background,
             soft_wrap: raw_row.is_wrapped()?,
-            selection: row.selection()?.map(|s| (s.start_x, s.end_x)),
+            selection,
             shapes: Mutex::default(),
         })
     }
@@ -480,9 +622,17 @@ pub struct GridRenderer {
     rows: RowIterator,
     cells: CellIterator,
     images: images::Images,
+    uri_buffer: HyperlinkBuffer,
+    style_cache: Vec<(ghostty_vt::style::Id, CellStyle)>,
     previous: Vec<Arc<GridRow>>,
+    previous_ids: Vec<RowId>,
+    previous_lookup: HashMap<RowId, Arc<GridRow>>,
     previous_cols: u16,
     previous_colors: Option<Colors>,
+    previous_screen: Option<Screen>,
+    previous_scrollbar: Option<(u64, u64, u64)>,
+    pre_dirty: Vec<bool>,
+    collect_pre_dirty: bool,
     scroll_state: Option<RenderState>,
 }
 
@@ -493,9 +643,17 @@ impl GridRenderer {
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
             images: images::Images::new()?,
+            uri_buffer: HyperlinkBuffer::new(),
+            style_cache: Vec::new(),
             previous: Vec::new(),
+            previous_ids: Vec::new(),
+            previous_lookup: HashMap::new(),
             previous_cols: 0,
             previous_colors: None,
+            previous_screen: None,
+            previous_scrollbar: None,
+            pre_dirty: Vec::new(),
+            collect_pre_dirty: false,
             scroll_state: None,
         })
     }
@@ -516,17 +674,24 @@ impl GridRenderer {
             return Ok(None);
         }
         let y = if direction < 0 { 0 } else { rows - 1 };
+        let colors = snapshot.colors()?;
+        let default_style = CellStyle::default_for(&colors);
         let mut iter = self.rows.update(&snapshot)?;
         for index in 0..=y {
             let Some(row) = iter.next() else {
                 return Ok(None);
             };
             if index == y {
+                let selection = row.selection()?.map(|s| (s.start_x, s.end_x));
                 return Ok(Some(Arc::new(GridRow::capture(
                     &mut self.cells,
+                    &mut self.uri_buffer,
+                    &mut self.style_cache,
                     row,
                     cols,
-                    &snapshot.colors()?,
+                    &colors,
+                    default_style,
+                    selection,
                     terminal,
                     y,
                 )?)));
@@ -535,53 +700,138 @@ impl GridRenderer {
         Ok(None)
     }
 
+    pub fn clear_cache(&mut self) {
+        self.previous.clear();
+        self.previous_ids.clear();
+        self.previous_lookup.clear();
+        self.previous_cols = 0;
+        self.previous_colors = None;
+        self.previous_screen = None;
+        self.previous_scrollbar = None;
+        self.pre_dirty.clear();
+        self.collect_pre_dirty = false;
+        self.images.clear_cache();
+    }
+
     pub fn capture(&mut self, terminal: &Terminal) -> Result<GridFrame> {
+        let screen = terminal.active_screen()?;
+        let scrollbar = terminal.scrollbar()?;
+        let scrollbar_key = (scrollbar.total, scrollbar.offset, scrollbar.len);
+        let want_pre_dirty = !self.previous.is_empty()
+            && self.previous_screen == Some(screen)
+            && (self.previous_scrollbar != Some(scrollbar_key) || self.collect_pre_dirty);
+        self.pre_dirty.clear();
+        if want_pre_dirty {
+            use ghostty_vt::terminal::{Point, PointCoordinate};
+            let rows_now = terminal.rows()?;
+            self.pre_dirty.reserve(usize::from(rows_now));
+            for y in 0..u32::from(rows_now) {
+                let dirty = terminal
+                    .grid_ref(Point::Viewport(PointCoordinate { x: 0, y }))?
+                    .row()?
+                    .is_dirty()?;
+                self.pre_dirty.push(dirty);
+            }
+        }
         let snapshot = self.state.update(terminal)?;
         let cols = snapshot.cols()?;
         let rows = snapshot.rows()?;
         let colors = snapshot.colors()?;
-        let rebuild = self.previous.len() != usize::from(rows)
-            || self.previous_cols != cols
-            || self.previous_colors.as_ref() != Some(&colors)
-            || snapshot.dirty()? == Dirty::Full;
+        let default_style = CellStyle::default_for(&colors);
+        let can_reuse = self.previous_cols == cols
+            && self.previous_screen == Some(screen)
+            && self.previous_colors.as_ref() == Some(&colors);
+        let dirty = snapshot.dirty()?;
+        let rebuild =
+            !can_reuse || self.previous.len() != usize::from(rows) || dirty == Dirty::Full;
+        self.collect_pre_dirty =
+            dirty == Dirty::Full && self.previous_scrollbar == Some(scrollbar_key) && can_reuse;
         let mut iter = self.rows.update(&snapshot)?;
         if rebuild {
-            let mut lines = Vec::with_capacity(rows.into());
-            while let Some(row) = iter.next() {
-                lines.push(Arc::new(GridRow::capture(
-                    &mut self.cells,
-                    row,
-                    cols,
-                    &colors,
-                    terminal,
-                    lines.len() as u16,
-                )?));
+            self.previous_lookup.clear();
+            let check_reuse = can_reuse && self.pre_dirty.len() == usize::from(rows);
+            if check_reuse {
+                for (id, row) in self.previous_ids.drain(..).zip(self.previous.drain(..)) {
+                    if !id.is_none() {
+                        self.previous_lookup.insert(id, row);
+                    }
+                }
+            } else {
+                self.previous_ids.clear();
+                self.previous.clear();
             }
+            let mut lines = Vec::with_capacity(rows.into());
+            let mut ids = Vec::with_capacity(rows.into());
+            while let Some(row) = iter.next() {
+                let y = lines.len();
+                let id = row.id()?;
+                let selection = row.selection()?.map(|s| (s.start_x, s.end_x));
+                let reused = if check_reuse
+                    && !id.is_none()
+                    && !self.pre_dirty[y]
+                    && let Some(cached) = self.previous_lookup.get(&id)
+                    && cached.selection == selection
+                {
+                    Some(Arc::clone(cached))
+                } else {
+                    None
+                };
+                let captured = match reused {
+                    Some(cached) => cached,
+                    None => Arc::new(GridRow::capture(
+                        &mut self.cells,
+                        &mut self.uri_buffer,
+                        &mut self.style_cache,
+                        row,
+                        cols,
+                        &colors,
+                        default_style,
+                        selection,
+                        terminal,
+                        y as u16,
+                    )?),
+                };
+                lines.push(captured);
+                ids.push(id);
+            }
+            self.previous_lookup.clear();
             self.previous = lines;
+            self.previous_ids = ids;
         } else {
             while let Some((y, row)) = iter.next_dirty() {
+                let selection = row.selection()?.map(|s| (s.start_x, s.end_x));
+                let id = row.id()?;
                 self.previous[usize::from(y)] = Arc::new(GridRow::capture(
                     &mut self.cells,
+                    &mut self.uri_buffer,
+                    &mut self.style_cache,
                     row,
                     cols,
                     &colors,
+                    default_style,
+                    selection,
                     terminal,
                     y,
                 )?);
+                self.previous_ids[usize::from(y)] = id;
             }
         }
         let cursor = snapshot.cursor()?;
         let mouse_motion = terminal.mode(Mode::ANY_MOUSE)?;
+        let alternate_screen = screen == Screen::Alternate;
         let frame = GridFrame {
-            scrollbar: terminal.scrollbar()?,
-            images: self.images.capture(terminal, &snapshot).unwrap_or_default(),
+            scrollbar,
+            images: self
+                .images
+                .capture(terminal, &snapshot, cols, rows, alternate_screen)
+                .unwrap_or_default(),
             overscan: None,
             scroll_fraction: 0.,
             find: FindMarks::default(),
             copy_rows: Default::default(),
             cols,
             rows,
-            lines: self.previous.clone().into(),
+            lines: Arc::from(self.previous.as_slice()),
             background: color(colors.background),
             foreground: color(colors.foreground),
             palette: std::array::from_fn(|i| color(colors.palette[i])),
@@ -596,13 +846,14 @@ impl GridRenderer {
             mouse_reporting: terminal.is_mouse_tracking()?,
             mouse_motion,
             mouse_drag: mouse_motion || terminal.mode(Mode::BUTTON_MOUSE)?,
-            alternate_screen: terminal.active_screen()? == Screen::Alternate,
-            alternate_scroll: terminal.active_screen()? == Screen::Alternate
-                && terminal.mode(Mode::ALT_SCROLL)?,
+            alternate_screen,
+            alternate_scroll: alternate_screen && terminal.mode(Mode::ALT_SCROLL)?,
         };
         snapshot.clean()?;
         self.previous_colors = Some(colors);
         self.previous_cols = cols;
+        self.previous_screen = Some(screen);
+        self.previous_scrollbar = Some(scrollbar_key);
         Ok(frame)
     }
 }
@@ -673,6 +924,13 @@ impl FindMarks {
 }
 
 impl GridFrame {
+    pub(crate) fn for_saved_screen(&self) -> Self {
+        Self {
+            images: images::ImageFrame::default(),
+            ..self.clone()
+        }
+    }
+
     pub(super) fn at_live_edge(&self) -> bool {
         self.scrollbar.offset >= self.scrollbar.total.saturating_sub(self.scrollbar.len)
     }
@@ -1085,150 +1343,188 @@ impl GridFrame {
             let after = self.overscan.as_ref().filter(|_| self.scroll_fraction > 0.);
             let font_revision = window.text_system().font_database_revision();
             let mut faces = [None, None, None, None];
-            for (backgrounds, glyphs) in [(true, false), (false, true)] {
-                if !backgrounds {
-                    self.images
-                        .paint(ImageLayer::BelowText, image_origin, metrics, window);
+            let has_find = !self.find.visible.is_empty() || self.find.selected.is_some();
+            let device_cursor_color = device(self.cursor_color);
+            let device_selection_bg = device(selection_bg);
+            let device_selection_fg = device(selection_fg);
+            let block_cursor = self
+                .cursor
+                .filter(|_| cursor_visible && cursor_style == CursorVisualStyle::Block);
+            struct PaintRow<'a> {
+                row: &'a GridRow,
+                y: i32,
+                row_number: u16,
+                cursor_on_row: bool,
+                row_has_marks: bool,
+                copied: Option<(GridPoint, GridPoint)>,
+            }
+            impl PaintRow<'_> {
+                fn selected_at(
+                    &self,
+                    p: GridPoint,
+                    selection: Option<(GridPoint, GridPoint)>,
+                ) -> bool {
+                    self.row
+                        .selection
+                        .is_some_and(|(a, b)| (a..=b).contains(&p.col))
+                        || selection.is_some_and(|(a, b)| (a..=b).contains(&p))
+                        || self.copied.is_some_and(|(a, b)| (a..=b).contains(&p))
                 }
-                for (index, row) in before
+
+                fn columns(
+                    &self,
+                    visible_cols: usize,
+                    full_row: bool,
+                    block_cursor: Option<GridPoint>,
+                    has_marks: bool,
+                ) -> usize {
+                    let mut columns = self.row.cells.len().min(visible_cols);
+                    if !full_row && !has_marks && self.row.selection.is_none() {
+                        let cursor_end = block_cursor
+                            .filter(|p| i32::from(p.row) == self.y)
+                            .map_or(0, |p| usize::from(p.col) + 1);
+                        columns = columns.min(self.row.painted_columns.max(cursor_end));
+                    }
+                    columns
+                }
+            }
+            let paint_rows = || {
+                before
                     .into_iter()
                     .chain(self.lines.iter().take(visible_rows))
                     .chain(after)
                     .enumerate()
-                {
-                    let y = index as i32 - i32::from(before.is_some());
-                    if backgrounds
-                        && !translucent
-                        && !has_marks
-                        && row.selection.is_none()
-                        && !row.has_background
-                        && !(cursor_visible
-                            && cursor_style == CursorVisualStyle::Block
-                            && self.cursor.is_some_and(|cursor| i32::from(cursor.row) == y))
-                    {
+                    .map(|(index, row)| {
+                        let y = index as i32 - i32::from(before.is_some());
+                        let row_number = u16::try_from(y).unwrap_or(u16::MAX);
+                        let cursor_on_row = block_at_cell
+                            && self.cursor.is_some_and(|cursor| i32::from(cursor.row) == y);
+                        let row_has_marks = has_marks || row.selection.is_some() || cursor_on_row;
+                        let copied = if self.copy_rows.is_empty() {
+                            None
+                        } else {
+                            self.copy_rows
+                                .binary_search_by_key(&row_number, |(a, _)| a.row)
+                                .ok()
+                                .map(|index| self.copy_rows[index])
+                        };
+                        PaintRow {
+                            row,
+                            y,
+                            row_number,
+                            cursor_on_row,
+                            row_has_marks,
+                            copied,
+                        }
+                    })
+            };
+
+            // Pass 1: cell backgrounds. Merge contiguous cells by background attributes only so
+            // foreground syntax highlighting never fragments background quads.
+            window.paint_layer(viewport, |window| {
+                for entry in paint_rows() {
+                    let row = entry.row;
+                    if !translucent && !entry.row_has_marks && !row.has_background {
                         continue;
                     }
-                    let mut columns = row.cells.len().min(visible_cols);
-                    if (!backgrounds || !translucent) && !has_marks && row.selection.is_none() {
-                        let cursor_end = self
-                            .cursor
-                            .filter(|p| {
-                                cursor_visible
-                                    && cursor_style == CursorVisualStyle::Block
-                                    && i32::from(p.row) == y
-                            })
-                            .map_or(0, |p| usize::from(p.col) + 1);
-                        columns = columns.min(row.painted_columns.max(cursor_end));
+                    let columns = entry.columns(visible_cols, translucent, block_cursor, has_marks);
+                    if columns == 0 {
+                        continue;
                     }
-                    let mut shapes = None;
-                    let row_number = u16::try_from(y).unwrap_or(u16::MAX);
-                    let copied = self
-                        .copy_rows
-                        .binary_search_by_key(&row_number, |(a, _)| a.row)
-                        .ok()
-                        .map(|index| self.copy_rows[index]);
-                    let selected_at = |p: GridPoint| {
-                        row.selection.is_some_and(|(a, b)| (a..=b).contains(&p.col))
-                            || selection.is_some_and(|(a, b)| (a..=b).contains(&p))
-                            || copied.is_some_and(|(a, b)| (a..=b).contains(&p))
-                    };
-                    let style_at = |col: usize| {
+                    let row_y = bounds.origin.y + metrics.height * entry.y as f32;
+                    if translucent && !entry.row_has_marks && !row.has_background {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(bounds.origin.x, row_y),
+                                size(metrics.width * columns, metrics.height),
+                            ),
+                            gpui::rgba((background << 8) | u32::from(background_alpha)),
+                        ));
+                        continue;
+                    }
+                    let row_number = entry.row_number;
+                    let bg_at = |col: usize| {
                         let p = GridPoint {
                             col: col as u16,
                             row: row_number,
                         };
-                        let mut style = row.cells[col].style;
+                        let raw_bg = row.cells[col].style.background;
+                        let mut bg = device(raw_bg);
                         let mut cell_alpha = background_alpha;
-                        if bright && let Some(color) = style.bright_fg {
-                            style.foreground = color;
-                        }
-                        style.bold &= bold;
-                        style.italic &= italic;
-                        if prefer_palette && style.extended_fg {
-                            style.foreground = colors::nearest(style.foreground, &self.palette);
-                        }
-                        if contrast {
-                            style.foreground =
-                                colors::contrasting(style.foreground, style.background);
-                        }
-                        if selected_at(p) {
-                            cell_alpha = 255;
-                            style.selected = true;
-                            style.background = if let Some(progress) = overlay.copy_flash {
-                                let distance =
-                                    (col as f32 / f32::from(self.cols.max(1)) - progress).abs();
-                                colors::blend(
-                                    selection_bg,
-                                    selection_fg,
-                                    (1. - distance * 4.).clamp(0., 1.) * 0.55,
-                                )
-                            } else {
-                                selection_bg
-                            };
-                            style.foreground = selection_fg;
-                        } else if let Some(background) = self.find.color_at(p) {
-                            cell_alpha = 255;
-                            style.background = background;
-                            style.foreground = 0x191919;
-                        }
-                        if block_at_cell && self.cursor == Some(p) {
-                            cell_alpha = 255;
-                            style.foreground = if using_local_theme {
-                                overlay.theme.cursor_text()
-                            } else {
-                                style.background
-                            };
-                            style.background = self.cursor_color;
-                            if style.foreground == style.background {
-                                // Keep the glyph legible when the cell and the configured cursor share a color.
-                                style.foreground = if Hsla::from(rgb(style.background)).l > 0.5 {
-                                    0
+                        let mut is_selected = false;
+                        let is_cursor = entry.cursor_on_row && self.cursor == Some(p);
+                        if entry.row_has_marks {
+                            if entry.selected_at(p, selection) {
+                                cell_alpha = 255;
+                                is_selected = true;
+                                bg = if let Some(progress) = overlay.copy_flash {
+                                    let distance =
+                                        (col as f32 / f32::from(self.cols.max(1)) - progress).abs();
+                                    device(colors::blend(
+                                        selection_bg,
+                                        selection_fg,
+                                        (1. - distance * 4.).clamp(0., 1.) * 0.55,
+                                    ))
                                 } else {
-                                    0xffffff
+                                    device_selection_bg
                                 };
+                            } else if has_find && let Some(found) = self.find.color_at(p) {
+                                cell_alpha = 255;
+                                bg = device(found);
+                            }
+                            if is_cursor {
+                                cell_alpha = 255;
+                                bg = device_cursor_color;
                             }
                         }
-                        style.foreground = device(style.foreground);
-                        style.background = device(style.background);
-                        style.underline_color = style.underline_color.map(device);
-                        let cell_background = if translucent && rounded && style.selected {
-                            device(row.cells[col].style.background)
+                        let cell_background = if translucent && rounded && is_selected {
+                            device(raw_bg)
                         } else {
                             0
                         };
-                        (style, cell_alpha, cell_background)
+                        (bg, cell_alpha, is_selected, is_cursor, cell_background)
                     };
                     let mut col = 0;
-                    let mut next_style = None;
+                    let mut next_bg = None;
                     while col < columns {
                         let cell = &row.cells[col];
                         if cell.wide == CellWide::SpacerTail {
                             col += 1;
                             continue;
                         }
-                        let p = GridPoint {
-                            row: row_number,
-                            col: col as u16,
-                        };
                         let mut span = if cell.wide == CellWide::Wide { 2 } else { 1 };
-                        let (style, cell_alpha, cell_background) =
-                            next_style.take().unwrap_or_else(|| style_at(col));
-                        let ascii = row.single_ascii(col);
-                        if ascii && (metrics.monospaced || ligatures) {
-                            while col + span < columns && row.single_ascii(col + span) {
-                                let next = style_at(col + span);
-                                if next != (style, cell_alpha, cell_background) {
-                                    next_style = Some(next);
+                        let current = next_bg.take().unwrap_or_else(|| bg_at(col));
+                        let (bg, cell_alpha, is_selected, is_cursor, cell_background) = current;
+                        let can_merge =
+                            !is_cursor && !(is_selected && overlay.copy_flash.is_some());
+                        if can_merge {
+                            while col + span < columns {
+                                let next_cell = &row.cells[col + span];
+                                if next_cell.wide == CellWide::SpacerTail {
+                                    span += 1;
+                                    continue;
+                                }
+                                let next = bg_at(col + span);
+                                if next != current {
+                                    next_bg = Some(next);
                                     break;
                                 }
-                                span += 1;
+                                span += if next_cell.wide == CellWide::Wide {
+                                    2
+                                } else {
+                                    1
+                                };
                             }
                         }
-                        let mut rect = metrics.cell_bounds(bounds, GridPoint { row: 0, ..p });
-                        rect.origin.y += metrics.height * y as f32;
-                        rect.size.width = metrics.width * span;
-                        if backgrounds && (translucent || style.background != background) {
-                            if translucent && rounded && style.selected {
+                        if translucent || bg != background {
+                            let rect = Bounds::new(
+                                point(
+                                    bounds.origin.x + metrics.width * f32::from(col as u16),
+                                    row_y,
+                                ),
+                                size(metrics.width * span, metrics.height),
+                            );
+                            if translucent && rounded && is_selected {
                                 window.paint_quad(fill(
                                     rect,
                                     gpui::rgba(
@@ -1236,30 +1532,35 @@ impl GridFrame {
                                     ),
                                 ));
                             }
-                            let mut quad = fill(
-                                rect,
-                                gpui::rgba((style.background << 8) | u32::from(cell_alpha)),
-                            );
-                            if block_at_cell
-                                && self.cursor == Some(p)
-                                && overlay.config.cursor_rounded
-                            {
+                            let mut quad =
+                                fill(rect, gpui::rgba((bg << 8) | u32::from(cell_alpha)));
+                            if is_cursor && overlay.config.cursor_rounded {
                                 quad.corner_radii = px(2.).into();
-                            } else if rounded && style.selected {
+                            } else if rounded && is_selected {
+                                let p = GridPoint {
+                                    row: row_number,
+                                    col: col as u16,
+                                };
                                 let left = if col == 0
-                                    || !selected_at(GridPoint {
-                                        col: (col - 1) as u16,
-                                        ..p
-                                    }) {
+                                    || !entry.selected_at(
+                                        GridPoint {
+                                            col: (col - 1) as u16,
+                                            ..p
+                                        },
+                                        selection,
+                                    ) {
                                     px(3.)
                                 } else {
                                     px(0.)
                                 };
                                 let right = if col + span >= columns
-                                    || !selected_at(GridPoint {
-                                        col: (col + span) as u16,
-                                        ..p
-                                    }) {
+                                    || !entry.selected_at(
+                                        GridPoint {
+                                            col: (col + span) as u16,
+                                            ..p
+                                        },
+                                        selection,
+                                    ) {
                                     px(3.)
                                 } else {
                                     px(0.)
@@ -1273,185 +1574,287 @@ impl GridFrame {
                             }
                             window.paint_quad(quad);
                         }
-                        let end = (col + span).min(row.cells.len());
-                        if glyphs && !style.hidden {
-                            let text = row.text_at(col..end);
-                            style.paint_underline(rect, metrics, window);
-                            if style.overline {
-                                window.paint_quad(fill(
-                                    Bounds::new(rect.origin, size(rect.size.width, px(1.))),
-                                    rgb(style.foreground),
-                                ));
+                        col = (col + span).min(row.cells.len());
+                    }
+                }
+            });
+
+            self.images
+                .paint(ImageLayer::BelowText, image_origin, metrics, window);
+
+            // Pass 2: glyphs, underlines, overlines, and block-drawing graphics.
+            window.with_glyph_rasterization(antialias, false, |window| {
+                window.paint_layer(viewport, |window| {
+                    for entry in paint_rows() {
+                        let row = entry.row;
+                        let columns = entry.columns(visible_cols, false, block_cursor, has_marks);
+                        if columns == 0 {
+                            continue;
+                        }
+                        let mut shapes = None;
+                        let row_number = entry.row_number;
+                        let row_has_marks = entry.row_has_marks;
+                        let cursor_on_row = entry.cursor_on_row;
+                        let y = entry.y;
+                        let resolve_base = |raw: CellStyle| {
+                            let mut style = raw;
+                            if bright && let Some(color) = style.bright_fg {
+                                style.foreground = color;
                             }
-                            let all_spaces = text.bytes().all(|byte| byte == b' ');
-                            if all_spaces && style.underline == Underline::None && !style.strike {
-                                col = end;
+                            style.bold &= bold;
+                            style.italic &= italic;
+                            if prefer_palette && style.extended_fg {
+                                style.foreground = colors::nearest(style.foreground, &self.palette);
+                            }
+                            if contrast {
+                                style.foreground =
+                                    colors::contrasting(style.foreground, style.background);
+                            }
+                            style.foreground = device(style.foreground);
+                            style.background = device(style.background);
+                            style.underline_color = style.underline_color.map(device);
+                            style
+                        };
+                        let mut last_raw_style: Option<(CellStyle, CellStyle)> = None;
+                        let mut style_at = |col: usize| {
+                            let raw = row.cells[col].style;
+                            if !row_has_marks {
+                                if let Some((prev_raw, resolved)) = last_raw_style
+                                    && prev_raw == raw
+                                {
+                                    return resolved;
+                                }
+                                let resolved = resolve_base(raw);
+                                last_raw_style = Some((raw, resolved));
+                                return resolved;
+                            }
+                            let p = GridPoint {
+                                col: col as u16,
+                                row: row_number,
+                            };
+                            let mut style = resolve_base(raw);
+                            if entry.selected_at(p, selection) {
+                                style.selected = true;
+                                style.background = device_selection_bg;
+                                style.foreground = device_selection_fg;
+                            } else if has_find && let Some(found) = self.find.color_at(p) {
+                                style.background = device(found);
+                                style.foreground = device(0x191919);
+                            }
+                            if cursor_on_row && self.cursor == Some(p) {
+                                let mut fg = if using_local_theme {
+                                    device(overlay.theme.cursor_text())
+                                } else {
+                                    style.background
+                                };
+                                let bg = device_cursor_color;
+                                if fg == bg {
+                                    // Keep the glyph legible when the cell and the configured cursor share a color.
+                                    fg = if Hsla::from(rgb(bg)).l > 0.5 {
+                                        0
+                                    } else {
+                                        0xffffff
+                                    };
+                                }
+                                style.foreground = fg;
+                                style.background = bg;
+                            }
+                            style
+                        };
+                        let row_y = bounds.origin.y + metrics.height * y as f32;
+                        let mut col = 0;
+                        let mut next_style = None;
+                        while col < columns {
+                            let cell = &row.cells[col];
+                            if cell.wide == CellWide::SpacerTail {
+                                col += 1;
                                 continue;
                             }
-                            if ascii
-                                && metrics.monospaced
-                                && !ligatures
-                                && style.underline == Underline::None
-                                && !style.strike
-                                && !(synthesize && (style.bold || style.italic))
-                            {
-                                let index = usize::from(style.bold) + usize::from(style.italic) * 2;
-                                let (face, glyphs, baseline) =
-                                    faces[index].get_or_insert_with(|| {
-                                        let system = window.text_system();
-                                        let font = overlay.config.face(
-                                            overlay.font,
-                                            style.bold,
-                                            style.italic,
-                                        );
-                                        let face = system.resolve_font(&font);
-                                        let size = px(metrics.font_size);
-                                        let baseline =
-                                            system.baseline_offset(face, size, metrics.height);
-                                        (face, system.ascii_glyphs(face), baseline)
-                                    });
-                                if text.bytes().all(|byte| {
-                                    (32..=127).contains(&byte)
-                                        && glyphs[usize::from(byte - 32)].is_some()
-                                }) {
-                                    let color = Hsla::from(rgb(style.foreground));
-                                    window.with_content_mask(
-                                        Some(ContentMask { bounds: rect }),
-                                        |window| {
-                                            window.with_glyph_rasterization(
-                                                antialias,
-                                                false,
-                                                |window| {
-                                                    window.paint_layer(rect, |window| {
-                                                        for (index, byte) in
-                                                            text.bytes().enumerate()
-                                                        {
-                                                            if byte != b' '
-                                                                && let Some(glyph) =
-                                                                    glyphs[usize::from(byte - 32)]
-                                                            {
-                                                                let origin = point(
-                                                                    rect.origin.x
-                                                                        + metrics.width * index,
-                                                                    rect.origin.y + *baseline,
-                                                                );
-                                                                let _ = window.paint_glyph(
-                                                                    origin,
-                                                                    *face,
-                                                                    glyph,
-                                                                    px(metrics.font_size),
-                                                                    color,
-                                                                );
-                                                            }
-                                                        }
-                                                    });
-                                                },
-                                            );
-                                        },
-                                    );
+                            let mut span = if cell.wide == CellWide::Wide { 2 } else { 1 };
+                            let style = next_style.take().unwrap_or_else(|| style_at(col));
+                            let ascii = row.single_ascii(col);
+                            if ascii && (metrics.monospaced || ligatures) {
+                                while col + span < columns && row.single_ascii(col + span) {
+                                    let next = style_at(col + span);
+                                    if next != style {
+                                        next_style = Some(next);
+                                        break;
+                                    }
+                                    span += 1;
+                                }
+                            }
+                            let end = (col + span).min(row.cells.len());
+                            if !style.hidden {
+                                let rect = Bounds::new(
+                                    point(
+                                        bounds.origin.x + metrics.width * f32::from(col as u16),
+                                        row_y,
+                                    ),
+                                    size(metrics.width * span, metrics.height),
+                                );
+                                let text = row.text_at(col..end);
+                                style.paint_underline(rect, metrics, window);
+                                if style.overline {
+                                    window.paint_quad(fill(
+                                        Bounds::new(rect.origin, size(rect.size.width, px(1.))),
+                                        rgb(style.foreground),
+                                    ));
+                                }
+                                let all_spaces = text.bytes().all(|byte| byte == b' ');
+                                if all_spaces && style.underline == Underline::None && !style.strike
+                                {
                                     col = end;
                                     continue;
                                 }
-                            }
-                            let graphic = if !ascii
-                                && span == 1
-                                && style.underline == Underline::None
-                                && !style.strike
-                            {
-                                graphics::solid_glyph(text, rect, metrics.font_size, scale)
-                            } else {
-                                None
-                            };
-                            if let Some(shape) = graphic {
-                                window.paint_quad(fill(shape, rgb(style.foreground)));
-                            } else if !text.is_empty() {
-                                let shapes = shapes.get_or_insert_with(|| {
-                                    let mut shapes =
-                                        row.shapes.lock().unwrap_or_else(|e| e.into_inner());
-                                    if shapes.font.as_ref() != Some(overlay.font)
-                                        || shapes.metrics != Some(metrics)
-                                        || shapes.synthesize != synthesize
-                                        || shapes.face_overrides != overlay.config.face_overrides
-                                        || shapes.font_revision != font_revision
-                                    {
-                                        shapes.font = Some(overlay.font.clone());
-                                        shapes.metrics = Some(metrics);
-                                        shapes.synthesize = synthesize;
-                                        shapes.font_revision = font_revision;
-                                        shapes.face_overrides = overlay.config.face_overrides;
+                                if ascii
+                                    && metrics.monospaced
+                                    && !ligatures
+                                    && style.underline == Underline::None
+                                    && !style.strike
+                                    && !(synthesize && (style.bold || style.italic))
+                                {
+                                    let index =
+                                        usize::from(style.bold) + usize::from(style.italic) * 2;
+                                    let (face, glyphs, baseline) =
+                                        faces[index].get_or_insert_with(|| {
+                                            let system = window.text_system();
+                                            let font = overlay.config.face(
+                                                overlay.font,
+                                                style.bold,
+                                                style.italic,
+                                            );
+                                            let face = system.resolve_font(&font);
+                                            let size = px(metrics.font_size);
+                                            let baseline =
+                                                system.baseline_offset(face, size, metrics.height);
+                                            (face, system.ascii_glyphs(face), baseline)
+                                        });
+                                    if text.bytes().all(|byte| {
+                                        (32..=127).contains(&byte)
+                                            && glyphs[usize::from(byte - 32)].is_some()
+                                    }) {
+                                        let _ = window.paint_ascii_run(
+                                            rect.origin,
+                                            rect,
+                                            metrics.width,
+                                            *baseline,
+                                            *face,
+                                            glyphs,
+                                            px(metrics.font_size),
+                                            Hsla::from(rgb(style.foreground)),
+                                            text.as_bytes(),
+                                        );
+                                        col = end;
+                                        continue;
+                                    }
+                                }
+                                let graphic = if !ascii
+                                    && span == 1
+                                    && style.underline == Underline::None
+                                    && !style.strike
+                                {
+                                    graphics::solid_glyph(text, rect, metrics.font_size, scale)
+                                } else {
+                                    None
+                                };
+                                if let Some(shape) = graphic {
+                                    window.paint_quad(fill(shape, rgb(style.foreground)));
+                                } else if !text.is_empty() {
+                                    let shapes = shapes.get_or_insert_with(|| {
+                                        let mut shapes =
+                                            row.shapes.lock().unwrap_or_else(|e| e.into_inner());
+                                        if shapes.font.as_ref() != Some(overlay.font)
+                                            || shapes.metrics != Some(metrics)
+                                            || shapes.synthesize != synthesize
+                                            || shapes.face_overrides
+                                                != overlay.config.face_overrides
+                                            || shapes.font_revision != font_revision
+                                        {
+                                            shapes.font = Some(overlay.font.clone());
+                                            shapes.metrics = Some(metrics);
+                                            shapes.synthesize = synthesize;
+                                            shapes.font_revision = font_revision;
+                                            shapes.face_overrides = overlay.config.face_overrides;
+                                            shapes.runs.clear();
+                                        }
+                                        shapes
+                                    });
+                                    let shaping = ShapingStyle::from(style);
+                                    let key = (col, end, shaping);
+                                    if shapes.runs.len() >= 512 && !shapes.runs.contains_key(&key) {
                                         shapes.runs.clear();
                                     }
-                                    shapes
-                                });
-                                let shaping = ShapingStyle::from(style);
-                                let key = (col, end, shaping);
-                                if shapes.runs.len() >= 512 && !shapes.runs.contains_key(&key) {
-                                    shapes.runs.clear();
-                                }
-                                let (line, faux_italic, faux_bold) =
-                                    shapes.runs.entry(key).or_insert_with(|| {
-                                        let mut run =
-                                            shaping.run(text.len(), overlay.font, overlay.config);
-                                        if !ascii && let Some(fallbacks) = &overlay.font.fallbacks {
-                                            let system = window.text_system();
-                                            let covered = |font: &Font| {
-                                                let face = system.resolve_font(font);
-                                                text.chars()
-                                                    .filter(|c| {
-                                                        *c != '\u{fe0f}' && *c != '\u{200d}'
-                                                    })
-                                                    .all(|c| {
-                                                        system
-                                                            .advance(face, px(metrics.font_size), c)
-                                                            .is_ok()
-                                                    })
-                                            };
-                                            if !covered(&run.font) {
-                                                for family in fallbacks.0.iter() {
-                                                    if family == settings::SYMBOLS
-                                                        && text.contains('\u{fe0f}')
-                                                    {
-                                                        continue;
-                                                    }
-                                                    let mut candidate = run.font.clone();
-                                                    candidate.family = family.clone().into();
-                                                    if covered(&candidate) {
-                                                        run.font = candidate;
-                                                        break;
+                                    let (line, faux_italic, faux_bold) =
+                                        shapes.runs.entry(key).or_insert_with(|| {
+                                            let mut run = shaping.run(
+                                                text.len(),
+                                                overlay.font,
+                                                overlay.config,
+                                            );
+                                            if !ascii
+                                                && let Some(fallbacks) = &overlay.font.fallbacks
+                                            {
+                                                let system = window.text_system();
+                                                let covered = |font: &Font| {
+                                                    let face = system.resolve_font(font);
+                                                    text.chars()
+                                                        .filter(|c| {
+                                                            *c != '\u{fe0f}' && *c != '\u{200d}'
+                                                        })
+                                                        .all(|c| {
+                                                            system
+                                                                .advance(
+                                                                    face,
+                                                                    px(metrics.font_size),
+                                                                    c,
+                                                                )
+                                                                .is_ok()
+                                                        })
+                                                };
+                                                if !covered(&run.font) {
+                                                    for family in fallbacks.0.iter() {
+                                                        if family == settings::SYMBOLS
+                                                            && text.contains('\u{fe0f}')
+                                                        {
+                                                            continue;
+                                                        }
+                                                        let mut candidate = run.font.clone();
+                                                        candidate.family = family.clone().into();
+                                                        if covered(&candidate) {
+                                                            run.font = candidate;
+                                                            break;
+                                                        }
                                                     }
                                                 }
                                             }
-                                        }
-                                        let system = window.text_system();
-                                        let face = (synthesize && (shaping.italic || shaping.bold))
-                                            .then(|| system.resolve_font(&run.font));
-                                        let faux_italic = shaping.italic
-                                            && face.is_some_and(|face| {
-                                                let mut normal = run.font.clone();
-                                                normal.style = gpui::FontStyle::Normal;
-                                                system.resolve_font(&normal) == face
-                                            });
-                                        let faux_bold = shaping.bold
-                                            && face.is_some_and(|face| {
-                                                let mut normal = run.font.clone();
-                                                normal.weight = gpui::FontWeight::NORMAL;
-                                                system.resolve_font(&normal) == face
-                                            });
-                                        let line = system.shape_line(
-                                            text.to_owned().into(),
-                                            px(metrics.font_size),
-                                            &[run],
-                                            ascii.then_some(metrics.width),
-                                        );
-                                        (line, faux_italic, faux_bold)
-                                    });
-                                window.with_content_mask(
-                                    Some(ContentMask { bounds: rect }),
-                                    |window| {
-                                        window.with_glyph_rasterization(
-                                            antialias,
-                                            *faux_italic,
-                                            |window| {
+                                            let system = window.text_system();
+                                            let face = (synthesize
+                                                && (shaping.italic || shaping.bold))
+                                                .then(|| system.resolve_font(&run.font));
+                                            let faux_italic = shaping.italic
+                                                && face.is_some_and(|face| {
+                                                    let mut normal = run.font.clone();
+                                                    normal.style = gpui::FontStyle::Normal;
+                                                    system.resolve_font(&normal) == face
+                                                });
+                                            let faux_bold = shaping.bold
+                                                && face.is_some_and(|face| {
+                                                    let mut normal = run.font.clone();
+                                                    normal.weight = gpui::FontWeight::NORMAL;
+                                                    system.resolve_font(&normal) == face
+                                                });
+                                            let line = system.shape_line(
+                                                text.to_owned().into(),
+                                                px(metrics.font_size),
+                                                &[run],
+                                                ascii.then_some(metrics.width),
+                                            );
+                                            (line, faux_italic, faux_bold)
+                                        });
+                                    window.with_content_mask(
+                                        Some(ContentMask { bounds: rect }),
+                                        |window| {
+                                            let mut paint_shaped = |window: &mut Window| {
                                                 let _ = line.paint(
                                                     rect.origin,
                                                     metrics.height,
@@ -1470,16 +1873,25 @@ impl GridFrame {
                                                         cx,
                                                     );
                                                 }
-                                            },
-                                        );
-                                    },
-                                );
+                                            };
+                                            if *faux_italic {
+                                                window.with_glyph_rasterization(
+                                                    antialias,
+                                                    true,
+                                                    paint_shaped,
+                                                );
+                                            } else {
+                                                paint_shaped(window);
+                                            }
+                                        },
+                                    );
+                                }
                             }
+                            col = end;
                         }
-                        col = end;
                     }
-                }
-            }
+                });
+            });
             self.images
                 .paint(ImageLayer::AboveText, image_origin, metrics, window);
             if let Some(pos) = self.cursor
@@ -1744,6 +2156,107 @@ mod tests {
                 samples[samples.len() * 95 / 100]
             );
         }
+        // Scrolling one line on a full styled screen should reuse the shifted rows.
+        let mut term = Terminal::new(Options {
+            cols: 160,
+            rows: 52,
+            ..Default::default()
+        })?;
+        let mut renderer = GridRenderer::new()?;
+        for y in 0..52 {
+            term.vt_write(format!("{styled}{y:02}\r\n").as_bytes());
+        }
+        renderer.capture(&term)?;
+        let mut samples = Vec::with_capacity(650);
+        for i in 0..674 {
+            term.vt_write(format!("{styled}{i:04}\r\n").as_bytes());
+            let start = Instant::now();
+            black_box(renderer.capture(&term)?);
+            if i >= 24 {
+                samples.push(start.elapsed());
+            }
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "scroll 1 SGR row, 160x52, n={}, median {:?}, p95 {:?}",
+            samples.len(),
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scroll_reuses_unchanged_rows_and_rebuilds_on_color_or_selection_changes() -> Result<()> {
+        let mut term = Terminal::new(Options {
+            cols: 20,
+            rows: 4,
+            ..Default::default()
+        })?;
+        let mut renderer = GridRenderer::new()?;
+        term.vt_write(b"line0\r\nline1\r\nline2\r\nline3");
+        let first = renderer.capture(&term)?;
+        term.vt_write(b"\r\nline4");
+        let scrolled = renderer.capture(&term)?;
+        assert_eq!(scrolled.lines[0].text.trim_end(), "line1");
+        assert_eq!(scrolled.lines[1].text.trim_end(), "line2");
+        assert_eq!(scrolled.lines[2].text.trim_end(), "line3");
+        assert_eq!(scrolled.lines[3].text.trim_end(), "line4");
+        assert!(Arc::ptr_eq(&first.lines[1], &scrolled.lines[0]));
+        assert!(Arc::ptr_eq(&first.lines[2], &scrolled.lines[1]));
+        // Modifying a row and scrolling in the same batch must rebuild the edited row.
+        term.vt_write(b"\x1b[2;1HEDIT\x1b[4;1H\r\nline5");
+        let edited_and_scrolled = renderer.capture(&term)?;
+        assert_eq!(edited_and_scrolled.lines[0].text.trim_end(), "EDIT2");
+        assert!(!Arc::ptr_eq(
+            &scrolled.lines[1],
+            &edited_and_scrolled.lines[0]
+        ));
+        assert!(Arc::ptr_eq(
+            &scrolled.lines[2],
+            &edited_and_scrolled.lines[1]
+        ));
+        // Viewport scrollback should also reuse unchanged rows.
+        term.scroll_viewport(ScrollViewport::Top);
+        let top = renderer.capture(&term)?;
+        assert_eq!(top.lines[0].text.trim_end(), "line0");
+        assert!(Arc::ptr_eq(&edited_and_scrolled.lines[0], &top.lines[2]));
+        assert!(Arc::ptr_eq(&edited_and_scrolled.lines[1], &top.lines[3]));
+        // Alternate screen switch must not reuse primary screen rows even when RowIds overlap.
+        term.scroll_viewport(ScrollViewport::Bottom);
+        let bottom = renderer.capture(&term)?;
+        term.vt_write(b"\x1b[?1049h\x1b[HALT0");
+        let alt = renderer.capture(&term)?;
+        assert_eq!(alt.lines[0].text.trim_end(), "ALT0");
+        term.vt_write(b"\x1b[?1049l");
+        let back = renderer.capture(&term)?;
+        assert_eq!(
+            back.lines[0].text.trim_end(),
+            bottom.lines[0].text.trim_end()
+        );
+        assert!(!Arc::ptr_eq(&alt.lines[0], &back.lines[0]));
+        // Changing selection or palette colors must not reuse stale rows.
+        term.vt_write(b"\x1b[2;1H\x1b[31mRED\x1b[0m");
+        let red = renderer.capture(&term)?;
+        let before_red = red.lines[1].cells[0].style.foreground;
+        let mut palette = term.default_color_palette()?;
+        palette.set(
+            ghostty_vt::style::PaletteIndex(1),
+            RgbColor {
+                r: 0x11,
+                g: 0x22,
+                b: 0x33,
+            },
+        );
+        term.set_default_color_palette(Some(palette))?;
+        let recolored = renderer.capture(&term)?;
+        assert!(!Arc::ptr_eq(&red.lines[1], &recolored.lines[1]));
+        assert_ne!(before_red, 0x112233);
+        assert_eq!(recolored.lines[1].cells[0].style.foreground, 0x112233);
+        crate::terminal::copy_mode::select_all(&term)?;
+        let selected = renderer.capture(&term)?;
+        assert!(!Arc::ptr_eq(&recolored.lines[1], &selected.lines[1]));
+        assert!(selected.lines[1].selection.is_some());
         Ok(())
     }
 
@@ -1782,6 +2295,42 @@ mod tests {
         assert_eq!(frame.lines[0].painted_columns, 4);
         assert_eq!(frame.lines[1].text_at(1..3), "e\u{301}z");
         assert_eq!(frame.lines[1].links, [(1..3, "https://example.org".into())]);
+        Ok(())
+    }
+
+    #[test]
+    fn hyperlink_runs_keep_distinct_targets_gaps_and_old_frames() -> Result<()> {
+        let mut term = Terminal::new(Options {
+            cols: 18,
+            rows: 2,
+            ..Default::default()
+        })?;
+        let mut renderer = GridRenderer::new()?;
+        let prefix = format!("https://example.org/{}", "x".repeat(520));
+        let a = format!("{prefix}a");
+        let b = format!("{prefix}b");
+        let link = |uri: &str, label: &str| format!("\x1b]8;;{uri}\x1b\\{label}\x1b]8;;\x1b\\");
+        term.vt_write(
+            format!(
+                "{}{}{} {}",
+                link(&a, "ab"),
+                link(&b, "cd"),
+                link(&b, "ef"),
+                link(&b, "gh")
+            )
+            .as_bytes(),
+        );
+        let frame = renderer.capture(&term)?;
+        assert_eq!(
+            frame.lines[0].links,
+            [(0..2, a), (2..6, b.clone()), (7..9, b.clone())]
+        );
+        let saved = frame.for_saved_screen();
+        assert!(Arc::ptr_eq(&frame.lines, &saved.lines));
+        term.vt_write(b"\r\x1b[2K");
+        let cleared = renderer.capture(&term)?;
+        assert!(cleared.lines[0].links.is_empty());
+        assert_eq!(saved.links_at(GridPoint { row: 0, col: 5 }), [b]);
         Ok(())
     }
 

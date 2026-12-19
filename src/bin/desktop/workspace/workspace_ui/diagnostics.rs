@@ -131,7 +131,7 @@ impl WorkspaceUi {
             endpoint.is_some(),
             self.connection.identity.read_only,
             cx.compositor_name(),
-            self.connection.session.state.as_ref(),
+            self.connection.session.state.as_deref(),
         )
     }
 

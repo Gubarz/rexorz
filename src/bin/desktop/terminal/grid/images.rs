@@ -5,7 +5,6 @@ use ghostty_vt::{
     Terminal,
     kitty::graphics::{Image, ImageFormat},
     render::{ImageIterator, ImageLayer, ImagePlacement, Snapshot},
-    screen::Screen,
 };
 use gpui::{Bounds, Corners, Pixels, Point, RenderImage, Window, point, size};
 use image::{Frame, RgbaImage};
@@ -23,6 +22,8 @@ struct ImageKey {
 pub(super) struct Images {
     placements: ImageIterator,
     previous: HashMap<ImageKey, Arc<RenderImage>>,
+    last_generation: Option<u64>,
+    last_frame: ImageFrame,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -36,21 +37,47 @@ impl Images {
         Ok(Self {
             placements: ImageIterator::new()?,
             previous: HashMap::new(),
+            last_generation: None,
+            last_frame: ImageFrame::default(),
         })
+    }
+
+    pub(super) fn clear_cache(&mut self) {
+        self.previous.clear();
+        self.last_generation = None;
+        self.last_frame = ImageFrame::default();
     }
 
     pub(super) fn capture(
         &mut self,
         terminal: &Terminal,
         snapshot: &Snapshot<'_>,
+        cols: u16,
+        rows: u16,
+        alternate: bool,
     ) -> Result<ImageFrame> {
+        let generation = snapshot.image_placements_generation()?;
+        if self.last_generation == Some(generation) {
+            if self.last_frame.items.is_empty() {
+                return Ok(ImageFrame::default());
+            }
+            let pixels_per_cell = [
+                (terminal.width_px()? as f32 / f32::from(cols.max(1))).max(1.),
+                (terminal.height_px()? as f32 / f32::from(rows.max(1))).max(1.),
+            ];
+            if self.last_frame.pixels_per_cell != pixels_per_cell {
+                self.last_frame.pixels_per_cell = pixels_per_cell;
+            }
+            return Ok(self.last_frame.clone());
+        }
         let mut iter = self.placements.update(snapshot)?;
         let Some(first) = iter.next() else {
             self.previous.clear();
+            self.last_generation = Some(generation);
+            self.last_frame = ImageFrame::default();
             return Ok(ImageFrame::default());
         };
         let storage = terminal.kitty_graphics()?;
-        let alternate = terminal.active_screen()? == Screen::Alternate;
         let mut images: HashMap<_, Arc<RenderImage>> = HashMap::new();
         let mut items = Vec::new();
         let mut remaining = MAX_BYTES;
@@ -102,13 +129,16 @@ impl Images {
         // z-indices on top, with image ID breaking ties as Kitty specifies.
         items.sort_by_key(|(placement, _)| (placement.z, placement.image_id));
         self.previous = images;
-        Ok(ImageFrame {
+        let frame = ImageFrame {
             items: items.into(),
             pixels_per_cell: [
-                (terminal.width_px()? as f32 / f32::from(snapshot.cols()?.max(1))).max(1.),
-                (terminal.height_px()? as f32 / f32::from(snapshot.rows()?.max(1))).max(1.),
+                (terminal.width_px()? as f32 / f32::from(cols.max(1))).max(1.),
+                (terminal.height_px()? as f32 / f32::from(rows.max(1))).max(1.),
             ],
-        })
+        };
+        self.last_generation = Some(generation);
+        self.last_frame = frame.clone();
+        Ok(frame)
     }
 }
 

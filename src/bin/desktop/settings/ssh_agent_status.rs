@@ -8,7 +8,7 @@ use tokio::{
 
 impl Settings {
     pub(super) fn refresh_agent_status(&mut self, cx: &mut Context<Self>) {
-        let prefs = cx.global::<Preferences>().clone();
+        let prefs = self.preferences.clone();
         self.agent_status = "Checking…".into();
         let probe = cx.background_spawn(async move {
             let socket = crate::workspace::hosts::ssh_agent(&prefs)?

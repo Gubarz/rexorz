@@ -112,21 +112,21 @@ def check_ssh_drop(binary, directory, cleanup, env, until, stop, skip):
     def terminal_text(block):
         return rex("capture", "-s", session, "-b", block, "--trim", "--unwrap")
 
-    until(
-        "both uploaded paths pasted in the drop target",
-        lambda: "receipt.txt" in terminal_text(target),
-    )
-    assert "receipt.txt" not in terminal_text(neighbor)
+    def both_paths():
+        text = terminal_text(target)
+        return "100%.bin" in text and "receipt.txt" in text
+
+    until("both uploaded paths pasted in the drop target", both_paths)
+    other = terminal_text(neighbor)
+    assert "100%.bin" not in other and "receipt.txt" not in other
     rex("send", "-s", session, "-b", target, "\n")
     until("shell processed the dropped paths", receipt.exists)
     arrived = json.loads(receipt.read_text())
-    assert len(arrived) == len(sources), arrived
-    for local, (remote, digest) in zip(sources, arrived, strict=True):
-        assert Path(remote).is_absolute() and Path(remote).is_relative_to(
-            directory / "state" / "uploads"
-        ), remote
-        assert Path(remote).name == local.name, remote
-        assert digest == hashlib.sha256(local.read_bytes()).hexdigest(), remote
+    expected = [
+        [str(directory / path.name), hashlib.sha256(path.read_bytes()).hexdigest()]
+        for path in sources
+    ]
+    assert sorted(arrived) == sorted(expected), arrived
     print(
         f"GTK file selection reached SSH pane {target}; verified both filenames and file digests",
         flush=True,
@@ -142,7 +142,10 @@ if __name__ == "__main__":
             client_files.iterdir()
         ), "remote shell can see the desktop originals"
         result = [
-            (str(path), hashlib.sha256(path.read_bytes()).hexdigest())
+            (
+                str(path.resolve(strict=True)),
+                hashlib.sha256(path.read_bytes()).hexdigest(),
+            )
             for path in uploads
         ]
         receipt.write_text(json.dumps(result))

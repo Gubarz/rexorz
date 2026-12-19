@@ -47,6 +47,13 @@ def check_file_clipboard(
         opencode = shutil.which("opencode")
         if not opencode:
             skip("install OpenCode for its remote image-attachment check")
+    else:
+        # A single worker keeps paste order deterministic across both file offers.
+        preferences = directory / "rexorz" / "preferences.json"
+        preferences.parent.mkdir(exist_ok=True)
+        preferences.write_text(
+            json.dumps({"options": {"client.setting.terminal.uploads.concurrency": 1}})
+        )
     for path, color in zip(images, ("#f263a3", "#51bed3"), strict=True):
         Image.new("RGB", (3, 5), color).save(path)
     if wayland_windows:
@@ -263,6 +270,9 @@ def check_file_clipboard(
 
     def paste_files(label, expected):
         receipt = directory / (label + ".json")
+        destination = directory / f"{label}-uploads"
+        destination.mkdir()
+        send("cd " + shlex.quote(str(destination)) + "\n")
         send(
             shlex.join(
                 [
@@ -276,10 +286,12 @@ def check_file_clipboard(
             + " "
         )
         key("Control_L", "v")
-        until(
-            "both remote upload paths inserted",
-            lambda: screen().partition(str(receipt))[2].count("/uploads/") >= 2,
-        )
+
+        def both_paths():
+            text = screen().partition(str(receipt))[2]
+            return "100%.png" in text and "photo.png" in text
+
+        until("both remote upload paths inserted", both_paths)
         send("\n")
         until(
             "shell opened both copied files",
@@ -288,8 +300,7 @@ def check_file_clipboard(
         arrived = json.loads(receipt.read_text())
         assert len(arrived) == len(expected), arrived
         for original, (path, digest) in zip(expected, arrived, strict=True):
-            assert Path(path).is_relative_to(directory / "state" / "uploads"), path
-            assert Path(path).name == original.name, path
+            assert Path(path) == destination / original.name, path
             assert digest == hashlib.sha256(original.read_bytes()).hexdigest()
 
     paste_files("nautilus", order)

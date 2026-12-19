@@ -101,7 +101,7 @@ async fn next_update<T>(
 
 async fn connected(
     updates: &async_channel::Receiver<WorkspaceUpdate>,
-) -> Result<(WorkspaceState, WorkspaceCommands)> {
+) -> Result<(Arc<WorkspaceState>, WorkspaceCommands)> {
     next_update(updates, |update| match update {
         WorkspaceUpdate::Connected { state, commands } => Some((state, commands)),
         _ => None,
@@ -309,7 +309,11 @@ async fn remote_file_capture_yields_to_commands_and_uses_only_its_live_connectio
     time::timeout(Duration::from_secs(8), held.disconnected).await??;
     let (reopened, new_commands) = connected(&updates).await?;
     assert_eq!(
-        reopened.view.context("Restored session")?.session_id,
+        reopened
+            .view
+            .as_ref()
+            .context("Restored session")?
+            .session_id,
         session
     );
     assert!(held.resume.send(()).is_err());

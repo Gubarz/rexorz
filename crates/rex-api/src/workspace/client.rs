@@ -539,9 +539,9 @@ impl Workspace {
 
     async fn refresh_other_views(&mut self) -> Result<bool> {
         let active = self.state.view.as_ref().map(|v| v.session_id.as_str());
-        self.state.other_views.retain(|id, _| {
-            Some(id.as_str()) != active && self.state.sessions.iter().any(|s| &s.session_id == id)
-        });
+        if let Some(id) = active {
+            self.state.other_views.remove(id);
+        }
         let stale: Vec<_> = self
             .state
             .sessions
@@ -715,9 +715,9 @@ impl Workspace {
                 let (seq, mut response) = self.rpc("session.list", json!({})).await?;
                 let active_removed = self.state.replace_sessions(sessions(&mut response)?);
                 self.catalog_at = seq;
-                self.pending
-                    .views
-                    .retain(|id, _| self.state.sessions.iter().any(|s| &s.session_id == id));
+                let live: HashSet<_> = self.state.sessions.iter().map(|s| &s.session_id).collect();
+                self.pending.views.retain(|id, _| live.contains(id));
+                self.state.other_views.retain(|id, _| live.contains(id));
                 if active_removed {
                     self.requested_ownership.clear();
                 }
