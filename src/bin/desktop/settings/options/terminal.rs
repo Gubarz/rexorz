@@ -32,6 +32,7 @@ terminal_settings! {
     SEQUENCE_HINTS, "client.setting.terminal.keyboard.sequence_hints", "Show Key Sequence Hints", Bool(true);
     OPTION, "client.setting.terminal.keyboard.option", "Option Key", Choice(&["alt","leftAlt","rightAlt","characters"],"alt");
     SMOOTH_SCROLL, "client.setting.terminal.scrolling.smooth", "Smooth Scrolling", Bool(false);
+    SHOW_SCROLLBAR, "client.setting.terminal.scrolling.show_scrollbar", "Show Terminal Scrollbar", Bool(true);
     CTRL_SCROLL_FONT, "client.setting.terminal.scrolling.ctrl_scroll_font", "Ctrl+Scroll Changes Font Size", Bool(true);
     SMOOTH_RESIZE, "client.setting.terminal.resizing.smooth", "Smooth Terminal Resizing", Bool(false);
     COPY_ON_SELECT, "client.setting.terminal.selection.copy_on_select", "Copy on Selection", Bool(true);

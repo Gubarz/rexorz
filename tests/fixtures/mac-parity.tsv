@@ -256,6 +256,7 @@ action	settings	-	client.setting.terminal.cursor.shader	-	-	unresolved	registere
 action	settings	-	client.setting.terminal.keyboard.sequence_hints	-	-	unresolved	registered	terminal-settings	tests/desktop/render_options.py
 action	settings	-	client.setting.terminal.keyboard.option	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.scrolling.smooth	-	-	unresolved	registered	terminal-settings	src/bin/desktop/terminal/grid.rs
+linux-action	settings	-	client.setting.terminal.scrolling.show_scrollbar	-	-	n/a	registered	terminal-settings	tests/desktop/settings_effects.py
 linux-action	settings	-	client.setting.terminal.scrolling.ctrl_scroll_font	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_settings.py
 action	settings	-	client.setting.terminal.resizing.smooth	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.selection.copy_on_select	-	-	unresolved	registered	terminal-settings	tests/desktop/render_options.py
