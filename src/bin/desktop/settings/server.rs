@@ -18,6 +18,7 @@ pub(crate) struct ServerTarget {
     pub(crate) name: String,
     pub(crate) socket: PathBuf,
     pub(crate) writable: bool,
+    pub(crate) read_only: bool,
     pub(crate) personal: bool,
 }
 
