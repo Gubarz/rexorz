@@ -8,7 +8,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PIL import ImageGrab
 from Xlib import X
 
 
@@ -110,49 +109,19 @@ def still_selected(perform):
     return True
 
 
-def check_restart(perform, rex, config, directory, workspace, x, until):
+def check_restart(perform, rex, config, workspace, x, until):
     """Click cancellation and confirmation on the private server, after other workspace checks."""
     if not shutil.which("tesseract"):
         print("SKIP restart prompt clicks: tesseract is unavailable", file=sys.stderr)
         return
-    import csv
-    import io
-    from Xlib.ext import xtest
+    from prior_settings import dialog_button, settings_click
 
     def status():
         return json.loads(rex("api", "call", "server.status"))["instance_id"]
 
-    def button(text):
-        image = ImageGrab.grab(xdisplay=os.environ["DISPLAY"])
-        image = image.resize((image.width * 2, image.height * 2))
-        png = directory / "restart-dialog.png"
-        image.save(png)
-        result = subprocess.run(
-            ["tesseract", png, "stdout", "--psm", "11", "tsv"],
-            capture_output=True,
-            text=True,
-            timeout=4,
-        )
-        lines = {}
-        for word in csv.DictReader(io.StringIO(result.stdout), delimiter="\t"):
-            if word.get("text", "").strip():
-                line = tuple(word[k] for k in ("block_num", "par_num", "line_num"))
-                lines.setdefault(line, []).append(word)
-        for words in lines.values():
-            if " ".join(word["text"] for word in words).strip() == text:
-                first = words[0]
-                return (
-                    (int(first["left"]) + int(first["width"]) // 2) // 2,
-                    (int(first["top"]) + int(first["height"]) // 2) // 2,
-                )
-        return None
-
     def click(text):
-        pos = until(text + " button", lambda: button(text))
-        xtest.fake_input(x, X.MotionNotify, x=pos[0], y=pos[1])
-        xtest.fake_input(x, X.ButtonPress, 1)
-        xtest.fake_input(x, X.ButtonRelease, 1)
-        x.sync()
+        pos = until(text + " button", lambda: dialog_button(text, "restart server"))
+        settings_click(x, *pos)
 
     # Other checks deliberately leave malformed Lua on disk. Return this private
     # fixture's launch configuration to the state in which its server was started.
@@ -161,11 +130,12 @@ def check_restart(perform, rex, config, directory, workspace, x, until):
     workspace.configure(x=0, y=0, width=930, height=610, stack_mode=X.Above)
     workspace.set_input_focus(X.RevertToParent, X.CurrentTime)
     x.sync()
+    perform("client.setting.interface.appearance.scheme", value="dark")
     perform("client.server.restart")
-    click("Cancel")
+    click("cancel")
     assert status() == before
     perform("client.server.restart")
-    click("Restart Server")
+    click("server")
 
     def restarted():
         try:
