@@ -48,6 +48,8 @@ impl WorkspaceUi {
                         &self.connection.identity.name,
                         endpoint,
                         self.layout_cwd(),
+                        cx.global::<Preferences>()
+                            .text(crate::settings::options::terminal::DEFAULT_FOLDER),
                     )
                 });
                 match result {
