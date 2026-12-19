@@ -19,6 +19,23 @@ pub(super) const TOOLBAR_LAYOUTS: [(&str, ToolbarLayout); 4] = [
 const SHOW_SIDEBAR: &str = "Show Sidebar";
 const SECTIONS: &[(&str, &[Row])] = &[
     (
+        "Quick Terminal",
+        &[
+            #[cfg(target_os = "linux")]
+            Row::Option(options::desktop::QUICK_SHORTCUT),
+            Row::Option(options::desktop::QUICK_HOST),
+            Row::Option(options::desktop::QUICK_EDGE),
+            Row::Option(options::desktop::QUICK_DISPLAY),
+            Row::Option(options::desktop::QUICK_WIDTH),
+            Row::Option(options::desktop::QUICK_HEIGHT),
+            Row::Option(options::desktop::QUICK_HIDE_ON_BLUR),
+            Row::Option(options::desktop::QUICK_STYLE),
+            Row::Option(options::desktop::QUICK_DENSITY),
+            Row::Option(options::desktop::QUICK_OPACITY),
+            Row::Option(options::desktop::QUICK_HEADER),
+        ],
+    ),
+    (
         "Toolbar",
         &[
             Row::ToolbarLayout,
@@ -140,6 +157,15 @@ pub(super) fn appearance_sections(
 impl Row {
     fn visible(&self, prefs: &Preferences) -> bool {
         match self {
+            Self::Option(id)
+                if [
+                    options::desktop::QUICK_OPACITY,
+                    options::desktop::QUICK_DENSITY,
+                ]
+                .contains(id) =>
+            {
+                prefs.text(options::desktop::QUICK_STYLE) == "custom"
+            }
             Self::Option(id) => options::find(id).is_some_and(|spec| prefs.shows_option(spec)),
             Self::Toggle(SHOW_SIDEBAR, ..) => matches!(
                 prefs.toolbar_layout,

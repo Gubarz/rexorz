@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 pub(crate) struct Launch;
 
 impl Launch {
-    pub(crate) fn connect(_: bool, _: bool) -> Option<Self> {
+    pub(crate) fn connect(_: bool, _: bool, _: bool) -> Option<Self> {
         Some(Self)
     }
     pub(crate) fn prepare(_: PathBuf, _: bool, _: bool, _: &mut App) {}
@@ -18,8 +18,8 @@ pub(crate) fn window_opened(_: &mut Window, _: &mut App) {}
 pub(crate) fn icon_preview(_: &str) -> Option<Arc<RenderImage>> {
     None
 }
-pub(crate) fn keep_alive(_: &App) -> bool {
-    false
+pub(crate) fn keep_alive(cx: &App) -> bool {
+    crate::quick_terminal::is_opening(cx)
 }
 
 impl crate::workspace::workspace_ui::WorkspaceUi {

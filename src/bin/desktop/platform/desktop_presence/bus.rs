@@ -29,6 +29,9 @@ impl Activation {
     fn toggle(&self) {
         let _ = self.0.try_send(Request::Toggle);
     }
+    fn toggle_quick_terminal(&self) {
+        let _ = self.0.try_send(Request::QuickTerminal);
+    }
 }
 
 struct DesktopApplication(async_channel::Sender<Request>);
@@ -109,11 +112,11 @@ pub(super) struct Service {
     pub(super) events: async_channel::Receiver<Request>,
 }
 
-pub(super) fn connect(explicit: bool, toggle: bool) -> Launch {
-    zbus::block_on(connect_service(explicit, toggle))
+pub(super) fn connect(explicit: bool, method: &str) -> Launch {
+    zbus::block_on(connect_service(explicit, method))
 }
 
-async fn connect_service(explicit: bool, toggle: bool) -> Launch {
+async fn connect_service(explicit: bool, method: &str) -> Launch {
     let Ok(conn) = Connection::session().await else {
         return Launch::Local(None);
     };
@@ -135,10 +138,7 @@ async fn connect_service(explicit: bool, toggle: bool) -> Launch {
     if !primary
         && !explicit
         && let Ok(proxy) = Proxy::new(&conn, APP, OBJECT, APP).await
-        && proxy
-            .call::<_, _, ()>(if toggle { "Toggle" } else { "Activate" }, &())
-            .await
-            .is_ok()
+        && proxy.call::<_, _, ()>(method, &()).await.is_ok()
     {
         return Launch::Forwarded;
     }

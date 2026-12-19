@@ -49,8 +49,8 @@ fn catalog() -> impl Iterator<Item = ActionEntry> {
 const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("client.window.new", "New Window", &["cmd+n"]),
     (
-        "client.quick_terminal.toggle",
-        "Toggle Quick Terminal",
+        "rexorz.quick_scratchpad.toggle",
+        "Toggle Quick Scratchpad",
         &["ctrl+shift+[Backquote]"],
     ),
     ("client.window.close", "Close Window", &["shift+cmd+w"]),

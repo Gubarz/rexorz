@@ -133,12 +133,12 @@ def check_scratchpads(rex, session, workspace, close_window, client_id, key, unt
     quick_target = ("-s", session, "-b", quick)
     rex("send", *quick_target, "QUICK_TEST=persisted\n")
 
-    perform("client.quick_terminal.toggle")
+    perform("rexorz.quick_scratchpad.toggle")
     until(
         "Quick Terminal hides", lambda: quick_terminal()[0].get("state") == "minimized"
     )
     assert first_tab()["tiled_zoomed_block_id"] == underlying_pane
-    perform("client.quick_terminal.toggle")
+    perform("rexorz.quick_scratchpad.toggle")
     until(
         "same Quick Terminal focused again",
         lambda: first_tab()["focused_block_id"] == quick,

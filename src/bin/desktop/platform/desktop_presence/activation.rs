@@ -43,7 +43,7 @@ pub(super) fn runtime_directory() -> io::Result<Option<PathBuf>> {
 }
 
 impl Activation {
-    pub(super) fn connect(toggle: bool, forward: bool) -> io::Result<Self> {
+    pub(super) fn connect(message: u8, forward: bool) -> io::Result<Self> {
         let Some(dir) = runtime_directory()? else {
             return Ok(Self::Unavailable);
         };
@@ -76,7 +76,7 @@ impl Activation {
                     return Ok(Self::Primary(listener));
                 }
                 Err(TryLockError::WouldBlock) if !forward => return Ok(Self::Unavailable),
-                Err(TryLockError::WouldBlock) => match sender.send_to(&[u8::from(toggle)], &path) {
+                Err(TryLockError::WouldBlock) => match sender.send_to(&[message], &path) {
                     Ok(_) => return Ok(Self::Forwarded),
                     Err(error)
                         if matches!(
@@ -107,6 +107,7 @@ impl Listener {
                     let request = match &message[..size] {
                         [0] => Some(Request::Activate),
                         [1] => Some(Request::Toggle),
+                        [2] => Some(Request::QuickTerminal),
                         data => serde_json::from_slice(data).ok().map(Request::Open),
                     };
                     if let Some(request) = request { events.send(request).await?; }

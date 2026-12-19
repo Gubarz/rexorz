@@ -4,6 +4,11 @@ pub(super) const COMMANDS: &[super::ActionEntry] = &[
     ("client.list.previous", "Highlight Previous List Row", &[]),
     ("client.key_hints.show", "Show Key Hints", &[]),
     (
+        "client.quick_terminal.toggle",
+        "Toggle Desktop Quick Terminal",
+        &[],
+    ),
+    (
         crate::config::custom_actions::ACTION,
         "Run Custom Action",
         &[],

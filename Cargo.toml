@@ -62,8 +62,8 @@ tokio-tungstenite.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland", "x11"], optional = true }
 accesskit_unix = { version = "0.24.1", optional = true }
-x11rb = { version = "0.13", optional = true }
-ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "file_chooser", "open_uri"], optional = true }
+x11rb = { version = "0.13", features = ["randr"], optional = true }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "file_chooser", "global_shortcuts", "open_uri"], optional = true }
 zbus = { version = "6.5", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -13,6 +13,7 @@ mod activation;
 mod artwork;
 mod bus;
 mod permissions;
+mod shortcut;
 mod sway;
 
 #[derive(Clone)]
@@ -20,6 +21,7 @@ pub(crate) enum Request {
     Activate,
     Toggle,
     Open(Vec<crate::launch_target::Target>),
+    QuickTerminal,
 }
 pub(crate) struct Launch {
     service: Option<bus::Service>,
@@ -39,14 +41,22 @@ struct Presence {
     gnome_icon_refresh: Option<gpui::Task<()>>,
     unix_primary: bool,
     awaiting_takeover: bool,
+    shortcut: Option<async_channel::Sender<()>>,
     autostart: bool,
     tray_active: bool,
 }
 impl Global for Presence {}
 
 impl Launch {
-    pub(crate) fn connect(explicit: bool, toggle: bool) -> Option<Self> {
-        match activation::Activation::connect(toggle, !explicit) {
+    pub(crate) fn connect(explicit: bool, toggle: bool, quick_terminal: bool) -> Option<Self> {
+        let (message, method) = if quick_terminal {
+            (2, "ToggleQuickTerminal")
+        } else if toggle {
+            (1, "Toggle")
+        } else {
+            (0, "Activate")
+        };
+        match activation::Activation::connect(message, !explicit) {
             Ok(activation::Activation::Forwarded) => None,
             Ok(activation::Activation::Primary(listener)) => Some(Self {
                 service: None,
@@ -58,7 +68,7 @@ impl Launch {
                 listener: None,
                 connect_bus: true,
             }),
-            _ => match bus::connect(false, toggle) {
+            _ => match bus::connect(false, method) {
                 bus::Launch::Forwarded => None,
                 bus::Launch::Local(service) => Some(Self {
                     service,
@@ -83,6 +93,7 @@ impl Launch {
             artwork_loading: false,
             gnome_icon_refresh: None,
             unix_primary: false,
+            shortcut: None,
             awaiting_takeover,
             autostart,
             tray_active: false,
@@ -124,7 +135,7 @@ impl Launch {
             if self.connect_bus {
                 let service = cx
                     .background_executor()
-                    .spawn(async { bus::connect(true, false) });
+                    .spawn(async { bus::connect(true, "Activate") });
                 cx.spawn(async move |cx| {
                     if let bus::Launch::Local(Some(service)) = service.await {
                         let _ = cx.update(|cx| attach_service(service, cx));
@@ -137,7 +148,7 @@ impl Launch {
     }
 
     pub(crate) fn take_over(cx: &mut App) {
-        let Some(launch) = Self::connect(true, false) else {
+        let Some(launch) = Self::connect(true, false, false) else {
             return;
         };
         if !launch.start(cx) && cx.windows().is_empty() {
@@ -158,6 +169,7 @@ fn attach_service(service: bus::Service, cx: &mut App) {
             .try_send(bus::Update::Icon(*icon, pixels.clone()));
     }
     presence.service = Some(service);
+    cx.defer(refresh);
 }
 
 fn watch_requests(requests: async_channel::Receiver<Request>, cx: &mut App) {
@@ -182,6 +194,7 @@ fn refresh(cx: &mut App) {
             let _ = service.updates.try_send(bus::Update::Visibility(active));
         }
     }
+    shortcut::refresh(cx);
     refresh_artwork(cx);
 }
 
@@ -287,6 +300,9 @@ pub(crate) fn icon_preview(value: &str) -> Option<Arc<gpui::RenderImage>> {
 }
 
 pub(crate) fn keep_alive(cx: &App) -> bool {
+    if crate::quick_terminal::is_opening(cx) {
+        return true;
+    }
     let prefs = cx.global::<Preferences>();
     cx.try_global::<Presence>().is_some_and(|p| {
         let primary = p.unix_primary || p.service.as_ref().is_some_and(|s| s.primary);
@@ -295,6 +311,7 @@ pub(crate) fn keep_alive(cx: &App) -> bool {
             .as_ref()
             .is_some_and(|s| s.registered.load(Ordering::Relaxed));
         p.awaiting_takeover
+            || p.shortcut.as_ref().is_some_and(|stop| !stop.is_closed())
             || (prefs.text(ICON_VISIBILITY) != "dockOnly" && registered)
             || (primary && !prefs.flag(SHOW_WINDOW))
     })
@@ -331,6 +348,7 @@ fn activate(request: Request, cx: &mut App) {
             .active_window()
             .into_iter()
             .chain(cx.windows())
+            .filter(|handle| !crate::quick_terminal::is_window(*handle, cx))
             .find_map(|h| h.downcast::<WorkspaceUi>());
         let handle = if let Some(handle) = existing {
             Ok(handle)
@@ -354,14 +372,22 @@ fn activate(request: Request, cx: &mut App) {
         }
         return;
     }
+    if matches!(request, Request::QuickTerminal) {
+        crate::quick_terminal::toggle(cx);
+        return;
+    }
     if sway::switch(
         matches!(request, Request::Toggle),
         &mut cx.global_mut::<Presence>().sway_placements,
     ) {
         return;
     }
-    let windows = cx.windows();
-    let active = cx.active_window();
+    let windows: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter(|window| !crate::quick_terminal::is_window(*window, cx))
+        .collect();
+    let active = cx.active_window().filter(|window| windows.contains(window));
     let presence = cx.global_mut::<Presence>();
     if matches!(request, Request::Toggle) && !presence.hidden && active.is_some() {
         presence.last = active;
