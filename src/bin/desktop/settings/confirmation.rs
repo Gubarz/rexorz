@@ -43,6 +43,7 @@ fn dialog_panel(
         .text_size(px(14.))
         .child(
             div()
+                .w_full()
                 .flex_shrink_0()
                 .text_size(px(15.))
                 .font_weight(FontWeight::BOLD)
@@ -52,6 +53,7 @@ fn dialog_panel(
             panel.child(
                 div()
                     .id("confirmation-detail")
+                    .w_full()
                     .flex_shrink_0()
                     .max_h((height - px(if compact { 124. } else { 208. })).max(px(42.)))
                     .overflow_scroll()
