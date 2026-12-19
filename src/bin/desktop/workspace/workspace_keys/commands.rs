@@ -94,6 +94,7 @@ pub(super) const COMMANDS: &[super::ActionEntry] = &[
     ("pane.view_activity", "View Activity…", &[]),
     ("pane.insert_path", "Insert Path…", &["ctrl+cmd+i"]),
     ("pane.insert_photo", "Insert Photo…", &[]),
+    ("client.composer.open", "Compose Input…", &["ctrl+shift+e"]),
     ("pane.insert_file", "Insert File…", &[]),
     ("pane.download", "Download File…", &[]),
     ("client.scratchpad.toggle", "Scratchpads…", &[]),

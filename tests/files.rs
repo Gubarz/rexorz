@@ -213,7 +213,10 @@ async fn selected_terminal_lists_enters_and_transfers_real_files() -> Result<()>
         server.rex(&["capture", "--trim", "-s", sid])?
     );
     for (source, received) in uploads.iter().zip(paths) {
-        assert_eq!(fs::read(received)?, fs::read(source)?);
+        assert_eq!(
+            fs::read(root.join(selected).join(received))?,
+            fs::read(source)?
+        );
     }
     send("cat ")?;
     files::upload_bytes(socket, sid, bid, "clipboard.png", contents.clone()).await?;
@@ -221,6 +224,43 @@ async fn selected_terminal_lists_enters_and_transfers_real_files() -> Result<()>
     let result = root.join(selected).join("clipboard-result");
     wait_for(&result).await?;
     assert_eq!(fs::read(result)?, contents);
+    let mut draft = String::from("cat > composed-attachments");
+    let mut attachments = vec![root.join("named ' binary"), root.join("batch-2")];
+    files::send_composed(socket, sid, bid, &mut draft, &mut attachments, 2).await?;
+    assert!(draft.is_empty() && attachments.is_empty());
+    let expected = [contents.as_slice(), b"2"].concat();
+    let composed = root.join(selected).join("composed-attachments");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while fs::read(&composed).ok().as_ref() != Some(&expected) {
+        ensure!(
+            Instant::now() < deadline,
+            "Composed attachments were not received in order"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let version: Value = serde_json::from_str(&server.rex(&["api", "call", "server.version"])?)?;
+    if version["api_revision"]
+        .as_u64()
+        .is_some_and(|rev| rev >= 49)
+    {
+        let folder = root.join("folder with space");
+        fs::create_dir(&folder)?;
+        fs::write(folder.join("nested.txt"), b"from folder")?;
+        send("set -- ")?;
+        files::drop_items(socket, sid, bid, &[folder], None, 2, |_, _| {}).await?;
+        files::send_composed(
+            socket,
+            sid,
+            bid,
+            &mut r#"; cat "$1/nested.txt" > composed.tmp && mv composed.tmp composed"#.to_owned(),
+            &mut vec![],
+            1,
+        )
+        .await?;
+        let output = root.join(selected).join("composed");
+        wait_for(&output).await?;
+        assert_eq!(fs::read(&output)?, b"from folder");
+    }
     assert!(
         files::upload(socket, sid, bid, &[root.join("missing")])
             .await

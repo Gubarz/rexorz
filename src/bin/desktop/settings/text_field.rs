@@ -61,6 +61,7 @@ impl TextField {
 
     pub(crate) fn enable_multiline(&mut self, height: Pixels) {
         self.multiline = Some(Multiline {
+            family: Some("monospace".into()),
             height,
             scroll: ScrollHandle::new(),
             lines: Vec::new(),
@@ -68,6 +69,12 @@ impl TextField {
         });
         self.selection = 0..0;
         self.reversed = false;
+    }
+
+    pub(crate) fn set_multiline_font(&mut self, family: Option<gpui::SharedString>) {
+        if let Some(multiline) = &mut self.multiline {
+            multiline.family = family;
+        }
     }
 
     pub(crate) fn configure(
@@ -544,6 +551,7 @@ const LINE_HEIGHT: f32 = 19.;
 const GUTTER: f32 = 44.;
 
 struct Multiline {
+    family: Option<gpui::SharedString>,
     height: Pixels,
     scroll: ScrollHandle,
     lines: Vec<SourceLine>,
@@ -622,7 +630,9 @@ impl TextField {
                 .border_1()
                 .border_color(rgb(colors.line))
                 .bg(rgb(colors.field))
-                .font_family("monospace")
+                .when_some(state.family.clone(), |input, family| {
+                    input.font_family(family)
+                })
                 .focus(move |input| input.border_color(rgb(colors.accent)))
                 .on_key_down(cx.listener(Self::key))
                 .on_mouse_down(

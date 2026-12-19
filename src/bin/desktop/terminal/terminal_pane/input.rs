@@ -840,7 +840,7 @@ impl TerminalPane {
         }
     }
 
-    fn hit_cell(&self, position: Point<Pixels>) -> Option<GridPoint> {
+    pub(super) fn hit_cell(&self, position: Point<Pixels>) -> Option<GridPoint> {
         let frame = self.frame.as_ref()?;
         Some(
             self.metrics
