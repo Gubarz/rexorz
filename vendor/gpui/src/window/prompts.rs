@@ -51,16 +51,21 @@ impl PromptHandle {
         cx: &mut App,
     ) -> RenderablePromptHandle {
         let mut sender = Some(self.sender);
-        let previous_focus = window.focused(cx);
+        // Replacing a prompt drops its focus handle, so keep the original return target.
+        let previous_focus = match window.prompt.take() {
+            Some(replaced) => replaced.previous_focus,
+            None => window.focused(cx),
+        };
         let window_handle = window.window_handle();
         cx.subscribe(&view, move |_: Entity<V>, e: &PromptResponse, cx| {
             if let Some(sender) = sender.take() {
                 sender.send(e.0).ok();
                 window_handle
                     .update(cx, |_, window, _cx| {
-                        window.prompt.take();
-                        if let Some(previous_focus) = &previous_focus {
-                            window.focus(previous_focus);
+                        if let Some(previous_focus) =
+                            window.prompt.take().and_then(|p| p.previous_focus)
+                        {
+                            window.focus(&previous_focus);
                         }
                     })
                     .ok();
@@ -72,6 +77,7 @@ impl PromptHandle {
 
         RenderablePromptHandle {
             view: Box::new(view),
+            previous_focus,
         }
     }
 }
@@ -79,6 +85,7 @@ impl PromptHandle {
 /// A prompt handle capable of being rendered in a window.
 pub struct RenderablePromptHandle {
     pub(crate) view: Box<dyn PromptViewHandle>,
+    previous_focus: Option<FocusHandle>,
 }
 
 /// Use this function in conjunction with [App::set_prompt_builder] to force
