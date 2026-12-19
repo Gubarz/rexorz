@@ -66,6 +66,7 @@ impl LayoutCatalog {
         label: &str,
         address: &str,
         inherited_cwd: Option<String>,
+        default_folder: &str,
     ) -> Result<Option<SessionLayoutSpec>> {
         let id = explicit
             .or_else(|| {
@@ -90,16 +91,24 @@ impl LayoutCatalog {
                     .map(String::as_str)
             })
             .or(self.default_session_layout.as_deref());
-        id.map(|id| {
-            Ok(SessionLayoutSpec {
-                template: self
-                    .find(id)
-                    .with_context(|| format!("Unknown session layout {id}"))?
-                    .clone(),
-                inherited_cwd,
-            })
-        })
-        .transpose()
+        let template = match id {
+            Some(id) => self
+                .find(id)
+                .with_context(|| format!("Unknown session layout {id}"))?
+                .clone(),
+            None if default_folder.is_empty() => return Ok(None),
+            None => {
+                let mut template = blank();
+                if let LayoutNodeTemplate::Pane(pane) = &mut template.tabs[0].root {
+                    pane.cwd = Some(default_folder.to_owned());
+                }
+                template
+            }
+        };
+        Ok(Some(SessionLayoutSpec {
+            template,
+            inherited_cwd,
+        }))
     }
 
     pub(crate) fn assign(&mut self, host: Option<&str>, id: Option<String>) {
@@ -176,6 +185,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_folder_applies_to_plain_new_sessions_and_preserves_saved_layouts() -> Result<()> {
+        let mut catalog = LayoutCatalog::default();
+        let cwd = |spec: SessionLayoutSpec| {
+            let LayoutNodeTemplate::Pane(pane) = &spec.template.tabs[0].root else {
+                panic!("expected a single pane")
+            };
+            pane.cwd.clone()
+        };
+        let resolved = catalog
+            .resolve(
+                None,
+                "Local",
+                LOCAL_HOST,
+                Some("/previous".into()),
+                "/project space",
+            )?
+            .unwrap();
+        assert_eq!(cwd(resolved).as_deref(), Some("/project space"));
+        let template = blank();
+        let id = template.id.clone();
+        catalog.store(template, None)?;
+        catalog.assign(None, Some(id));
+        assert_eq!(
+            cwd(catalog
+                .resolve(None, "Local", LOCAL_HOST, None, "/project space")?
+                .unwrap()),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
     fn explicit_then_endpoint_then_label_then_global_default() -> Result<()> {
         let mut layouts = LayoutCatalog::default();
         for id in ["global", "endpoint", "label", "explicit"] {
@@ -188,7 +229,7 @@ mod tests {
         layouts.assign(Some("ssh://office"), Some("endpoint".into()));
         let resolved = |explicit, label, address| {
             layouts
-                .resolve(explicit, label, address, Some("/tmp".into()))
+                .resolve(explicit, label, address, Some("/tmp".into()), "")
                 .map(|spec| spec.map(|spec| (spec.template.id, spec.inherited_cwd)))
         };
         for (explicit, label, address, expected) in [
@@ -206,7 +247,11 @@ mod tests {
         }
         assert!(resolved(Some("missing"), "Office", "ssh://office").is_err());
         layouts.delete("global");
-        assert!(layouts.resolve(None, "Local", LOCAL_HOST, None)?.is_none());
+        assert!(
+            layouts
+                .resolve(None, "Local", LOCAL_HOST, None, "")?
+                .is_none()
+        );
         Ok(())
     }
 }

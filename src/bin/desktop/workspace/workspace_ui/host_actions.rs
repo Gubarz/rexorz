@@ -300,7 +300,13 @@ impl WorkspaceUi {
                     !source_local && same_layout_host(&source, &endpoint)
                 }
             });
-            let spec = layouts.resolve(layout.as_deref(), &label, &endpoint, inherited)?;
+            let spec = layouts.resolve(
+                layout.as_deref(),
+                &label,
+                &endpoint,
+                inherited,
+                preferences.text(crate::settings::options::terminal::DEFAULT_FOLDER),
+            )?;
             let default = if local && startup.is_none() {
                 crate::platform::shell_integration::prepare();
                 crate::platform::shell_integration::command()

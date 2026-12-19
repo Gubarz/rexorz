@@ -3,6 +3,8 @@ use super::{Kind::*, Spec};
 pub(crate) const ICON_VISIBILITY: &str = "client.setting.interface.app_icon.show_app_icon";
 pub(crate) const ICON_SELECTION: &str = "client.setting.interface.app_icon.selection";
 pub(crate) const SHOW_WINDOW: &str = "client.setting.interface.launch.show_window";
+#[cfg(target_os = "linux")]
+pub(crate) const OPEN_AT_LOGIN: &str = "client.setting.general.startup.open_at_login";
 pub(crate) const RESTORE_WINDOWS: &str = "client.setting.interface.launch.restore_windows";
 #[cfg(target_os = "linux")]
 pub(crate) const QUICK_SHORTCUT: &str = "client.setting.interface.quick_terminal.desktop_shortcut";
@@ -53,6 +55,8 @@ pub(crate) const SPECS: &[Spec] = &[
         "Quick Terminal Pane Header",
         Choice(&["always", "onHeaderHover", "never"], "onHeaderHover"),
     ),
+    #[cfg(target_os = "linux")]
+    Spec::new(OPEN_AT_LOGIN, "Open Rexorz at Login", Bool(false)),
     Spec::new(SHOW_WINDOW, "Show Window on Launch", Bool(true)),
     Spec::new(RESTORE_WINDOWS, "Restore Windows on Launch", Bool(true)),
     Spec::new(
@@ -100,6 +104,8 @@ pub(crate) fn general_section(id: &str) -> Option<&'static str> {
         #[cfg(target_os = "linux")]
         super::general::CHECK_INTERVAL => Some("Updates"),
         ICON_SELECTION | ICON_VISIBILITY => Some("App Icon"),
+        #[cfg(target_os = "linux")]
+        OPEN_AT_LOGIN => Some("Launch"),
         SHOW_WINDOW | RESTORE_WINDOWS => Some("Launch"),
         _ => None,
     }

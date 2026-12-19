@@ -203,6 +203,7 @@ action	settings	-	client.setting.interface.gestures.use_gestures	-	-	unresolved	
 action	settings	-	client.setting.interface.animation.style	-	-	unresolved	registered	appearance	tests/desktop/appearance_options.py
 action	settings	-	client.setting.interface.app_icon.selection	-	-	unresolved	registered	desktop	tests/desktop/presence.py
 action	settings	-	client.setting.interface.app_icon.show_app_icon	-	-	unresolved	registered	desktop	tests/desktop/presence.py
+linux-action	settings	-	client.setting.general.startup.open_at_login	-	-	n/a	registered	desktop	src/bin/desktop/config/login.rs#login_toggle_creates_and_removes_only_its_xdg_entry
 action	settings	-	client.setting.interface.launch.show_window	-	-	unresolved	registered	desktop	tests/desktop/presence.py
 linux-action	settings	-	client.setting.interface.launch.restore_windows	-	-	unresolved	registered	desktop	tests/desktop/restore.py
 action	settings	-	client.setting.themes.light.palette	-	-	unresolved	registered	appearance	tests/desktop/prior_settings.py
@@ -241,6 +242,7 @@ action	settings	-	client.setting.terminal.selection.corners	-	-	unresolved	regis
 action	settings	-	client.setting.terminal.links.custom_schemes	-	-	unresolved	registered	desktop	tests/desktop/file_actions.py
 action	settings	-	client.setting.terminal.path_browser.recent_paths	-	-	unresolved	registered	desktop	tests/desktop/file_actions.py
 action	settings	-	client.setting.terminal.titles.prefer_generated	-	-	unresolved	registered	terminal-settings	tests/desktop/render_options.py
+action	settings	-	client.setting.terminal.new_sessions.default_folder	-	-	unresolved	registered	terminal-settings	src/bin/desktop/config/layouts.rs#default_folder_applies_to_plain_new_sessions_and_preserves_saved_layouts
 action	settings	-	client.setting.terminal.shell.command	-	-	unresolved	registered	terminal-settings	tests/terminal_preferences.rs
 action	settings	-	client.setting.remote_hosts.ssh.agent	-	-	unresolved	registered	hosts	tests/desktop/host_actions.py
 action	settings	-	client.setting.remote_hosts.ssh.custom_path	-	-	unresolved	registered	hosts	tests/desktop/host_actions.py

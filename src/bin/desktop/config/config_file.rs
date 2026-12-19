@@ -8,7 +8,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub(crate) fn path(name: &str) -> Result<PathBuf> {
+pub(crate) fn config_home() -> Result<PathBuf> {
     #[cfg(windows)]
     let home = env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -25,7 +25,11 @@ pub(crate) fn path(name: &str) -> Result<PathBuf> {
                 .map(|p| p.join(".config"))
         })
         .context("Set HOME or XDG_CONFIG_HOME to store configuration")?;
-    Ok(home.join("rexorz").join(name))
+    Ok(home)
+}
+
+pub(crate) fn path(name: &str) -> Result<PathBuf> {
+    Ok(config_home()?.join("rexorz").join(name))
 }
 
 pub(crate) fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {

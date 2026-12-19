@@ -429,6 +429,10 @@ impl Preferences {
     }
 
     pub(crate) fn flag(&self, id: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        if id == crate::settings::options::desktop::OPEN_AT_LOGIN {
+            return super::login::entry().is_ok_and(|path| super::login::enabled(&path));
+        }
         self.options
             .get(id)
             .and_then(Value::as_bool)
@@ -475,6 +479,10 @@ impl Preferences {
     }
 
     pub(crate) fn value(&self, id: &str) -> Value {
+        #[cfg(target_os = "linux")]
+        if id == crate::settings::options::desktop::OPEN_AT_LOGIN {
+            return self.flag(id).into();
+        }
         self.options
             .get(id)
             .cloned()
@@ -671,6 +679,20 @@ impl Preferences {
             let results: Vec<_> = changes
                 .into_iter()
                 .map(|change| {
+                    #[cfg(target_os = "linux")]
+                    if let Change::Option(crate::settings::options::desktop::OPEN_AT_LOGIN, value) =
+                        &change
+                    {
+                        let enabled = value
+                            .as_bool()
+                            .context("Open at login requires true or false")?;
+                        super::login::set(
+                            &super::login::entry()?,
+                            &std::env::current_exe()?,
+                            enabled,
+                        )?;
+                        return Ok(true);
+                    }
                     let automatic = matches!(
                         change,
                         Change::SeenActivity(_) | Change::SystemAppearance(_)

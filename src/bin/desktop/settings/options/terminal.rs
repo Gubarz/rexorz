@@ -34,6 +34,7 @@ terminal_settings! {
     SELECTION_BG, "client.setting.terminal.selection.background", "Selection Background", Color("");
     SELECTION_CORNERS, "client.setting.terminal.selection.corners", "Rounded Selection Corners", Bool(false);
     PREFER_GENERATED, "client.setting.terminal.titles.prefer_generated", "Prefer Generated Titles", Bool(false);
+    DEFAULT_FOLDER, "client.setting.terminal.new_sessions.default_folder", "Default Folder", Text("");
     STARTUP_COMMAND, "client.setting.terminal.shell.command", "Startup Command", Strings(&[]);
     ANCHOR, "client.setting.developer.experimental.terminal_anchor", "Terminal Anchoring", Choice(&["top","bottom"],"top");
 }

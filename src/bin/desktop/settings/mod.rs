@@ -28,7 +28,7 @@ use crate::{
     },
     config::theme,
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog::{Edit, PreferenceDialog};
 use gpui::{
     App, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Render, ScrollHandle,
@@ -654,6 +654,8 @@ impl Settings {
         let section = |id: &str| {
             if id.starts_with("client.setting.terminal.selection.") {
                 Some("Selection")
+            } else if id == options::terminal::DEFAULT_FOLDER {
+                Some("New Sessions")
             } else {
                 crate::settings::options::desktop::general_section(id)
             }
@@ -663,6 +665,15 @@ impl Settings {
             let mut rows = Self::list_group(c);
             for &spec in batch {
                 rows = rows.child(self.option_row(spec, prefs, c, cx));
+                if spec.id == options::terminal::DEFAULT_FOLDER {
+                    rows = rows.child(Self::list_button(
+                        "choose-default-folder",
+                        "Choose Folder…",
+                        c,
+                        cx,
+                        |_, cx| Self::choose_default_folder(cx),
+                    ));
+                }
             }
             list = list.child(match section(batch[0].id) {
                 Some(title) => Self::section(title).child(rows),
@@ -673,6 +684,40 @@ impl Settings {
             list = list.child(self.agent_status_row(c, cx));
         }
         list
+    }
+
+    fn choose_default_folder(cx: &mut Context<Self>) {
+        let chooser = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose Folder".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let result: Result<_> = async {
+                let path = chooser.await??.and_then(|mut paths| paths.pop());
+                path.map(|path| {
+                    path.into_os_string()
+                        .into_string()
+                        .ok()
+                        .context("Folder path must be UTF-8")
+                })
+                .transpose()
+            }
+            .await;
+            let _ = view.update(cx, |settings, cx| match result {
+                Ok(Some(path)) => settings.change(
+                    Change::Option(options::terminal::DEFAULT_FOLDER, path.into()),
+                    cx,
+                ),
+                Ok(None) => {}
+                Err(error) => {
+                    settings.error = Some(format!("Couldn’t select default folder. {error:#}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn option_row(
@@ -1402,6 +1447,8 @@ mod tests {
                 (crate::settings::options::general::AGENT_SKILL_ENABLED, None),
                 (ICON_SELECTION, Some("App Icon")),
                 (ICON_VISIBILITY, Some("App Icon")),
+                #[cfg(target_os = "linux")]
+                (desktop::OPEN_AT_LOGIN, Some("Launch")),
                 (SHOW_WINDOW, Some("Launch")),
                 (RESTORE_WINDOWS, Some("Launch"))
             ]
