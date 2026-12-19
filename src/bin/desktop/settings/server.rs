@@ -65,6 +65,8 @@ pub(super) struct ServerSection {
     _resume_subscription: Option<gpui::Subscription>,
 }
 
+const PANE_RESUME_STATUS: &str = "Pane Resume Status";
+
 pub(super) struct RestoreRow {
     pub(super) label: String,
     pub(super) value: String,
@@ -157,11 +159,10 @@ impl Settings {
     pub(super) fn restore_sections(&self, cx: &App) -> Vec<(&'static str, Vec<RestoreRow>)> {
         let workspace = self.resume_workspace(cx);
         let resume_supported = self.resume_support(workspace);
-        let pane_status = "Pane Resume Status";
         let mut rows = Vec::new();
         match (resume_supported, workspace) {
             (Some(false), _) => rows.push(RestoreRow::new(
-                pane_status,
+                PANE_RESUME_STATUS,
                 "Requires Rex Server Preview 25 (API revision 24)",
             )),
             (Some(true), Some(state)) => {
@@ -171,7 +172,7 @@ impl Settings {
                 } else {
                     format!("{ready} ready to resume, {blocked} not eligible")
                 };
-                rows.push(RestoreRow::new(pane_status, summary));
+                rows.push(RestoreRow::new(PANE_RESUME_STATUS, summary));
                 let generated = cx
                     .global::<Preferences>()
                     .flag(crate::settings::options::terminal::PREFER_GENERATED);
@@ -204,7 +205,10 @@ impl Settings {
                     }
                 }
             }
-            _ => rows.push(RestoreRow::new(pane_status, "Waiting for the workspace")),
+            _ => rows.push(RestoreRow::new(
+                PANE_RESUME_STATUS,
+                "Waiting for the workspace",
+            )),
         }
         let mut sections = vec![("Session Restore", rows)];
         if self.server.target.writable && resume_supported == Some(true) {
@@ -241,11 +245,11 @@ impl Settings {
                             if !refused.is_empty() {
                                 value.push_str(&format!(", {} refused", refused.len()));
                             }
-                            if !rule.kept_env.is_empty() {
-                                value.push_str(&format!(
-                                    " · {} environment variables kept",
-                                    rule.kept_env.len()
-                                ));
+                            match rule.kept_env.len() {
+                                0 => {}
+                                1 => value.push_str(" · 1 environment variable kept"),
+                                count => value
+                                    .push_str(&format!(" · {count} environment variables kept")),
                             }
                             let detail = [
                                 ("Kept flags", keep),
@@ -505,6 +509,19 @@ impl Settings {
         Ok(())
     }
 
+    fn status_row(label: impl Into<SharedString>, value: String, c: Colors) -> Div {
+        Self::value_row(
+            label,
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_right()
+                .text_color(rgb(c.muted))
+                .child(value),
+        )
+        .flex_shrink_0()
+    }
+
     pub(super) fn server_panel(&self, c: Colors, cx: &mut Context<Self>) -> Div {
         let pending = self.server.task.is_some();
         let unavailable = ServerStatus::default();
@@ -597,18 +614,27 @@ impl Settings {
         for (title, rows) in self.restore_sections(cx) {
             let mut group = Self::list_group(c);
             for (index, row) in rows.into_iter().enumerate() {
-                let detail = row.detail;
-                let control = div()
-                    .max_w(gpui::relative(0.65))
-                    .text_color(rgb(c.muted))
-                    .child(row.value)
+                let status = if row.label == PANE_RESUME_STATUS {
+                    Self::status_row(row.label, row.value, c)
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(2.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .child(row.label)
+                        .child(div().text_color(rgb(c.muted)).child(row.value))
+                };
+                let status = status
                     .id((title, index))
-                    .when_some(detail, |value, detail| {
-                        value.tooltip(move |window, cx| {
+                    .when_some(row.detail, |status, detail| {
+                        status.tooltip(move |window, cx| {
                             crate::workspace::workspace_ui::hint(detail.clone(), window, cx)
                         })
                     });
-                group = group.child(Self::value_row(row.label, control));
+                group = group.child(status);
             }
             panel = panel.child(self.position_preference_row(
                 title,
