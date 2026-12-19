@@ -130,9 +130,6 @@ pub(super) struct SessionDrag {
     origin: WindowId,
 }
 
-struct ActiveSessionDrag(WeakEntity<SessionDrag>);
-impl Global for ActiveSessionDrag {}
-
 impl Render for SessionDrag {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         drag_label(self.title.clone(), Chrome::appearance(window, cx))
@@ -149,14 +146,6 @@ pub(super) fn drag_label(title: String, c: Chrome) -> impl IntoElement {
         .text_size(px(13.))
         .shadow_sm()
         .child(title)
-}
-
-pub(super) fn session_drag_active(cx: &App) -> bool {
-    cx.has_active_drag()
-        && cx
-            .try_global::<ActiveSessionDrag>()
-            .and_then(|drag| drag.0.upgrade())
-            .is_some()
 }
 
 impl WorkspaceUi {
@@ -224,11 +213,7 @@ impl WorkspaceUi {
                 .absolute()
                 .inset_0(),
             )
-            .on_drag(drag, |session, _, _, cx| {
-                let badge = cx.new(|_| session.clone());
-                cx.set_global(ActiveSessionDrag(badge.downgrade()));
-                badge
-            })
+            .on_drag(drag, |session, _, _, cx| cx.new(|_| session.clone()))
             .drag_over::<SessionDrag>(|row, _, window, cx| {
                 row.bg(rgb(Chrome::appearance(window, cx).hover))
             })
