@@ -94,6 +94,88 @@ impl LocalSessionCreator {
         Ok(Self { socket, revision })
     }
 
+    pub async fn quick_terminal(
+        self,
+        startup: Option<&[String]>,
+        local_default: Option<&[String]>,
+    ) -> Result<(String, String)> {
+        timeout(
+            Duration::from_secs(15),
+            self.quick_terminal_session(startup, local_default),
+        )
+        .await
+        .context("Timed out opening Quick Terminal")?
+    }
+
+    async fn quick_terminal_session(
+        self,
+        startup: Option<&[String]>,
+        local_default: Option<&[String]>,
+    ) -> Result<(String, String)> {
+        use crate::connection::request_with_events;
+        let Self {
+            mut socket,
+            revision,
+        } = self;
+        let (_, mut reply) =
+            request_with_events(&mut socket, "quick-list", "session.list", json!({}), |_| {})
+                .await?;
+        let existing = sessions(&mut reply)?
+            .into_iter()
+            .find(|session| session.label == "Quick Terminal");
+        // The integration command can refer to local files. Verify the peer of the create request.
+        let startup = if startup.is_none() && local_default.is_some() {
+            let (_, status) = request_with_events(
+                &mut socket,
+                "quick-status",
+                "server.status",
+                json!({}),
+                |_| {},
+            )
+            .await?;
+            local_default
+                .filter(|_| same_account_rex_server(local_peer(&socket), status["pid"].as_u64()))
+        } else {
+            startup
+        };
+        let mut session = session_layout::RexLayoutSession::setup(socket, revision);
+        let id = if let Some(existing) = existing {
+            existing.session_id
+        } else {
+            let created = session
+            .request(
+                "session.create",
+                json!({"label":"Quick Terminal","initial_windows":[{"layout":terminal_layout(startup)?}]}),
+            )
+            .await?;
+            created["session_id"]
+                .as_str()
+                .context("Rex omitted the Quick Terminal session ID")?
+                .to_owned()
+        };
+        session
+            .request("session.attach", json!({"session_id":id}))
+            .await?;
+        let view: SessionView = serde_json::from_value(
+            session
+                .request("session.view", json!({"session_id":id}))
+                .await?,
+        )?;
+        if let Some(window) = view.windows.into_iter().next() {
+            return Ok((id, window.window_id));
+        }
+        let window = session
+            .request(
+                "session.new_window",
+                json!({"session_id":id,"layout":terminal_layout(startup)?}),
+            )
+            .await?;
+        let tab = window["window_id"]
+            .as_str()
+            .context("Rex omitted the Quick Terminal tab ID")?;
+        Ok((id, tab.to_owned()))
+    }
+
     pub async fn create(
         self,
         spec: &SessionLayoutSpec,

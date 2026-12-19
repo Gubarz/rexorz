@@ -106,7 +106,8 @@ impl WorkspaceUi {
                 .picker
                 .as_ref()
                 .is_some_and(|p| p.kind.list_mode().is_some()),
-            "client.permissions"
+            "client.quick_terminal.toggle"
+            | "client.permissions"
             | "client.visibility.toggle"
             | "client.toolbar.reveal"
             | "client.pane_header.reveal"
@@ -209,7 +210,7 @@ impl WorkspaceUi {
             "client.tab.goto" | "client.tab.previous" | "client.tab.next" => tab,
             "client.tab.rename" | "client.tab.close" => editable && tab,
             "client.scratchpad.toggle" => editable && tab && self.pinned_tab.is_none(),
-            "client.quick_terminal.toggle" => editable && tab,
+            "rexorz.quick_scratchpad.toggle" => editable && tab,
             "client.zoom.in" | "client.zoom.out" | "client.zoom.reset" => true,
             "client.font.increase" | "client.font.decrease" | "client.font.reset" => terminal,
             "pane.copy_id" | "pane.focus_next" | "pane.focus_previous" => pane,
@@ -442,6 +443,10 @@ impl WorkspaceUi {
                 }
             }
             "client.quick_terminal.toggle" => {
+                cx.defer(crate::quick_terminal::toggle);
+                return;
+            }
+            "rexorz.quick_scratchpad.toggle" => {
                 self.toggle_quick_terminal(cx);
                 return;
             }

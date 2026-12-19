@@ -9,7 +9,7 @@ action	app	-	client.diagnostics	-	-	cstring	registered	app-config	tests/desktop/
 action	app	-	client.onboarding	-	-	cstring	registered	app-config	tests/desktop/setup_actions.py
 action	app	-	client.permissions	-	-	cstring	registered	desktop	tests/desktop/presence.py
 action	app	-	client.visibility.toggle	-	-	cstring	registered	desktop	tests/desktop/presence.py
-linux-action	pane	-	client.quick_terminal.toggle	-	-	n/a	registered	terminal	tests/desktop/scratchpads.py
+linux-action	pane	-	rexorz.quick_scratchpad.toggle	-	-	n/a	registered	terminal	tests/desktop/scratchpads.py
 action	app	-	client.version.copy	-	-	cstring	registered	app-config	tests/desktop/workspace.py
 action	app	-	client.debug.copy	-	-	cstring	registered	app-config	tests/desktop/workspace.py
 action	app	-	client.pair_device	-	-	cstring	registered	hosts	tests/desktop/host_actions.py

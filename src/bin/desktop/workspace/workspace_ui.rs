@@ -1440,7 +1440,8 @@ impl Render for WorkspaceUi {
             .child(self.track_floating(cx))
             .child(self.track_tab_detach(cx));
         let snapshot = cx.global::<crate::plugins::Plugins>().snapshot();
-        let hide_toolbar = snapshot.bars.hide_default_toolbar;
+        let quick_panel = crate::quick_terminal::is_window(window.window_handle(), cx);
+        let hide_toolbar = snapshot.bars.hide_default_toolbar || quick_panel;
         let toolbar_behavior = cx
             .global::<Preferences>()
             .text(crate::settings::options::appearance::TOOLBAR);
@@ -1483,7 +1484,7 @@ impl Render for WorkspaceUi {
         } else {
             (None, toolbar)
         };
-        let sidebar_width = self.sidebar_width(self.sidebar_visible, window, cx);
+        let sidebar_width = self.sidebar_width(self.sidebar_visible && !quick_panel, window, cx);
         let sidebar_on_right = layout == ToolbarLayout::Right;
         let top_plugin_bars =
             self.render_plugin_bars(crate::plugins::manifest::Slot::TopBar, c, window, cx);
@@ -1498,7 +1499,8 @@ impl Render for WorkspaceUi {
         let right_limit =
             (f32::from(window.viewport_size().width) - sidebar_width - toolbar_width - 244.)
                 .max(0.);
-        let right_width = if self.plugins.right_hidden
+        let right_width = if quick_panel
+            || self.plugins.right_hidden
             || right_limit < 110.
             || !snapshot.has_slot(crate::plugins::manifest::Slot::RightSidebar)
         {

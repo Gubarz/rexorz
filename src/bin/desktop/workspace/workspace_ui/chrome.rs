@@ -39,7 +39,7 @@ impl Chrome {
         let dark = theme.dark;
         let active_window = window.is_window_active();
         let background_alpha = crate::config::theme::appearance::alpha(
-            crate::config::theme::appearance::opacity(prefs, false),
+            crate::quick_terminal::opacity(window, false, cx),
         );
         let terminal_bg = theme.background_color();
         let terminal_fg = theme.foreground_color();
@@ -971,11 +971,17 @@ impl WorkspaceUi {
         let selected = self.active_id() == Some(block.block_id.as_str());
         let show_buttons =
             (selected || prefs.inactive_pane_buttons) && !self.connection.identity.read_only;
-        let compact = prefs.text(opt::DENSITY) == "compact";
+        let compact = crate::quick_terminal::compact(window, cx);
         let pane_radius = super::appearance::pane_radius(compact);
         let inner_radius = pane_radius - px(1.);
         let header_height = px(if compact { 24. } else { 34. });
-        let header_mode = prefs.text(opt::HEADERS);
+        let header_mode = prefs.text(
+            if crate::quick_terminal::is_window(window.window_handle(), cx) {
+                crate::options::desktop::QUICK_HEADER
+            } else {
+                opt::HEADERS
+            },
+        );
         let hover_area = match header_mode {
             "onHover" => Some(("onHover", None)),
             "onHeaderHover" => Some(("onHeaderHover", Some(header_height))),
@@ -984,9 +990,9 @@ impl WorkspaceUi {
         let show_header = self.header_visible(&block.block_id, header_mode);
         let dock_header = header_mode == "always";
         let glass = prefs.text(opt::STYLE) == "glass" && prefs.flag(opt::GLASS);
-        let pane_alpha = crate::config::theme::appearance::alpha(
-            crate::config::theme::appearance::opacity(prefs, true),
-        );
+        let pane_alpha = crate::config::theme::appearance::alpha(crate::quick_terminal::opacity(
+            window, true, cx,
+        ));
         let header_alpha = if glass {
             if prefs.options.contains_key(opt::PANE_OPACITY) {
                 pane_alpha

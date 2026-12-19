@@ -908,3 +908,38 @@ async fn custom_pane_spawn_returns_real_ids_and_reports_child_exit() -> Result<(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn quick_terminal_reopens_its_own_session_and_tab() -> Result<()> {
+    async fn target(server: &Server) -> Result<(String, String)> {
+        let creator = rex_api::workspace::LocalSessionCreator::connect(&server.socket).await?;
+        Ok(creator.quick_terminal(None, None).await?)
+    }
+
+    let server = Server::start()?;
+    let normal: Value =
+        serde_json::from_str(&server.rex(&["new", "--json", "Normal workspace"])?)?;
+    let normal_id = normal["session_id"].as_str().context("normal session ID")?;
+
+    let initial = target(&server).await?;
+    assert_ne!(initial.0, normal_id);
+    assert_eq!(target(&server).await?, initial);
+
+    let mut workspace = Workspace::open(&server.socket, Some(&initial.0)).await?;
+    let view = workspace
+        .state()
+        .view
+        .as_ref()
+        .context("Quick Terminal session")?;
+    assert_eq!(view.windows.len(), 1);
+    assert_eq!(view.windows[0].window_id, initial.1);
+
+    workspace
+        .apply(WorkspaceAction::CloseWindow(initial.1.clone()))
+        .await?;
+    workspace.close().await?;
+    let (reopened, tab) = target(&server).await?;
+    assert_eq!(reopened, initial.0);
+    assert_ne!(tab, initial.1);
+    Ok(())
+}

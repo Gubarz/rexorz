@@ -427,8 +427,8 @@ impl WorkspaceUi {
         {
             WindowBackgroundAppearance::Blurred
         } else if super::chrome::window_corner_radius(window) > px(0.)
-            || crate::config::theme::appearance::opacity(p, false) < 100
-            || crate::config::theme::appearance::opacity(p, true) < 100
+            || crate::quick_terminal::opacity(window, false, cx) < 100
+            || crate::quick_terminal::opacity(window, true, cx) < 100
         {
             WindowBackgroundAppearance::Transparent
         } else {
@@ -1072,7 +1072,7 @@ impl WorkspaceUi {
         let color = theme.focus_color(p.text(opt::BORDER_COLOR));
         let alpha = p.integer(opt::BORDER_OPACITY) as f32 / 100.
             * if window.is_window_active() { 1. } else { 0.6 };
-        let inset = if p.text(opt::DENSITY) == "compact" {
+        let inset = if crate::quick_terminal::compact(window, cx) {
             1.
         } else {
             4.

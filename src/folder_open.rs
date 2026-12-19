@@ -52,7 +52,12 @@ pub async fn open_local_folders(
     startup: Option<&[String]>,
 ) -> Result<String> {
     let spec = spawn_blocking(move || folder_layout(folders)).await??;
-    let creator = match LocalSessionCreator::connect(path).await {
+    let creator = connect_session_creator(path, autostart).await?;
+    Ok(creator.create(&spec, startup).await?)
+}
+
+pub async fn connect_session_creator(path: &Path, autostart: bool) -> Result<LocalSessionCreator> {
+    Ok(match LocalSessionCreator::connect(path).await {
         Err(error)
             if autostart
                 && matches!(
@@ -65,6 +70,5 @@ pub async fn open_local_folders(
             LocalSessionCreator::connect(path).await?
         }
         outcome => outcome?,
-    };
-    Ok(creator.create(&spec, startup).await?)
+    })
 }

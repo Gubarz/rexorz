@@ -225,7 +225,6 @@ struct RowShapes {
 
 #[derive(Clone, Debug)]
 pub(crate) struct RenderConfig {
-    background_alpha: u8,
     selection_bg: Option<u32>,
     selection_fg: Option<u32>,
     prefer_palette: bool,
@@ -250,9 +249,6 @@ impl RenderConfig {
         let prefer_palette = prefs.flag(settings::PALETTE);
         let weight = prefs.text(settings::BOLD_ITALIC);
         Self {
-            background_alpha: crate::config::theme::appearance::alpha(
-                crate::config::theme::appearance::opacity(prefs, true),
-            ),
             selection_bg: override_color(settings::SELECTION_BG),
             selection_fg: override_color(settings::SELECTION_FG),
             prefer_palette,
@@ -1011,7 +1007,9 @@ impl GridFrame {
             || !self.find.visible.is_empty()
             || self.find.selected.is_some();
         let background = device(self.background);
-        let background_alpha = overlay.config.background_alpha;
+        let background_alpha = crate::config::theme::appearance::alpha(
+            crate::quick_terminal::opacity(window, true, cx),
+        );
         let translucent = background_alpha < 255;
         let margins = self.program_edge_colors(padding_color);
         window.paint_clipped_group(viewport, |window| {

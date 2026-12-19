@@ -484,7 +484,52 @@ def run(binary, home, wayland):
         stop(background)
         explicit = spawn(binary, "--session", sid, "--socket", socket)
         until("explicit target overrides background launch", find)
-        assert until("explicit target attached", lambda: client_id(explicit.pid))
+        client = until("explicit target attached", lambda: client_id(explicit.pid))
+        if not wayland:
+            prefix = "client.setting.interface.quick_terminal."
+            perform(
+                "client.settings.set",
+                values={
+                    prefix + "edge": "top",
+                    prefix + "width": 80,
+                    prefix + "height": 60,
+                    prefix + "style": "custom",
+                    prefix + "opacity": 46,
+                    prefix + "hide_on_blur": False,
+                },
+            )
+        perform("client.quick_terminal.toggle")
+        quick = until(
+            "separate Quick Terminal window", lambda: find("Rexorz Quick Terminal")
+        )
+        if not wayland:
+            desktop = root.get_geometry()
+            size = quick.get_geometry()
+            assert abs(size.width - desktop.width * 0.8) <= 1
+            assert abs(size.height - desktop.height * 0.6) <= 1
+
+            def docked():
+                position = root.translate_coords(quick, 0, 0)
+                state = prop(quick, "_NET_WM_STATE")
+                return (
+                    abs(position.x - (desktop.width - size.width) / 2) <= 4
+                    and 0 <= position.y <= 32
+                    and state
+                    and x.intern_atom("_NET_WM_STATE_ABOVE") in state.value
+                )
+
+            def transparent_terminal():
+                pixels = quick.get_image(
+                    size.width // 2, size.height // 2, 80, 60, X.ZPixmap, 0xFFFFFFFF
+                )
+                return pixels.data[3::4].count(117) > 80 * 60 // 2
+
+            until("Quick Terminal docked above regular windows", docked)
+            until("terminal grid used the custom 46% opacity", transparent_terminal)
+        subprocess.run([binary, "--quick-terminal"], check=True, timeout=5)
+        until("Quick Terminal window hidden", lambda: not find("Rexorz Quick Terminal"))
+        assert find() and explicit.poll() is None
+        print("PASS action client.quick_terminal.toggle", flush=True)
         print(
             "PASS five desktop-presence actions on",
             "Wayland" if wayland else "X11",

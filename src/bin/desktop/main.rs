@@ -3,6 +3,7 @@ mod config;
 mod launch_target;
 mod platform;
 mod plugins;
+mod quick_terminal;
 mod settings;
 mod terminal;
 mod workspace;
@@ -46,6 +47,9 @@ struct Args {
     /// Bind this command in your desktop keyboard settings to show or hide Rexorz from any app.
     #[arg(long, conflicts_with_all = ["socket", "ssh", "endpoint", "session", "block", "read_only"])]
     toggle_visibility: bool,
+    /// Summon or hide the desktop Quick Terminal. Can be assigned a desktop keyboard shortcut.
+    #[arg(long, conflicts_with_all = ["toggle_visibility", "socket", "ssh", "endpoint", "session", "block", "read_only", "targets"])]
+    quick_terminal: bool,
     /// Personal or shared Unix socket.
     #[arg(long, value_name = "PATH")]
     socket: Option<PathBuf>,
@@ -289,8 +293,11 @@ fn main() -> Result<()> {
     let presence = if awaiting_takeover {
         None
     } else {
-        let Some(launch) = desktop_presence::Launch::connect(explicit, args.toggle_visibility)
-        else {
+        let Some(launch) = desktop_presence::Launch::connect(
+            explicit,
+            args.toggle_visibility,
+            args.quick_terminal,
+        ) else {
             return Ok(());
         };
         Some(launch)
@@ -370,7 +377,7 @@ fn main() -> Result<()> {
         Vec::new()
     };
     let first = previous.pop();
-    let work = (args.block.is_none() && show_on_launch).then(|| {
+    let work = (args.block.is_none() && show_on_launch && !args.quick_terminal).then(|| {
         WorkspaceWorker::start_after(
             socket.clone(),
             session.clone(),
@@ -462,6 +469,15 @@ fn main() -> Result<()> {
         cx.set_global(hosts);
         hosts::refresh_saved_hosts(cx);
         desktop_presence::Launch::prepare(socket.clone(), autostart, awaiting_takeover, cx);
+        let (quick_socket, quick_autostart) = if remote.is_some() {
+            (
+                local_socket(None).ok(),
+                std::env::var_os("REX_SERVER").is_none_or(|v| v.is_empty()),
+            )
+        } else {
+            (Some(socket.clone()), autostart)
+        };
+        quick_terminal::init(quick_socket, quick_autostart, cx);
         let can_activate = presence.is_none_or(|launch| launch.start(cx));
         cx.spawn(async move |cx| {
             let _ = cx.update(|cx| {
@@ -501,7 +517,10 @@ fn main() -> Result<()> {
             .detach();
         })
         .detach();
-        let opened = if !show_on_launch && can_activate {
+        let opened = if args.quick_terminal {
+            quick_terminal::toggle(cx);
+            Ok(())
+        } else if !show_on_launch && can_activate {
             Ok(())
         } else if let Some((block, worker)) = pinned {
             terminal_pane::open_pinned_window(
