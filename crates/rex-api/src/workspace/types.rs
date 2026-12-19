@@ -11,6 +11,7 @@ use serde_json::Value;
 pub struct ServerIdentity {
     pub build: Option<ServerBuild>,
     pub pid: Option<u64>,
+    pub instance_id: Option<String>,
     pub api_revision: u64,
     pub started_at: Option<String>,
     /// The kernel identifies this control socket's peer as the reported Rex server,
@@ -294,6 +295,7 @@ pub enum WorkspaceAction {
     NewSession,
     NewSessionWithLayout(SessionLayoutSpec),
     NewWindow,
+    NewWindowIn(String),
     ToggleScratchpad(ScratchpadRequest),
     FocusWindow(String),
     MoveWindow {

@@ -1,4 +1,5 @@
 #!/bin/sh
+if [ -n "${2-}" ]; then export REX_APP="${REX_APP:-$2}"; fi
 # Bash invoked as sh sets a private POSIXLY_CORRECT. Only inspect exported values.
 if command printenv POSIXLY_CORRECT >/dev/null || command printenv POSIX_PEDANTIC >/dev/null; then
     exec "$1" --login -i

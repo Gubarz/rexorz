@@ -81,6 +81,7 @@ pub(crate) use chrome::{
 use picker::{Picker, Sheet};
 
 pub(crate) struct WorkspaceUi {
+    pending_targets: Vec<crate::launch_target::Target>,
     connection: HostConnection,
     hosts: Vec<HostConnection>,
     next_host: u64,
@@ -214,6 +215,7 @@ impl WorkspaceUi {
         })
         .detach();
         let mut ui = Self {
+            pending_targets: Vec::new(),
             connection: HostConnection::new(HostId(0), socket, read_only, cx),
             hosts: Vec::new(),
             next_host: 1,
@@ -287,6 +289,8 @@ impl WorkspaceUi {
                 self.finish_activity_selection(window, cx);
                 self.reconcile(window, cx);
                 self.record_navigation();
+                let targets = std::mem::take(&mut self.pending_targets);
+                self.open_targets(targets, window, cx);
             }
             WorkspaceUpdate::Snapshot(state) => {
                 self.prune_manual_splits(&state);
@@ -915,6 +919,7 @@ impl WorkspaceUi {
             WorkspaceAction::NewSession
                 | WorkspaceAction::NewSessionWithLayout(_)
                 | WorkspaceAction::NewWindow
+                | WorkspaceAction::NewWindowIn(_)
                 | WorkspaceAction::NewFloating { .. }
                 | WorkspaceAction::Split { .. }
                 | WorkspaceAction::ToggleScratchpad(_)

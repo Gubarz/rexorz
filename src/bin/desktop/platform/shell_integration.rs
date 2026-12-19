@@ -62,6 +62,7 @@ fn discover() -> Option<Vec<String>> {
                 "/bin/sh".into(),
                 launch.to_str()?.into(),
                 shell.to_str()?.into(),
+                executable.to_str()?.into(),
             ]);
         }
     }

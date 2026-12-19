@@ -80,6 +80,13 @@ impl Page {
             "rexorz.settings.plugins" => Some(Self::Plugins),
             "rexorz.plugins.inspector" => Some(Self::PluginInspector),
             "session.layout.save_current" => Some(Self::Layouts),
+            id if id.starts_with("client.setting.") => {
+                let group = id.strip_prefix("client.setting.")?.split('.').next()?;
+                navigation::pages()
+                    .into_iter()
+                    .map(|(page, _, _)| page)
+                    .find(|page| page.navigation_group() == group)
+            }
             _ => None,
         }
     }

@@ -1,5 +1,6 @@
 //! Native Rex workspace and pinned terminal windows.
 mod config;
+mod launch_target;
 mod platform;
 mod plugins;
 mod settings;
@@ -9,7 +10,7 @@ mod workspace;
 use anyhow::Result;
 #[cfg(target_os = "linux")]
 use anyhow::ensure;
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser, error::ErrorKind};
 use config::{agent_skills, custom_actions, preferences::Preferences, shortcuts, theme};
 use gpui::{
     App, Application, Pixels, Window, WindowBounds, WindowDecorations, WindowOptions, prelude::*,
@@ -36,9 +37,9 @@ use workspace::{
 #[derive(Parser)]
 #[command(
     version = rex_client::BUILD_VERSION,
-    about = "Open a Rex workspace in a GPUI window",
-    args_conflicts_with_subcommands = true
+    about = "Open a Rex workspace in a GPUI window"
 )]
+#[group(id = "desktop_launch")]
 struct Args {
     #[command(subcommand)]
     command: Option<DesktopCommand>,
@@ -63,9 +64,9 @@ struct Args {
     /// Observe the terminal and leave input, focus, and size with the owner.
     #[arg(long)]
     read_only: bool,
-    /// Open each local directory in a separate tab of a new session.
-    #[arg(long, value_name = "DIRECTORY", num_args = 0.., conflicts_with_all = ["toggle_visibility", "ssh", "endpoint", "session", "block", "read_only"])]
-    open_folders: Vec<PathBuf>,
+    /// Open local directories or Rex session, tab and settings links.
+    #[arg(value_name = "FOLDER_OR_LINK", conflicts_with_all = ["toggle_visibility", "ssh", "endpoint", "session", "block", "read_only"])]
+    targets: Vec<String>,
 }
 
 #[derive(clap::Subcommand)]
@@ -210,7 +211,19 @@ fn main() -> Result<()> {
         return result;
     }
     perf_trace::start();
-    let args = Args::parse();
+    let mut matches = Args::command().get_matches();
+    // Clap's args_conflicts_with_subcommands treats subcommand names after flags as folder targets.
+    if let Some(command) = matches.subcommand_name()
+        && matches.contains_id("desktop_launch")
+    {
+        Args::command()
+            .error(
+                ErrorKind::ArgumentConflict,
+                format!("'{command}' cannot be used with desktop launch arguments"),
+            )
+            .exit();
+    }
+    let args = Args::from_arg_matches_mut(&mut matches)?;
     match args.command {
         Some(DesktopCommand::Plugin(command)) => return plugins::run_cli(command),
         Some(DesktopCommand::Skill { command, json }) => {
@@ -243,6 +256,16 @@ fn main() -> Result<()> {
         }
         None => (),
     }
+    let mut targets = args
+        .targets
+        .iter()
+        .map(|arg| launch_target::Target::parse(arg))
+        .collect::<Result<Vec<_>>>()?;
+    #[cfg(target_os = "linux")]
+    if args.socket.is_none() && !targets.is_empty() && desktop_presence::forward_targets(&targets)?
+    {
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     ensure!(
         gpui::guess_compositor() != "Headless",
@@ -259,7 +282,7 @@ fn main() -> Result<()> {
         || args.session.is_some()
         || args.block.is_some()
         || args.read_only
-        || !args.open_folders.is_empty();
+        || !targets.is_empty();
     let show_on_launch =
         explicit || args.toggle_visibility || preferences.flag(options::desktop::SHOW_WINDOW);
     let awaiting_takeover = handoff.is_some();
@@ -310,14 +333,27 @@ fn main() -> Result<()> {
         && args.socket.is_none()
         && !args.read_only
         && std::env::var_os("REX_SERVER").is_none_or(|s| s.is_empty());
-    let session = if args.open_folders.is_empty() {
+    let session = if targets.is_empty()
+        || !targets
+            .iter()
+            .all(|t| matches!(t, launch_target::Target::Folder(_)))
+    {
         args.session
     } else {
         shell_integration::prepare();
         Some(
             runtime::shared()?.block_on(rex_client::folder_open::open_local_folders(
                 &socket,
-                args.open_folders,
+                targets
+                    .drain(..)
+                    .filter_map(|t| {
+                        if let launch_target::Target::Folder(path) = t {
+                            Some(path)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect(),
                 autostart,
                 shell_integration::command().as_deref(),
             ))?,
@@ -495,7 +531,10 @@ fn main() -> Result<()> {
                 )
             });
             open_started_workspace(socket.clone(), args.read_only, None, work, first, cx).and_then(
-                |_| {
+                |handle| {
+                    if !targets.is_empty() {
+                        handle.update(cx, |ui, window, cx| ui.open_targets(targets, window, cx))?;
+                    }
                     for saved in previous {
                         let work = WorkspaceWorker::start(
                             socket.clone(),
