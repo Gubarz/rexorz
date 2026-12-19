@@ -2,10 +2,12 @@
 use rex_api::server_executable::managed_executable;
 #[cfg(any(feature = "desktop", target_os = "macos", windows))]
 use rex_api::server_executable::path_executables;
+#[cfg(any(feature = "desktop", all(unix, not(target_os = "macos"))))]
+use std::env;
 #[cfg(all(test, unix, not(target_os = "macos")))]
 use std::fs;
-#[cfg(any(feature = "desktop", all(unix, not(target_os = "macos"))))]
-use std::{env, path::PathBuf};
+#[cfg(feature = "desktop")]
+use std::path::PathBuf;
 use std::{path::Path, process::Command};
 
 #[cfg(all(feature = "desktop", target_os = "linux"))]

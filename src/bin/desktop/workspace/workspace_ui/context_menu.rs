@@ -348,7 +348,10 @@ impl WorkspaceUi {
                     window,
                     block: None,
                 };
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.url().into()));
+                match link.url() {
+                    Ok(url) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.into())),
+                    Err(error) => self.connection_notice(Some(error.to_string()), cx),
+                }
             }
             Command::Rename => {
                 let Some((sheet, initial)) = self.rename_target(&target) else {
