@@ -92,12 +92,8 @@ fn trim_single_line_paste(text: &mut String) {
     }
 }
 
-fn paste_needs_confirmation(text: &str, bracketed: bool) -> bool {
-    text.chars().any(|ch| match ch {
-        '\r' | '\n' => !bracketed,
-        '\t' => false,
-        _ => ch.is_control(),
-    })
+fn paste_needs_confirmation(text: &str) -> bool {
+    text.chars().any(|ch| ch != '\t' && ch.is_control())
 }
 
 pub(crate) fn us_base(ch: char) -> char {
@@ -679,14 +675,10 @@ impl TerminalPane {
         if text.is_empty() || self.paste_pending {
             return;
         }
-        let bracketed = self
-            .frame
-            .as_ref()
-            .is_some_and(|frame| frame.bracketed_paste);
         if !cx
             .global::<crate::Preferences>()
             .flag(crate::settings::options::terminal::WARN_BEFORE_PASTING)
-            || !paste_needs_confirmation(&text, bracketed)
+            || !paste_needs_confirmation(&text)
         {
             self.send(Input::Paste(text), cx);
             return;
@@ -1610,16 +1602,18 @@ mod tests {
     #[test]
     fn only_risky_terminal_text_requires_paste_confirmation() {
         for text in ["", "git status", "café\tΩ"] {
-            assert!(!paste_needs_confirmation(text, false));
-            assert!(!paste_needs_confirmation(text, true));
+            assert!(!paste_needs_confirmation(text));
         }
-        for text in ["first\nsecond", "command\n", "command\r", "first\r\nsecond"] {
-            assert!(paste_needs_confirmation(text, false));
-            assert!(!paste_needs_confirmation(text, true));
-        }
-        for text in ["\x03", "\x1b", "\u{0085}"] {
-            assert!(paste_needs_confirmation(text, false));
-            assert!(paste_needs_confirmation(text, true));
+        for text in [
+            "first\nsecond",
+            "command\n",
+            "command\r",
+            "first\r\nsecond",
+            "\x03",
+            "\x1b",
+            "\u{0085}",
+        ] {
+            assert!(paste_needs_confirmation(text), "{text:?}");
         }
     }
 

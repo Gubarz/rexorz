@@ -239,6 +239,23 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
             lambda: received.read_bytes() == expected,
         )
 
+    def backdrop():
+        image = ImageGrab.grab(bbox=(45, 475, 46, 476), xdisplay=os.environ["DISPLAY"])
+        return image.getpixel((0, 0))
+
+    def confirm_multiline_paste(recorder, before, *chord):
+        undimmed = backdrop()
+        for approve in (False, True):
+            key(*chord)
+            until("multiline paste prompt opened", lambda: backdrop() != undimmed)
+            assert recorder.read_bytes() == before
+            if approve:
+                key("Tab")
+            key("Return")
+            until("multiline paste prompt closed", lambda: backdrop() == undimmed)
+            if not approve:
+                assert recorder.read_bytes() == before
+
     key("Control_L", "Shift_L", "v")
     expect_paste(marker)
     external = "external café Ω"
@@ -306,21 +323,14 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
     )
     click(700, 145)
     until("TUI paste destination", lambda: focused() == destination)
-    key("Control_L", "v")
+    confirm_multiline_paste(received, expected, "Control_L", "v")
     expect_paste(tui_text)
     print(
-        "PASS split OSC 52 from foreground TUI, background isolation and cross-terminal paste",
+        "PASS split OSC 52, background isolation and bracketed multiline Cancel/Paste",
         flush=True,
     )
 
     if not remote:
-
-        def backdrop():
-            image = ImageGrab.grab(
-                bbox=(45, 475, 46, 476), xdisplay=os.environ["DISPLAY"]
-            )
-            return image.getpixel((0, 0))
-
         undimmed = backdrop()
         risky = "paste with a control character\x07"
         external_clip(risky.encode(), "UTF8_STRING")
@@ -388,9 +398,13 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
     )
     path, size, pixels = json.loads(receipt.read_text())
     pasted = Path(path)
-    assert pasted.is_absolute() and pasted.name == "clipboard.png", pasted
-    if remote:
-        assert pasted.is_relative_to(directory / "state" / "uploads"), pasted
+    version = json.loads(rex("api", "call", "server.version"))
+    if version.get("api_revision", 0) >= 49:
+        assert pasted == Path("clipboard.png"), pasted
+    else:
+        assert pasted.is_absolute() and pasted.name == "clipboard.png", pasted
+        if remote:
+            assert pasted.is_relative_to(directory / "state" / "uploads"), pasted
     assert (
         tuple(size) == source_image.size
         and bytes.fromhex(pixels) == source_image.tobytes()
@@ -399,6 +413,18 @@ def check_clipboard(directory, rex, session, window, x, until, *, remote=False):
         "PASS clipboard image pasted as a shell-readable PNG with original pixels",
         flush=True,
     )
+    if remote:
+        return
+
+    plain = directory / "unbracketed-paste"
+    send(source, f"stty raw -echo && exec cat > {shlex.quote(str(plain))}\n")
+    until("unbracketed terminal input recorder", plain.exists)
+    multiline = "first\nsecond"
+    external_clip(multiline.encode(), "UTF8_STRING")
+    until("two lines on the clipboard", lambda: copied("clipboard") == multiline)
+    confirm_multiline_paste(plain, b"", "Control_L", "Shift_L", "v")
+    until("approved multiline paste", lambda: plain.read_bytes() == b"first\rsecond")
+    print("PASS unbracketed multiline paste canceled, then approved once", flush=True)
 
 
 if __name__ == "__main__":
