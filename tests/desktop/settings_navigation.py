@@ -145,6 +145,8 @@ def check_settings_navigation(
 
     heading("Interface")
     assert back_button() is None
+    for _ in range(6):
+        settings_click(display, 400, 375, button=5)
     word_position("Splits")
     word_position("Padding")
     choose("Developer", sidebar=True)
