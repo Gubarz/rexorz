@@ -458,6 +458,10 @@ pub(crate) fn keymap_request(preset: KeybindPreset) -> Value {
                     vec![],
                 ))
             }
+            "pane.split.on_host" => Some((
+                json!({"host":{"type":"string"},"direction":{"type":"string","enum":["left","right","up","down"]}}),
+                vec![],
+            )),
             "client.host.disconnect" => Some((json!({"host":{"type":"string"}}), vec![])),
             "client.host.forward_port" => Some((
                 json!({"target":{"type":"string"},"local_port":{"type":"integer","minimum":0,"maximum":65535},"close":{"type":"string"}}),
@@ -691,6 +695,7 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
         "client.host.open_in_new_window",
     ]);
     documented.insert(crate::settings::options::hosts::WARM_BACKGROUND_PANES);
+    documented.insert(crate::settings::options::hosts::SUPERLOGICAL_NETWORKING);
     documented.insert("session.new.with_layout");
     documented.insert("session.layout.save_current");
     documented.insert("client.scratchpad.toggle");

@@ -680,6 +680,7 @@ pub fn restart_local(socket: &Path, expected_pid: u64) -> Result<()> {
             args.get(1).is_some_and(|s| s == "server") && args.get(2).is_some_and(|s| s == "run"),
             "Unknown Rex server launch command."
         );
+        let origins = crate::server_install::web_origins::read(socket)?;
         let mut flags = Vec::new();
         let mut iter = args[3..].iter();
         while let Some(arg) = iter.next() {
@@ -688,6 +689,13 @@ pub fn restart_local(socket: &Path, expected_pid: u64) -> Result<()> {
                 continue;
             }
             let flag = arg.to_string_lossy();
+            if origins.is_some() && flag == "--websocket-origin-pattern" {
+                iter.next().context("Missing WebSocket origin")?;
+                continue;
+            }
+            if origins.is_some() && flag.starts_with("--websocket-origin-pattern=") {
+                continue;
+            }
             if flag.starts_with("--listen=") {
                 continue;
             }
@@ -695,7 +703,10 @@ pub fn restart_local(socket: &Path, expected_pid: u64) -> Result<()> {
                 !flag.starts_with("--exit-empty") && !flag.starts_with("--listen-fd"),
                 "Restart this socket-activated or exit-empty server using its service manager."
             );
-            flags.push(arg);
+            flags.push(arg.as_os_str());
+        }
+        if let Some(origins) = origins.as_deref() {
+            flags.extend(crate::server_install::web_origins::args(origins).map(OsStr::new));
         }
         // Preserve the launched server's environment, including the directories
         // used for config and state. It stays inside the replacement process.

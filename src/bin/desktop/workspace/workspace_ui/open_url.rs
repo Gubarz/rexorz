@@ -51,15 +51,30 @@ impl WorkspaceUi {
         let request = pending.as_ref().map(|(_, request)| request);
         // A user-supplied Unix socket can also be an SSH relay. On Linux,
         // verify the server process before treating its files and ports as local.
-        let verified_local = self.connection.identity.is_local()
+        let remote_block = self.open_source(request, false).ok().is_some_and(|source| {
+            self.connection
+                .session
+                .state
+                .as_ref()
+                .and_then(|s| s.session_view(&source.session))
+                .is_some_and(|view| {
+                    view.windows
+                        .iter()
+                        .flat_map(|w| &w.layers)
+                        .flat_map(|l| &l.blocks)
+                        .any(|b| b.block_id == source.block && b.host.is_some())
+                })
+        });
+        let verified_local = !remote_block
+            && self.connection.identity.is_local()
             && self
                 .connection
                 .session
                 .state
                 .as_ref()
                 .is_some_and(|state| state.server.same_account_server_peer);
-        let local =
-            verified_local || (self.connection.identity.is_local() && !cfg!(target_os = "linux"));
+        let local = verified_local
+            || (!remote_block && self.connection.identity.is_local() && !cfg!(target_os = "linux"));
         let trusted = if let Some(request) = request {
             #[cfg(unix)]
             {

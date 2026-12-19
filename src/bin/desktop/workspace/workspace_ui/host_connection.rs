@@ -486,6 +486,40 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let duplicate = if let WorkspaceUpdate::Connected { state, .. } = &update
+            && let Some(host) = self.host_connections().find(|host| host.identity.id == id)
+            && let Some(lease) = &host.identity.lease
+        {
+            lease.host_id.replace(state.server.host_id.clone());
+            state.server.instance_id.as_deref().and_then(|server| {
+                self.host_connections()
+                    .find(|other| {
+                        other.identity.id != id
+                            && other.identity.read_only == host.identity.read_only
+                            && crate::workspace::hosts::same_endpoint_account(
+                                &host.identity.canonical_key,
+                                &other.identity.canonical_key,
+                            )
+                            && other
+                                .session
+                                .state
+                                .as_ref()
+                                .and_then(|s| s.server.instance_id.as_deref())
+                                == Some(server)
+                    })
+                    .map(|other| (other.identity.id, other.identity.name.clone()))
+            })
+        } else {
+            None
+        };
+        if let Some((existing, name)) = duplicate {
+            if self.connection.identity.id == id {
+                self.select_attached_host(existing, window, cx);
+            }
+            let _ = self.disconnect_attached_host(id, window, cx);
+            self.connection_notice(Some(format!("Same server as {name}")), cx);
+            return;
+        }
         if let WorkspaceUpdate::Snapshot(next) = &update
             && self.pinned_tab.is_none()
             && cx

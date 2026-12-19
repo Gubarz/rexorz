@@ -2,7 +2,7 @@
 use super::*;
 use crate::workspace::hosts::{RemoteHosts, ssh_agent};
 use anyhow::{Context as _, Result, anyhow};
-use rex_api::prompt::PerformRequest;
+use rex_api::{prompt::PerformRequest, workspace::LayoutAction};
 use rex_client::remote::{hosts::SavedHost, operations};
 
 type Pending = Option<(WorkspaceCommands, PerformRequest)>;
@@ -45,6 +45,12 @@ impl WorkspaceUi {
             "client.host.forward_port" => {
                 writable && self.connection.session.state.as_ref()?.view.is_some()
             }
+            "pane.split.on_host" => {
+                writable
+                    && self.active_id().is_some()
+                    && self.connection.session.state.as_ref()?.server.api_revision >= 45
+            }
+            "client.host.close_port_forward" => true,
             "client.host.listening_ports" => self.listening_ports_available(None),
             "client.host.disconnect" => self
                 .host_connections()
@@ -100,6 +106,32 @@ impl WorkspaceUi {
                 self.open_sheet(Sheet::NewSessionHost, String::new(), window, cx)
             }
             "session.new.on_host" => self.new_host_session(args, window, cx),
+            "pane.split.on_host" => {
+                if let Some(host) = args["host"].as_str() {
+                    let Some(block) = self.active_id().map(str::to_owned) else {
+                        return true;
+                    };
+                    let direction = match args["direction"].as_str() {
+                        Some("left") => Direction::Left,
+                        Some("up") => Direction::Up,
+                        Some("down") => Direction::Down,
+                        _ => Direction::Right,
+                    };
+                    self.send(
+                        WorkspaceAction::Layout(LayoutAction::SplitOnHost {
+                            block,
+                            host: host.to_owned(),
+                            direction,
+                        }),
+                        cx,
+                    );
+                } else {
+                    self.open_sheet(Sheet::SplitHost, String::new(), window, cx);
+                }
+            }
+            "client.host.close_port_forward" => {
+                self.open_sheet(Sheet::CloseForwards, String::new(), window, cx)
+            }
             "client.host.listening_ports" => self.show_listening_ports(None, window, cx),
             "client.host.forward_port" if args["new"] == true => {
                 self.open_sheet(Sheet::ForwardTarget, String::new(), window, cx)

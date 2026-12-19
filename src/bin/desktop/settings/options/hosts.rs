@@ -2,6 +2,8 @@ use super::{Kind::*, Spec};
 pub(crate) const AGENT: &str = "client.setting.remote_hosts.ssh.agent";
 pub(crate) const CUSTOM: &str = "client.setting.remote_hosts.ssh.custom_path";
 pub(crate) const WARM_BACKGROUND_PANES: &str = "client.setting.remote_hosts.background_panes.warm";
+pub(crate) const SUPERLOGICAL_NETWORKING: &str =
+    "client.setting.developer.experimental.superlogical_networking";
 pub(crate) const SPECS: &[Spec] = &[
     Spec::new(
         AGENT,
@@ -17,6 +19,11 @@ pub(crate) const SPECS: &[Spec] = &[
             ],
             "System",
         ),
+    ),
+    Spec::new(
+        SUPERLOGICAL_NETWORKING,
+        "Use Superlogical Networking for Pairing",
+        Bool(true),
     ),
     Spec::new(CUSTOM, "SSH Agent Socket", Text("")),
     Spec::new(

@@ -22,7 +22,7 @@ pub use web::WorkspaceTunnel;
 #[cfg(feature = "desktop")]
 mod web {
     use super::super::{
-        SshPromptMode, SshStartup, SshStartupState, hosts, https::WebEndpoint, operations,
+        SshPromptMode, SshStartup, SshStartupState, hosts, https::NetworkEndpoint, operations,
     };
     use anyhow::{Result, bail};
     use rex_api::private_pipe;
@@ -45,7 +45,7 @@ mod web {
             agent: Option<&Path>,
             progress: impl Fn(&str) + Send + Sync + 'static,
         ) -> Result<Self> {
-            if !hosts::is_web_address(address) {
+            if !hosts::is_web_address(address) && !hosts::is_plugin_address(address) {
                 return Self::connect_with_agent(
                     address,
                     agent,
@@ -53,7 +53,7 @@ mod web {
                     progress,
                 );
             }
-            let endpoint = WebEndpoint::new(address)?;
+            let endpoint = NetworkEndpoint::new(address)?;
             let address = endpoint.address().to_owned();
             let socket = PathBuf::from(format!(r"\\.\pipe\rexorz-{}", uuid::Uuid::new_v4()));
             let path = socket.clone();

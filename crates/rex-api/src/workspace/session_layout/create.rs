@@ -50,6 +50,8 @@ enum PlannedNode<'a> {
         after: Box<Self>,
     },
     Block {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        host: Option<&'a str>,
         flavor: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         label: Option<&'a str>,
@@ -125,7 +127,7 @@ impl<'a> PlannedNode<'a> {
                 )?),
             },
             LayoutNodeTemplate::Pane(pane) => {
-                let flavor = if flavors.contains(&pane.flavor) {
+                let flavor = if pane.host.is_some() || flavors.contains(&pane.flavor) {
                     &pane.flavor
                 } else {
                     SHELL_FLAVOR
@@ -145,11 +147,11 @@ impl<'a> PlannedNode<'a> {
                     let command = terminal_command(
                         pane.command
                             .as_deref()
-                            .or(startup.filter(|_| pane.shell.is_none())),
+                            .or(startup.filter(|_| pane.shell.is_none() && pane.host.is_none())),
                     )?;
                     let shell = pane.shell.as_deref().or(command.map(|_| "none"));
                     let cwd = match pane.cwd.as_deref() {
-                        Some("$CWD") => inherited_cwd,
+                        Some("$CWD") => inherited_cwd.filter(|_| pane.host.is_none()),
                         path => path,
                     };
                     ensure!(
@@ -173,6 +175,7 @@ impl<'a> PlannedNode<'a> {
                     None
                 };
                 Self::Block {
+                    host: pane.host.as_deref(),
                     flavor,
                     label: pane.label.as_deref(),
                     options,

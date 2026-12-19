@@ -12,6 +12,7 @@ pub struct ServerIdentity {
     pub build: Option<ServerBuild>,
     pub pid: Option<u64>,
     pub instance_id: Option<String>,
+    pub host_id: Option<String>,
     pub api_revision: u64,
     pub started_at: Option<String>,
     /// The kernel identifies this control socket's peer as the reported Rex server,
@@ -197,6 +198,8 @@ pub struct LayoutSplit {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct WorkspaceBlock {
+    #[serde(default)]
+    pub host: Option<String>,
     pub block_id: String,
     #[serde(default)]
     pub label: String,
@@ -208,6 +211,12 @@ pub struct WorkspaceBlock {
     pub ui: Option<Vec<String>>,
     #[serde(default)]
     pub availability: Option<BlockAvailability>,
+    #[serde(default)]
+    pub drag: bool,
+    #[serde(default, deserialize_with = "null_vec")]
+    pub drop: Vec<String>,
+    #[serde(default)]
+    pub host_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

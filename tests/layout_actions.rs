@@ -42,6 +42,86 @@ fn attached(server: &Server, session: &str) -> Result<bool> {
 }
 
 #[tokio::test]
+async fn mixed_host_split_survives_saving_and_restoring_the_layout() -> Result<()> {
+    use rex_api::workspace::{SessionLayoutSpec, SessionLayoutTemplate};
+    use serde_json::json;
+    let controller = Server::start()?;
+    controller.rex(&["new", "controller"])?;
+    let mut app = Workspace::open(&controller.socket, None).await?;
+    let block = panes(&windows(&app)[0])[0].to_owned();
+    if app.state().server.api_revision < 45 {
+        let error = app
+            .apply(WorkspaceAction::Layout(LayoutAction::SplitOnHost {
+                block,
+                host: "host:unavailable".into(),
+                direction: Direction::Right,
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.rejection().map(|r| r.code()),
+            Some("revision_too_low")
+        );
+        app.close().await?;
+        return Ok(());
+    }
+    let remote = Server::start()?;
+    let endpoint = format!("unix://{}", remote.socket.display());
+    controller.rex(&["hosts", "add", "other", &endpoint])?;
+    let catalog = rex_api::raw::call_api(
+        &controller.socket,
+        "rexorz-tests",
+        "hosts.list",
+        None,
+        json!({}),
+    )
+    .await?;
+    let host = catalog["hosts"][0]["id"]
+        .as_str()
+        .context("saved host ID")?
+        .to_owned();
+    let split = WorkspaceAction::Layout(LayoutAction::SplitOnHost {
+        block,
+        host: host.clone(),
+        direction: Direction::Right,
+    });
+    // After hosts.add, the controller still has to establish its own connection.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match app.apply(split.clone()).await {
+                Err(error)
+                    if error.rejection().is_some_and(|reason| {
+                        reason.code() == "conflict"
+                            && reason.message() == "the host has not been reached"
+                    }) =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await
+                }
+                result => break result,
+            }
+        }
+    })
+    .await??;
+    let hosts = |app: &Workspace| {
+        windows(app)[0].layers[0]
+            .blocks
+            .iter()
+            .map(|b| b.host.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hosts(&app), [None, Some(host.clone())]);
+    let template = SessionLayoutTemplate::from_view("mixed".into(), app.state(), false)?;
+    app.apply(WorkspaceAction::NewSessionWithLayout(SessionLayoutSpec {
+        template,
+        inherited_cwd: None,
+    }))
+    .await?;
+    assert_eq!(hosts(&app), [None, Some(host)]);
+    app.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn undo_close_and_transfer_preserve_the_live_terminal() -> Result<()> {
     let server = Server::start()?;
     server.rex(&[

@@ -24,8 +24,18 @@ pub struct ServerStatus {
     pub pid: Option<u64>,
     pub started_at: Option<String>,
     pub pairing_available: bool,
+    pub network_plugins: Vec<NetworkPlugin>,
     pub tailscale: TailscaleStatus,
     pub device_policy: Option<DevicePolicy>,
+}
+
+#[derive(Deserialize)]
+pub struct NetworkPlugin {
+    pub network: String,
+    pub state: String,
+    pub address: Option<String>,
+    pub auth_url: Option<String>,
+    pub error: Option<String>,
 }
 
 impl ServerStatus {
@@ -41,6 +51,12 @@ impl ServerStatus {
             revision,
             pid: status["pid"].as_u64(),
             started_at: text(&status["started_at"]),
+            network_plugins: status["network_plugins"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| NetworkPlugin::deserialize(item).ok())
+                .collect(),
             pairing_available: status.get("pairing").is_some(),
             tailscale: TailscaleStatus::from_json(&status["tailscale"]),
             device_policy: status

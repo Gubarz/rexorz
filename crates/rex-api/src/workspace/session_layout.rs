@@ -69,6 +69,8 @@ fn shell_flavor() -> String {
 #[serde(deny_unknown_fields)]
 pub struct PaneTemplate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default = "shell_flavor")]
     pub flavor: String,
@@ -91,6 +93,7 @@ impl Default for PaneTemplate {
         Self {
             label: None,
             flavor: shell_flavor(),
+            host: None,
             cwd: None,
             command: None,
             shell: None,
@@ -304,6 +307,7 @@ fn snapshot_layer(
             .find(|block| Some(&block.block_id) == node.block_id.as_ref())
             .context("Missing pane in the layout")?;
         Ok(LayoutNodeTemplate::Pane(PaneTemplate {
+            host: block.host.clone(),
             label: (block.has_custom_label() && valid_label(&block.label))
                 .then(|| block.label.clone()),
             flavor: if block.flavor.is_empty() {

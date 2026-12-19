@@ -684,26 +684,45 @@ impl Settings {
             });
         }
         if group == "remote_hosts" {
-            use crate::workspace::pairing;
             list = list.child(self.agent_status_row(c, cx)).child(
-                Self::section("Install Rex on Other Devices")
-                    .child(Self::button(
-                        "server-install-guide",
-                        "Set Up a New Server…",
-                        false,
-                        c,
-                        cx,
-                        |_, cx| cx.open_url("https://www.superlogical.com/rex/docs/installation"),
-                    ))
-                    .child(Self::button(
-                        "ios-app-store",
-                        "Get Rex for iPhone or iPad",
-                        false,
-                        c,
-                        cx,
-                        |_, cx| cx.open_url(pairing::APP_STORE),
-                    ))
-                    .child(pairing::app_store_qr()),
+                Self::section("Install Rex on Other Devices").child(
+                    Self::list_group(c)
+                        .child(Self::list_button(
+                            "server-guide",
+                            "Server Installation Guide",
+                            c,
+                            cx,
+                            |_, cx| {
+                                cx.open_url("https://www.superlogical.com/rex/docs/installation")
+                            },
+                        ))
+                        .child(Self::list_button(
+                            "ios-app-store",
+                            "Get Rex for iPhone or iPad",
+                            c,
+                            cx,
+                            |_, cx| cx.open_url(crate::workspace::pairing::APP_STORE),
+                        ))
+                        .child(Self::value_row(
+                            "App Store QR Code",
+                            crate::workspace::pairing::app_store_qr(),
+                        ))
+                        .child(Self::list_button(
+                            "open-pairing-setup",
+                            "Pair a Device…",
+                            c,
+                            cx,
+                            |view, cx| {
+                                if let Err(error) = crate::workspace::pairing::open(
+                                    view.server.target.socket.clone(),
+                                    cx,
+                                ) {
+                                    view.error = Some(error.to_string());
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                ),
             );
         }
         list

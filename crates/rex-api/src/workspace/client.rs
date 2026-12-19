@@ -134,6 +134,7 @@ impl Workspace {
             instance_id: boot["server_status"]["instance_id"]
                 .as_str()
                 .map(str::to_owned),
+            host_id: boot["server_status"]["host_id"].as_str().map(str::to_owned),
             api_revision,
             started_at: boot["server_status"]["started_at"]
                 .as_str()
@@ -1629,7 +1630,7 @@ impl Workspace {
     }
 }
 
-fn split_payload(block_id: &str, direction: Direction, layout: Value) -> Value {
+pub(super) fn split_payload(block_id: &str, direction: Direction, layout: Value) -> Value {
     let (direction, side) = direction.split_position();
     let mut args = json!({"anchor_id":block_id,"direction":direction,"side":side,"focus":true});
     args["layout"] = layout;

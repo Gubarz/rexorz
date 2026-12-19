@@ -25,6 +25,11 @@ impl TabPosition {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LayoutAction {
+    SplitOnHost {
+        block: String,
+        host: String,
+        direction: super::Direction,
+    },
     Tabs {
         session: String,
         windows: Vec<String>,
@@ -406,6 +411,17 @@ impl Workspace {
             | LayoutAction::RestoreNavigation { .. }
             | LayoutAction::ApplyShortcuts(_)
             | LayoutAction::ApplyKeymapDefaults(_) => unreachable!(),
+            LayoutAction::SplitOnHost {
+                block,
+                host,
+                direction,
+            } => {
+                let layout =
+                    json!({"block":{"flavor":super::session_layout::SHELL_FLAVOR, "host":host}});
+                let mut args = super::client::split_payload(&block, direction, layout);
+                args["session_id"] = json!(session);
+                self.rpc("session.new_split", args).await?;
+            }
             LayoutAction::OnboardingStep { block, step } => {
                 self.rpc(
                     "com.superlogical.onboarding.set_step",

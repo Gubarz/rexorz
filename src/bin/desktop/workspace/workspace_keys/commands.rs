@@ -64,6 +64,8 @@ pub(super) const COMMANDS: &[super::ActionEntry] = &[
     ("session.expand", "Expand Session", &[]),
     ("session.collapse_others", "Collapse Other Sessions", &[]),
     ("client.host.forward_port", "Forward Port…", &[]),
+    ("pane.split.on_host", "Run New Pane on Host…", &[]),
+    ("client.host.close_port_forward", "Close Port Forward…", &[]),
     ("client.host.listening_ports", "Show Listening Ports…", &[]),
     ("client.host.connect", "Connect Host…", &[]),
     ("client.host.disconnect", "Disconnect Host…", &[]),

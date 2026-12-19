@@ -647,6 +647,11 @@ impl WorkspaceUi {
             .filter(|(block, _)| block.creator_name == browser::CREATOR)
             .map(|(block, _)| block.block_id.clone())
             .collect();
+        let remote_blocks: HashSet<String> = visible_blocks
+            .iter()
+            .filter(|(b, _)| b.host.is_some())
+            .map(|(b, _)| b.block_id.clone())
+            .collect();
         let visible = visible_blocks
             .into_iter()
             .filter(|(b, _)| b.is_terminal())
@@ -743,8 +748,9 @@ impl WorkspaceUi {
                 let endpoint = PaneEndpoint {
                     socket: self.connection.identity.socket.clone(),
                     block: id.clone(),
-                    remote_forwards: (!self.connection.identity.is_local())
-                        .then(|| self.connection.port_forwards.clone()),
+                    remote_forwards: (!self.connection.identity.is_local()
+                        || remote_blocks.contains(&id))
+                    .then(|| self.connection.port_forwards.clone()),
                 };
                 match TerminalPane::attach(
                     commands,
