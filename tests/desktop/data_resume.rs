@@ -363,7 +363,11 @@ async fn recover_workspace_pane(remote: bool) -> Result<()> {
         remote.then_some((1, held)),
         remote.then_some(Duration::from_millis(2400)),
     ));
-    let result = time::timeout(Duration::from_secs(15), exercise(&socket, receiver, remote)).await;
+    let result = time::timeout(
+        Duration::from_secs(15),
+        Box::pin(exercise(&socket, receiver, remote)),
+    )
+    .await;
     proxy.abort();
     result?
 }

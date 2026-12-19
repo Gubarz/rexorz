@@ -29,9 +29,11 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl SessionLink {
-    pub(crate) fn url(&self) -> Url {
-        let mut url = Url::parse("rex://session").unwrap();
-        url.path_segments_mut().unwrap().push(&self.session);
+    pub(crate) fn url(&self) -> Result<Url> {
+        let mut url = Url::parse("rex://session")?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("Session URL cannot contain path segments"))?
+            .push(&self.session);
         for (key, value) in [
             ("instance_id", &self.instance),
             ("window_id", &self.window),
@@ -41,7 +43,7 @@ impl SessionLink {
                 url.query_pairs_mut().append_pair(key, value);
             }
         }
-        url
+        Ok(url)
     }
 
     fn parse(session: String, url: &Url) -> Result<Self> {
@@ -167,7 +169,7 @@ mod tests {
         else {
             unreachable!()
         };
-        let url = link.url();
+        let url = link.url()?;
         assert_eq!(url.host_str(), Some("session"));
         assert!(matches!(Target::parse(url.as_str())?, Target::Session(parsed) if parsed==link));
         let mut state = WorkspaceState::default();

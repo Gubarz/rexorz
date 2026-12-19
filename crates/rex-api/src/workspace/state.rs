@@ -322,24 +322,23 @@ impl Pending {
                                 creator,
                                 "com.superlogical.terminal" | "com.superlogical.onboarding"
                             )
-                        {
-                            if let (Some(sid), Some(bid), Some(name)) = (
+                            && let (Some(sid), Some(bid), Some(name)) = (
                                 session["session_id"].as_str(),
                                 block["block_id"].as_str(),
                                 block["name"].as_str(),
-                            ) {
-                                if self.block_events.len() == MAX_BLOCK_EVENTS {
-                                    self.block_events.pop_front();
-                                }
-                                self.block_events.push_back(BlockEvent {
-                                    seq,
-                                    session: sid.into(),
-                                    block: bid.into(),
-                                    creator: creator.into(),
-                                    name: name.into(),
-                                    payload: block["payload"].clone(),
-                                });
+                            )
+                        {
+                            if self.block_events.len() == MAX_BLOCK_EVENTS {
+                                self.block_events.pop_front();
                             }
+                            self.block_events.push_back(BlockEvent {
+                                seq,
+                                session: sid.into(),
+                                block: bid.into(),
+                                creator: creator.into(),
+                                name: name.into(),
+                                payload: block["payload"].clone(),
+                            });
                         }
                         if block["name"] == "desktop_notification"
                             && block["creator_name"] == "com.superlogical.terminal"

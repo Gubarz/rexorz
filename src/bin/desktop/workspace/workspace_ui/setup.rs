@@ -142,12 +142,11 @@ impl WorkspaceUi {
             return;
         }
         if profiles.is_empty() {
-            self.open_option(
+            if let Some(spec) =
                 crate::settings::options::find(crate::settings::options::terminal::SHELL_PROFILES)
-                    .unwrap(),
-                window,
-                cx,
-            );
+            {
+                self.open_option(spec, window, cx);
+            }
             return;
         }
         let labels: Vec<_> = std::iter::once("Cancel")
