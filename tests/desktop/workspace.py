@@ -1527,7 +1527,7 @@ def exercise(binary, directory, cleanup, mode=None):
     check_setup_actions(
         rex, client, session, directory, window, x, key, read_clipboard, until
     )
-    check_restart(perform, rex, config, directory, window, x, until)
+    check_restart(perform, rex, config, window, x, until)
     close_window(process, window)
 
 

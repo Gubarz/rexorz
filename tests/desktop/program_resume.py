@@ -5,7 +5,7 @@ from pathlib import Path
 
 from Xlib import X
 
-from prior_settings import settings_words, words
+from prior_settings import dialog_words, settings_words
 
 
 FIXTURE_ARGUMENT = "private-resume-fixture-argument"
@@ -285,7 +285,7 @@ def check_program_resume(
 
     def restart_summary():
         nonlocal prompt
-        prompt = " ".join(word for word, _, _ in words((300, 70, 650, 550), psm=11))
+        prompt = " ".join(word for word, _, _ in dialog_words())
         return all(
             line in prompt
             for line in (

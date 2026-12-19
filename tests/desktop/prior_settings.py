@@ -70,6 +70,19 @@ def words(region, *, psm=6, cutoff=None):
     ]
 
 
+def dialog_words(*, cutoff=None):
+    return words((240, 70, 690, 550), psm=11, cutoff=cutoff)
+
+
+def dialog_button(label, message):
+    # In dark mode a threshold between the focus ring and label colors keeps
+    # OCR from merging the outlined button with its neighbor.
+    labels = dialog_words(cutoff=140)
+    if message not in " ".join(word for word, _, _ in labels):
+        return None
+    return next(((x, y) for word, x, y in reversed(labels) if word == label), None)
+
+
 def settings_click(display, x, y, button=1):
     xtest.fake_input(display, X.MotionNotify, x=int(x), y=int(y))
     for kind in (X.ButtonPress, X.ButtonRelease):

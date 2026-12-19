@@ -180,7 +180,7 @@ def check_files(
     dismiss_window,
     until,
 ):
-    from prior_settings import settings_click, settings_words
+    from prior_settings import dialog_button, settings_click, settings_words
 
     block = view()["focused_block_id"]
     target = ("-s", session, "-b", block)
@@ -536,23 +536,20 @@ def check_files(
     assert activated_files.read_text().splitlines()[-1] == str(where)
 
     if shutil.which("tesseract"):
+        perform("client.setting.interface.appearance.scheme", value="dark")
         installer = where / "fixture.deb"
         installer.write_bytes(b"fixture")
         ctrl_click(show_uri(installer.as_uri()))
-        until(
-            "installer confirmation is visible",
-            lambda: {"executable", "installer?"}
-            <= {word for word, _, _ in settings_words(window, x)},
-        )
+
+        def installer_cancel():
+            return dialog_button("cancel", "executable or installer?")
+
+        cancel = until("installer confirmation is visible", installer_cancel)
         assert len(activated_files.read_text().splitlines()) == 2
-        cancel = next(
-            (px, py) for word, px, py in settings_words(window, x) if word == "cancel"
-        )
         settings_click(x, *cancel)
         until(
             "installer confirmation was dismissed",
-            lambda: "installer?"
-            not in {word for word, _, _ in settings_words(window, x)},
+            lambda: installer_cancel() is None,
         )
         assert len(activated_files.read_text().splitlines()) == 2
 
@@ -570,16 +567,15 @@ def check_files(
             .endswith("/docker"),
         )
         ctrl_click(point)
-        until(
+
+        dismiss = until(
             "nested shell was refused before any desktop file opened",
-            lambda: "separate" in {word for word, _, _ in settings_words(window, x)},
+            lambda: dialog_button("ok", "separate shell"),
         )
         assert len(activated_files.read_text().splitlines()) == 2
-        dismiss = next(
-            (px, py) for word, px, py in settings_words(window, x) if word == "ok"
-        )
         settings_click(x, *dismiss)
         send("\x03")
+        perform("client.setting.interface.appearance.scheme", value="auto")
         print(
             "PASS file links opened the source parent's folder and refused a nested shell",
             flush=True,
