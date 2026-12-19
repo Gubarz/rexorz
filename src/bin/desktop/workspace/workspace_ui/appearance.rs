@@ -344,17 +344,18 @@ pub(super) fn uncovered_bounds(
     visible
 }
 
+fn collect_split_ids<'a>(layout: &'a rex_api::workspace::LayoutNode, live: &mut HashSet<&'a str>) {
+    if let Some(split) = &layout.split {
+        live.insert(&split.split_id);
+        collect_split_ids(&split.before, live);
+        collect_split_ids(&split.after, live);
+    }
+}
+
 impl WorkspaceUi {
     pub(super) fn prune_manual_splits(&mut self, state: &WorkspaceState) {
         if self.connection.pane_registry.manual_splits.is_empty() {
             return;
-        }
-        fn collect<'a>(layout: &'a rex_api::workspace::LayoutNode, live: &mut HashSet<&'a str>) {
-            if let Some(split) = &layout.split {
-                live.insert(&split.split_id);
-                collect(&split.before, live);
-                collect(&split.after, live);
-            }
         }
         let mut live = HashSet::new();
         for layout in state
@@ -365,7 +366,7 @@ impl WorkspaceUi {
             .flat_map(|window| &window.layers)
             .filter_map(|layer| layer.layout.as_ref())
         {
-            collect(layout, &mut live);
+            collect_split_ids(layout, &mut live);
         }
         self.connection
             .pane_registry
@@ -401,16 +402,25 @@ impl WorkspaceUi {
                     .map(|l| l.blocks.len())
                     .sum::<usize>()
             };
-            if previous
+            if let Some(old_tab) = previous
                 .windows
                 .iter()
                 .find(|t| t.window_id == tab.window_id)
-                .is_some_and(|t| count(t) != count(tab))
+                && count(old_tab) != count(tab)
                 && count(tab) > 1
                 && let Some(commands) = &self.connection.session.commands
             {
+                let mut old_ids = HashSet::new();
+                for root in old_tab
+                    .layers
+                    .iter()
+                    .filter_map(|layer| layer.layout.as_ref())
+                {
+                    collect_split_ids(root, &mut old_ids);
+                }
                 let _ = commands.send(WorkspaceAction::Layout(
                     rex_api::workspace::LayoutAction::AutoBalance {
+                        previous_splits: old_ids.into_iter().map(str::to_owned).collect(),
                         window_id: tab.window_id.clone(),
                         preserved: self.connection.pane_registry.manual_splits.clone(),
                     },
@@ -421,6 +431,7 @@ impl WorkspaceUi {
 
     pub(super) fn apply_window_appearance(&mut self, window: &mut Window, cx: &Context<Self>) {
         let p = cx.global::<Preferences>();
+        crate::config::theme::appearance::apply_backdrop_color(window, p);
         let material = if p.text(opt::STYLE) == "glass"
             && p.flag(opt::BLUR)
             && window.supports_background_blur()

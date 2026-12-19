@@ -339,6 +339,7 @@ pub(crate) struct Colors {
     pub(crate) background: u32,
     pub(crate) tint_enabled: bool,
     pub(crate) blur_supported: bool,
+    pub(crate) backdrop_color_supported: bool,
     sidebar: u32,
     pub(crate) field: u32,
     pub(crate) hover: u32,
@@ -458,6 +459,7 @@ impl Colors {
                 background: 0x222226,
                 tint_enabled,
                 blur_supported: window.supports_background_blur(),
+                backdrop_color_supported: window.supports_backdrop_color(),
                 sidebar: 0x2c2c30,
                 field: 0x323236,
                 hover: 0x3c3c40,
@@ -472,6 +474,7 @@ impl Colors {
                 background: 0xf7f7f8,
                 tint_enabled,
                 blur_supported: window.supports_background_blur(),
+                backdrop_color_supported: window.supports_backdrop_color(),
                 sidebar: 0xebebed,
                 field: 0xffffff,
                 hover: 0xededf0,
@@ -727,6 +730,13 @@ impl Settings {
         c: Colors,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        use crate::settings::options::appearance::{BRIGHTNESS, SATURATION};
+        if matches!(spec.id, BRIGHTNESS | SATURATION) && !c.backdrop_color_supported {
+            let row = Self::value_row(spec.title, "Unavailable on this display")
+                .id(spec.title)
+                .opacity(0.45);
+            return self.position_preference_row(spec.title, row, cx);
+        }
         if matches!(spec.kind, crate::settings::options::Kind::Bool(_))
             && (!controls::material_enabled(
                 spec.id,
@@ -1261,8 +1271,9 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = cx.global::<Preferences>().clone();
-        let dark = prefs.appearance.is_dark(window.appearance());
+        let dark = theme::current(window, cx).dark;
         let c = Colors::appearance(window, cx);
+        crate::config::theme::appearance::apply_backdrop_color(window, &prefs);
         let corner_radius = crate::workspace::workspace_ui::window_corner_radius(window);
         let material = if corner_radius > px(0.) {
             gpui::WindowBackgroundAppearance::Transparent

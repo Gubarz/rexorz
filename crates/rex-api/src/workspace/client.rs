@@ -45,6 +45,7 @@ pub struct Workspace {
     properties_at: HashMap<String, [Option<u64>; 5]>,
     resume_at: HashMap<String, u64>,
     resume_available: bool,
+    pub(super) split_ratio_overridden: bool,
     client_actions: Vec<(String, Value)>,
     requested_ownership: HashSet<String>,
     undo_close_seconds: u64,
@@ -89,6 +90,7 @@ impl Workspace {
             properties_at: HashMap::new(),
             resume_at: HashMap::new(),
             resume_available: false,
+            split_ratio_overridden: false,
             client_actions: Vec::new(),
             requested_ownership: HashSet::new(),
             undo_close_seconds: DEFAULT_UNDO_CLOSE_SECS,
@@ -441,6 +443,10 @@ impl Workspace {
         }
         self.requested_ownership.remove(block);
         Ok(())
+    }
+
+    pub fn take_split_ratio_notice(&mut self) -> bool {
+        std::mem::take(&mut self.split_ratio_overridden)
     }
 
     /// Actions Rex Lua queued for this client, in reply order.

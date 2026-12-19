@@ -646,6 +646,7 @@ async fn autobalance_preserves_a_dragged_divider_and_rebalances_its_children() -
         .unwrap();
     let preserved = std::collections::HashSet::from([root.split_id.clone()]);
     app.apply(WorkspaceAction::Layout(LayoutAction::AutoBalance {
+        previous_splits: std::collections::HashSet::new(),
         window_id: tab_id,
         preserved,
     }))

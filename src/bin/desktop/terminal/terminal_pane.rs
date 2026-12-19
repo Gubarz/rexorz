@@ -90,7 +90,7 @@ impl FontScale {
             return base;
         };
         let pane = scale.panes.get(block).copied().unwrap_or_default();
-        (base + f32::from(pane) + f32::from(scale.zoom)).clamp(6., 96.)
+        (base + f32::from(pane)).clamp(6., 96.)
     }
 
     fn step(current: i8, delta: i8) -> i8 {
@@ -335,7 +335,13 @@ impl TerminalPane {
 
     pub(crate) fn adjust_zoom(delta: i8, cx: &mut App) {
         let scale = cx.default_global::<FontScale>();
-        scale.zoom = FontScale::step(scale.zoom, delta);
+        scale.zoom = if delta == 0 {
+            0
+        } else {
+            (scale.zoom + delta).clamp(-5, 20)
+        };
+        let zoom = 1. + f32::from(scale.zoom) / 10.;
+        Window::set_content_zoom(zoom, cx);
     }
 
     pub(crate) fn find_text(&mut self, query: Option<String>, cx: &mut Context<Self>) {
@@ -855,7 +861,10 @@ impl Render for TerminalPane {
                                 .cursor_trail
                                 .filter(|_| config.cursor_shaders)
                                 .and_then(|(from, start)| Some((from, progress(start, 0.24)?)));
-                            if copy_flash.is_some() || trail.is_some() {
+                            let moving_cursor = pane.cursor_trail
+                                .filter(|_| config.cursor_smooth && !pane.copy_input && crate::workspace::workspace_ui::system_appearance::animations_enabled())
+                                .and_then(|(from, start)| Some((from, progress(start, 0.08)?)));
+                            if copy_flash.is_some() || trail.is_some() || moving_cursor.is_some() {
                                 window.request_animation_frame();
                             }
                             let theme = pane
@@ -874,6 +883,7 @@ impl Render for TerminalPane {
                                 selection,
                                 copy_flash,
                                 trail,
+                                moving_cursor,
                                 vertical_offset: pane.grid_bounds().origin.y - bounds.origin.y,
                                 preedit: &preedit,
                                 theme: &theme,

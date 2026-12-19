@@ -526,11 +526,12 @@ pub(super) fn tab_pill_background(measure: TabMeasure, c: Chrome, vertical: bool
         move |bounds, _, _| measure.borrow_mut().0 = bounds,
         move |_, (), window, _| {
             if let Some(bounds) = paint.borrow().1 {
-                window.paint_quad(fill(bounds, rgb(c.selected)).corner_radii(px(if vertical {
-                    7.
-                } else {
-                    15.
-                })));
+                let mut pill = fill(bounds, rgb(c.selected));
+                if c.specular {
+                    pill.border_widths.top = px(1.);
+                    pill.border_color = gpui::rgba(0xffffff40).into();
+                }
+                window.paint_quad(pill.corner_radii(px(if vertical { 7. } else { 15. })));
             }
         },
     )

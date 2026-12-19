@@ -380,6 +380,7 @@ impl WorkspaceUi {
             }
             WorkspaceUpdate::Perform(req) => self.perform_external(req, window, cx),
             WorkspaceUpdate::Prompt(event) => self.handle_script_prompt(event, window, cx),
+            WorkspaceUpdate::SplitRatioOverridden => self.connection.session.notice = Some("Autobalance changed the requested split ratio. Turn off Autobalance Splits in Interface settings to keep it.".into()),
             WorkspaceUpdate::Connecting(message) => self.connection.session.notice = Some(message),
             WorkspaceUpdate::Error(message) => {
                 self.navigation_history.cancel_step();
@@ -1571,6 +1572,7 @@ impl Render for WorkspaceUi {
             .capture_key_up(cx.listener(|ui, event: &gpui::KeyUpEvent, _, _| {
                 ui.connection.session.keys.release(&event.keystroke)
             }))
+            .when(c.specular, |root| root.child(chrome::specular_edge()))
             .children(docked_toolbar)
             .child(
                 div()

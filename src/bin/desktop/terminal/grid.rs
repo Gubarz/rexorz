@@ -166,6 +166,7 @@ struct CellStyle {
     strike: bool,
     overline: bool,
     hidden: bool,
+    bright_fg: Option<u32>,
     extended_fg: bool,
     selected: bool,
 }
@@ -220,13 +221,20 @@ struct RowShapes {
     metrics: Option<CellMetrics>,
     synthesize: bool,
     font_revision: u64,
+    face_overrides: [Option<(gpui::FontWeight, gpui::FontStyle)>; 3],
     runs: HashMap<(usize, usize, ShapingStyle), (gpui::ShapedLine, bool, bool)>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct RenderConfig {
+    face_overrides: [Option<(gpui::FontWeight, gpui::FontStyle)>; 3],
     selection_bg: Option<u32>,
     selection_fg: Option<u32>,
+    bold_bright_light: bool,
+    bold_bright_dark: bool,
+    cursor_thickness: f32,
+    cursor_rounded: bool,
+    pub(crate) cursor_smooth: bool,
     prefer_palette: bool,
     contrast: bool,
     display_p3: bool,
@@ -251,6 +259,20 @@ impl RenderConfig {
         Self {
             selection_bg: override_color(settings::SELECTION_BG),
             selection_fg: override_color(settings::SELECTION_FG),
+            face_overrides: [
+                settings::FONT_BOLD,
+                settings::FONT_ITALIC,
+                settings::FONT_BOLD_ITALIC,
+            ]
+            .map(|id| settings::style_for(settings::selected_family(prefs), prefs.text(id))),
+            bold_bright_light: matches!(
+                prefs.text(settings::BOLD_BRIGHT),
+                "always" | "light_themes"
+            ),
+            bold_bright_dark: matches!(prefs.text(settings::BOLD_BRIGHT), "always" | "dark_themes"),
+            cursor_thickness: prefs.text(settings::CURSOR_THICKNESS).parse().unwrap_or(1.),
+            cursor_rounded: prefs.flag(settings::CURSOR_ROUNDED),
+            cursor_smooth: prefs.flag(settings::CURSOR_SMOOTH),
             prefer_palette,
             contrast: prefer_palette || prefs.flag(settings::CONTRAST),
             display_p3: prefs.flag(settings::DISPLAY_P3),
@@ -301,6 +323,21 @@ impl CellStyle {
             strike: style.strikethrough,
             overline: style.overline,
             hidden: style.invisible,
+            bright_fg: match style.fg_color {
+                StyleColor::Palette(i) if i.0 < 8 && style.bold && !style.inverse => {
+                    let mut bright = colors.palette[usize::from(i.0) + 8];
+                    if style.faint {
+                        let mix = |a: u8, b: u8| ((u16::from(a) + u16::from(b)) / 2) as u8;
+                        bright = RgbColor {
+                            r: mix(bright.r, bg.r),
+                            g: mix(bright.g, bg.g),
+                            b: mix(bright.b, bg.b),
+                        };
+                    }
+                    Some(color(bright))
+                }
+                _ => None,
+            },
             extended_fg: match if style.inverse {
                 style.bg_color
             } else {
@@ -614,6 +651,7 @@ pub struct Overlay<'a> {
     pub config: &'a RenderConfig,
     pub copy_flash: Option<f32>,
     pub trail: Option<(GridPoint, f32)>,
+    pub moving_cursor: Option<(GridPoint, f32)>,
     pub vertical_offset: Pixels,
 }
 
@@ -965,6 +1003,14 @@ impl GridFrame {
         let preedit = overlay.preedit;
         let cursor_style = overlay.forced_cursor.unwrap_or(self.cursor_style);
         let cursor_visible = self.cursor_visible && overlay.cursor_on;
+        let block_at_cell = cursor_visible
+            && cursor_style == CursorVisualStyle::Block
+            && overlay.moving_cursor.is_none();
+        let bright = if overlay.theme.dark {
+            overlay.config.bold_bright_dark
+        } else {
+            overlay.config.bold_bright_light
+        };
         let using_local_theme = self.background == overlay.theme.background_color();
         let (mut selection_bg, mut selection_fg) = if using_local_theme {
             overlay.theme.selection()
@@ -1089,6 +1135,9 @@ impl GridFrame {
                         };
                         let mut style = row.cells[col].style;
                         let mut cell_alpha = background_alpha;
+                        if bright && let Some(color) = style.bright_fg {
+                            style.foreground = color;
+                        }
                         style.bold &= bold;
                         style.italic &= italic;
                         if prefer_palette && style.extended_fg {
@@ -1118,10 +1167,7 @@ impl GridFrame {
                             style.background = background;
                             style.foreground = 0x191919;
                         }
-                        if cursor_visible
-                            && self.cursor == Some(p)
-                            && cursor_style == CursorVisualStyle::Block
-                        {
+                        if block_at_cell && self.cursor == Some(p) {
                             cell_alpha = 255;
                             style.foreground = if using_local_theme {
                                 overlay.theme.cursor_text()
@@ -1190,7 +1236,12 @@ impl GridFrame {
                                 rect,
                                 gpui::rgba((style.background << 8) | u32::from(cell_alpha)),
                             );
-                            if rounded && style.selected {
+                            if block_at_cell
+                                && self.cursor == Some(p)
+                                && overlay.config.cursor_rounded
+                            {
+                                quad.corner_radii = px(2.).into();
+                            } else if rounded && style.selected {
                                 let left = if col == 0
                                     || !selected_at(GridPoint {
                                         col: (col - 1) as u16,
@@ -1244,13 +1295,11 @@ impl GridFrame {
                                 let (face, glyphs, baseline) =
                                     faces[index].get_or_insert_with(|| {
                                         let system = window.text_system();
-                                        let mut font = overlay.font.clone();
-                                        if style.bold {
-                                            font = font.bold();
-                                        }
-                                        if style.italic {
-                                            font = font.italic();
-                                        }
+                                        let font = overlay.config.face(
+                                            overlay.font,
+                                            style.bold,
+                                            style.italic,
+                                        );
                                         let face = system.resolve_font(&font);
                                         let size = px(metrics.font_size);
                                         let baseline =
@@ -1318,12 +1367,14 @@ impl GridFrame {
                                     if shapes.font.as_ref() != Some(overlay.font)
                                         || shapes.metrics != Some(metrics)
                                         || shapes.synthesize != synthesize
+                                        || shapes.face_overrides != overlay.config.face_overrides
                                         || shapes.font_revision != font_revision
                                     {
                                         shapes.font = Some(overlay.font.clone());
                                         shapes.metrics = Some(metrics);
                                         shapes.synthesize = synthesize;
                                         shapes.font_revision = font_revision;
+                                        shapes.face_overrides = overlay.config.face_overrides;
                                         shapes.runs.clear();
                                     }
                                     shapes
@@ -1335,7 +1386,8 @@ impl GridFrame {
                                 }
                                 let (line, faux_italic, faux_bold) =
                                     shapes.runs.entry(key).or_insert_with(|| {
-                                        let mut run = shaping.run(text.len(), overlay.font);
+                                        let mut run =
+                                            shaping.run(text.len(), overlay.font, overlay.config);
                                         if !ascii && let Some(fallbacks) = &overlay.font.fallbacks {
                                             let system = window.text_system();
                                             let covered = |font: &Font| {
@@ -1445,20 +1497,42 @@ impl GridFrame {
                     );
                 }
                 if cursor_visible {
+                    let mut caret = rect;
+                    if let Some((from, progress)) = overlay.moving_cursor {
+                        let origin = metrics.cell_bounds(bounds, from).origin;
+                        let amount = 1. - (1. - progress).powi(3);
+                        caret.origin = origin + (rect.origin - origin) * amount;
+                    }
+                    let thickness = px(overlay.config.cursor_thickness);
                     match cursor_style {
-                        CursorVisualStyle::Bar => {
-                            rect.size.width = px(2.);
-                            window.paint_quad(fill(rect, tint));
+                        CursorVisualStyle::Bar | CursorVisualStyle::Underline => {
+                            if cursor_style == CursorVisualStyle::Bar {
+                                caret.size.width = thickness.min(caret.size.width);
+                            } else {
+                                let height = thickness.min(caret.size.height);
+                                caret.origin.y = caret.bottom() - height;
+                                caret.size.height = height;
+                            }
+                            let mut quad = fill(caret, tint);
+                            if overlay.config.cursor_rounded {
+                                quad.corner_radii = (thickness / 2.).into();
+                            }
+                            window.paint_quad(quad);
                         }
-                        CursorVisualStyle::Underline => {
-                            let origin = point(rect.origin.x, rect.bottom() - px(2.));
-                            window.paint_quad(fill(
-                                Bounds::new(origin, size(rect.size.width, px(2.))),
-                                tint,
-                            ));
+                        CursorVisualStyle::Block if overlay.moving_cursor.is_some() => {
+                            let mut quad =
+                                fill(caret, gpui::rgba((device(self.cursor_color) << 8) | 0xb0));
+                            if overlay.config.cursor_rounded {
+                                quad.corner_radii = px(2.).into();
+                            }
+                            window.paint_quad(quad);
                         }
                         CursorVisualStyle::BlockHollow => {
-                            window.paint_quad(outline(rect, tint, BorderStyle::Solid))
+                            let mut quad = outline(caret, tint, BorderStyle::Solid);
+                            if overlay.config.cursor_rounded {
+                                quad.corner_radii = px(2.).into();
+                            }
+                            window.paint_quad(quad);
                         }
                         _ => {}
                     }
@@ -1471,7 +1545,7 @@ impl GridFrame {
                     let line = window.text_system().shape_line(
                         text.clone().into(),
                         px(metrics.font_size),
-                        &[ShapingStyle::from(style).run(text.len(), overlay.font)],
+                        &[ShapingStyle::from(style).run(text.len(), overlay.font, overlay.config)],
                         None,
                     );
                     window.paint_quad(fill(
@@ -1573,15 +1647,28 @@ impl CellStyle {
     }
 }
 
+impl RenderConfig {
+    fn face(&self, base: &Font, bold: bool, italic: bool) -> Font {
+        let mut face = base.clone();
+        let index = usize::from(bold) + 2 * usize::from(italic);
+        if let Some((weight, style)) = index.checked_sub(1).and_then(|i| self.face_overrides[i]) {
+            face.weight = weight;
+            face.style = style;
+        } else {
+            if bold {
+                face.weight = gpui::FontWeight((base.weight.0 + 300.).min(900.));
+            }
+            if italic {
+                face = face.italic();
+            }
+        }
+        face
+    }
+}
+
 impl ShapingStyle {
-    fn run(self, len: usize, font: &Font) -> TextRun {
-        let mut face = font.clone();
-        if self.bold {
-            face = face.bold();
-        }
-        if self.italic {
-            face = face.italic();
-        }
+    fn run(self, len: usize, font: &Font, config: &RenderConfig) -> TextRun {
+        let face = config.face(font, self.bold, self.italic);
         let foreground = Hsla::from(rgb(self.foreground));
         TextRun {
             len,

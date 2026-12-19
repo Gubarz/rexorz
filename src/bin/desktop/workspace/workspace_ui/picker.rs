@@ -191,7 +191,7 @@ impl WorkspaceUi {
         }
         let value = cx.global::<Preferences>().value(spec.id);
         let initial = match spec.kind {
-            _ if spec.id == crate::settings::options::terminal::FONT_STYLE => String::new(),
+            _ if crate::settings::options::terminal::FONT_FACES.contains(&spec.id) => String::new(),
             Kind::Bool(_) | Kind::Choice(..) => String::new(),
             _ => crate::settings::options::display_value(&value),
         };
@@ -494,11 +494,14 @@ impl WorkspaceUi {
             Sheet::Option(id) => {
                 use crate::settings::options::Kind;
                 let values = match crate::settings::options::find(id).map(|s| s.kind) {
-                    _ if id == crate::settings::options::terminal::FONT_STYLE => {
-                        crate::settings::options::terminal::font_styles(cx.global::<Preferences>())
-                            .into_iter()
-                            .map(|style| (style.clone(), json!(style)))
-                            .collect()
+                    _ if crate::settings::options::terminal::FONT_FACES.contains(&id) => {
+                        crate::settings::options::terminal::font_styles(
+                            cx.global::<Preferences>(),
+                            id,
+                        )
+                        .into_iter()
+                        .map(|style| (style.clone(), json!(style)))
+                        .collect()
                     }
                     Some(Kind::Bool(_)) => vec![
                         ("On".to_owned(), json!(true)),
@@ -951,7 +954,7 @@ impl WorkspaceUi {
                 }
             }
             Sheet::Option(id)
-                if id != crate::settings::options::terminal::FONT_STYLE
+                if !crate::settings::options::terminal::FONT_FACES.contains(&id)
                     && crate::settings::options::find(id).is_some_and(|s| {
                         !matches!(
                             s.kind,
@@ -1905,7 +1908,7 @@ impl WorkspaceUi {
                 | Sheet::ShortcutActions
                 | Sheet::ShortcutChoices
         ) || matches!(picker.kind, Sheet::InterfaceSetting(setting) if !setting.is_padding())
-            || matches!(picker.kind, Sheet::Option(id) if id == crate::settings::options::terminal::FONT_STYLE || crate::settings::options::find(id).is_some_and(|s|matches!(s.kind,crate::settings::options::Kind::Bool(_)|crate::settings::options::Kind::Choice(..))))
+            || matches!(picker.kind, Sheet::Option(id) if crate::settings::options::terminal::FONT_FACES.contains(&id) || crate::settings::options::find(id).is_some_and(|s|matches!(s.kind,crate::settings::options::Kind::Bool(_)|crate::settings::options::Kind::Choice(..))))
         {
             let mut list = div()
                 .id("choices")

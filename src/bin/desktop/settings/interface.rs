@@ -71,6 +71,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
             Row::Option(AUTOBALANCE),
         ],
     ),
+    ("Rendering", &[Row::Option(MAX_FPS)]),
     ("Floating Windows", &[Row::Edit(Edit::MinimizedCorner)]),
     (
         "Tabs",
@@ -119,7 +120,18 @@ const SECTIONS: &[(&str, &[Row])] = &[
 const APPEARANCE_SECTIONS: &[(&str, &[&str])] = &[
     (
         "Application Appearance",
-        &[STYLE, TINT, GLASS, BLUR, WINDOW_OPACITY, PANE_OPACITY],
+        &[
+            STYLE,
+            TINT,
+            GLASS,
+            BLUR,
+            WINDOW_OPACITY,
+            PANE_OPACITY,
+            BRIGHTNESS,
+            SATURATION,
+            SPECULAR,
+            SYSTEM_INACTIVE,
+        ],
     ),
     (
         "Focus Ring",
@@ -127,7 +139,15 @@ const APPEARANCE_SECTIONS: &[(&str, &[&str])] = &[
     ),
     ("Tab Icon Colors", &[ICON_COLOR, SHELL_ICON]),
     ("Program Colors", &[PADDING_COLOR, PROGRAM_HEADER]),
-    ("Inactive Panes", &[FADE, INACTIVE_WINDOW]),
+    (
+        "Inactive Panes",
+        &[
+            FADE,
+            INACTIVE_SURFACE_OPACITY,
+            INACTIVE_CONTENT_OPACITY,
+            INACTIVE_WINDOW,
+        ],
+    ),
 ];
 
 pub(super) fn appearance_option(id: &str) -> bool {

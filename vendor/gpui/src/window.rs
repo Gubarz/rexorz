@@ -815,6 +815,14 @@ impl Frame {
     }
 }
 
+#[derive(Default)]
+struct FrameInterval(Rc<Cell<Duration>>);
+impl Global for FrameInterval {}
+
+#[derive(Clone, Copy)]
+struct ContentZoom(f32);
+impl Global for ContentZoom {}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -857,6 +865,9 @@ pub struct Window {
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
+    pub(crate) content_zoom: f32,
+    frame_interval: Rc<Cell<Duration>>,
+    last_draw: Rc<Cell<Option<Instant>>>,
     pub(crate) bounds_observers: SubscriberSet<(), AnyObserver>,
     appearance: WindowAppearance,
     pub(crate) appearance_observers: SubscriberSet<(), AnyObserver>,
@@ -1107,11 +1118,14 @@ impl Window {
 
         let display_id = platform_window.display().map(|display| display.id());
         let sprite_atlas = platform_window.sprite_atlas();
-        let mouse_position = platform_window.mouse_position();
+        let content_zoom = cx.try_global::<ContentZoom>().map_or(1., |zoom| zoom.0);
+        let mouse_position = platform_window.mouse_position() * content_zoom.recip();
         let modifiers = platform_window.modifiers();
         let capslock = platform_window.capslock();
-        let content_size = platform_window.content_size();
-        let scale_factor = platform_window.scale_factor();
+        let content_size = platform_window.content_size().map(|px| px * content_zoom.recip());
+        let scale_factor = platform_window.scale_factor() * content_zoom;
+        let frame_interval = cx.default_global::<FrameInterval>().0.clone();
+        let last_draw = Rc::new(Cell::new(None::<Instant>));
         let appearance = platform_window.appearance();
         let text_system = Arc::new(WindowTextSystem::new(cx.text_system().clone()));
         let invalidator = WindowInvalidator::new();
@@ -1151,7 +1165,16 @@ impl Window {
             let needs_present = needs_present.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let last_input_timestamp = last_input_timestamp.clone();
+            let frame_interval = frame_interval.clone();
+            let last_draw = last_draw.clone();
             move |request_frame_options| {
+                if !request_frame_options.force_render && last_draw.get().is_some_and(|time| time.elapsed() < frame_interval.get()) {
+                    handle.update(&mut cx, |_, window, _| {
+                        if request_frame_options.require_presentation { window.present(); }
+                        window.complete_frame();
+                    }).log_err();
+                    return;
+                }
                 let next_frame_callbacks = next_frame_callbacks.take();
                 if !next_frame_callbacks.is_empty() {
                     handle
@@ -1254,7 +1277,7 @@ impl Window {
             let mut cx = cx.to_async();
             Box::new(move |event| {
                 handle
-                    .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
+                    .update(&mut cx, |_, window, cx| window.dispatch_event(event.for_content_zoom(window.content_zoom), cx))
                     .log_err()
                     .unwrap_or(DispatchEventResult::default())
             })
@@ -1369,6 +1392,9 @@ impl Window {
             modifiers,
             capslock,
             scale_factor,
+            content_zoom,
+            frame_interval,
+            last_draw,
             bounds_observers: SubscriberSet::new(),
             appearance,
             appearance_observers: SubscriberSet::new(),
@@ -1811,9 +1837,30 @@ impl Window {
         })
     }
 
+    /// Caps rendering for existing and future windows. Zero uses the display refresh rate.
+    pub fn set_max_fps(fps: u16, cx: &mut App) {
+        cx.default_global::<FrameInterval>().0.set(if fps == 0 { Duration::ZERO } else { Duration::from_secs_f64(1. / f64::from(fps)) });
+    }
+
+    /// Sets the application content scale while preserving native window geometry.
+    pub fn set_content_zoom(zoom: f32, cx: &mut App) {
+        if !zoom.is_finite() || zoom <= 0. { return; }
+        cx.set_global(ContentZoom(zoom));
+        cx.defer(move |cx| {
+            for handle in cx.windows() {
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.mouse_position *= window.content_zoom / zoom;
+                    window.content_zoom = zoom;
+                    window.bounds_changed(cx);
+                    window.invalidate_character_coordinates();
+                });
+            }
+        });
+    }
+
     fn bounds_changed(&mut self, cx: &mut App) {
-        self.scale_factor = self.platform_window.scale_factor();
-        self.viewport_size = self.platform_window.content_size();
+        self.scale_factor = self.platform_window.scale_factor() * self.content_zoom;
+        self.viewport_size = self.platform_window.content_size().map(|px| px * self.content_zoom.recip());
         self.display_id = self.platform_window.display().map(|display| display.id());
 
         self.refresh();
@@ -1897,7 +1944,7 @@ impl Window {
 
     /// Opens the native title bar context menu, useful when implementing client side decorations (Wayland and X11)
     pub fn show_window_menu(&self, position: Point<Pixels>) {
-        self.platform_window.show_window_menu(position)
+        self.platform_window.show_window_menu(position * self.content_zoom)
     }
 
     /// Tells the compositor to take control of window movement (Wayland and X11)
@@ -1910,7 +1957,7 @@ impl Window {
     /// When using client side decorations, set this to the width of the invisible decorations (Wayland and X11)
     pub fn set_client_inset(&mut self, inset: Pixels) {
         self.client_inset = Some(inset);
-        self.platform_window.set_client_inset(inset);
+        self.platform_window.set_client_inset(inset * self.content_zoom);
     }
 
     /// Returns the client_inset value by [`Self::set_client_inset`].
@@ -1937,6 +1984,12 @@ impl Window {
     pub fn set_app_id(&mut self, app_id: &str) {
         self.platform_window.set_app_id(app_id);
     }
+
+    /// Whether the compositor can adjust colors behind a translucent window.
+    pub fn supports_backdrop_color(&self) -> bool { self.platform_window.supports_backdrop_color() }
+
+    /// Adjust native backdrop brightness and saturation, with 1.0 restoring the system value.
+    pub fn set_backdrop_color(&self, brightness: f64, saturation: f64) { self.platform_window.set_backdrop_color(brightness, saturation); }
 
     /// Backdrop blur requires a native effect exposed by the active platform compositor.
     pub fn supports_background_blur(&self) -> bool {
@@ -2073,6 +2126,7 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        self.last_draw.set(Some(Instant::now()));
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
@@ -2167,7 +2221,7 @@ impl Window {
     /// Draw and present pending changes immediately, leaving the platform's scheduled
     /// frame callback in place. Call after entity updates and notifications have flushed.
     pub fn present_if_dirty(&mut self, cx: &mut App) {
-        if self.invalidator.not_drawing() && self.invalidator.is_dirty() {
+        if self.invalidator.not_drawing() && self.invalidator.is_dirty() && self.last_draw.get().is_none_or(|time| time.elapsed() >= self.frame_interval.get()) {
             let arena = self.draw(cx);
             self.present();
             arena.clear();
@@ -4423,7 +4477,7 @@ impl Window {
         self.on_next_frame(|window, cx| {
             if let Some(mut input_handler) = window.platform_window.take_input_handler() {
                 if let Some(bounds) = input_handler.selected_bounds(window, cx) {
-                    window.platform_window.update_ime_position(bounds);
+                    window.platform_window.update_ime_position(bounds.map(|px| px * window.content_zoom));
                 }
                 window.platform_window.set_input_handler(input_handler);
             }

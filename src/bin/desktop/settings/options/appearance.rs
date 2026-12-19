@@ -12,6 +12,10 @@ appearance_settings! {
     TINT, "appearance.tint", "Tint With Theme", Bool(true);
     GLASS, "appearance.glass", "Translucent Pane Headers", Bool(false);
     BLUR, "appearance.blur", "Blur Background", Bool(true);
+    BRIGHTNESS, "appearance.background_brightness", "Backdrop Brightness (%)", Integer(0,200,100);
+    SATURATION, "appearance.background_saturation", "Backdrop Saturation (%)", Integer(0,200,100);
+    SYSTEM_INACTIVE, "appearance.system_when_inactive", "Use System Appearance When Inactive", Bool(false);
+    SPECULAR, "appearance.specular_highlights", "Specular Highlights", Bool(false);
     WINDOW_OPACITY, "appearance.window_opacity", "Window Background Opacity", Integer(0,100,92);
     PANE_OPACITY, "appearance.pane_opacity", "Terminal Background Opacity", Integer(0,100,77);
     TOOLBAR, "toolbar.auto_hide_toolbar", "Toolbar Behavior", Choice(&["always", "onHover", "never"], "always");
@@ -44,7 +48,10 @@ appearance_settings! {
     BORDER_OPACITY, "active_panes.active_border_opacity", "Highlight Opacity", Integer(10,100,100);
     BORDER_ANIMATION, "active_panes.active_border_animation", "Animate Active Pane Highlight", Choice(&["fade","move","off"], "fade");
     FADE, "active_panes.fade", "Fade Inactive Panes", Choice(&["off","surface","content","both"], "both");
+    INACTIVE_SURFACE_OPACITY, "inactive_panes.surface_opacity", "Inactive Pane Surface Opacity", Integer(0,100,70);
+    INACTIVE_CONTENT_OPACITY, "inactive_panes.content_opacity", "Inactive Pane Content Opacity", Integer(0,100,70);
     INACTIVE_WINDOW, "active_panes.inactive_window", "Fade Panes for Inactive Windows", Bool(false);
+    MAX_FPS, "rendering.max_fps", "Max FPS (0 for display refresh rate)", Integer(0,250,0);
     AUTOBALANCE, "splits_focus.autobalance", "Autobalance Splits", Bool(true);
     GESTURES, "gestures.use_gestures", "Use Trackpad Gestures", Bool(true);
     ANIMATION, "animation.style", "Animation Style", Choice(&["snappy","natural","off"], "snappy");

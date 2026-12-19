@@ -588,6 +588,26 @@ pub enum PlatformInput {
 }
 
 impl PlatformInput {
+    pub(crate) fn for_content_zoom(mut self, zoom: f32) -> Self {
+        if zoom == 1. { return self; }
+        let factor = zoom.recip();
+        let position = match &mut self {
+            Self::MouseDown(e) => &mut e.position,
+            Self::MouseUp(e) => &mut e.position,
+            Self::MouseMove(e) => &mut e.position,
+            Self::MouseExited(e) => &mut e.position,
+            Self::ScrollWheel(e) => {
+                if let ScrollDelta::Pixels(delta) = &mut e.delta { *delta *= factor; }
+                &mut e.position
+            }
+            Self::Pinch(e) => &mut e.position,
+            Self::FileDrop(FileDropEvent::Entered { position, .. } | FileDropEvent::Pending { position } | FileDropEvent::Submit { position }) => position,
+            _ => return self,
+        };
+        *position *= factor;
+        self
+    }
+
     pub(crate) fn mouse_event(&self) -> Option<&dyn Any> {
         match self {
             PlatformInput::KeyDown { .. } => None,
