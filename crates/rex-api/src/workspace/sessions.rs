@@ -16,19 +16,77 @@ use std::{
 use std::{path::Path, time::Duration};
 use tokio::time::{Instant, timeout, timeout_at};
 
-#[cfg(unix)]
-pub(super) fn same_account_rex_server(peer: Option<LocalPeer>, reported: Option<u64>) -> bool {
-    let Some(pid) = peer
-        .filter(|p| p.uid() == rustix::process::geteuid().as_raw())
-        .and_then(|p| u64::try_from(p.pid()?).ok())
-        .filter(|p| Some(*p) == reported)
-    else {
+#[cfg(target_os = "linux")]
+fn holds_listener(proc: &Path, path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    let Ok(table) = std::fs::read(proc.join("net/unix")) else {
         return false;
     };
+    let mut listeners = table.split(|&b| b == b'\n').filter_map(|line| {
+        let mut fields = line.splitn(8, |&b| b == b' ');
+        // Only listening stream sockets qualify. Accepted connections share the path.
+        if fields.nth(3)? != b"00010000" || fields.next()? != b"0001" || fields.next()? != b"01" {
+            return None;
+        }
+        let inode = fields.next()?;
+        if fields.next()? != path.as_os_str().as_bytes() {
+            return None;
+        }
+        std::str::from_utf8(inode).ok()?.parse::<u64>().ok()
+    });
+    let (Some(inode), None) = (listeners.next(), listeners.next()) else {
+        return false;
+    };
+    std::fs::read_dir(proc.join("fd")).is_ok_and(|mut fds| {
+        fds.any(|fd| {
+            fd.and_then(|entry| std::fs::metadata(entry.path()))
+                .is_ok_and(|m| m.file_type().is_socket() && m.ino() == inode)
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn activated_by_systemd(peer: &LocalPeer, parent: i32, proc: &Path) -> bool {
+    // SO_PEERCRED identifies the process that called listen(), even after
+    // systemd hands the listener to the Rex service.
+    let Some(path) = peer.address.as_ref().and_then(|addr| addr.as_pathname()) else {
+        return false;
+    };
+    std::fs::metadata(proc).is_ok_and(|m| m.uid() == peer.credentials.uid())
+        && std::fs::read_to_string(format!("/proc/{parent}/comm"))
+            .is_ok_and(|name| name == "systemd\n")
+        && std::fs::read_to_string(proc.join("status")).is_ok_and(|status| {
+            status.lines().any(|line| {
+                line.strip_prefix("PPid:")
+                    .is_some_and(|v| v.trim().parse() == Ok(parent))
+            })
+        })
+        && holds_listener(proc, path)
+}
+
+#[cfg(unix)]
+pub(super) fn same_account_rex_server(peer: Option<LocalPeer>, reported: Option<u64>) -> bool {
+    let (Some(peer), Some(pid)) = (peer, reported) else {
+        return false;
+    };
+    let Some(listener) = peer.credentials.pid() else {
+        return false;
+    };
+    if peer.credentials.uid() != rustix::process::geteuid().as_raw() {
+        return false;
+    }
     // A forwarded socket can happen to have the remote server's numeric PID.
     // Verify the local process is the installed Rex server before sending a
     // startup command that references files on this machine.
     let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+    if u64::try_from(listener) != Ok(pid) {
+        #[cfg(target_os = "linux")]
+        if !activated_by_systemd(&peer, listener, &proc) {
+            return false;
+        }
+        #[cfg(not(target_os = "linux"))]
+        return false;
+    }
     let proc_exe = proc.join("exe");
     let Ok(executable) = std::fs::read_link(&proc_exe) else {
         return false;
@@ -286,4 +344,49 @@ pub(super) fn sessions(response: &mut Value) -> Result<Vec<SessionInfo>> {
         .context("Rex omitted session list")?
         .take();
     Ok(serde_json::from_value::<Option<Vec<SessionInfo>>>(entries)?.unwrap_or_default())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod peer_tests {
+    use super::*;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    #[test]
+    fn only_the_exact_listening_socket_establishes_ownership() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("rex server.sock");
+        let listener = UnixListener::bind(&path)?;
+        let _client = UnixStream::connect(&path)?;
+        let _accepted = listener.accept()?;
+        let proc = Path::new("/proc/self");
+        assert!(holds_listener(proc, &path));
+        assert!(!holds_listener(proc, &dir.path().join("server.sock")));
+        drop(listener);
+        assert!(!holds_listener(proc, &path));
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a running socket-activated Rex service"]
+    async fn systemd_listener_identifies_the_installed_rex_service() -> Result<()> {
+        let path = crate::endpoint::local_socket(None)?;
+        let (mut socket, _) = control_socket_with_revision(&path, "cli", "rexorz").await?;
+        let (_, status) = crate::connection::request_with_events(
+            &mut socket,
+            "status",
+            "server.status",
+            json!({}),
+            |_| {},
+        )
+        .await?;
+        let pid = status["pid"].as_u64().context("missing Rex PID")?;
+        let peer = local_peer(&socket).context("missing peer")?;
+        assert_ne!(peer.credentials.pid().map(|p| p as u64), Some(pid));
+        assert!(same_account_rex_server(Some(peer), Some(pid)));
+        assert!(!same_account_rex_server(
+            local_peer(&socket),
+            Some(u64::from(std::process::id()))
+        ));
+        Ok(())
+    }
 }

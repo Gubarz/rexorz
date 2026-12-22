@@ -43,7 +43,11 @@ pub use workspace_control::{
 
 pub(crate) type Socket = WebSocketStream<local_stream::LocalStream>;
 #[cfg(unix)]
-pub type LocalPeer = tokio::net::unix::UCred;
+pub struct LocalPeer {
+    pub(crate) credentials: tokio::net::unix::UCred,
+    #[cfg(target_os = "linux")]
+    pub(crate) address: Option<tokio::net::unix::SocketAddr>,
+}
 #[cfg(windows)]
 pub struct LocalPeer(u64);
 
@@ -56,7 +60,12 @@ impl LocalPeer {
 
 #[cfg(unix)]
 pub(crate) fn local_peer(socket: &Socket) -> Option<LocalPeer> {
-    socket.get_ref().peer_cred().ok()
+    let stream = socket.get_ref();
+    Some(LocalPeer {
+        credentials: stream.peer_cred().ok()?,
+        #[cfg(target_os = "linux")]
+        address: stream.peer_addr().ok(),
+    })
 }
 
 #[cfg(windows)]

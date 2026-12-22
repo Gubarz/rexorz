@@ -116,6 +116,8 @@ def check_server_settings(
             "Tailscale disabled by Settings", lambda: tailscale()["state"] == "disabled"
         )
         if build["api_revision"] >= 57:
+            # The hovered row's background can make OCR skip its label.
+            display.screen().root.warp_pointer(10, 10)
             settings_click(
                 display,
                 *until("Serve over Tailscale", lambda: word("serve", "content")),
