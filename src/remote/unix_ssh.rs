@@ -458,19 +458,60 @@ async fn screen_saver() -> zbus::Result<zbus::Proxy<'static>> {
 }
 
 #[cfg(all(target_os = "linux", feature = "desktop"))]
-fn wait_for_unlock(mut active: impl FnMut() -> Option<bool>, cancelled: impl Fn() -> bool) -> bool {
-    // Some desktops have no screen saver service. After a reported lock,
-    // losing the service should discard the old challenge instead of showing it.
-    let mut locked = false;
-    while !cancelled() {
-        match active() {
-            Some(false) => return !cancelled(),
-            None => return !locked && !cancelled(),
-            Some(true) => locked = true,
-        }
-        thread::sleep(Duration::from_millis(250));
+async fn logind_session() -> zbus::Result<zbus::Proxy<'static>> {
+    let bus = zbus::connection::Builder::system()
+        .method_timeout(Duration::from_millis(500))
+        .build()
+        .await?;
+    // logind does not emit property change signals on its caller-relative auto path.
+    zbus::proxy::Builder::new(&bus)
+        .destination("org.freedesktop.login1")
+        .path("/org/freedesktop/login1/session/auto")
+        .interface("org.freedesktop.login1.Session")
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+}
+
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+fn wait_for_unlock(
+    mut active: impl FnMut() -> Option<bool>,
+    cancelled: impl Fn() -> bool,
+) -> Option<bool> {
+    if cancelled() {
+        return Some(false);
     }
-    false
+    let mut locked = active()?;
+    while locked && !cancelled() {
+        thread::sleep(Duration::from_millis(250));
+        // Losing the service after a reported lock invalidates the challenge.
+        let Some(next) = active() else {
+            return Some(false);
+        };
+        locked = next;
+    }
+    Some(!cancelled())
+}
+
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+fn desktop_allows_prompt(cancelled: impl Fn() -> bool) -> bool {
+    if let Ok(proxy) = zbus::block_on(screen_saver())
+        && let Some(ready) = wait_for_unlock(
+            || zbus::block_on(proxy.call("GetActive", &())).ok(),
+            &cancelled,
+        )
+    {
+        return ready;
+    }
+    if let Ok(session) = zbus::block_on(logind_session())
+        && let Some(ready) = wait_for_unlock(
+            || zbus::block_on(session.get_property("LockedHint")).ok(),
+            &cancelled,
+        )
+    {
+        return ready;
+    }
+    !cancelled()
 }
 
 pub(super) fn system_prompt(
@@ -489,12 +530,7 @@ pub(super) fn system_prompt(
         || (mode != "never" && display && (tty.is_none() || mode == "prefer"));
     if graphical {
         #[cfg(all(target_os = "linux", feature = "desktop"))]
-        if let Ok(proxy) = zbus::block_on(screen_saver())
-            && !wait_for_unlock(
-                || zbus::block_on(proxy.call("GetActive", &())).ok(),
-                || prompt.cancellation.is_cancelled(),
-            )
-        {
+        if !desktop_allows_prompt(|| prompt.cancellation.is_cancelled()) {
             return Ok(None);
         }
         let mut askpass = Command::new(askpass_program());
@@ -562,12 +598,18 @@ mod tests {
     #[test]
     fn ssh_prompts_wait_for_unlock_and_discard_expired_challenges() {
         let mut changes = [true, false].into_iter();
-        assert!(wait_for_unlock(|| changes.next(), || false));
+        assert_eq!(wait_for_unlock(|| changes.next(), || false), Some(true));
         assert_eq!(changes.len(), 0);
-        assert!(!wait_for_unlock(|| panic!("expired prompt"), || true));
-        assert!(wait_for_unlock(|| None, || false));
+        assert_eq!(
+            wait_for_unlock(|| panic!("expired prompt"), || true),
+            Some(false)
+        );
+        assert_eq!(wait_for_unlock(|| None, || false), None);
         let mut disconnected = [true].into_iter();
-        assert!(!wait_for_unlock(|| disconnected.next(), || false));
+        assert_eq!(
+            wait_for_unlock(|| disconnected.next(), || false),
+            Some(false)
+        );
     }
 
     #[test]
