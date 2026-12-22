@@ -726,6 +726,7 @@ impl WorkspaceUi {
                 }
                 PaneAction::RemoveClosed => false,
             });
+        let remount_focused = plan.remounts_focus(self.connection.session.focused.as_deref());
         self.connection.pane_registry.recent_panes = plan.recent;
         // Keep only a screenful per evicted terminal, without retaining its VT history or socket.
         // The cell budget also bounds the cost of unusually large desktop windows.
@@ -886,7 +887,7 @@ impl WorkspaceUi {
         }
         let id = self.active_id().map(str::to_owned);
         self.leave_previous_copy(id.as_deref(), cx);
-        if self.connection.session.focused != id {
+        if self.connection.session.focused != id || remount_focused {
             self.connection.session.keys.reset();
             self.connection.session.focused = id;
             self.focus_terminal(window, cx);
