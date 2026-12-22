@@ -301,10 +301,17 @@ async fn plugin_upgrade<S: AsyncRead + AsyncWrite + Unpin>(
                 .read_to_end(&mut body)
                 .await?;
         }
+        #[derive(serde::Deserialize)]
+        struct DialError {
+            error: String,
+        }
+        let message = serde_json::from_slice::<DialError>(&body)
+            .map(|reply| reply.error)
+            .unwrap_or_else(|_| String::from_utf8_lossy(&body).into_owned());
         anyhow::bail!(
             "Rex network plugin returned HTTP {}: {}",
             response.code.unwrap_or_default(),
-            String::from_utf8_lossy(&body).trim()
+            message.trim()
         );
     }
     ensure!(
@@ -499,6 +506,23 @@ mod tests {
             .await?;
         let error = plugin_upgrade(client, "studio://work").await.unwrap_err();
         assert!(error.to_string().contains("404: plugin not found"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn plugin_dial_decodes_sign_in_links() -> Result<()> {
+        let (client, mut peer) = tokio::io::duplex(1024);
+        let body = r#"{"error":"Sign in at https://login.example.test/auth?host=foo\u0026code=42","code":"network_plugin_unavailable"}"#;
+        let reply = format!(
+            "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        peer.write_all(reply.as_bytes()).await?;
+        let error = plugin_upgrade(client, "foo://studio").await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Rex network plugin returned HTTP 409: Sign in at https://login.example.test/auth?host=foo&code=42"
+        );
         Ok(())
     }
 
