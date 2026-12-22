@@ -230,6 +230,7 @@ pub enum TailscaleAction {
     Disable,
     Rename { hostname: String },
     Login,
+    Logout,
 }
 
 pub async fn server_status(socket: &Path) -> Result<ServerStatus> {
@@ -258,6 +259,7 @@ pub async fn tailscale_action(socket: &Path, action: TailscaleAction) -> Result<
         TailscaleAction::Rename { hostname } => {
             ("server.tailscale.rename", json!({ "hostname": hostname }))
         }
+        TailscaleAction::Logout => ("server.tailscale.logout", json!({})),
         TailscaleAction::Login => ("server.tailscale.login", json!({})),
     };
     let reply = request_value(socket, "rex-api", method, None, args).await?;

@@ -242,6 +242,9 @@ def exercise(binary, directory, cleanup, mode=None):
         bin_dir.mkdir()
         executable = bin_dir / "rex"
         shutil.copy2(shutil.which("rex", path=env["PATH"]), executable)
+        helper = shutil.which("rex-net-tailscale", path=env["PATH"])
+        if helper:
+            shutil.copy2(helper, bin_dir / "rex-net-tailscale")
         env["PATH"] = os.pathsep.join((str(bin_dir), env["PATH"]))
     server_args = [
         "rex",
