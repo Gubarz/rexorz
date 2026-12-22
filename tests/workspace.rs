@@ -159,15 +159,21 @@ async fn program_resume_hydrates_redacted_records_and_tracks_live_changes() -> R
 
 #[tokio::test]
 async fn terminal_stream_ends_cleanly_when_the_workspace_detaches() -> Result<()> {
+    use rex_api::connection::Input;
+
     let server = Server::start()?;
     let create = |label| -> Result<Value> {
+        let log = server.socket.with_file_name(format!("{label}.focus"));
         Ok(serde_json::from_str(&server.rex(&[
             "new",
             "--json",
             "--shell=none",
             label,
             "--",
-            "/bin/cat",
+            "/bin/sh",
+            "-c",
+            "stty raw -echo; printf '\\033[?1004hready'; exec cat > \"$0\"",
+            log.to_str().context("focus log path")?,
         ])?)?)
     };
     let first = create("first")?;
@@ -185,6 +191,15 @@ async fn terminal_stream_ends_cleanly_when_the_workspace_detaches() -> Result<()
             "missing terminal snapshot"
         );
 
+        while !server
+            .rex(&["capture", "-s", session, "-b", block])?
+            .contains("ready")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        workspace
+            .terminal_input(session, block, Input::Focus(true))
+            .await?;
         workspace
             .apply(WorkspaceAction::SelectSession(other.into()))
             .await?;
@@ -199,6 +214,21 @@ async fn terminal_stream_ends_cleanly_when_the_workspace_detaches() -> Result<()
             data.next_chunk().await?.is_some(),
             "missing reattached terminal snapshot"
         );
+        workspace
+            .terminal_input(session, block, Input::Focus(true))
+            .await?;
+        workspace
+            .terminal_input(session, block, Input::Paste("end".into()))
+            .await?;
+        let log = server.socket.with_file_name("first.focus");
+        loop {
+            let bytes = std::fs::read(&log)?;
+            if bytes.ends_with(b"end") {
+                assert_eq!(bytes, b"\x1b[O\x1b[Iend");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         workspace.close().await?;
         while data.next_chunk().await?.is_some() {}
         data.close().await?;
