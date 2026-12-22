@@ -1275,6 +1275,36 @@ impl WorkspaceUi {
             }
             Some(Shortcut::Consumed) => (),
             _ if self.copy_input.is_some() => (),
+            None if event.keystroke.key == "f"
+                && event.keystroke.modifiers == gpui::Modifiers::control()
+                && self
+                    .connection
+                    .session
+                    .focused
+                    .as_deref()
+                    .is_some_and(|id| {
+                        self.active_id() == Some(id)
+                            && self.tab().is_some_and(|tab| {
+                                tab.layers
+                                    .iter()
+                                    .flat_map(|layer| &layer.blocks)
+                                    .any(|block| {
+                                        block.block_id == id
+                                            && block.flavor == "com.superlogical.fs.browser"
+                                    })
+                            })
+                    }) =>
+            {
+                if !event.is_held && !self.connection.identity.read_only {
+                    self.perform(
+                        "pane.send_key",
+                        &serde_json::json!({"key": "/"}),
+                        "key",
+                        window,
+                        cx,
+                    );
+                }
+            }
             _ => return,
         }
         cx.stop_propagation();

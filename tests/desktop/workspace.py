@@ -565,10 +565,15 @@ def exercise(binary, directory, cleanup, mode=None):
         )
 
     if mode == "--block-renderers":
-        from block_renderers import check_tunnel_renderer
+        from block_renderers import check_browser_filter, check_tunnel_renderer
 
         if not shutil.which("tesseract"):
             skip("install tesseract for the tunnel pane check")
+        if json.loads(rex("api", "call", "server.version"))["api_revision"] >= 64:
+            session = json.loads(rex("new", "--json", "--", "/bin/sh"))["session_id"]
+            check_browser_filter(
+                directory, rex, session, workspace, close_window, key, until, x
+            )
         session = json.loads(rex("new", "--json", "--", "/bin/sh"))["session_id"]
         return check_tunnel_renderer(
             directory, rex, session, workspace, close_window, x, until
