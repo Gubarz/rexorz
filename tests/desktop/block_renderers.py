@@ -75,3 +75,52 @@ def check_tunnel_renderer(
     print(
         "PASS real dial and listen tunnel blocks render their server-provided endpoints"
     )
+
+
+def check_browser_filter(
+    directory, rex, session, workspace, close_window, key, until, display
+):
+    folder = directory / "filter-test"
+    folder.mkdir()
+    (folder / "apple").touch()
+    (folder / "berry").touch()
+    split = {
+        "direction": "horizontal",
+        "side": "after",
+        "focus": True,
+        "layout": {
+            "block": {
+                "flavor": "com.superlogical.fs.browser",
+                "options": {"working_dir": str(folder)},
+            }
+        },
+    }
+    block = json.loads(
+        rex("api", "call", "-s", session, "session.new_split", json.dumps(split))
+    )["block_ids"][0]
+    process, window = workspace("--session", session)
+
+    def listing():
+        return rex("capture", "-s", session, "-b", block)
+
+    def unfiltered():
+        text = listing()
+        return "apple" in text and "berry" in text
+
+    def filtered():
+        text = listing()
+        return "apple" in text and "berry" not in text and "Filter: p" in text
+
+    until(
+        "rendered browser",
+        lambda: any("apple" in word for word, _, _ in settings_words(window, display)),
+    )
+    until("browser listing", unfiltered)
+    for shortcut in (("Control_L", "f"), ("slash",)):
+        key(*shortcut)
+        key("p")
+        until(f"filter via {shortcut}", filtered)
+        key("Escape")
+        until("filter dismissed", unfiltered)
+    close_window(process, window)
+    print("PASS Ctrl+F and slash filter the focused browser and Escape clears it")
