@@ -2,45 +2,15 @@ use super::*;
 use crate::settings::{Colors, list_action_button};
 use rex_api::files;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::sync::oneshot;
 
 pub(super) struct Transfer {
     id: uuid::Uuid,
     name: String,
     sent: Arc<AtomicU64>,
-    cancel: Option<oneshot::Sender<()>>,
+    cancel: Option<async_channel::Sender<()>>,
+    grouped: bool,
     finished: bool,
     path: Option<String>,
-}
-
-enum Item {
-    Path(PathBuf),
-    Image(gpui::Image),
-}
-
-impl Item {
-    fn name(&self) -> String {
-        match self {
-            Self::Path(path) => path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
-            Self::Image(image) => {
-                use gpui::ImageFormat::*;
-                let ext = match image.format {
-                    Png => "png",
-                    Jpeg => "jpg",
-                    Webp => "webp",
-                    Gif => "gif",
-                    Svg => "svg",
-                    Bmp => "bmp",
-                    Tiff => "tiff",
-                };
-                format!("clipboard.{ext}")
-            }
-        }
-    }
 }
 
 impl TerminalPane {
@@ -89,13 +59,33 @@ impl TerminalPane {
         else {
             return gpui::Task::ready(Err(anyhow::anyhow!("Terminal is unavailable")));
         };
-        let items: Vec<_> = match payload {
+        let names: Vec<_> = match &payload {
             PaneUpload::Paths(paths) => {
                 self.focus.focus(window);
                 cx.emit(FilesDropped);
-                paths.into_iter().map(Item::Path).collect()
+                paths
+                    .iter()
+                    .map(|path| {
+                        path.file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .collect()
             }
-            PaneUpload::Image(image) => vec![Item::Image(image)],
+            PaneUpload::Image(image) => {
+                use gpui::ImageFormat::*;
+                let ext = match image.format {
+                    Png => "png",
+                    Jpeg => "jpg",
+                    Webp => "webp",
+                    Gif => "gif",
+                    Svg => "svg",
+                    Bmp => "bmp",
+                    Tiff => "tiff",
+                };
+                vec![format!("clipboard.{ext}")]
+            }
         };
         let concurrency = cx
             .global::<Preferences>()
@@ -106,121 +96,122 @@ impl TerminalPane {
             Ok(runtime) => runtime,
             Err(error) => return gpui::Task::ready(Err(error)),
         };
-        let workers = concurrency.clamp(1, 16).min(items.len());
-        let (queue, jobs) = async_channel::unbounded();
-        let mut work = Vec::with_capacity(items.len());
-        for item in items {
+        let socket = self.endpoint.socket.clone();
+        let block = self.endpoint.block.clone();
+        let (cancel, cancelled) = async_channel::bounded(1);
+        let mut ids = Vec::with_capacity(names.len());
+        let mut counters = Vec::with_capacity(names.len());
+        for name in &names {
             let id = uuid::Uuid::new_v4();
-            let name = item.name();
             let sent = Arc::new(AtomicU64::new(0));
-            let (cancel, cancelled) = oneshot::channel();
+            ids.push(id);
+            counters.push(sent.clone());
             self.uploads.push(Transfer {
                 id,
                 name: name.clone(),
-                sent: sent.clone(),
-                cancel: Some(cancel),
+                sent,
+                cancel: Some(cancel.clone()),
+                grouped: names.len() > 1,
                 finished: false,
                 path: None,
             });
-            let (reply, task) = oneshot::channel::<Result<Option<String>>>();
-            let _ = queue.try_send((item, name, sent, cancelled, reply));
-            work.push(cx.spawn_in(window, async move |pane, cx| {
-                let result = task.await.ok().transpose();
-                let _ = pane.update_in(cx, |pane, window, cx| {
-                    if let Ok(Some(path)) = &result {
-                        if let Some(job) = pane.uploads.iter_mut().find(|row| row.id == id) {
-                            job.cancel = None;
-                            job.finished = true;
-                            job.path = path.clone();
-                        }
-                        while pane.uploads.iter().filter(|row| row.finished).count() > 8 {
-                            if let Some(i) = pane.uploads.iter().position(|row| row.finished) {
-                                pane.uploads.remove(i);
-                            }
-                        }
-                    } else {
-                        pane.uploads.retain(|job| job.id != id);
-                    }
-                    if let Err(error) = &result {
-                        drop(window.prompt(
-                            gpui::PromptLevel::Warning,
-                            "File upload failed",
-                            Some(&format!("{error:#}")),
-                            &["OK"],
-                            cx,
-                        ));
-                    }
-                    cx.notify();
-                });
-                result?
-                    .map(|_| ())
-                    .ok_or_else(|| anyhow::anyhow!("Upload cancelled"))
-            }));
         }
-        drop(queue);
-        for _ in 0..workers {
-            let socket = self.endpoint.socket.clone();
-            let block = self.endpoint.block.clone();
-            let session = session.clone();
-            let jobs = jobs.clone();
-            runtime.spawn(async move {
-                let mut connection = None;
-                while let Ok((item, name, sent, cancelled, reply)) = jobs.try_recv() {
-                    let transfer = async {
-                        let progress = move |n| sent.store(n, Ordering::Relaxed);
-                        match item {
-                            Item::Path(path) => {
-                                let mut target = match connection.take() {
-                                    Some(target) => target,
-                                    None => {
-                                        files::FileDrop::open(&socket, &session, &block).await?
+        // The terminal waits for all items in a single drop before inserting paths.
+        let task = runtime.spawn(async move {
+            let transfer = async {
+                match payload {
+                    PaneUpload::Paths(paths) => {
+                        let accepted = files::drop_items(
+                            &socket,
+                            &session,
+                            &block,
+                            &paths,
+                            at,
+                            concurrency,
+                            move |i, n| counters[i].store(n, Ordering::Relaxed),
+                        )
+                        .await?;
+                        Ok::<_, anyhow::Error>(
+                            paths
+                                .into_iter()
+                                .map(|path| {
+                                    if accepted.contains(&path) {
+                                        path.into_os_string().into_string().ok()
+                                    } else {
+                                        None
                                     }
-                                };
-                                let mut accepted =
-                                    target.send(&[path], at, 1, move |_, n| progress(n)).await?;
-                                // A cancelled request can leave a response pending on the socket.
-                                connection = Some(target);
-                                Ok(accepted
-                                    .pop()
-                                    .and_then(|path| path.into_os_string().into_string().ok()))
-                            }
-                            Item::Image(image) => {
-                                files::upload_clipboard(
-                                    &socket,
-                                    &session,
-                                    &block,
-                                    &name,
-                                    image.bytes,
-                                    progress,
-                                )
-                                .await?;
-                                Ok(None)
-                            }
-                        }
-                    };
-                    tokio::select! {
-                        biased;
-                        _ = cancelled => (),
-                        result = transfer => { let _ = reply.send(result); }
+                                })
+                                .collect::<Vec<_>>(),
+                        )
+                    }
+                    PaneUpload::Image(image) => {
+                        files::upload_clipboard(
+                            &socket,
+                            &session,
+                            &block,
+                            &names[0],
+                            image.bytes,
+                            move |n| counters[0].store(n, Ordering::Relaxed),
+                        )
+                        .await?;
+                        Ok(vec![None])
                     }
                 }
-            });
-        }
+            };
+            tokio::select! {
+                biased;
+                _ = cancelled.recv() => Ok(None),
+                result = transfer => result.map(Some),
+            }
+        });
         cx.notify();
-        cx.spawn(async move |pane, cx| {
-            let mut joined = Box::pin(futures_util::future::join_all(work));
-            loop {
+        cx.spawn_in(window, async move |pane, cx| {
+            let mut joined = task;
+            let result = loop {
                 let tick = cx.background_executor().timer(Duration::from_millis(150));
                 match futures_util::future::select(joined, tick).await {
-                    futures_util::future::Either::Left((outcomes, _)) => {
-                        return outcomes.into_iter().collect::<Result<Vec<_>>>().map(|_| ());
+                    futures_util::future::Either::Left((outcome, _)) => {
+                        break outcome
+                            .map_err(anyhow::Error::from)
+                            .and_then(|result| result);
                     }
                     futures_util::future::Either::Right(((), remaining)) => {
                         joined = remaining;
                         let _ = pane.update(cx, |_, cx| cx.notify());
                     }
                 }
-            }
+            };
+            let _ = pane.update_in(cx, |pane, window, cx| {
+                if let Ok(Some(paths)) = &result {
+                    for (id, path) in ids.iter().zip(paths) {
+                        if let Some(job) = pane.uploads.iter_mut().find(|row| row.id == *id) {
+                            job.cancel = None;
+                            job.finished = true;
+                            job.path = path.clone();
+                        }
+                    }
+                    while pane.uploads.iter().filter(|row| row.finished).count() > 8 {
+                        if let Some(i) = pane.uploads.iter().position(|row| row.finished) {
+                            pane.uploads.remove(i);
+                        }
+                    }
+                } else {
+                    pane.uploads.retain(|job| !ids.contains(&job.id));
+                }
+                if let Err(error) = &result {
+                    drop(window.prompt(
+                        gpui::PromptLevel::Warning,
+                        "File upload failed",
+                        Some(&format!("{error:#}")),
+                        &["OK"],
+                        cx,
+                    ));
+                }
+                cx.notify();
+            });
+            result?
+                .map(|_| ())
+                .ok_or_else(|| anyhow::anyhow!("Upload cancelled"))
         })
     }
 
@@ -348,17 +339,25 @@ impl TerminalPane {
                             .child(format!("{} KiB", sent / 1024)),
                     )
                     .child(
-                        list_action_button(format!("cancel-upload-{id}"), "Cancel", c)
-                            .flex_shrink_0()
-                            .on_click(cx.listener(move |pane, _, _, cx| {
-                                if let Some(i) = pane.uploads.iter().position(|job| job.id == id) {
-                                    if let Some(cancel) = pane.uploads.remove(i).cancel {
-                                        let _ = cancel.send(());
-                                    }
-                                    cx.notify();
+                        list_action_button(
+                            format!("cancel-upload-{id}"),
+                            if job.grouped {
+                                "Cancel Group"
+                            } else {
+                                "Cancel"
+                            },
+                            c,
+                        )
+                        .flex_shrink_0()
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            if let Some(i) = pane.uploads.iter().position(|job| job.id == id) {
+                                if let Some(cancel) = pane.uploads.remove(i).cancel {
+                                    let _ = cancel.try_send(());
                                 }
-                                cx.stop_propagation();
-                            })),
+                                cx.notify();
+                            }
+                            cx.stop_propagation();
+                        })),
                     )
                 })),
         )
