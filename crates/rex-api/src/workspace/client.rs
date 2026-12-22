@@ -487,6 +487,22 @@ impl Workspace {
         Ok(())
     }
 
+    pub async fn set_client_scripts(&mut self, scripts: &[(String, String)]) -> Result<Value> {
+        let scripts: Vec<_> = scripts
+            .iter()
+            .map(|(name, source)| json!({"name": name, "source": source}))
+            .collect();
+        let (_, report) = self
+            .rpc("client.set_script", json!({"scripts": scripts}))
+            .await?;
+        Ok(report)
+    }
+
+    pub async fn refresh_client_keymap(&mut self) -> Result<()> {
+        self.configure_keys(self.key_defaults.clone().unwrap_or_else(|| json!({})))
+            .await
+    }
+
     pub async fn set_client_label(&mut self, label: &str) -> Result<()> {
         self.rpc("client.set_label", json!({"label": label}))
             .await?;

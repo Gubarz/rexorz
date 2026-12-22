@@ -1,3 +1,4 @@
+mod client_scripts;
 mod clients;
 mod device_audio;
 mod device_policy;
@@ -740,6 +741,9 @@ impl Settings {
             }
             rows = rows.child(div().p(px(14.)).child("Enter origins separated by commas. Changes apply the next time Rexorz starts this server. System services use their own launch options."));
             panel = panel.child(Self::section("Web Access").child(rows));
+        }
+        if let Some(scripts) = self.client_scripts_panel(c, cx) {
+            panel = panel.child(scripts);
         }
         if !status.plugins.is_empty() {
             let mut section = Self::section("Server Block Plugins");
