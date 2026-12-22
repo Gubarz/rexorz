@@ -17,7 +17,7 @@ enum AudioAction {
 
 impl Settings {
     fn audio_request(&mut self, session: String, action: AudioAction, cx: &mut Context<Self>) {
-        if !self.server.target.writable
+        if self.server.target.read_only
             || !cx.global::<Preferences>().flag(options::general::DEVELOPER)
             || self
                 .resume_workspace(cx)
@@ -73,17 +73,31 @@ impl Settings {
         c: Colors,
         cx: &mut Context<Self>,
     ) -> Div {
-        if !cfg!(target_os = "linux")
-            || !prefs.flag(options::general::DEVELOPER)
-            || !self.server.target.writable
-        {
+        if !cfg!(target_os = "linux") || !prefs.flag(options::general::DEVELOPER) {
             return div();
         }
+        let section = Self::section("Device Audio (Experimental)");
+        let unavailable = |message| {
+            Self::list_group(c).child(
+                div()
+                    .px(px(14.))
+                    .py(px(12.))
+                    .text_color(rgb(c.muted))
+                    .child(message),
+            )
+        };
+        if self.server.target.read_only {
+            return section.child(unavailable(
+                "Open a writable Rex session to manage audio devices.",
+            ));
+        }
         let Some(state) = self.resume_workspace(cx) else {
-            return div();
+            return section.child(unavailable(
+                "Connect to a Rex session to manage audio devices.",
+            ));
         };
         let Some(view) = &state.view else {
-            return div();
+            return section.child(unavailable("Open a Rex session to manage audio devices."));
         };
         let session = view.session_id.clone();
         let label = view.label.clone();
@@ -95,15 +109,19 @@ impl Settings {
         .filter(|(_, f)| f.name().is_some_and(|n| state.block_flavors.contains(n)))
         .collect::<Vec<_>>();
         if available.is_empty() {
-            return div();
+            return section.child(unavailable("This Rex server does not offer audio devices."));
         }
         if self.server.audio.session != session {
             self.audio_request(session.clone(), AudioAction::Inspect, cx);
         }
         let audio = &self.server.audio;
         let pending = audio.task.is_some();
-        let mut list =
-            Self::list_group(c).child(Self::value_row("Session", Self::muted(&label, c)));
+        let mut list = Self::list_group(c)
+            .child(Self::value_row(
+                "Host",
+                Self::muted(&self.server.target.name, c),
+            ))
+            .child(Self::value_row("Session", Self::muted(&label, c)));
         if let Some(error) = &audio.error {
             list = list.child(div().px(px(14.)).child(error.clone()));
         }
@@ -160,7 +178,7 @@ impl Settings {
                 },
             ));
         }
-        Self::section("Device Audio (Experimental)").child(list)
+        section.child(list)
     }
 }
 

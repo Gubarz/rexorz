@@ -987,6 +987,7 @@ impl WorkspaceUi {
             name: self.connection.identity.name.clone(),
             socket: self.connection.identity.socket.clone(),
             writable: self.can_configure_server(),
+            read_only: self.connection.identity.read_only,
             personal: self.can_setup_personal_server(),
         }
     }
