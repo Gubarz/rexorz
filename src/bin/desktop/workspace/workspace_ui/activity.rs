@@ -1750,18 +1750,19 @@ fn tab_activity_badge(
                     .shape_line(text.clone(), px(12.), &[run], None);
                 let overflow = f32::from(line.width - bounds.size.width);
                 let mut origin = bounds.origin;
-                if overflow > 0. {
+                if overflow > 0. && window.is_window_active() {
                     let elapsed = window.with_global_id(text.clone().into(), |id, window| {
                         window.with_element_state(id, |since: Option<std::time::Instant>, _| {
                             let start = since.unwrap_or_else(std::time::Instant::now);
                             (start.elapsed().as_secs_f32(), start)
                         })
                     });
-                    let travel = overflow / 40.;
-                    let phase = elapsed % (2. * (travel + 1.));
-                    origin.x -=
-                        px(40. * (travel + 0.5 - (phase - travel - 1.5).abs()).clamp(0., travel));
-                    super::appearance::request_frame(window, "tab-message");
+                    let travel = (overflow / 40.).min(8.);
+                    if elapsed < travel + 2. {
+                        let progress = ((elapsed - 1.) / travel).clamp(0., 1.);
+                        origin.x -= px(overflow * progress);
+                        super::appearance::request_frame(window, "tab-message");
+                    }
                 }
                 window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                     let _ = line.paint(origin, bounds.size.height, window, cx);

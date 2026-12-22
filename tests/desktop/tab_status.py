@@ -167,6 +167,16 @@ def check_tab_status(rex, session, view, display, until, titled_window, dismiss_
         "end of long error message scrolls into view",
         lambda: "orchard" in sidebar_text(),
     )
+    until("message returns to the start", lambda: "failure" in sidebar_text())
+
+    def message_pixels():
+        return ImageGrab.grab(
+            (42, 138, 210, 164), xdisplay=display.get_display_name()
+        ).tobytes()
+
+    settled = message_pixels()
+    sleep(2.8)
+    assert message_pixels() == settled, "long tab message kept scrolling while idle"
     report("done", "Finished")
     until("title restored on completion", lambda: "anchor" in sidebar_text())
     print("PASS long error scrolls and completion restores tab title")
