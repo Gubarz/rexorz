@@ -6,6 +6,7 @@ X11 uses Xvfb and Openbox. Wayland uses a headless Sway compositor. Both
 use a private D-Bus session and a recording StatusNotifierWatcher. Add
 `--workspace` to the Wayland run to verify setup, hosts, files and diagnostics.
 Use `--wayland --ssh-file-clipboard` to paste real Nautilus selections over SSH.
+Use `--wayland --ssh-export` to cancel and retry a folder drag into Nautilus.
 Use `--window-resize` with either backend to drag each window border and corner.
 """
 
@@ -29,6 +30,7 @@ import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 
+WAYLAND_SEAT_MODES = ("--workspace", "--ssh-file-clipboard", "--ssh-export")
 WATCHER = "org.kde.StatusNotifierWatcher"
 SNI = "org.kde.StatusNotifierItem"
 VIS = "client.setting.interface.app_icon.show_app_icon"
@@ -123,8 +125,7 @@ def run(binary, home, wayland):
             until("active Sway output", output_ready)
             seat_display = None
             if any(
-                mode in sys.argv
-                for mode in ("--workspace", "--ssh-file-clipboard", "--window-resize")
+                mode in sys.argv for mode in (*WAYLAND_SEAT_MODES, "--window-resize")
             ):
                 # Xvfb provides input to the nested compositor only. Rex and its
                 # clipboard client receive a native Wayland environment.
@@ -147,6 +148,20 @@ def run(binary, home, wayland):
             def all_windows():
                 return list(views(tree()))
 
+            if "--ssh-export" in sys.argv:
+                from external_drop import check_wayland_export
+
+                return check_wayland_export(
+                    binary,
+                    home,
+                    stack,
+                    os.environ.copy(),
+                    seat_display,
+                    all_windows,
+                    until,
+                    stop,
+                    skip,
+                )
             if "--ssh-file-clipboard" in sys.argv:
                 from file_clipboard import check_file_clipboard
 
@@ -548,12 +563,12 @@ if __name__ == "__main__":
         seat_mode = next(
             (
                 mode
-                for mode in ("--workspace", "--ssh-file-clipboard", "--window-resize")
+                for mode in (*WAYLAND_SEAT_MODES, "--window-resize")
                 if mode in sys.argv
             ),
             None,
         )
-        if seat_mode in ("--workspace", "--ssh-file-clipboard") and not wayland:
+        if seat_mode in WAYLAND_SEAT_MODES and not wayland:
             skip(f"{seat_mode} requires --wayland")
         programs = ("sway", "swaymsg") if wayland else ("xvfb-run", "openbox")
         if wayland and not seat_mode:
@@ -618,7 +633,10 @@ if __name__ == "__main__":
                 )
                 cmd += ["--wayland"]
                 if seat_mode:
-                    if seat_mode != "--window-resize" and not shutil.which("wl-paste"):
+                    if seat_mode in (
+                        "--workspace",
+                        "--ssh-file-clipboard",
+                    ) and not shutil.which("wl-paste"):
                         skip("install wl-clipboard")
                     if not shutil.which("xvfb-run"):
                         skip("install xvfb-run for the private Wayland input seat")
@@ -628,6 +646,10 @@ if __name__ == "__main__":
                 cmd = xvfb + cmd
                 if seat_mode:
                     cmd.append(seat_mode)
+            if seat_mode == "--ssh-export":
+                from ssh_forward import delayed_ssh_command
+
+                cmd = delayed_ssh_command(cmd, skip, limit_bandwidth=True)
             result = subprocess.run(cmd, env=env)
             if result.returncode:
                 for log in Path(tmp).glob("run-*.log"):
