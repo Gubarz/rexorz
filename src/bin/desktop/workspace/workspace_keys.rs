@@ -762,6 +762,7 @@ fn copy_bindings() -> Vec<Value> {
         ("line_start", &["0", "home"]),
         ("line_first_non_blank", &["shift+6"]),
         ("line_end", &["shift+4", "end"]),
+        ("matching_bracket", &["shift+5"]),
         ("screen_top", &["shift+h"]),
         ("screen_middle", &["shift+m"]),
         ("screen_bottom", &["shift+l"]),

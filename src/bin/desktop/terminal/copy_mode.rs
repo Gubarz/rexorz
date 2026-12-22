@@ -442,6 +442,40 @@ impl CopyView {
             .is_whitespace())
     }
 
+    fn matching_bracket(&self, terminal: &Terminal) -> Result<Position> {
+        let mut p = self.cursor;
+        let (start, end, back) = loop {
+            let ch = self.character(terminal, p)?;
+            match ch {
+                '(' => break (ch, ')', false),
+                '[' => break (ch, ']', false),
+                '{' => break (ch, '}', false),
+                ')' => break (ch, '(', true),
+                ']' => break (ch, '[', true),
+                '}' => break (ch, '{', true),
+                _ if p.col + 1 < self.cols => p.col += 1,
+                _ => return Ok(self.cursor),
+            }
+        };
+        let mut depth = 1u64;
+        loop {
+            let next = self.step(terminal, p, back)?;
+            if next == p {
+                return Ok(self.cursor);
+            }
+            p = next;
+            let ch = self.character(terminal, p)?;
+            if ch == start {
+                depth += 1;
+            } else if ch == end {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(p);
+                }
+            }
+        }
+    }
+
     fn motion(&mut self, terminal: &Terminal, motion: &str, count: u32) -> Result<()> {
         let row = self.cursor.row;
         let distance = |n: u32| n.saturating_mul(count);
@@ -477,6 +511,7 @@ impl CopyView {
                 }
             }
             "line_start" => self.cursor.col = 0,
+            "matching_bracket" => self.cursor = self.matching_bracket(terminal)?,
             "line_end" | "line_first_non_blank" => {
                 self.cursor.col = self.line_edge(terminal, row, motion != "line_end")?
             }
@@ -719,6 +754,22 @@ mod tests {
         })?;
         terminal.vt_write(text.as_bytes());
         Ok(terminal)
+    }
+
+    #[test]
+    fn bracket_motion_crosses_rows_and_leaves_an_unmatched_cursor_in_place() -> Result<()> {
+        let term = fixture(20, 4, "fn (a, (b),\r\n界) [")?;
+        let mut copy = CopyMode::enter(&term)?;
+        let view = &mut copy.view;
+        view.motion(&term, "history_top", 1)?;
+        view.motion(&term, "matching_bracket", 1)?;
+        assert_eq!(view.cursor, Position { row: 1, col: 2 });
+        view.motion(&term, "matching_bracket", 1)?;
+        assert_eq!(view.cursor, Position { row: 0, col: 3 });
+        view.cursor = Position { row: 1, col: 4 };
+        view.motion(&term, "matching_bracket", 1)?;
+        assert_eq!(view.cursor, Position { row: 1, col: 4 });
+        Ok(())
     }
 
     #[tokio::test]
