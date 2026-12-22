@@ -442,6 +442,37 @@ pub(super) fn askpass_program() -> OsString {
         .unwrap_or_else(|| OsString::from("ssh-askpass"))
 }
 
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+async fn screen_saver() -> zbus::Result<zbus::Proxy<'static>> {
+    let bus = zbus::connection::Builder::session()
+        .method_timeout(Duration::from_millis(500))
+        .build()
+        .await?;
+    zbus::Proxy::new_owned(
+        bus,
+        "org.freedesktop.ScreenSaver",
+        "/org/freedesktop/ScreenSaver",
+        "org.freedesktop.ScreenSaver",
+    )
+    .await
+}
+
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+fn wait_for_unlock(mut active: impl FnMut() -> Option<bool>, cancelled: impl Fn() -> bool) -> bool {
+    // Some desktops have no screen saver service. After a reported lock,
+    // losing the service should discard the old challenge instead of showing it.
+    let mut locked = false;
+    while !cancelled() {
+        match active() {
+            Some(false) => return !cancelled(),
+            None => return !locked && !cancelled(),
+            Some(true) => locked = true,
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
 pub(super) fn system_prompt(
     prompt: &SshPrompt,
     prompt_mode: SshPromptMode,
@@ -457,6 +488,15 @@ pub(super) fn system_prompt(
         || mode == "force"
         || (mode != "never" && display && (tty.is_none() || mode == "prefer"));
     if graphical {
+        #[cfg(all(target_os = "linux", feature = "desktop"))]
+        if let Ok(proxy) = zbus::block_on(screen_saver())
+            && !wait_for_unlock(
+                || zbus::block_on(proxy.call("GetActive", &())).ok(),
+                || prompt.cancellation.is_cancelled(),
+            )
+        {
+            return Ok(None);
+        }
         let mut askpass = Command::new(askpass_program());
         askpass
             .arg(&prompt.text)
@@ -517,6 +557,18 @@ pub(super) fn system_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    #[test]
+    fn ssh_prompts_wait_for_unlock_and_discard_expired_challenges() {
+        let mut changes = [true, false].into_iter();
+        assert!(wait_for_unlock(|| changes.next(), || false));
+        assert_eq!(changes.len(), 0);
+        assert!(!wait_for_unlock(|| panic!("expired prompt"), || true));
+        assert!(wait_for_unlock(|| None, || false));
+        let mut disconnected = [true].into_iter();
+        assert!(!wait_for_unlock(|| disconnected.next(), || false));
+    }
 
     #[test]
     fn stalled_ssh_login_obeys_its_deadline() -> Result<()> {
