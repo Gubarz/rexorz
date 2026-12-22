@@ -17,6 +17,7 @@ pub(crate) enum Target {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub(crate) struct SessionLink {
     pub session: String,
+    pub saved_host: Option<String>,
     pub instance: Option<String>,
     pub window: Option<String>,
     pub block: Option<String>,
@@ -36,6 +37,7 @@ impl SessionLink {
             .map_err(|()| anyhow::anyhow!("Session URL cannot contain path segments"))?
             .push(&self.session);
         for (key, value) in [
+            ("saved_host_id", &self.saved_host),
             ("instance_id", &self.instance),
             ("window_id", &self.window),
             ("block_id", &self.block),
@@ -50,12 +52,14 @@ impl SessionLink {
     fn parse(session: String, url: &Url) -> Result<Self> {
         let mut link = Self {
             session,
+            saved_host: None,
             instance: None,
             window: None,
             block: None,
         };
         for (key, value) in url.query_pairs() {
             let field = match key.as_ref() {
+                "saved_host_id" => &mut link.saved_host,
                 "instance_id" => &mut link.instance,
                 "window_id" => &mut link.window,
                 "block_id" => &mut link.block,
@@ -67,6 +71,10 @@ impl SessionLink {
             );
             *field = Some(value.into_owned());
         }
+        ensure!(
+            link.saved_host.is_none() || link.instance.is_some(),
+            "A saved host link requires a server instance"
+        );
         Ok(link)
     }
 }
@@ -185,6 +193,27 @@ mod tests {
                     .contains("secret")
             );
         }
+    }
+
+    #[test]
+    fn saved_host_links_require_an_instance_and_never_accept_addresses() -> Result<()> {
+        for query in [
+            "saved_host_id=host:abc",
+            "instance_id=i&saved_host_id=ssh://host",
+            "instance_id=i&saved_host_id=a&saved_host_id=b",
+        ] {
+            assert!(Target::parse(&format!("rex://session/s?{query}")).is_err());
+        }
+        let Target::Session(link) =
+            Target::parse("rex://session/s?instance_id=i&saved_host_id=host:abc")?
+        else {
+            unreachable!()
+        };
+        assert_eq!(link.saved_host.as_deref(), Some("host:abc"));
+        assert!(
+            matches!(Target::parse(link.url()?.as_str())?,Target::Session(parsed) if parsed==link)
+        );
+        Ok(())
     }
 
     #[test]

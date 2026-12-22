@@ -342,7 +342,14 @@ impl WorkspaceUi {
                     .state
                     .as_ref()
                     .and_then(|s| s.server.instance_id.clone());
+                let hosts = cx.global::<crate::workspace::hosts::RemoteHosts>();
+                let saved_host = instance
+                    .as_ref()
+                    .and_then(|_| hosts.lease(&self.connection.identity.socket))
+                    .and_then(|remote| hosts.saved_host(remote.endpoint()))
+                    .map(|host| host.id.clone());
                 let link = crate::launch_target::SessionLink {
+                    saved_host,
                     session,
                     instance,
                     window,
