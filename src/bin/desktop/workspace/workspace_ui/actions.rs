@@ -137,7 +137,9 @@ impl WorkspaceUi {
             }
             "pane.send_key" => editable && terminal && self.copy_input.is_none(),
             "client.url.open" => editable,
-            "client.browser.open" => editable && pane,
+            "client.browser.open" | "rexorz.block.detach" | "rexorz.block.reattach" => {
+                editable && pane
+            }
             "rexorz.block.split" => {
                 editable
                     && pane
@@ -426,6 +428,11 @@ impl WorkspaceUi {
             return;
         }
         let wire = match action {
+            "rexorz.block.detach" => WorkspaceAction::DetachBlock(pane_id),
+            "rexorz.block.reattach" => {
+                self.open_sheet(Sheet::ReattachPane, String::new(), window, cx);
+                return;
+            }
             "rexorz.browser.split" => WorkspaceAction::SplitBlock {
                 block_id: pane_id,
                 direction: Direction::Right,

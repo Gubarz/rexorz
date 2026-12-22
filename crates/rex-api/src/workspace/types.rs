@@ -330,6 +330,7 @@ pub enum WorkspaceAction {
         block_id: String,
         bounds: [f32; 4],
     },
+    DetachBlock(String),
     DockBlock {
         block_id: String,
         anchor: String,

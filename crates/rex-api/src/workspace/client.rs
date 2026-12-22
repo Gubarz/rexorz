@@ -1423,6 +1423,7 @@ impl Workspace {
                 "session.float_block",
                 json!({"block_id":block_id,"bounds":bounds}),
             ),
+            DetachBlock(id) => ("session.detach_block", json!({"block_id":id})),
             DockBlock { block_id, anchor } => (
                 "session.move_block",
                 json!({"block_id":block_id,"anchor_block_id":anchor}),

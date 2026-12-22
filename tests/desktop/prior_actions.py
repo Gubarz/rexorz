@@ -566,6 +566,7 @@ def check_prior(mode, *args):
     from lua_prompts import check_prompts
     from prior_settings import fullscreen, settings, ui
     from prior_terminal import terminal, terminal_options
+    from server_actions import check_server_actions
 
     handlers = {
         "layout": layout,
@@ -576,5 +577,6 @@ def check_prior(mode, *args):
         "terminal": terminal,
         "terminal-options": terminal_options,
         "lua-prompts": check_prompts,
+        "server-actions": check_server_actions,
     }
     handlers[mode.removeprefix("--prior-")](Workspace(*args))

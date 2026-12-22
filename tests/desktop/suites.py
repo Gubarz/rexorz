@@ -12,6 +12,7 @@ PRIOR_SECTIONS = (
     "terminal",
     "terminal-options",
     "lua-prompts",
+    "server-actions",
 )
 
 WORKSPACE_MODES = (
