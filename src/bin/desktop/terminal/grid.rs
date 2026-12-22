@@ -531,21 +531,22 @@ impl GridRow {
             let mut single_char = None;
             // Kitty encodes image coordinates in a placeholder and its combining marks.
             // Ghostty already supplies those placements to the image renderer.
-            const KITTY_PLACEHOLDER: u32 = 0x10eeee;
+            const KITTY_PLACEHOLDER: char = '\u{10eeee}';
             match tag {
                 CellContentTag::Codepoint => {
                     let cp = raw.codepoint()?;
-                    if cp != 0 && cp != KITTY_PLACEHOLDER {
+                    if cp != 0 && cp != KITTY_PLACEHOLDER as u32 {
                         let ch = char::from_u32(cp).ok_or(ghostty_vt::Error::InvalidValue)?;
                         text.push(ch);
                         single_char = Some(ch);
                     }
                 }
                 CellContentTag::CodepointGrapheme => {
-                    if raw.codepoint()? != KITTY_PLACEHOLDER {
-                        lazy_cells
-                            .select(col_index as u16)?
-                            .graphemes_utf8(&mut text)?;
+                    lazy_cells
+                        .select(col_index as u16)?
+                        .graphemes_utf8(&mut text)?;
+                    if text[before..].starts_with(KITTY_PLACEHOLDER) {
+                        text.truncate(before);
                     }
                 }
                 CellContentTag::BgColorPalette | CellContentTag::BgColorRgb => {}
