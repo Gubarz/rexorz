@@ -8,6 +8,7 @@ use url::Url;
 pub(crate) enum Target {
     Folder(PathBuf),
     Session(SessionLink),
+    Pair(String),
     Tab(String),
     Settings(String),
     Setup,
@@ -94,6 +95,17 @@ impl Target {
             Ok(path.into_owned())
         };
         match url.host_str() {
+            Some("pair") => {
+                ensure!(
+                    value.starts_with("rex://pair?")
+                        && url.fragment().is_none()
+                        && url
+                            .query_pairs()
+                            .any(|(key, value)| key == "t" && !value.is_empty()),
+                    "Invalid Rex pairing link"
+                );
+                Ok(Self::Pair(value.to_owned()))
+            }
             Some("setup") if path.is_empty() => Ok(Self::Setup),
             Some("session") => Ok(Self::Session(SessionLink::parse(id()?, &url)?)),
             Some("tab") => Ok(Self::Tab(id()?)),
@@ -161,6 +173,20 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pairing_links_preserve_the_invitation_and_require_a_token() {
+        let link = "rex://pair?a=relay&n=Studio&t=abc%2B123";
+        assert!(matches!(Target::parse(link), Ok(Target::Pair(raw)) if raw == link));
+        for bad in ["rex://pair", "rex://pair?t=", "rex://pair/path?t=secret"] {
+            assert!(
+                !Target::parse(bad)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("secret")
+            );
+        }
+    }
+
     #[test]
     fn native_session_link_round_trip_keeps_instance_window_and_block() -> Result<()> {
         let Target::Session(link) = Target::parse(

@@ -300,15 +300,18 @@ pub(super) fn try_endpoints<T>(
     addresses: Vec<String>,
     mut connect: impl FnMut(&str) -> Result<T>,
 ) -> Result<(T, String)> {
-    let mut error = anyhow!("No supported endpoint is configured for {label}");
+    let mut errors = Vec::new();
     for address in addresses {
         match connect(&address) {
             Ok(connection) => return Ok((connection, address)),
-            Err(e) if rex_client::remote::hosts::is_plugin_address(&address) => return Err(e),
-            Err(e) => error = e,
+            Err(e) => errors.push(format!("{e:#}")),
         }
     }
-    Err(error)
+    anyhow::ensure!(
+        !errors.is_empty(),
+        "No supported endpoint is configured for {label}"
+    );
+    Err(anyhow!(errors.join("\n")))
 }
 
 fn establish_host(
@@ -491,6 +494,29 @@ pub(crate) fn refresh_saved_hosts(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_failure_continues_to_pairing_and_preserves_login_guidance() -> Result<()> {
+        let addresses =
+            ["studio://lab", "pair://0123456789abcdef0123456789abcdef"].map(String::from);
+        let (_, connected) = try_endpoints("lab", addresses.clone().into(), |address| {
+            anyhow::ensure!(address != addresses[0], "Sign in at https://example.test/");
+            Ok(())
+        })?;
+        assert_eq!(connected, addresses[1]);
+        let failure = try_endpoints::<()>("lab", addresses.into(), |address| {
+            if address.starts_with("studio:") {
+                anyhow::bail!("Sign in at https://example.test/");
+            }
+            anyhow::bail!("Device unavailable")
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            failure.contains("https://example.test/") && failure.contains("Device unavailable")
+        );
+        Ok(())
+    }
 
     #[test]
     fn ssh_addresses_stop_at_the_first_success() -> Result<()> {
