@@ -4,6 +4,7 @@ use rex_client::remote::{
     hosts::{SavedHost, saved_hosts},
     operations::SessionForward,
 };
+mod detached;
 mod field;
 mod host_edit;
 mod interface_setting;
@@ -61,6 +62,7 @@ pub(super) enum Sheet {
     Option(&'static str),
     RenameSession,
     RenameTab,
+    ReattachPane,
     MovePaneToTab,
     TransferTab,
     DisconnectHost,
@@ -92,6 +94,7 @@ pub(super) struct Picker {
     ports: Option<PortsPicker>,
     target_rows: Vec<Choice>,
     target_request: Option<gpui::Task<()>>,
+    detached: Option<Vec<Choice>>,
     projects: projects::ProjectPicker,
     shortcut_args: Value,
     block_flavor: Option<String>,
@@ -525,6 +528,7 @@ impl WorkspaceUi {
                 );
                 rows
             }
+            Sheet::ReattachPane => picker.detached.clone().unwrap_or_default(),
             Sheet::MovePaneToTab => {
                 let Some(active) = self.tab() else {
                     return vec![];
@@ -727,6 +731,7 @@ impl WorkspaceUi {
             .map(|v| v.session_id.clone());
         let target_id = match kind {
             Sheet::MovePaneToTab
+            | Sheet::ReattachPane
             | Sheet::BrowserAddress
             | Sheet::BlockOptions
             | Sheet::Find
@@ -764,6 +769,7 @@ impl WorkspaceUi {
             ports: None,
             target_rows: Vec::new(),
             target_request: None,
+            detached: None,
             projects: Default::default(),
             shortcut_args: Value::Null,
             block_flavor: None,
@@ -812,6 +818,9 @@ impl WorkspaceUi {
         }
         if kind == Sheet::Targets {
             self.lookup_target(None, window, cx);
+        }
+        if kind == Sheet::ReattachPane {
+            self.load_detached_panes(cx);
         }
         if kind == Sheet::SplitHost {
             let socket = self.connection.identity.socket.clone();
@@ -930,7 +939,7 @@ impl WorkspaceUi {
             Sheet::Targets | Sheet::SocketForward { .. } | Sheet::ForwardPort => {
                 p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
             }
-            Sheet::BrowserAddress | Sheet::BlockOptions => {
+            Sheet::BrowserAddress | Sheet::BlockOptions | Sheet::ReattachPane => {
                 p.target_id.as_deref() != self.active_id()
                     || p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
             }
@@ -1399,6 +1408,26 @@ impl WorkspaceUi {
             )
         ) {
             self.choose_setup_row(row, window, cx);
+            return;
+        }
+        if kind == Some(Sheet::ReattachPane) {
+            let action = self.picker.as_ref().and_then(|picker| {
+                let anchor = picker.target_id.as_deref()?;
+                let view = self.connection.session.state.as_ref()?.view.as_ref()?;
+                if Some(anchor) != self.active_id()
+                    || picker.target_session.as_ref() != Some(&view.session_id)
+                {
+                    return None;
+                }
+                Some(WorkspaceAction::DockBlock {
+                    block_id: row.args["block_id"].as_str()?.to_owned(),
+                    anchor: anchor.to_owned(),
+                })
+            });
+            self.close_sheet(window, cx);
+            if let Some(action) = action {
+                self.send(action, cx);
+            }
             return;
         }
         if kind == Some(Sheet::MovePaneToTab) {
@@ -1917,6 +1946,7 @@ impl WorkspaceUi {
             Sheet::ShortcutRecord => "Record Shortcut",
             Sheet::RenameSession => "Rename Session",
             Sheet::RenameTab => "Rename Tab",
+            Sheet::ReattachPane => "Reattach Pane…",
             Sheet::MovePaneToTab => "Move Pane to Tab…",
             Sheet::TransferTab => "Move Tab to Session…",
             Sheet::DisconnectHost => "Disconnect Host…",
@@ -2063,6 +2093,7 @@ impl WorkspaceUi {
                 | Sheet::EditIcon
                 | Sheet::RemoveHost
                 | Sheet::Themes(_)
+                | Sheet::ReattachPane
                 | Sheet::MovePaneToTab
                 | Sheet::TransferTab
                 | Sheet::NavigationHistory(_)
@@ -2092,10 +2123,19 @@ impl WorkspaceUi {
                         .child("Loading saved hosts…"),
                 );
             } else if rows.is_empty() && picker.kind != Sheet::Scratchpads {
-                let empty = picker
-                    .ports
-                    .as_ref()
-                    .map_or("No matches", Self::listening_ports_empty);
+                let empty = if picker.kind == Sheet::ReattachPane {
+                    match picker.detached.as_deref() {
+                        None => "Loading detached panes…",
+                        Some([]) if picker.key_error.is_some() => "Could not load detached panes",
+                        Some([]) => "No detached panes in this session",
+                        Some(_) => "No matches",
+                    }
+                } else {
+                    picker
+                        .ports
+                        .as_ref()
+                        .map_or("No matches", Self::listening_ports_empty)
+                };
                 list = list.child(div().p_2().text_color(rgb(c.muted)).child(empty.to_owned()));
             }
             let selected = picker
@@ -2130,6 +2170,7 @@ impl WorkspaceUi {
                                     | Sheet::NavigationHistory(_)
                                     | Sheet::Targets
                                     | Sheet::ListeningPorts
+                                    | Sheet::ReattachPane
                             ) {
                                 div()
                                     .flex_1()

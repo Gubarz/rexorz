@@ -107,6 +107,8 @@ action	pane	-	pane.view_activity	-	-	cstring	registered	activity	tests/desktop/a
 action	pane	-	pane.insert_path	-	-	cstring	registered	desktop	tests/desktop/file_actions.py
 action	pane	-	pane.insert_photo	-	-	cstring	registered	desktop	tests/desktop/file_actions.py
 action	pane	-	pane.insert_file	-	-	cstring	registered	desktop	tests/desktop/file_actions.py
+linux-action	pane	-	rexorz.block.detach	-	-	n/a	registered	layout	src/bin/desktop/workspace/workspace_ui/picker/detached.rs#detached_panes_exclude_placed_blocks_and_devices
+linux-action	pane	-	rexorz.block.reattach	-	-	n/a	registered	layout	src/bin/desktop/workspace/workspace_ui/picker/detached.rs#detached_panes_exclude_placed_blocks_and_devices
 linux-action	pane	-	client.composer.open	-	-	n/a	registered	terminal	tests/files.rs
 linux-action	settings	-	client.setting.terminal.uploads.concurrency	-	-	n/a	registered	terminal-settings	tests/files.rs
 linux-action	settings	-	client.setting.terminal.compose_input.use_terminal_font	-	-	n/a	registered	terminal-settings	tests/desktop/prior_settings.py

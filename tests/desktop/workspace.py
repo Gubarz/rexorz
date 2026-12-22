@@ -940,9 +940,7 @@ def exercise(binary, directory, cleanup, mode=None):
         close_window(process, window)
         return
 
-    if mode in ("--files", "--rex-open"):
-        from file_actions import check_files, check_rex_open
-
+    if mode in ("--files", "--rex-open", "--prior-server-actions"):
         launch(
             [
                 sys.executable,
@@ -953,6 +951,10 @@ def exercise(binary, directory, cleanup, mode=None):
             ]
         )
         until("private desktop file portal", (directory / "portal-ready").exists)
+
+    if mode in ("--files", "--rex-open"):
+        from file_actions import check_files, check_rex_open
+
         session = json.loads(rex("new", "--json"))["session_id"]
         process, window = workspace("--session", session)
         client = until("file workspace connected", lambda: client_id(process.pid))
@@ -1076,9 +1078,11 @@ def exercise(binary, directory, cleanup, mode=None):
     if mode and mode.startswith("--prior-"):
         from prior_actions import check_prior
 
-        if mode in ("--prior-settings", "--prior-lua-prompts") and not shutil.which(
-            "tesseract"
-        ):
+        if mode in (
+            "--prior-settings",
+            "--prior-lua-prompts",
+            "--prior-server-actions",
+        ) and not shutil.which("tesseract"):
             skip("install tesseract for native settings control checks")
         if mode == "--prior-fullscreen":
             if not shutil.which("openbox"):
