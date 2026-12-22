@@ -11,6 +11,7 @@ mod listening_ports;
 mod palette;
 mod projects;
 mod session_menu;
+mod targets;
 use listening_ports::PortsPicker;
 mod setup;
 use interface_setting::InterfaceSetting;
@@ -23,6 +24,7 @@ pub(super) enum Sheet {
     ActivityFilter,
     ActivityStatus(&'static str),
     Sessions,
+    Targets,
     SessionMenu,
     Projects,
     ProjectPath(HostId, crate::workspace::projects::Setting),
@@ -88,6 +90,8 @@ pub(super) struct Picker {
     pub(super) browser: Option<super::file_actions::Browser>,
     pub(super) download: Option<super::file_actions::Download>,
     ports: Option<PortsPicker>,
+    target_rows: Vec<Choice>,
+    target_request: Option<gpui::Task<()>>,
     projects: projects::ProjectPicker,
     shortcut_args: Value,
     block_flavor: Option<String>,
@@ -288,6 +292,7 @@ impl WorkspaceUi {
                 })
                 .collect(),
             Sheet::SessionMenu => self.session_menu_rows(),
+            Sheet::Targets => return picker.target_rows.clone(),
             Sheet::Sessions => {
                 let mut rows: Vec<_> = self
                     .connection
@@ -757,6 +762,8 @@ impl WorkspaceUi {
             browser: None,
             download: None,
             ports: None,
+            target_rows: Vec::new(),
+            target_request: None,
             projects: Default::default(),
             shortcut_args: Value::Null,
             block_flavor: None,
@@ -802,6 +809,9 @@ impl WorkspaceUi {
         ) && !self.connection.identity.read_only
         {
             self.load_projects(window, cx);
+        }
+        if kind == Sheet::Targets {
+            self.lookup_target(None, window, cx);
         }
         if kind == Sheet::SplitHost {
             let socket = self.connection.identity.socket.clone();
@@ -917,7 +927,7 @@ impl WorkspaceUi {
                 Some(b.block()) != self.active_id()
                     || Some(b.session()) != session.map(|s| s.session_id.as_str())
             }),
-            Sheet::SocketForward { .. } | Sheet::ForwardPort => {
+            Sheet::Targets | Sheet::SocketForward { .. } | Sheet::ForwardPort => {
                 p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
             }
             Sheet::BrowserAddress | Sheet::BlockOptions => {
@@ -990,6 +1000,16 @@ impl WorkspaceUi {
         };
         let new_label = picker.query.trim().to_owned();
         let action = match picker.kind {
+            Sheet::Targets => {
+                let query = picker
+                    .target_rows
+                    .get(picker.chosen)
+                    .map_or(new_label, |row| row.action.clone());
+                if !query.is_empty() {
+                    self.lookup_target(Some(query), window, cx);
+                }
+                return;
+            }
             Sheet::ProjectPath(host, setting) => {
                 self.edit_project(host, setting, picker.query.clone(), true, window, cx);
                 return;
@@ -1262,6 +1282,10 @@ impl WorkspaceUi {
             if let Some(picker) = &mut self.picker {
                 picker.block_flavor = Some(flavor.to_owned());
             }
+            return;
+        }
+        if kind == Some(Sheet::Targets) {
+            self.lookup_target(Some(row.action), window, cx);
             return;
         }
         if kind == Some(Sheet::EditIcon) {
@@ -1838,6 +1862,11 @@ impl WorkspaceUi {
         {
             pane.update(cx, |p, cx| p.find_text(Some(picker.query.clone()), cx));
         }
+        if picker.kind == Sheet::Targets {
+            self.lookup_target(None, window, cx);
+            cx.notify();
+            return;
+        }
         if committed && picker.kind == Sheet::CopyCharacter && !picker.query.is_empty() {
             let value = picker.query.clone();
             self.copy_query(value, window, cx);
@@ -1876,6 +1905,7 @@ impl WorkspaceUi {
             Sheet::Option(id) => crate::settings::options::find(id).map_or("Setting", |s| s.title),
             Sheet::Themes(_) => "Change Theme…",
             Sheet::InterfaceSetting(setting) => setting.title(),
+            Sheet::Targets => "Session, tab or pane · Label, position or ID",
             Sheet::Projects => "Manage Projects",
             Sheet::ProjectPath(_, setting) => setting.prompt(),
             Sheet::SessionLayouts => "New Session with Layout…",
@@ -2016,6 +2046,7 @@ impl WorkspaceUi {
             Sheet::Browser
                 | Sheet::Projects
                 | Sheet::SessionLayouts
+                | Sheet::Targets
                 | Sheet::Scratchpads
                 | Sheet::Hosts
                 | Sheet::HostsNewWindow
@@ -2046,7 +2077,14 @@ impl WorkspaceUi {
                 .overflow_y_scroll()
                 .max_h(px(275.))
                 .p(px(4.));
-            if picker.loading_hosts {
+            if picker.target_request.is_some() {
+                list = list.child(
+                    div()
+                        .p_2()
+                        .text_color(rgb(c.muted))
+                        .child("Looking up targets…"),
+                );
+            } else if picker.loading_hosts {
                 list = list.child(
                     div()
                         .p_2()
@@ -2090,6 +2128,7 @@ impl WorkspaceUi {
                                 picker.kind,
                                 Sheet::Projects
                                     | Sheet::NavigationHistory(_)
+                                    | Sheet::Targets
                                     | Sheet::ListeningPorts
                             ) {
                                 div()

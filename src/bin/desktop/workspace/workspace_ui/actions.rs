@@ -189,7 +189,8 @@ impl WorkspaceUi {
             | "client.palette.toggle"
             | "client.tab_style.toggle"
             | "client.sidebar.toggle" => true,
-            "session.switch" | "session.select" | "session.next" | "session.previous" => connected,
+            "rexorz.target.goto" | "session.switch" | "session.select" | "session.next"
+            | "session.previous" => connected,
             "session.refresh" => connected,
             "session.new" | "session.new.with_layout" => editable,
             "session.layout.save_current" => self
@@ -684,12 +685,14 @@ impl WorkspaceUi {
                 }
             }
             "session.switch"
+            | "rexorz.target.goto"
             | "client.palette.toggle"
             | "session.rename"
             | "client.tab.rename"
             | "pane.rename" => {
                 let (sheet, text) = match action {
                     "session.switch" => (Sheet::Sessions, String::new()),
+                    "rexorz.target.goto" => (Sheet::Targets, String::new()),
                     "session.rename" => (
                         Sheet::RenameSession,
                         self.connection

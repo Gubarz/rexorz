@@ -308,6 +308,26 @@ impl Workspace {
         self.socket.start_input(id, method, payload)
     }
 
+    pub fn begin_target_lookup(
+        &mut self,
+        query: String,
+        resolve: bool,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<Value>>> {
+        let mut args = json!({"kinds":["session","window","block"]});
+        if let Some(view) = &self.state.view {
+            args["context"] = json!({"session_id":view.session_id});
+        }
+        let method = if resolve {
+            args["queries"] = json!([query]);
+            "target.resolve"
+        } else {
+            args["prefix"] = query.into();
+            "target.complete"
+        };
+        let id = self.request_id()?.to_string();
+        self.socket.start_request(id, method, args)
+    }
+
     pub fn begin_control_check(&mut self) -> Result<impl Future<Output = Result<()>> + use<>> {
         let id = self.request_id()?;
         self.socket.start_input(id, "server.whoami", json!({}))
