@@ -8,11 +8,22 @@ import subprocess
 from Xlib import X
 
 from harness import settled_grid, stop
-from prior_settings import settings_click, words
+from prior_settings import settings_click, settings_words, words
 
 
 def check_https_host(
-    binary, directory, env, launch, socket_path, rex, display, key, until, skip
+    binary,
+    directory,
+    env,
+    launch,
+    socket_path,
+    rex,
+    display,
+    key,
+    until,
+    skip,
+    titled_window,
+    read_clipboard,
 ):
     for tool in ("openssl", "socat", "tesseract"):
         if not shutil.which(tool):
@@ -177,6 +188,46 @@ def check_https_host(
     print(
         "PASS verified WSS workspace registration, terminal I/O and hostname mismatch refusal"
     )
+    key("Super_L", "comma")
+    settings = until("remote settings", lambda: titled_window("Rexorz Settings"))
+    settings.configure(x=0, y=0, width=930, height=720, stack_mode=X.Above)
+
+    def server_tab():
+        return next(
+            (
+                (x, y)
+                for text, x, y in settings_words(settings, display)
+                if text == "server" and x < 218
+            ),
+            None,
+        )
+
+    settings_click(display, *until("Server tab", server_tab))
+
+    def remote_command():
+        labels = settings_words(settings, display)
+        if any("read-only" in text for text, _, _ in labels):
+            assert not any(text == "serve" for text, _, _ in labels)
+            copy = next(
+                ((x, y) for text, x, y in labels if text == "copy" and x > 700), None
+            )
+            if copy:
+                return copy
+        settings_click(display, 740, 620, 5)
+        return None
+
+    settings_click(
+        display, *until("read-only Tailscale command", remote_command, seconds=20)
+    )
+    until(
+        "copy enable command",
+        lambda: read_clipboard(display) == "rex server tailscale on",
+    )
+    assert (
+        json.loads(rex("api", "call", "server.status"))["tailscale"]["state"]
+        == "disabled"
+    )
+    print("PASS remote Tailscale copies a command without changing the server")
     stop(process)
 
     from custom_actions import prepare
