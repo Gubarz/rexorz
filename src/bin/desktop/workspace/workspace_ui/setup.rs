@@ -394,10 +394,10 @@ impl WorkspaceUi {
                 "Copy Migration Prompt",
             ),
             "pair" => (
-                "Use Rex on iPhone or iPad",
-                "Scan to install Rex, then pair your device with this server.",
+                "Pair a Device Without Tailscale",
+                "Scan to install Rex on iPhone or iPad. Use a pairing link or QR code to connect from another device without a Tailscale account.",
                 "client.pair_device",
-                "Pair a Device…",
+                "Pair Without Tailscale…",
             ),
             "finish" => (
                 "Ready to use Rexorz",
@@ -443,6 +443,10 @@ impl WorkspaceUi {
                 .on_click(cx.listener(move |ui,_,window,cx| {
                     if action == "copy_migration" {
                         cx.write_to_clipboard(ClipboardItem::new_string("Review my installed terminal and multiplexer configurations (Windows Terminal, WezTerm, Alacritty, Ghostty, kitty, tmux, or Zellij). Run `rex skill show`, then propose equivalent Rex settings and key bindings for my init.lua. Preserve my existing Rex customizations and show me the changes.".into()));
+                    } else if action == "client.pair_device" {
+                        if let Err(error) = crate::workspace::pairing::open_panel(ui.connection.identity.socket.clone(), true, cx) {
+                            ui.connection_notice(Some(format!("{error:#}")), cx);
+                        }
                     } else { ui.act(action,&Value::Null,window,cx); }
                 })));
         }
