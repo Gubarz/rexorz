@@ -56,8 +56,14 @@ def check_ssh_drop(binary, directory, cleanup, env, until, stop, skip):
     client_files = directory / "desktop-files"
     client_files.mkdir()
     sources = [client_files / "naïve 100%.bin", client_files / "second's receipt.txt"]
-    sources[0].write_bytes(bytes(range(256)) * 1025)
+    sources[0].write_bytes(bytes(range(256)) * 32768)
     sources[1].write_text("Only the desktop can see this original.\n")
+    sources.reverse()
+    prefs = directory / "rexorz"
+    prefs.mkdir(exist_ok=True)
+    (prefs / "preferences.json").write_text(
+        json.dumps({"options": {"client.setting.terminal.uploads.concurrency": 1}})
+    )
     rex, session, window, x, _, start = ssh_workspace(
         binary, directory, cleanup, env, until, stop, skip, client_files=client_files
     )
@@ -114,7 +120,9 @@ def check_ssh_drop(binary, directory, cleanup, env, until, stop, skip):
 
     def both_paths():
         text = terminal_text(target)
-        return "100%.bin" in text and "receipt.txt" in text
+        first, second = "receipt.txt" in text, "100%.bin" in text
+        assert first == second, f"partial drop inserted into the shell: {text}"
+        return first and second
 
     until("both uploaded paths pasted in the drop target", both_paths)
     other = terminal_text(neighbor)
@@ -126,7 +134,7 @@ def check_ssh_drop(binary, directory, cleanup, env, until, stop, skip):
         [str(directory / path.name), hashlib.sha256(path.read_bytes()).hexdigest()]
         for path in sources
     ]
-    assert sorted(arrived) == sorted(expected), arrived
+    assert arrived == expected, arrived
     print(
         f"GTK file selection reached SSH pane {target}; verified both filenames and file digests",
         flush=True,
