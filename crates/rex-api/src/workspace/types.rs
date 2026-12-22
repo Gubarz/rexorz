@@ -348,6 +348,8 @@ pub enum WorkspaceAction {
         minimized: bool,
     },
     RaiseLayer(String),
+    LowerLayer(String),
+    CloseLayer(String),
     ResizeFloating {
         layer_id: String,
         bounds: [f32; 4],

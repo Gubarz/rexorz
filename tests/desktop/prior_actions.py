@@ -318,6 +318,61 @@ def layout(w):
     w.passed("pane.minimize_all_floating")
 
     check_minimized_corner(w)
+    check_floating_layer_actions(w)
+
+
+def check_floating_layer_actions(w):
+    from prior_settings import dialog_words
+
+    def layers():
+        return [layer["layer_id"] for layer in w.view()["layers"]]
+
+    def pane_ids():
+        return {
+            block["block_id"]
+            for layer in w.view()["layers"]
+            for block in layer["blocks"]
+        }
+
+    before = pane_ids()
+    order = layers()
+    w.action("pane.new_floating")
+    w.until("new floating layer", lambda: len(layers()) == len(order) + 1)
+    target = layers()[-1]
+    w.action("pane.split.right")
+    w.until("split floating layer", lambda: len(pane_ids() - before) == 2)
+    active = w.block()
+    w.action("rexorz.layer.lower")
+    w.until(
+        "focused layer behind other floats",
+        lambda: layers() == [order[0], target, *order[1:]],
+    )
+    assert w.block() == active
+    w.passed("rexorz.layer.lower")
+
+    w.action("client.setting.interface.confirm_close.panes", value=True)
+
+    def prompt():
+        return any(word == "layer?" for word, _, _ in dialog_words())
+
+    def open_prompt():
+        w.action("client.palette.toggle")
+        w.text("close floating layer")
+        w.key("Return")
+        w.until("close layer confirmation", prompt)
+
+    open_prompt()
+    w.key("Escape")
+    w.until("cancel leaves the layer open", lambda: not prompt())
+    assert w.block() == active and len(pane_ids() - before) == 2
+    open_prompt()
+    w.key("Tab")
+    w.key("Return")
+    w.until(
+        "closed both floating panes and preserved the other layers",
+        lambda: pane_ids() == before and layers() == order,
+    )
+    w.passed("rexorz.layer.close")
 
 
 def navigation(w):

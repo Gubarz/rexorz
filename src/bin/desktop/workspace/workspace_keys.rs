@@ -163,6 +163,8 @@ const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("pane.zoom", "Zoom Pane", &["shift+cmd+enter"]),
     ("pane.float", "Float Pane", &["alt+cmd+enter"]),
     ("pane.new_floating", "New Floating Pane", &[]),
+    ("rexorz.layer.lower", "Send Floating Layer to Back", &[]),
+    ("rexorz.layer.close", "Close Floating Layer…", &[]),
     (
         "pane.minimize_floating",
         "Minimize Floating Window",

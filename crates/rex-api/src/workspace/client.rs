@@ -1405,6 +1405,8 @@ impl Workspace {
                 json!({"layer_id":layer_id,"state":if minimized {"minimized"} else {"normal"},"focus":focus}),
             ),
             RaiseLayer(layer_id) => ("session.raise_layer", json!({"layer_id":layer_id})),
+            LowerLayer(layer_id) => ("session.lower_layer", json!({"layer_id":layer_id})),
+            CloseLayer(layer_id) => ("session.close_layer", json!({"layer_id":layer_id})),
             ResizeFloating { layer_id, bounds } => (
                 "session.resize_layer",
                 json!({"layer_id":layer_id,"bounds":bounds}),
