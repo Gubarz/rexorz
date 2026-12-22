@@ -269,6 +269,7 @@ impl WorkspaceUi {
                         self.send(WorkspaceAction::NewWindowIn(cwd.to_owned()), cx);
                     }
                 }
+                Target::Pair(link) => self.open_pair_link(link, window, cx),
                 Target::Setup => self.act("client.onboarding", &Value::Null, window, cx),
                 Target::Settings(section) => {
                     let action = match section.as_str() {

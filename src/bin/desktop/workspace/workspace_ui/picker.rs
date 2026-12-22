@@ -1140,10 +1140,7 @@ impl WorkspaceUi {
             Sheet::SshHost | Sheet::DiscoverHost => {
                 if !new_label.is_empty() && picker.host_lookup.is_none() {
                     if new_label.starts_with("rex://pair?") {
-                        self.open_sheet(Sheet::HostLabel, String::new(), window, cx);
-                        if let Some(picker) = &mut self.picker {
-                            picker.host_address = Some(new_label);
-                        }
+                        self.open_pair_link(new_label, window, cx);
                     } else {
                         self.discover_host(new_label, window, cx);
                     }
@@ -1452,6 +1449,18 @@ impl WorkspaceUi {
             }
         } else {
             self.act(&row.action, &row.args, window, cx);
+        }
+    }
+
+    pub(super) fn open_pair_link(
+        &mut self,
+        link: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_sheet(Sheet::HostLabel, String::new(), window, cx);
+        if let Some(picker) = &mut self.picker {
+            picker.host_address = Some(link);
         }
     }
 
