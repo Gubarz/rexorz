@@ -11,13 +11,25 @@ use rex_api::workspace::pairing::{self as api, PairingAction, PairingState, Pair
 use std::{path::PathBuf, time::Duration};
 
 pub(crate) fn open(socket: PathBuf, cx: &mut App) -> Result<()> {
+    let token_pairing = cx
+        .global::<crate::config::preferences::Preferences>()
+        .flag(crate::settings::options::hosts::SUPERLOGICAL_NETWORKING);
+    open_panel(socket, token_pairing, cx)
+}
+
+pub(crate) fn open_panel(socket: PathBuf, token_pairing: bool, cx: &mut App) -> Result<()> {
     if let Some(handle) = cx
         .windows()
         .into_iter()
         .filter_map(|window| window.downcast::<Pairing>())
         .find(|window| window.read(cx).is_ok_and(|panel| panel.socket == socket))
     {
-        handle.update(cx, |_, window, _| window.activate_window())?;
+        handle.update(cx, |panel, window, cx| {
+            panel.token_pairing = token_pairing;
+            panel.host_page = 0;
+            window.activate_window();
+            cx.notify();
+        })?;
         return Ok(());
     }
     let initial = crate::initial_window_size(size(px(520.), px(640.)), cx);
@@ -47,6 +59,7 @@ pub(crate) fn open(socket: PathBuf, cx: &mut App) -> Result<()> {
             let mut panel = Pairing {
                 socket,
                 focus,
+                token_pairing,
                 host_page: 0,
                 host_codes: Vec::new(),
                 status: None,
@@ -87,6 +100,7 @@ pub(crate) fn open(socket: PathBuf, cx: &mut App) -> Result<()> {
 
 struct Pairing {
     socket: PathBuf,
+    token_pairing: bool,
     host_page: usize,
     host_codes: Vec<(String, String, QrCode)>,
     focus: FocusHandle,
@@ -446,11 +460,7 @@ impl Render for Pairing {
             .gap(px(14.))
             .px(px(14.))
             .py(px(8.));
-        let token_pairing = cx
-            .global::<crate::config::preferences::Preferences>()
-            .flag(crate::settings::options::hosts::SUPERLOGICAL_NETWORKING);
-        let token_page = usize::from(token_pairing);
-        let count = self.host_codes.len() + token_page;
+        let count = self.host_codes.len() + 1;
         let page = self.host_page.min(count.saturating_sub(1));
         if count > 1 {
             let mut nav = div().flex().items_center().gap(px(8.));
@@ -468,7 +478,7 @@ impl Render for Pairing {
             content = content.child(nav);
         }
         if let Some((label, url, code)) = page
-            .checked_sub(token_page)
+            .checked_sub(1)
             .and_then(|index| self.host_codes.get(index))
         {
             let url = url.clone();
@@ -483,29 +493,36 @@ impl Render for Pairing {
                         },
                     ),
                 );
-        } else if !token_pairing {
-            content=content.child("Enable Tailscale on the server or add a saved HTTPS host to show its connection code.");
-        } else if let Some(status) = &self.status {
+        } else if !self.token_pairing {
+            content = content.child("Superlogical Networking is off. You can still manage devices paired with this server.");
+            if self.host_codes.is_empty() {
+                content = content.child("Enable Tailscale on the server or add a saved HTTPS host to show its connection code.");
+            }
+        }
+        if page == 0
+            && let Some(status) = &self.status
+        {
             let label = match status.state {
                 PairingState::Off => "Pair a device to connect to this Rex server.",
                 PairingState::Starting => "Bringing pairing online…",
                 PairingState::On => "Paired devices can connect to this Rex server.",
             };
-            content = content.child(label);
+            if self.token_pairing {
+                content = content.child(label);
+                if let Some(approval) = self.approval(status, c, cx) {
+                    content = content.child(approval);
+                }
+                content = content.child(self.pairing_window(status, c, cx));
+            }
             if let Some(error) = &status.error {
-                content = content.child(error.clone());
+                content = content.child(pairing_diagnostic(error));
             }
-            if let Some(approval) = self.approval(status, c, cx) {
-                content = content.child(approval);
-            }
-            content = content
-                .child(self.pairing_window(status, c, cx))
-                .child(self.devices(status, c, cx));
-        } else if self.loading {
+            content = content.child(self.devices(status, c, cx));
+        } else if self.loading && self.status.is_none() {
             content = content.child("Checking pairing availability…");
         }
         if let Some(error) = &self.error {
-            content = content.child(error.clone());
+            content = content.child(pairing_diagnostic(error));
         }
         let footer = div()
             .flex()
@@ -561,6 +578,44 @@ impl Render for Pairing {
             .child(footer)
             .children(window_resize_handles(window))
     }
+}
+
+fn pairing_diagnostic(detail: &str) -> String {
+    let text = detail.to_ascii_lowercase();
+    let advice = if text.contains("rex-net-pair") || text.contains("missing helper") {
+        "Check that rex-net-pair is installed alongside Rex and executable by the server user."
+    } else if [
+        "offline",
+        "network is unreachable",
+        "no such host",
+        "timed out",
+        "timeout",
+        "relay",
+    ]
+    .iter()
+    .any(|term| text.contains(term))
+    {
+        "Check the server’s network and DNS, then retry pairing."
+    } else if text.contains("helper") || text.contains("pairing service") || text.contains("plugin")
+    {
+        "Check the pairing service in the server logs, then retry."
+    } else {
+        return detail.to_owned();
+    };
+    format!("{advice}\n{detail}")
+}
+
+#[test]
+fn pairing_failures_keep_server_details_and_explain_next_steps() {
+    for (detail, expected) in [
+        ("rex-net-pair missing", "installed"),
+        ("network is unreachable", "DNS"),
+        ("pairing service stopped", "server logs"),
+    ] {
+        let message = pairing_diagnostic(detail);
+        assert!(message.contains(expected) && message.contains(detail));
+    }
+    assert_eq!(pairing_diagnostic("Denied"), "Denied");
 }
 
 fn pairing_unavailable_message(remote: bool) -> &'static str {
