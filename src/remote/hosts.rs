@@ -24,19 +24,31 @@ impl SavedHost {
 
     #[cfg(feature = "desktop")]
     pub fn desktop_endpoints(&self) -> impl Iterator<Item = &String> {
+        self.editable_endpoints().chain(
+            self.endpoints
+                .iter()
+                .filter(|e| paired_server_id(e).is_some()),
+        )
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn editable_endpoints(&self) -> impl Iterator<Item = &String> {
         self.endpoints
             .iter()
-            .filter(|endpoint| {
-                endpoint.starts_with("ssh://")
-                    || super::https::parse(endpoint).is_ok()
-                    || is_plugin_address(endpoint)
-            })
-            .chain(
-                self.endpoints
-                    .iter()
-                    .filter(|e| paired_server_id(e).is_some()),
-            )
+            .filter(|endpoint| editable_address(endpoint))
     }
+
+    #[cfg(feature = "desktop")]
+    pub fn has_pairing(&self) -> bool {
+        self.endpoints.iter().any(|e| paired_server_id(e).is_some())
+    }
+}
+
+#[cfg(feature = "desktop")]
+fn editable_address(endpoint: &str) -> bool {
+    endpoint.starts_with("ssh://")
+        || super::https::parse(endpoint).is_ok()
+        || is_plugin_address(endpoint)
 }
 
 #[cfg(feature = "desktop")]
@@ -289,9 +301,13 @@ pub fn add_desktop_host(label: &str, address: &str) -> Result<()> {
 }
 
 #[cfg(feature = "desktop")]
-pub fn edit_saved_host(expected: &SavedHost, label: &str, address: &str, icon: &str) -> Result<()> {
-    let address = desktop_address(address)?;
-    let args = edit_arguments(expected, label, &address, icon)?;
+pub fn edit_saved_host(
+    expected: &SavedHost,
+    label: &str,
+    addresses: &[String],
+    icon: &str,
+) -> Result<()> {
+    let args = edit_arguments(expected, label, addresses, icon)?;
     if args.is_empty() {
         return Ok(());
     }
@@ -307,7 +323,7 @@ pub fn edit_saved_host(expected: &SavedHost, label: &str, address: &str, icon: &
 fn edit_arguments<'a>(
     host: &'a SavedHost,
     label: &'a str,
-    address: &'a str,
+    addresses: &'a [String],
     icon: &'a str,
 ) -> Result<Vec<&'a str>> {
     let mut args = vec!["edit"];
@@ -317,25 +333,29 @@ fn edit_arguments<'a>(
     if icon != host.icon {
         args.extend(["--icon", icon]);
     }
-    let primary = host
-        .desktop_endpoints()
-        .next()
-        .context("No desktop endpoint")?;
-    if desktop_address(primary)? != address {
-        ensure!(
-            paired_server_id(primary).is_none(),
-            "A paired server address cannot be replaced"
-        );
-        // --endpoint replaces the entire list. Dropping a pair:// entry would unpair the host.
-        let mut replace = Some(primary);
+    ensure!(
+        !addresses.is_empty() || host.has_pairing(),
+        "Keep at least one address."
+    );
+    if !host.editable_endpoints().eq(addresses) {
+        for (i, address) in addresses.iter().enumerate() {
+            ensure!(
+                editable_address(address) && desktop_address(address).is_ok(),
+                "Invalid address"
+            );
+            ensure!(!addresses[..i].contains(address), "Duplicate address");
+        }
+        // --endpoint replaces every address, including pairing and CLI-only transports.
+        let mut updates = addresses.iter();
         for endpoint in &host.endpoints {
-            let value = if replace == Some(endpoint) {
-                replace = None;
-                address
-            } else {
-                endpoint
-            };
-            args.extend(["--endpoint", value]);
+            if !editable_address(endpoint) {
+                args.extend(["--endpoint", endpoint]);
+            } else if let Some(address) = updates.next() {
+                args.extend(["--endpoint", address]);
+            }
+        }
+        for address in updates {
+            args.extend(["--endpoint", address]);
         }
     }
     if args.len() == 1 {
@@ -409,22 +429,44 @@ mod tests {
         assert!(desktop_address(&format!("{pair}/extra")).is_err());
         host.endpoints.truncate(1);
         assert_eq!(
-            edit_arguments(&host, "New", pair, "")?,
+            edit_arguments(&host, "New", &[], "")?,
             ["edit", "--label", "New", "--", "Lab"]
         );
-        assert!(edit_arguments(&host, "New", "ssh://other", "").is_err());
+        assert!(edit_arguments(&host, "New", &[pair.into()], "").is_err());
+        assert_eq!(
+            edit_arguments(&host, "Lab", &["ssh://other".into()], "")?,
+            [
+                "edit",
+                "--endpoint",
+                pair,
+                "--endpoint",
+                "ssh://other",
+                "--",
+                "Lab"
+            ]
+        );
+        host.endpoints.push("ssh://other".into());
+        assert_eq!(
+            edit_arguments(&host, "Lab", &[], "")?,
+            ["edit", "--endpoint", pair, "--", "Lab"]
+        );
         Ok(())
     }
 
     #[test]
-    fn edits_only_the_primary_desktop_endpoint() -> Result<()> {
+    fn edits_and_reorders_saved_addresses_without_dropping_other_transports() -> Result<()> {
         let host: SavedHost = serde_json::from_value(json!({
             "id": "host:lab",
             "label": "Lab",
             "endpoints": ["pair://example", "https://old.example", "ssh://backup"],
         }))?;
         assert_eq!(
-            edit_arguments(&host, "Work", "ssh://new", "cloud")?,
+            edit_arguments(
+                &host,
+                "Work",
+                &["ssh://backup".into(), "ssh://new".into()],
+                "cloud"
+            )?,
             [
                 "edit",
                 "--label",
@@ -434,18 +476,22 @@ mod tests {
                 "--endpoint",
                 "pair://example",
                 "--endpoint",
-                "ssh://new",
-                "--endpoint",
                 "ssh://backup",
+                "--endpoint",
+                "ssh://new",
                 "--",
                 "Lab",
             ]
         );
         assert_eq!(
-            edit_arguments(&host, "Work", "https://old.example/", "")?,
+            edit_arguments(&host, "Work", &host.endpoints[1..], "")?,
             ["edit", "--label", "Work", "--", "Lab"]
         );
-        assert!(edit_arguments(&host, "Lab", "https://old.example/", "")?.is_empty());
+        assert!(edit_arguments(&host, "Lab", &host.endpoints[1..], "")?.is_empty());
+        assert!(edit_arguments(&host, "Lab", &[], "").is_err());
+        assert!(
+            edit_arguments(&host, "Lab", &["ssh://new".into(), "ssh://new".into()], "").is_err()
+        );
         Ok(())
     }
 }

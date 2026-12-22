@@ -1919,7 +1919,7 @@ impl WorkspaceUi {
             Sheet::EditHost => "Edit Host…",
             Sheet::MoveHost(false) => "Move Host Up",
             Sheet::MoveHost(true) => "Move Host Down",
-            Sheet::EditAddress => "Host address",
+            Sheet::EditAddress => "SSH, HTTP(S) or plugin address",
             Sheet::EditIcon => "Choose a host icon to save changes",
             Sheet::RemoveHost => "Remove Host…",
             Sheet::Prompt
@@ -1978,6 +1978,11 @@ impl WorkspaceUi {
             .occlude()
             .on_mouse_down_out(cx.listener(|ui, _, window, cx| ui.close_sheet(window, cx)))
             .child(input);
+        if picker.kind == Sheet::EditAddress
+            && let Some(edit) = &picker.host_edit
+        {
+            menu = menu.child(self.address_controls(edit, c, cx));
+        }
         if let Some(error) = &picker.key_error {
             let message = if matches!(picker.kind, Sheet::SshHost | Sheet::DiscoverHost) {
                 connection_notice::render("host-discovery-error", error, c)

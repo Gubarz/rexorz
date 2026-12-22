@@ -4,7 +4,48 @@ use crate::workspace::hosts::{self, RemoteHosts};
 pub(super) struct HostEdit {
     original: SavedHost,
     label: String,
-    address: String,
+    addresses: Vec<String>,
+    selected: usize,
+}
+
+#[derive(Clone, Copy)]
+enum AddressAction {
+    Select(usize),
+    Add,
+    Remove,
+    MakeFirst,
+    Continue,
+}
+
+impl HostEdit {
+    fn store_address(&mut self, value: &str) -> anyhow::Result<()> {
+        if value.is_empty() && self.addresses.is_empty() && self.original.has_pairing() {
+            return Ok(());
+        }
+        let address = rex_client::remote::hosts::desktop_address(value)?;
+        anyhow::ensure!(
+            rex_client::remote::hosts::paired_server_id(&address).is_none(),
+            "Pair devices through Add Remote Host."
+        );
+        for (i, existing) in self.addresses.iter().enumerate() {
+            if self.selected != i
+                && rex_client::remote::hosts::desktop_address(existing)
+                    .ok()
+                    .as_ref()
+                    == Some(&address)
+            {
+                anyhow::bail!("Already listed as address {}.", i + 1);
+            }
+        }
+        if let Some(current) = self.addresses.get_mut(self.selected) {
+            if current.as_str() != value {
+                *current = address;
+            }
+        } else {
+            self.addresses.push(address);
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn icons(picker: &Picker) -> Vec<Choice> {
@@ -100,15 +141,14 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(address) = host.desktop_endpoints().next().cloned() else {
-            return;
-        };
+        let addresses = host.editable_endpoints().cloned().collect();
         self.open_sheet(Sheet::HostLabel, host.label.clone(), window, cx);
         if let Some(picker) = self.picker.as_mut().filter(|p| p.kind == Sheet::HostLabel) {
             picker.host_edit = Some(HostEdit {
                 label: host.label.clone(),
                 original: host,
-                address,
+                addresses,
+                selected: 0,
             });
         }
     }
@@ -119,29 +159,135 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        if picker.kind == Sheet::EditAddress {
+            self.change_address(AddressAction::Continue, window, cx);
+            return;
+        }
         if value.is_empty() {
             return;
         }
+        let Some(mut edit) = picker.host_edit.take() else {
+            return;
+        };
+        edit.label = value;
+        self.show_address(edit, window, cx);
+    }
+
+    fn show_address(&mut self, edit: HostEdit, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_sheet(
+            Sheet::EditAddress,
+            edit.addresses
+                .get(edit.selected)
+                .cloned()
+                .unwrap_or_default(),
+            window,
+            cx,
+        );
+        if let Some(picker) = self.picker.as_mut() {
+            picker.host_edit = Some(edit);
+        }
+    }
+
+    fn change_address(
+        &mut self,
+        action: AddressAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
         let Some(mut edit) = picker.host_edit.take() else {
             return;
         };
-        if picker.kind == Sheet::HostLabel {
-            edit.label = value;
-            if rex_client::remote::hosts::paired_server_id(&edit.address).is_some() {
-                self.open_sheet(Sheet::EditIcon, String::new(), window, cx);
-            } else {
-                self.open_sheet(Sheet::EditAddress, edit.address.clone(), window, cx);
-            }
-        } else {
-            edit.address = value;
-            self.open_sheet(Sheet::EditIcon, String::new(), window, cx);
-        }
-        if let Some(picker) = self.picker.as_mut() {
+        if !matches!(action, AddressAction::Remove)
+            && let Err(error) = edit.store_address(picker.query.trim())
+        {
+            picker.key_error = Some(format!("{error:#}"));
             picker.host_edit = Some(edit);
+            cx.notify();
+            return;
         }
+        match action {
+            AddressAction::Remove => {
+                edit.addresses.remove(edit.selected);
+                edit.selected = edit.selected.min(edit.addresses.len().saturating_sub(1));
+            }
+            AddressAction::Select(index) => edit.selected = index,
+            AddressAction::Add => {
+                edit.selected = edit.addresses.len();
+                edit.addresses.push(String::new());
+            }
+            AddressAction::MakeFirst => {
+                edit.addresses[..=edit.selected].rotate_right(1);
+                edit.selected = 0;
+            }
+            AddressAction::Continue => {
+                self.open_sheet(Sheet::EditIcon, String::new(), window, cx);
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.host_edit = Some(edit);
+                }
+                return;
+            }
+        }
+        self.show_address(edit, window, cx);
+    }
+
+    pub(super) fn address_controls(
+        &self,
+        edit: &HostEdit,
+        c: Chrome,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let i = edit.selected;
+        let count = edit.addresses.len();
+        let mut controls = div().flex().flex_col().gap_1().px_2().py_1();
+        if edit.original.has_pairing() {
+            controls = controls.child(
+                div()
+                    .text_color(rgb(c.muted))
+                    .child("The paired connection stays available as a fallback."),
+            );
+        }
+        if count == 0 {
+            return controls;
+        }
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().flex_1().child(format!("{} of {}", i + 1, count)));
+        for (label, action, visible) in [
+            ("←", AddressAction::Select(i.saturating_sub(1)), i > 0),
+            ("→", AddressAction::Select(i + 1), i + 1 < count),
+            ("Make First", AddressAction::MakeFirst, i > 0),
+            ("Add", AddressAction::Add, true),
+            (
+                "Remove",
+                AddressAction::Remove,
+                count > 1 || edit.original.has_pairing(),
+            ),
+        ] {
+            if visible {
+                row = row.child(
+                    div()
+                        .id(label)
+                        .cursor_pointer()
+                        .rounded(px(5.))
+                        .bg(rgb(c.selected))
+                        .px_2()
+                        .py_1()
+                        .child(label)
+                        .on_click(cx.listener(move |ui, _, window, cx| {
+                            ui.change_address(action, window, cx)
+                        })),
+                );
+            }
+        }
+        controls.child(row)
     }
 
     pub(super) fn commit_host_edit(
@@ -158,7 +304,7 @@ impl WorkspaceUi {
             rex_client::remote::hosts::edit_saved_host(
                 &edit.original,
                 &edit.label,
-                &edit.address,
+                &edit.addresses,
                 row.args.as_str().unwrap_or_default(),
             )
         });
@@ -220,4 +366,28 @@ impl WorkspaceUi {
             Err(error) => self.connection_notice(Some(format!("{error:#}")), cx),
         }
     }
+}
+
+#[test]
+fn editing_a_fallback_preserves_the_primary_and_checks_normalized_duplicates() {
+    let original: SavedHost = serde_json::from_value(json!({
+        "id": "host:lab",
+        "label": "Lab",
+        "endpoints": ["https://lab.example", "ssh://backup"]
+    }))
+    .unwrap();
+    let mut edit = HostEdit {
+        label: original.label.clone(),
+        addresses: original.endpoints.clone(),
+        original,
+        selected: 1,
+    };
+    assert!(edit.store_address("https://lab.example/").is_err());
+    assert!(
+        edit.store_address("pair://0123456789abcdef0123456789abcdef")
+            .is_err()
+    );
+    assert_eq!(edit.addresses, edit.original.endpoints);
+    edit.store_address("standby").unwrap();
+    assert_eq!(edit.addresses, ["https://lab.example", "ssh://standby"]);
 }
