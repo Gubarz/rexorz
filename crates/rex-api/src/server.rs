@@ -24,9 +24,39 @@ pub struct ServerStatus {
     pub pid: Option<u64>,
     pub started_at: Option<String>,
     pub pairing_available: bool,
+    pub plugins: Vec<ServerPlugin>,
     pub network_plugins: Vec<NetworkPlugin>,
     pub tailscale: TailscaleStatus,
     pub device_policy: Option<DevicePolicy>,
+}
+
+#[derive(Deserialize)]
+pub struct ServerPlugin {
+    pub name: String,
+    pub version: Option<String>,
+    pub pid: Option<u64>,
+    #[serde(default)]
+    pub restarts: u64,
+    #[serde(default)]
+    pub update_pending: bool,
+    pub creators: Option<Vec<String>>,
+    pub availability: Option<PluginAvailability>,
+    pub last_error: Option<PluginError>,
+}
+
+#[derive(Deserialize)]
+pub struct PluginAvailability {
+    pub state: String,
+    pub reason: String,
+    pub message: Option<String>,
+    pub retry_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PluginError {
+    pub message: String,
+    pub plugin_message: Option<String>,
+    pub at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +81,12 @@ impl ServerStatus {
             revision,
             pid: status["pid"].as_u64(),
             started_at: text(&status["started_at"]),
+            plugins: status["plugins"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| ServerPlugin::deserialize(item).ok())
+                .collect(),
             network_plugins: status["network_plugins"]
                 .as_array()
                 .into_iter()
@@ -201,6 +237,18 @@ pub async fn server_status(socket: &Path) -> Result<ServerStatus> {
     Ok(ServerStatus::from_json(&reply))
 }
 
+pub async fn restart_plugin(socket: &Path, name: &str) -> Result<()> {
+    request_value(
+        socket,
+        "rex-api",
+        "server.plugin_restart",
+        None,
+        json!({"name": name}),
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn tailscale_action(socket: &Path, action: TailscaleAction) -> Result<TailscaleStatus> {
     let (method, args) = match action {
         TailscaleAction::Enable(options) => {
@@ -219,6 +267,38 @@ pub async fn tailscale_action(socket: &Path, action: TailscaleAction) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_plugins_report_runtime_and_failures_separately_from_networks() {
+        assert!(ServerStatus::from_json(&json!({})).plugins.is_empty());
+        let status = ServerStatus::from_json(&json!({"plugins":[
+            {"name":"notes","version":"1.2","pid":43,"creators":["note"],"update_pending":true},
+            {"name":"fixture","availability":{"state":"unavailable","reason":"plugin_crashed",
+                "retry_at":"2026-12-22T03:42:19Z"},"restarts":1,"creators":null,
+                "last_error":{"message":"the plugin crashed (exit status 1)","plugin_message":"bad config"}}
+        ]}));
+        assert!(status.network_plugins.is_empty());
+        let running = &status.plugins[0];
+        assert_eq!(running.pid, Some(43));
+        assert!(running.update_pending);
+        assert_eq!(running.restarts, 0);
+        assert!(running.availability.is_none());
+        let failed = &status.plugins[1];
+        assert_eq!(failed.restarts, 1);
+        assert_eq!(
+            failed.availability.as_ref().unwrap().retry_at.as_deref(),
+            Some("2026-12-22T03:42:19Z")
+        );
+        assert_eq!(
+            failed
+                .last_error
+                .as_ref()
+                .unwrap()
+                .plugin_message
+                .as_deref(),
+            Some("bad config")
+        );
+    }
 
     #[test]
     fn server_status_preserves_missing_and_invalid_revisions() {
