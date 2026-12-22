@@ -395,6 +395,8 @@ impl WorkspaceUi {
             action,
             "pane.float"
                 | "pane.new_floating"
+                | "rexorz.layer.lower"
+                | "rexorz.layer.close"
                 | "pane.minimize_floating"
                 | "pane.minimize_all_floating"
                 | "pane.move"
@@ -425,6 +427,9 @@ impl WorkspaceUi {
             .count();
         Some(match action {
             "pane.new_floating" => true,
+            "rexorz.layer.lower" | "rexorz.layer.close" => {
+                active.is_some_and(|l| l.kind != "tiled" && !minimized(l))
+            }
             "pane.float" => self
                 .active_id()
                 .and_then(|block| self.floating_toggle(block))
@@ -451,7 +456,7 @@ impl WorkspaceUi {
         &mut self,
         action: &str,
         args: &Value,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.can_float_action(action, args) != Some(true) {
@@ -463,6 +468,19 @@ impl WorkspaceUi {
         let block = self.active_id().unwrap_or_default();
         let current = owner(tab, block);
         let wire = match action {
+            "rexorz.layer.lower" | "rexorz.layer.close" => {
+                let Some(layer) = current else { return false };
+                let id = layer.layer_id.clone();
+                if action == "rexorz.layer.close" {
+                    return self.confirm_bulk_close(
+                        &WorkspaceAction::CloseLayer(id),
+                        true,
+                        window,
+                        cx,
+                    );
+                }
+                WorkspaceAction::LowerLayer(id)
+            }
             "pane.new_floating" => WorkspaceAction::NewFloating {
                 window_id: tab.window_id.clone(),
                 bounds: [0.1, 0.1, 0.8, 0.6],

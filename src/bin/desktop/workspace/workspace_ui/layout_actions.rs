@@ -162,9 +162,10 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        use WorkspaceAction::{CloseBlock, CloseWindow, Layout};
+        use WorkspaceAction::{CloseBlock, CloseLayer, CloseWindow, Layout};
         let (question, button) = match action {
             CloseBlock(_) => ("Close this pane?", "Close Pane"),
+            CloseLayer(_) => ("Close this floating layer?", "Close Layer"),
             CloseWindow(_) => ("Close this tab?", "Close Tab"),
             Layout(LayoutAction::Tabs {
                 windows,
@@ -207,18 +208,23 @@ impl WorkspaceUi {
                 };
                 targets
             }
-            CloseBlock(_) | CloseWindow(_) => view
+            CloseBlock(_) | CloseWindow(_) | CloseLayer(_) => view
                 .windows
                 .iter()
                 .flat_map(|tab| {
                     tab.layers
                         .iter()
+                        .filter(|layer| match action {
+                            CloseLayer(id) => layer.kind != "tiled" && layer.layer_id == *id,
+                            _ => true,
+                        })
                         .flat_map(|l| &l.blocks)
                         .map(|block| (tab.window_id.as_str(), block))
                 })
                 .filter(|(tab, block)| match action {
                     CloseBlock(id) => block.block_id == *id,
                     CloseWindow(id) => *tab == id,
+                    CloseLayer(_) => true,
                     _ => false,
                 })
                 .collect(),
@@ -238,7 +244,10 @@ impl WorkspaceUi {
             if !background
                 && matches!(
                     action,
-                    CloseWindow(_) | CloseBlock(_) | Layout(LayoutAction::Tabs { .. })
+                    CloseWindow(_)
+                        | CloseBlock(_)
+                        | CloseLayer(_)
+                        | Layout(LayoutAction::Tabs { .. })
                 )
             {
                 return None;
@@ -259,7 +268,21 @@ impl WorkspaceUi {
         if activity.is_none() && !always_confirm {
             return false;
         }
-        let detail = if always_confirm {
+        let detail = if matches!(action, CloseLayer(_)) {
+            let count = targets.len();
+            let mut message = match count {
+                0 => return false,
+                1 => "This closes one pane and stops its running programs.".to_owned(),
+                _ => format!(
+                    "This closes all {count} panes in the layer and stops their running programs."
+                ),
+            };
+            if let Some(activity) = activity {
+                message.push(' ');
+                message.push_str(&activity);
+            }
+            message
+        } else if always_confirm {
             let session = label(&view.label, "Session");
             activity.map_or_else(
                 || format!("This closes every tab and pane in {session}."),

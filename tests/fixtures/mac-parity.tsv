@@ -87,6 +87,8 @@ action	pane	-	pane.move.left	-	-	bytes	registered	layout	tests/desktop/prior_act
 action	pane	-	pane.move.right	-	-	bytes	registered	layout	tests/desktop/prior_actions.py
 action	pane	-	pane.move.up	-	-	bytes	registered	layout	tests/desktop/prior_actions.py
 action	pane	-	pane.move.down	-	-	bytes	registered	layout	tests/desktop/prior_actions.py
+linux-action	pane	-	rexorz.layer.lower	-	-	n/a	registered	layout	tests/desktop/prior_actions.py
+linux-action	pane	-	rexorz.layer.close	-	-	n/a	registered	layout	tests/desktop/prior_actions.py
 action	pane	-	pane.float	-	-	bytes	registered	layout	tests/desktop/prior_actions.py
 action	pane	-	pane.new_floating	-	-	cstring	registered	layout	tests/desktop/prior_actions.py
 action	pane	-	pane.minimize_floating	-	-	cstring	registered	layout	tests/desktop/prior_actions.py
