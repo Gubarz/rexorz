@@ -54,7 +54,7 @@ def echo_service(port, side, requests=None):
     return ThreadingHTTPServer(("127.0.0.1", port), Echo)
 
 
-def delayed_ssh_command(command, unavailable):
+def delayed_ssh_command(command, unavailable, *, limit_bandwidth=False):
     """Run sshd and ssh on their own loopback at roughly 30 ms ping RTT."""
     for tool in ("unshare", "ip", "tc", "ping"):
         if not shutil.which(tool):
@@ -62,11 +62,12 @@ def delayed_ssh_command(command, unavailable):
     namespace = ["unshare", "--map-current-user", "--net", "--keep-caps", "--"]
     if subprocess.run([*namespace, "true"], capture_output=True).returncode:
         unavailable("the delayed SSH benchmark needs unprivileged network namespaces")
+    rate = " rate 20mbit" if limit_bandwidth else ""
     return [
         *namespace,
         "sh",
         "-ec",
-        "ip link set lo up || exit 77\ntc qdisc add dev lo root netem delay 15ms || exit 77\n"
+        f"ip link set lo up || exit 77\ntc qdisc add dev lo root netem delay 15ms{rate} || exit 77\n"
         'ping -n -c 5 -i 0.05 127.0.0.1\nexec "$@"',
         "rex-ssh-netem",
         *command,

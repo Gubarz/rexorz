@@ -2368,20 +2368,31 @@ impl Dispatch<wl_data_source::WlDataSource, LocalDragSource> for WaylandClientSt
             }
             return;
         }
-        if !matches!(
-            event,
-            wl_data_source::Event::Cancelled | wl_data_source::Event::DndFinished
-        ) {
-            return;
-        }
         let client = this.get_client();
         let mut state = client.borrow_mut();
-        if state
-            .local_drag
-            .as_ref()
-            .is_some_and(|drag| drag.source == *data_source)
-        {
-            state.clear_local_drag(true);
+        match event {
+            wl_data_source::Event::DndDropPerformed => {
+                // External targets can keep reading after pointer release. End the UI drag
+                // now, but keep the source available until the recipient finishes.
+                if let Some(drag) = state.local_drag.take_if(|drag| {
+                    drag.source == *data_source && !drag.dropped && drag.target.is_none()
+                }) {
+                    drop(state);
+                    drag.origin.handle_input(PlatformInput::DragCancelled);
+                }
+            }
+            wl_data_source::Event::Cancelled | wl_data_source::Event::DndFinished => {
+                if state
+                    .local_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.source == *data_source)
+                {
+                    state.clear_local_drag(true);
+                } else if data_source.is_alive() {
+                    data_source.destroy();
+                }
+            }
+            _ => {}
         }
     }
 }

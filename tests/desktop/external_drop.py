@@ -157,3 +157,119 @@ if __name__ == "__main__":
             for path in uploads
         ]
         receipt.write_text(json.dumps(result))
+
+
+def check_wayland_export(
+    binary, directory, cleanup, env, seat, windows, until, stop, skip
+):
+    import os
+    import shutil
+    import subprocess
+    from Xlib import X
+    from Xlib.ext import xtest
+    from ssh_forward import start_ssh_desktop
+
+    if not shutil.which("nautilus"):
+        skip("install Nautilus to receive the exported folder")
+    destination = directory / "desktop"
+    staging = directory / "staging"
+    destination.mkdir()
+    staging.mkdir()
+    env.update(
+        TMPDIR=str(staging),
+        GDK_BACKEND="wayland",
+        GSK_RENDERER="cairo",
+        GTK_A11Y="none",
+    )
+    assert "DISPLAY" not in env
+    rex, session, desktop, start = start_ssh_desktop(
+        binary, directory, cleanup, env, until, stop, skip, client_files=destination
+    )
+    source = directory / "remote"
+    name = Path("folder/sub/test.bin")
+    (source / name).parent.mkdir(parents=True)
+    data = os.urandom(14 * 1024 * 1024)
+    (source / name).write_bytes(data)
+    terminal = json.loads(rex("api", "call", "-s", session, "session.view"))["windows"][
+        0
+    ]["focused_block_id"]
+    rex(
+        "block",
+        "new",
+        "-s",
+        session,
+        "-b",
+        terminal,
+        "com.superlogical.fs.browser",
+        json.dumps({"working_dir": str(source)}),
+    )
+    start("nautilus", "nautilus", destination)
+    until(
+        "native file manager",
+        lambda: any(w["app_id"] == "org.gnome.Nautilus" for w in windows()),
+    )
+    subprocess.run(
+        [
+            "swaymsg",
+            "-q",
+            f"[pid={desktop.pid}] border none, resize set width 680 px, focus",
+        ],
+        env=env,
+        check=True,
+    )
+    until(
+        "fixed browser geometry",
+        lambda: any(
+            w["pid"] == desktop.pid and w["rect"]["width"] == 680 for w in windows()
+        ),
+    )
+    output = next(
+        w
+        for w in seat.screen().root.query_tree().children
+        if w.get_attributes().map_state == X.IsViewable
+        and w.get_geometry().width >= 1024
+    )
+    output.set_input_focus(X.RevertToParent, X.CurrentTime)
+    time.sleep(1)
+    seat.sync()
+
+    def pointer(event, detail=0, **position):
+        xtest.fake_input(seat, event, detail, **position)
+        seat.sync()
+        time.sleep(0.025)
+
+    def click(x, y):
+        pointer(X.MotionNotify, x=x, y=y)
+        pointer(X.ButtonPress, 1)
+        # A repaint during a real click used to discard the pending mouse down.
+        time.sleep(0.08)
+        pointer(X.ButtonRelease, 1)
+        time.sleep(0.25)
+
+    def drag():
+        pointer(X.MotionNotify, x=416, y=105)
+        pointer(X.ButtonPress, 1)
+        for i in range(1, 31):
+            pointer(X.MotionNotify, x=416 + i * 17, y=105 + i * 7)
+        pointer(X.ButtonRelease, 1)
+        until("outgoing staging directory", lambda: next(staging.glob("*/*"), None))
+        time.sleep(0.45)
+
+    drag()
+    click(610, 105)
+    click(620, 145)
+    until(
+        "cancelled drag removed partial files",
+        lambda: not list(staging.glob("*/*")),
+        seconds=4,
+    )
+    assert not list(destination.iterdir())
+    drag()
+    target = destination / name
+    until(
+        "export retry",
+        lambda: target.exists() and target.stat().st_size == len(data),
+        seconds=45,
+    )
+    assert target.read_bytes() == data
+    print("PASS Wayland cancelled a slow folder export and retried it intact")
