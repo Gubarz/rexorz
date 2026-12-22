@@ -257,7 +257,7 @@ const ACTIONS: &[(&str, &str, &[&str])] = &[
         &[if cfg!(target_os = "macos") {
             "cmd+home"
         } else {
-            "ctrl+home"
+            "ctrl+shift+home"
         }],
     ),
     (
@@ -266,7 +266,7 @@ const ACTIONS: &[(&str, &str, &[&str])] = &[
         &[if cfg!(target_os = "macos") {
             "cmd+end"
         } else {
-            "ctrl+end"
+            "ctrl+shift+end"
         }],
     ),
     ("client.scroll.lines", "Scroll by Lines", &[]),
