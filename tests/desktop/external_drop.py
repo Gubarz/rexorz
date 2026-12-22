@@ -49,7 +49,7 @@ def check_ssh_drop(binary, directory, cleanup, env, until, stop, skip):
         gi.require_version("Gtk", "3.0")
     except (ImportError, ValueError):
         skip("install GTK 3 and its Python GObject bindings")
-    from Xlib import X
+    from Xlib import X, Xatom
     from Xlib.ext import xtest
     from ssh_forward import ssh_workspace
 
@@ -61,6 +61,8 @@ def check_ssh_drop(binary, directory, cleanup, env, until, stop, skip):
     rex, session, window, x, _, start = ssh_workspace(
         binary, directory, cleanup, env, until, stop, skip, client_files=client_files
     )
+    aware = window.get_full_property(x.intern_atom("XdndAware"), Xatom.ATOM)
+    assert aware and aware.format == 32 and list(aware.value) == [5], aware
     state = json.loads(rex("api", "call", "-s", session, "session.view"))
     target = state["windows"][0]["focused_block_id"]
     rex("split", "-s", session, "--split=right", "--", "/bin/sh")
