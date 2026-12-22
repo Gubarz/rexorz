@@ -246,7 +246,7 @@ impl WorkspaceUi {
                 ],
                 &[(10, 11), (15, 15)],
             ])))
-            .child(self.picker_text_field(hint, c, cx))
+            .child(self.picker_text_field(hint, None, c, cx))
             .when(!picker.query.is_empty(), |field| {
                 field.child(
                     div()

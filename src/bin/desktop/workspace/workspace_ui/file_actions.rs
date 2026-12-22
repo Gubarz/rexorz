@@ -173,6 +173,37 @@ impl Download {
     }
 }
 
+fn completion_suffix<'a>(query: &str, title: &'a str, path: &str) -> Option<&'a str> {
+    if query.is_empty() || Path::new(path).file_name()? != title.trim_end_matches('/') {
+        return None;
+    }
+    title
+        .strip_prefix(query)
+        .filter(|suffix| !suffix.is_empty())
+}
+
+#[test]
+fn path_completion_only_suggests_the_remaining_entry_name() {
+    let name = "test space 界日.txt";
+    let path = "/tmp/test space 界日.txt";
+    assert_eq!(
+        completion_suffix("test space 界", name, path),
+        Some("日.txt")
+    );
+    assert_eq!(
+        completion_suffix("test ", name, path),
+        Some("space 界日.txt")
+    );
+    assert_eq!(
+        completion_suffix("dir", "directory/", "/tmp/directory"),
+        Some("ectory/")
+    );
+    for query in ["", "space", name] {
+        assert_eq!(completion_suffix(query, name, path), None);
+    }
+    assert_eq!(completion_suffix("Ins", "Insert /tmp", "/tmp"), None);
+}
+
 pub(super) struct Browser {
     target: Target,
     operation: FileOperation,
@@ -183,6 +214,13 @@ pub(super) struct Browser {
     loading: bool,
 }
 impl Browser {
+    pub(super) fn path_completion(&self, query: &str, row: &Choice) -> Option<String> {
+        if self.operation != FileOperation::InsertPath || self.loading {
+            return None;
+        }
+        completion_suffix(query, &row.title, row.args.get("path")?.as_str()?).map(str::to_owned)
+    }
+
     pub(super) fn block(&self) -> &str {
         &self.target.block
     }

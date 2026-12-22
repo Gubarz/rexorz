@@ -39,6 +39,7 @@ impl WorkspaceUi {
     pub(in crate::workspace::workspace_ui) fn picker_text_field(
         &self,
         hint: impl Into<String>,
+        completion: Option<String>,
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -75,6 +76,28 @@ impl WorkspaceUi {
                         window,
                         cx,
                     ));
+                    if let Some(suffix) = completion.as_deref()
+                        && p.marked.is_none()
+                        && p.selection.is_empty()
+                        && p.cursor() == p.query.encode_utf16().count()
+                        && let Some(caret) = p.range_bounds(p.selection.clone())
+                    {
+                        let run = gpui::TextRun {
+                            len: suffix.len(),
+                            font: window.text_style().font(),
+                            color: rgb(c.muted).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let line = window.text_system().shape_line(
+                            suffix.to_owned().into(),
+                            px(15.),
+                            &[run],
+                            None,
+                        );
+                        let _ = line.paint(caret.top_right(), bounds.size.height, window, cx);
+                    }
                 });
             },
         );

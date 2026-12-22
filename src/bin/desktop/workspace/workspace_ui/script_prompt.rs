@@ -308,7 +308,7 @@ impl WorkspaceUi {
                     .items_center()
                     .border_b_1()
                     .border_color(rgb(c.line))
-                    .child(self.picker_text_field(placeholder, c, cx)),
+                    .child(self.picker_text_field(placeholder, None, c, cx)),
             );
         if rows.is_empty() {
             menu = menu.child(div().p_2().text_color(rgb(c.muted)).child("No matches"));
