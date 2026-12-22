@@ -407,6 +407,32 @@ pub async fn upload(socket: &Path, session: &str, block: &str, paths: &[PathBuf]
         .map(|_| ())
 }
 
+pub async fn drop_text(
+    socket: &Path,
+    session: &str,
+    block: &str,
+    text: &str,
+    at: (u16, u16),
+) -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    ensure!(
+        (1..=64 * 1024).contains(&text.len()),
+        "Dropped text must be between 1 byte and 64 KiB"
+    );
+    let mut files = Files::open(socket, session, block).await?;
+    let requests = files
+        .request_drop(json!({
+            "at": {"x":at.0,"y":at.1},
+            "items": [{"kind":"data","mime":"text/plain","data":STANDARD.encode(text)}]
+        }))
+        .await?;
+    ensure!(
+        requests.is_empty(),
+        "Unexpected upload request for inline text"
+    );
+    Ok(())
+}
+
 pub async fn drop_items(
     socket: &Path,
     session: &str,

@@ -8,10 +8,8 @@ use calloop::{
     generic::{FdWrapper, Generic},
 };
 use collections::HashMap;
-use core::str;
 use http_client::Url;
 use log::Level;
-use smallvec::SmallVec;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashSet},
@@ -1026,10 +1024,7 @@ impl X11Client {
                     let drag_type = if (arg1 & 0x1) == 0x1 {
                         xdnd_get_supported_atom(&state.xcb_connection, &state.atoms, atom)
                     } else {
-                        [arg2, arg3, arg4]
-                            .into_iter()
-                            .find(|ty| *ty == state.atoms.TextUriList)
-                            .unwrap_or_default()
+                        preferred_drop_atom(&state.atoms, [arg2, arg3, arg4])
                     };
                     state.xdnd_state = Xdnd {
                         window: event.window,
@@ -1106,6 +1101,7 @@ impl X11Client {
                     return Some(());
                 }
                 state.xdnd_state.requested_at = None;
+                let uri_list = event.target == state.atoms.TextUriList;
                 let reply = (event.property == state.atoms.XDND_DATA)
                     .then(|| {
                         get_reply(
@@ -1116,34 +1112,23 @@ impl X11Client {
                                 event.property,
                                 event.target,
                                 0,
-                                u32::MAX,
+                                if uri_list { u32::MAX } else { (FileDropEvent::MAX_TEXT_BYTES / 4) as u32 },
                             ),
                         )
                         .log_err()
                     })
                     .flatten();
-                let paths: SmallVec<[_; 2]> = reply
-                    .as_ref()
-                    .filter(|reply| reply.format == 8 && reply.type_ == event.target)
-                    .and_then(|reply| str::from_utf8(&reply.value).ok())
-                    .into_iter()
-                    .flat_map(str::lines)
-                    .filter_map(|line| Url::parse(line).ok())
-                    .filter(|url| url.scheme() == "file")
-                    .filter_map(|url| url.to_file_path().ok())
-                    .collect();
-                let position = state.xdnd_state.position;
-                state.xdnd_state.retrieved = !paths.is_empty();
-                if paths.is_empty() {
+                let entered = reply
+                    .filter(|reply| reply.format == 8 && reply.type_ == event.target && reply.bytes_after == 0)
+                    .and_then(|reply| FileDropEvent::linux_offer(state.xdnd_state.position, uri_list, &reply.value));
+                state.xdnd_state.retrieved = entered.is_some();
+                if entered.is_none() {
                     state.xdnd_state.drag_type = 0;
                 }
                 let submit = state.finish_file_drop();
                 drop(state);
-                if !paths.is_empty() {
-                    window.handle_input(PlatformInput::FileDrop(FileDropEvent::Entered {
-                        position,
-                        paths: crate::ExternalPaths(paths),
-                    }));
+                if let Some(event) = entered {
+                    window.handle_input(PlatformInput::FileDrop(event));
                 }
                 if let Some(event) = submit {
                     window.handle_input(PlatformInput::FileDrop(event));
@@ -2423,6 +2408,14 @@ fn check_gtk_frame_extents_supported(
     supported_atom_ids.contains(&atoms._GTK_FRAME_EXTENTS)
 }
 
+fn preferred_drop_atom(atoms: &XcbAtoms, offered: impl IntoIterator<Item = u32>) -> u32 {
+    let preferred = [atoms.TextUriList, atoms.TextPlainUtf8, atoms.UTF8_STRING, atoms.TextPlain];
+    offered.into_iter()
+        .filter_map(|atom| preferred.iter().position(|ty| *ty == atom))
+        .min()
+        .map_or(0, |index| preferred[index])
+}
+
 fn xdnd_get_supported_atom(
     xcb_connection: &XCBConnection,
     supported_atoms: &XcbAtoms,
@@ -2440,11 +2433,9 @@ fn xdnd_get_supported_atom(
         ),
     )
     .log_with_level(Level::Warn)
-        && let Some(mut atoms) = reply.value32()
+        && let Some(atoms) = reply.value32()
     {
-        return atoms
-            .find(|ty| *ty == supported_atoms.TextUriList)
-            .unwrap_or_default();
+        return preferred_drop_atom(supported_atoms, atoms);
     }
     0
 }

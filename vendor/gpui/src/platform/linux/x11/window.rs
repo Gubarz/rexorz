@@ -49,6 +49,8 @@ x11rb::atom_manager! {
         XdndTypeList,
         XdndActionCopy,
         TextUriList: b"text/uri-list",
+        TextPlain: b"text/plain",
+        TextPlainUtf8: b"text/plain;charset=utf-8",
         UTF8_STRING,
         XDND_DATA,
         WM_PROTOCOLS,

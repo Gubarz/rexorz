@@ -39,6 +39,29 @@ pub(crate) fn clipboard_files(mime: &str, data: &[u8]) -> Option<Vec<PathBuf>> {
     (!paths.is_empty()).then_some(paths)
 }
 
+impl crate::FileDropEvent {
+    pub(crate) const MAX_TEXT_BYTES: usize = 64 * 1024;
+
+    pub(crate) fn linux_offer(
+        position: crate::Point<crate::Pixels>,
+        uri_list: bool,
+        data: &[u8],
+    ) -> Option<Self> {
+        if uri_list {
+            let paths = clipboard_files("text/uri-list", data)?;
+            Some(Self::Entered {
+                position,
+                paths: crate::ExternalPaths(paths.into()),
+            })
+        } else if (1..=Self::MAX_TEXT_BYTES).contains(&data.len()) {
+            let text = crate::ExternalText(std::str::from_utf8(data).ok()?.to_owned());
+            Some(Self::TextEntered { position, text })
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,4 +104,19 @@ mod tests {
             clipboard_files("text/uri-list", b"file:///tmp/a\nhttps://example.com/b").is_none()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn plain_text_drops_are_bounded_and_never_interpreted_as_file_paths() {
+    use crate::FileDropEvent;
+    let decode = |data: &[u8]| FileDropEvent::linux_offer(Default::default(), false, data);
+    assert!(matches!(
+        decode(b"file:///tmp/fake"),
+        Some(FileDropEvent::TextEntered { text, .. }) if text.0 == "file:///tmp/fake"
+    ));
+    assert!(decode(&[0xff]).is_none());
+    assert!(decode(&[]).is_none());
+    assert!(decode(&vec![b'x'; FileDropEvent::MAX_TEXT_BYTES]).is_some());
+    assert!(decode(&vec![b'x'; FileDropEvent::MAX_TEXT_BYTES + 1]).is_none());
 }

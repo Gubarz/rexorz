@@ -17,7 +17,6 @@ use calloop_wayland_source::WaylandSource;
 use collections::HashMap;
 use filedescriptor::Pipe;
 use http_client::Url;
-use smallvec::SmallVec;
 use util::ResultExt;
 use wayland_backend::client::ObjectId;
 use wayland_backend::protocol::WEnum;
@@ -2173,19 +2172,24 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     window.handle_input(local_drag_motion(position, modifiers));
                     return;
                 }
-                if !types.is_some_and(|types| types.has_mime_type(FILE_LIST_MIME_TYPE)) {
-                    offer.accept(serial, None);
-                    offer.destroy();
-                    return;
-                }
-                let Some(mut pipe) = Pipe::new().log_err() else {
+                let mime = types.as_ref().and_then(|types| {
+                    std::iter::once(FILE_LIST_MIME_TYPE)
+                        .chain(TEXT_MIME_TYPES)
+                        .find(|mime| types.has_mime_type(mime))
+                });
+                let Some(mime) = mime else {
                     offer.accept(serial, None);
                     offer.destroy();
                     return;
                 };
-                offer.accept(serial, Some(FILE_LIST_MIME_TYPE.to_owned()));
+                let Some(pipe) = Pipe::new().log_err() else {
+                    offer.accept(serial, None);
+                    offer.destroy();
+                    return;
+                };
+                offer.accept(serial, Some(mime.to_owned()));
                 offer.set_actions(DndAction::Copy, DndAction::Copy);
-                offer.receive(FILE_LIST_MIME_TYPE.to_owned(), pipe.write.as_fd());
+                offer.receive(mime.to_owned(), pipe.write.as_fd());
                 drop(pipe.write);
 
                 let drag = Rc::new(DragState {
@@ -2195,37 +2199,28 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     phase: Cell::new(DragPhase::Reading),
                 });
                 state.drag = Some(drag.clone());
+                let uri_list = mime == FILE_LIST_MIME_TYPE;
                 let read = state.common.background_executor.spawn(async move {
-                    let mut text = String::new();
-                    pipe.read.read_to_string(&mut text)?;
-                    let paths: SmallVec<[_; 2]> = text
-                        .lines()
-                        .filter(|line| !line.starts_with('#'))
-                        .filter_map(|line| Url::parse(line).ok())
-                        .filter(|uri| uri.scheme() == "file")
-                        .filter_map(|uri| uri.to_file_path().ok())
-                        .collect();
-                    anyhow::Ok(paths)
+                    let limit = if uri_list { u64::MAX } else { FileDropEvent::MAX_TEXT_BYTES as u64 + 1 };
+                    let mut data = Vec::new();
+                    pipe.read.take(limit).read_to_end(&mut data)?;
+                    anyhow::Ok(data)
                 });
                 state
                     .common
                     .foreground_executor
                     .spawn(async move {
-                        let paths = read.await.log_err().unwrap_or_default();
+                        let data = read.await.log_err().unwrap_or_default();
                         if drag.phase.get() == DragPhase::Cancelled {
                             return;
                         }
-                        if paths.is_empty() {
+                        let Some(event) = FileDropEvent::linux_offer(drag.position.get(), uri_list, &data) else {
                             drag.phase.set(DragPhase::Cancelled);
                             drag.offer.destroy();
                             return;
-                        }
+                        };
                         let phase = drag.phase.replace(DragPhase::Hovering);
-                        drag.window
-                            .handle_input(PlatformInput::FileDrop(FileDropEvent::Entered {
-                                position: drag.position.get(),
-                                paths: crate::ExternalPaths(paths),
-                            }));
+                        drag.window.handle_input(PlatformInput::FileDrop(event));
                         if phase == DragPhase::Dropped {
                             drag.submit();
                         }

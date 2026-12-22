@@ -950,7 +950,7 @@ impl PresentationPointer {
                 }
                 false
             }
-            PlatformInput::FileDrop(FileDropEvent::Entered { .. }) => {
+            PlatformInput::FileDrop(FileDropEvent::Entered { .. } | FileDropEvent::TextEntered { .. }) => {
                 self.ignored_drop = held;
                 held
             }
@@ -4017,6 +4017,30 @@ impl Window {
             .unwrap_or_else(|| action.name().to_string())
     }
 
+    fn enter_external_drag<T: Render + Clone>(
+        &mut self,
+        position: Point<Pixels>,
+        data: T,
+        cx: &mut App,
+    ) -> PlatformInput {
+        self.mouse_position = position;
+        if cx.active_drag.is_none() {
+            cx.active_drag = Some(AnyDrag {
+                origin: self.handle.id,
+                over: Some(self.handle.id),
+                value: Arc::new(data.clone()),
+                view: cx.new(|_| data).into(),
+                cursor_offset: position,
+                cursor_style: None,
+            });
+        }
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        })
+    }
+
     /// Dispatch a mouse or keyboard event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -4084,24 +4108,8 @@ impl Window {
             // Translate dragging and dropping of external files from the operating system
             // to internal drag and drop events.
             PlatformInput::FileDrop(file_drop) => match file_drop {
-                FileDropEvent::Entered { position, paths } => {
-                    self.mouse_position = position;
-                    if cx.active_drag.is_none() {
-                        cx.active_drag = Some(AnyDrag {
-                            origin: self.handle.id,
-                            over: Some(self.handle.id),
-                            value: Arc::new(paths.clone()),
-                            view: cx.new(|_| paths).into(),
-                            cursor_offset: position,
-                            cursor_style: None,
-                        });
-                    }
-                    PlatformInput::MouseMove(MouseMoveEvent {
-                        position,
-                        pressed_button: Some(MouseButton::Left),
-                        modifiers: Modifiers::default(),
-                    })
-                }
+                FileDropEvent::Entered { position, paths } => self.enter_external_drag(position, paths, cx),
+                FileDropEvent::TextEntered { position, text } => self.enter_external_drag(position, text, cx),
                 FileDropEvent::Pending { position } => {
                     self.mouse_position = position;
                     PlatformInput::MouseMove(MouseMoveEvent {
