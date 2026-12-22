@@ -41,7 +41,9 @@ terminal_settings! {
     TRIM_PASTE, "client.setting.terminal.selection.trim_trailing_whitespace", "Trim Trailing Whitespace When Pasting", Bool(true);
     WARN_BEFORE_PASTING, "client.setting.terminal.selection.warn_before_pasting", "Warn Before Pasting", Bool(true);
     COPY_ANIMATION, "client.setting.terminal.selection.play_animation_on_copy", "Play Animation on Copy", Bool(false);
+    KEEP_CELL_FG, "client.setting.terminal.selection.keep_cell_foreground", "Keep Cell Foreground", Bool(false);
     SELECTION_FG, "client.setting.terminal.selection.foreground", "Selection Foreground", Color("");
+    KEEP_CELL_BG, "client.setting.terminal.selection.keep_cell_background", "Keep Cell Background", Bool(false);
     SELECTION_BG, "client.setting.terminal.selection.background", "Selection Background", Color("");
     SELECTION_CORNERS, "client.setting.terminal.selection.corners", "Rounded Selection Corners", Bool(false);
     PREFER_GENERATED, "client.setting.terminal.titles.prefer_generated", "Prefer Generated Titles", Bool(false);
@@ -52,6 +54,31 @@ terminal_settings! {
     SHELL_PROFILES, "client.setting.terminal.shell.profiles", "Shell Profiles (Name = Command)", Strings(&[]);
     STARTUP_COMMAND, "client.setting.terminal.shell.command", "Startup Command", Strings(&[]);
     ANCHOR, "client.setting.developer.experimental.terminal_anchor", "Terminal Anchoring", Choice(&["top","bottom"],"top");
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SelectionColor {
+    Cell,
+    Theme,
+    Custom(u32),
+}
+
+impl SelectionColor {
+    pub(crate) fn read(prefs: &crate::Preferences, keep: &str, color: &str) -> Self {
+        if prefs.flag(keep) {
+            return Self::Cell;
+        }
+        u32::from_str_radix(prefs.text(color).trim_start_matches('#'), 16)
+            .map_or(Self::Theme, Self::Custom)
+    }
+
+    pub(crate) fn override_for(self, theme: u32) -> Option<u32> {
+        match self {
+            Self::Cell => None,
+            Self::Theme => Some(theme),
+            Self::Custom(value) => Some(value),
+        }
+    }
 }
 
 /// Ghostty cell adjustments accept either signed pixels or a percentage of

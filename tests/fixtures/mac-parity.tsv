@@ -261,6 +261,8 @@ linux-action	settings	-	client.setting.terminal.scrolling.ctrl_scroll_font	-	-	u
 action	settings	-	client.setting.terminal.resizing.smooth	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.selection.copy_on_select	-	-	unresolved	registered	terminal-settings	tests/desktop/render_options.py
 action	settings	-	client.setting.terminal.selection.play_animation_on_copy	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
+linux-action	settings	-	client.setting.terminal.selection.keep_cell_foreground	-	-	n/a	registered	terminal-settings	tests/desktop/prior_terminal.py
+linux-action	settings	-	client.setting.terminal.selection.keep_cell_background	-	-	n/a	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.selection.foreground	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.selection.background	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py
 action	settings	-	client.setting.terminal.selection.corners	-	-	unresolved	registered	terminal-settings	tests/desktop/prior_terminal.py

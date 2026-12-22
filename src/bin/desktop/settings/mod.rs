@@ -693,6 +693,7 @@ impl Settings {
     fn options_list(
         &self,
         group: &'static str,
+        window: &Window,
         prefs: &Preferences,
         c: Colors,
         cx: &mut Context<Self>,
@@ -718,6 +719,9 @@ impl Settings {
             let mut rows = Self::list_group(c);
             for &spec in batch {
                 rows = rows.child(self.option_row(spec, prefs, c, cx));
+                if spec.id == options::terminal::SELECTION_BG {
+                    rows = rows.child(Self::selection_preview(prefs, &theme::current(window, cx)));
+                }
                 if spec.id == options::terminal::DEFAULT_FOLDER {
                     rows = rows.child(Self::list_button(
                         "choose-default-folder",
@@ -1271,6 +1275,39 @@ impl Settings {
         .detach();
     }
 
+    fn selection_preview(prefs: &Preferences, theme: &theme::Theme) -> Div {
+        use options::terminal::{
+            KEEP_CELL_BG, KEEP_CELL_FG, SELECTION_BG, SELECTION_FG, SelectionColor,
+        };
+        let (bg, fg) = theme.selection();
+        let fg = SelectionColor::read(prefs, KEEP_CELL_FG, SELECTION_FG).override_for(fg);
+        let bg = SelectionColor::read(prefs, KEEP_CELL_BG, SELECTION_BG).override_for(bg);
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(14.))
+            .py(px(10.))
+            .child("Selection Preview")
+            .child(
+                div().flex().rounded(px(5.)).overflow_hidden().children(
+                    [
+                        ("git ", theme.palette_color(2), theme.background_color()),
+                        ("status", theme.palette_color(4), theme.background_color()),
+                        (" OK ", theme.background_color(), theme.palette_color(2)),
+                    ]
+                    .map(|(label, text, surface)| {
+                        div()
+                            .py(px(3.))
+                            .px(px(2.))
+                            .bg(rgb(bg.unwrap_or(surface)))
+                            .text_color(rgb(fg.unwrap_or(text)))
+                            .child(label)
+                    }),
+                ),
+            )
+    }
+
     fn theme_preview(theme: &theme::Theme, selected: Option<bool>, c: Colors) -> Div {
         let mut swatches = div().flex().items_center().gap(px(3.));
         for color in theme.preview_colors() {
@@ -1409,21 +1446,21 @@ impl Render for Settings {
             Page::ThemeEditor => self.theme_editor_panel(&prefs, dark, c, cx),
             Page::Terminal => self
                 .terminal(&prefs, c, cx)
-                .child(self.options_list("terminal", &prefs, c, cx)),
+                .child(self.options_list("terminal", window, &prefs, c, cx)),
             Page::Section("developer") => self
-                .options_list("developer", &prefs, c, cx)
+                .options_list("developer", window, &prefs, c, cx)
                 .child(self.device_audio_panel(&prefs, c, cx)),
             Page::Section("server") => self.server_panel(c, cx),
             Page::ServerVersions => self.server_release_panel(&prefs, c, cx),
             Page::Section("general") => self
-                .options_list("general", &prefs, c, cx)
+                .options_list("general", window, &prefs, c, cx)
                 .child(self.skills_panel(&prefs, c, cx))
                 .child(self.client_update_panel(c, cx)),
             Page::Section("notifications") => self
-                .options_list("notifications", &prefs, c, cx)
+                .options_list("notifications", window, &prefs, c, cx)
                 .child(self.notification_service_panel(c, cx)),
             Page::Section("integrations") => self.integrations_panel(c, cx),
-            Page::Section(group) => self.options_list(group, &prefs, c, cx),
+            Page::Section(group) => self.options_list(group, window, &prefs, c, cx),
             Page::Plugins => self.plugins_panel(c, cx),
             Page::PluginInspector => {
                 self.plugin_inspector_panel(width - sidebar_width - px(48.), c, cx)
