@@ -826,6 +826,97 @@ impl Settings {
             TailscaleState::Running => "Connected",
             TailscaleState::Starting => "Starting…",
         };
+        let mut rows = if self.server.target.writable {
+            self.tailscale_controls(status, tail_status, enabled, writable, c, cx)
+        } else {
+            self.tailscale_summary(status, tail_status, enabled, c, cx)
+        };
+        if let Some(error) = tail.error.as_deref() {
+            rows = rows.child(div().p(px(14.)).child(error.to_owned()));
+        }
+        panel.child(
+            self.position_preference_row(
+                "Tailscale",
+                Self::section("Tailscale")
+                    .child(rows)
+                    .id("tailscale-settings"),
+                cx,
+            ),
+        )
+    }
+
+    fn tailscale_summary(
+        &self,
+        status: &ServerStatus,
+        label: &str,
+        enabled: bool,
+        c: Colors,
+        cx: &mut Context<Self>,
+    ) -> SettingsRows {
+        let tail = &status.tailscale;
+        let mut rows = Self::list_group(c).child(Self::status_row("Status", label.to_owned(), c));
+        if enabled {
+            if let Some(name) = &tail.dns_name {
+                rows = rows.child(Self::status_row("Hostname", name.clone(), c));
+            }
+            let access = if tail.allow_tailnet_members {
+                "Tailnet members allowed by policy"
+            } else {
+                "Signed-in account only"
+            };
+            rows = rows.child(Self::status_row("Access", access.to_owned(), c));
+            if status.supports_tailscale_outbound() {
+                rows = rows.child(Self::status_row(
+                    "Outbound Connections",
+                    if tail.outbound { "On" } else { "Off" }.to_owned(),
+                    c,
+                ));
+            }
+            if !tail.tags.is_empty() {
+                rows = rows.child(Self::status_row("Tags", tail.tags.join(", "), c));
+            }
+            if let Some(url) = &tail.control_url {
+                rows = rows.child(Self::status_row("Control Server", url.clone(), c));
+            }
+        }
+        let (command, purpose) = match tail.state {
+            TailscaleState::Disabled => ("rex server tailscale on", "enable Tailscale"),
+            TailscaleState::NeedsLogin => ("rex server tailscale login", "request a sign-in link"),
+            _ => ("rex server status", "check the server status"),
+        };
+        let message = format!(
+            "Tailscale is read-only here. To {purpose}, run this command in a terminal on {}.",
+            self.server.target.name
+        );
+        rows.child(div().p(px(14.)).text_color(rgb(c.muted)).child(message))
+            .child(Self::list_button(
+                "copy-tailscale-command",
+                div()
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(div().flex_1().child(command))
+                    .child(div().text_color(rgb(c.accent)).child("Copy")),
+                c,
+                cx,
+                move |_, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_owned()))
+                },
+            ))
+    }
+
+    fn tailscale_controls(
+        &self,
+        status: &ServerStatus,
+        tail_status: &str,
+        enabled: bool,
+        writable: bool,
+        c: Colors,
+        cx: &mut Context<Self>,
+    ) -> SettingsRows {
+        let tail = &status.tailscale;
+        let state = tail.state;
         let allow = if enabled {
             tail.allow_tailnet_members
         } else {
@@ -997,18 +1088,7 @@ impl Settings {
                 |view, cx| view.server_request(Some(TailscaleAction::Logout), cx),
             ));
         }
-        if let Some(error) = tail.error.as_deref() {
-            rows = rows.child(div().p(px(14.)).child(error.to_owned()));
-        }
-        panel.child(
-            self.position_preference_row(
-                "Tailscale",
-                Self::section("Tailscale")
-                    .child(rows)
-                    .id("tailscale-settings"),
-                cx,
-            ),
-        )
+        rows
     }
 
     pub(super) fn muted(value: &str, c: Colors) -> Div {

@@ -440,7 +440,18 @@ def exercise(binary, directory, cleanup, mode=None):
         from https_host import check_https_host
 
         check_https_host(
-            binary, directory, env, launch, socket, rex, x, key, until, skip
+            binary,
+            directory,
+            env,
+            launch,
+            socket,
+            rex,
+            x,
+            key,
+            until,
+            skip,
+            titled_window,
+            read_clipboard,
         )
         return
 
