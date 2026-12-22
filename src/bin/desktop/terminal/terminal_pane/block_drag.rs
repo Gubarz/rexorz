@@ -88,16 +88,20 @@ impl TerminalPane {
                         }
                         if let Some(dir) = cx.try_global::<DragFiles>().map(|d| d.0.clone()) {
                             let paths = std::sync::OnceLock::new();
+                            let download = uploads::Transfer::watch_download(&pane, cx);
                             window.drag_files_across_windows(Arc::new(move || {
                                 paths
                                     .get_or_init(|| {
                                         let offer = offer.clone();
                                         match runtime.block_on(async {
-                                            offer
-                                                .await?
-                                                .export_files(dir.path())
-                                                .await
-                                                .map_err(|e| e.to_string())
+                                            let offer = offer.await?;
+                                            let name = offer.first_name().ok_or_else(|| "No file selected".to_string())?;
+                                            let (sent, cancelled) = download(name.to_owned());
+                                            tokio::select! {
+                                                biased;
+                                                _ = cancelled.recv() => Ok(Vec::new()),
+                                                result = offer.export_files(dir.path(), |n| sent.store(n, std::sync::atomic::Ordering::Relaxed)) => result.map_err(|e|e.to_string()),
+                                            }
                                         }) {
                                             Ok(files) => files,
                                             Err(error) => {

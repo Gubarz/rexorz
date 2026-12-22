@@ -61,7 +61,7 @@ impl DragOffer {
             );
             // Browser streams are tar archives. Terminal uploads take the unpacked file bytes.
             let dir = tempfile::tempdir()?;
-            let paths = self.export_files(dir.path()).await?;
+            let paths = self.export_files(dir.path(), |_| {}).await?;
             return upload_regular_files(&target.socket, &mut receiver, &paths, 1, |_, _| {}).await;
         }
         let same_host = self
@@ -97,15 +97,24 @@ impl DragOffer {
             let ticket = receiver.drop_ticket(&request.r#ref).await?;
             let (input, mut output) = tokio::io::duplex(128 * 1024);
             tokio::try_join!(
-                async move { receive(source, &mut output).await },
+                async move { receive(source, &mut output, |_| {}).await },
                 send_file(target.socket.clone(), ticket, input, None, |_| {})
             )?;
         }
         Ok(())
     }
 
-    pub async fn export_files(&self, root: &Path) -> Result<Vec<PathBuf>> {
-        let dir = tempfile::tempdir_in(root)?;
+    pub fn first_name(&self) -> Option<&str> {
+        self.items.first()?.get("name")?.as_str()
+    }
+
+    pub async fn export_files(
+        &self,
+        root: &Path,
+        mut progress: impl FnMut(u64),
+    ) -> Result<Vec<PathBuf>> {
+        let mut dir = tempfile::tempdir_in(root)?;
+        let mut bytes = 0;
         let mut paths = vec![];
         for item in &self.items {
             let name = item["name"]
@@ -120,13 +129,18 @@ impl DragOffer {
             ensure!(!target.exists(), "Duplicate drag item name");
             let source = self.read_item(item).await?;
             let mut archive = tokio::fs::File::from_std(tempfile::tempfile()?);
-            receive(source, &mut archive).await?;
+            receive(source, &mut archive, |n| {
+                bytes += n;
+                progress(bytes);
+            })
+            .await?;
             let mut archive = archive.into_std().await;
-            let destination = dir.path().to_owned();
-            tokio::task::spawn_blocking(move || {
+            // A cancelled export must keep its staging directory alive until extraction stops.
+            dir = tokio::task::spawn_blocking(move || {
                 use std::io::Seek;
                 archive.rewind()?;
-                unpack_item(archive, &destination, &name)
+                unpack_item(archive, dir.path(), &name)?;
+                Ok::<_, crate::ApiError>(dir)
             })
             .await??;
             paths.push(target);
@@ -163,6 +177,7 @@ fn unpack_item(archive: impl std::io::Read, destination: &Path, name: &str) -> R
 async fn receive(
     mut source: Socket,
     output: &mut (impl tokio::io::AsyncWrite + Unpin),
+    mut progress: impl FnMut(u64),
 ) -> Result<()> {
     let mut eof = false;
     loop {
@@ -171,6 +186,7 @@ async fn receive(
                 eof = bytes.is_empty();
                 if !eof {
                     output.write_all(&bytes).await?;
+                    progress(bytes.len() as u64);
                 }
             }
             Some(Message::Close(Some(frame))) if eof && u16::from(frame.code) == 1000 => {

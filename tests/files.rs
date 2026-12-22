@@ -485,10 +485,16 @@ async fn browser_drag_forwards_refs_and_exports_verified_files() -> Result<()> {
         );
     }
     let export = tempfile::tempdir()?;
-    let paths = DragOffer::from_cell(src, at)
-        .await?
-        .export_files(export.path())
+    let offer = DragOffer::from_cell(src, at).await?;
+    assert_eq!(offer.first_name(), Some(name));
+    let mut received = 0;
+    let paths = offer
+        .export_files(export.path(), |bytes| {
+            assert!(bytes > received);
+            received = bytes;
+        })
         .await?;
+    assert!(received >= data.len() as u64);
     assert_eq!(paths.len(), 1);
     assert_eq!(paths[0].file_name().unwrap(), name);
     assert_eq!(fs::read(&paths[0])?, data);

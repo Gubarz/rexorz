@@ -13,6 +13,71 @@ pub(super) struct Transfer {
     path: Option<String>,
 }
 
+impl Transfer {
+    pub(super) fn watch_download(
+        pane: &Entity<TerminalPane>,
+        cx: &mut App,
+    ) -> impl Fn(String) -> (Arc<AtomicU64>, async_channel::Receiver<()>) + Send + Sync + use<>
+    {
+        let (started, pending) = async_channel::bounded::<Self>(1);
+        let pane = pane.downgrade();
+        cx.spawn(async move |cx| {
+            let Ok(job) = pending.recv().await else {
+                return;
+            };
+            let id = job.id;
+            if pane
+                .update(cx, |pane, cx| {
+                    pane.uploads.push(job);
+                    cx.notify();
+                })
+                .is_err()
+            {
+                return;
+            }
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                if !pane
+                    .update(cx, |pane, cx| {
+                        let Some(index) = pane.uploads.iter().position(|job| job.id == id) else {
+                            return false;
+                        };
+                        let running = pane.uploads[index]
+                            .cancel
+                            .as_ref()
+                            .is_some_and(|cancel| !cancel.is_closed());
+                        if !running {
+                            pane.uploads.remove(index);
+                        }
+                        cx.notify();
+                        running
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        move |name| {
+            let (cancel, cancelled) = async_channel::bounded(1);
+            let sent = Arc::new(AtomicU64::new(0));
+            let _ = started.try_send(Self {
+                id: uuid::Uuid::new_v4(),
+                name: format!("Downloading {name}"),
+                sent: sent.clone(),
+                cancel: Some(cancel),
+                grouped: false,
+                finished: false,
+                path: None,
+            });
+            (sent, cancelled)
+        }
+    }
+}
+
 impl TerminalPane {
     pub(super) fn drop_files(
         &mut self,
@@ -261,7 +326,7 @@ impl TerminalPane {
             .child(
                 list_action_button(
                     "pane-uploads",
-                    format!("Uploads ({})", self.uploads.len()),
+                    format!("Transfers ({})", self.uploads.len()),
                     c,
                 )
                 .flex_shrink_0()
