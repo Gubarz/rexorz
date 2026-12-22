@@ -1,3 +1,4 @@
+mod clients;
 mod device_audio;
 mod device_policy;
 
@@ -62,6 +63,7 @@ pub(super) struct ServerSection {
     editor: Option<(&'static str, gpui::Entity<OptionField>)>,
     resume_rules: Option<Result<ResumeRules, String>>,
     device_policy: Option<Result<DevicePolicy, String>>,
+    clients: clients::Clients,
     audio: device_audio::DeviceAudio,
     _resume_subscription: Option<gpui::Subscription>,
 }
@@ -110,6 +112,7 @@ impl ServerSection {
             editor: None,
             resume_rules: None,
             device_policy: None,
+            clients: Default::default(),
             audio: Default::default(),
             _resume_subscription: resume_subscription,
         }
