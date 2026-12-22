@@ -295,6 +295,22 @@ fn connect_host(
     establish_host(label, addresses, operation, mode, window, cx);
 }
 
+pub(super) fn try_endpoints<T>(
+    label: &str,
+    addresses: Vec<String>,
+    mut connect: impl FnMut(&str) -> Result<T>,
+) -> Result<(T, String)> {
+    let mut error = anyhow!("No supported endpoint is configured for {label}");
+    for address in addresses {
+        match connect(&address) {
+            Ok(connection) => return Ok((connection, address)),
+            Err(e) if rex_client::remote::hosts::is_plugin_address(&address) => return Err(e),
+            Err(e) => error = e,
+        }
+    }
+    Err(error)
+}
+
 fn establish_host(
     label: String,
     addresses: Vec<String>,
@@ -334,15 +350,10 @@ fn establish_host(
             return Ok(None);
         }
         let agent = ssh_agent(&preferences);
-        let mut error = anyhow!("No supported endpoint is configured for {name}");
-        for address in addresses {
-            match connect_workspace_endpoint(&address, &agent, progress.clone()) {
-                Ok(tunnel) => return Ok(Some((tunnel, address))),
-                Err(e) if !is_web_address(&address) => return Err(e),
-                Err(e) => error = e,
-            }
-        }
-        Err(error)
+        try_endpoints(&name, addresses, |address| {
+            connect_workspace_endpoint(address, &agent, progress.clone())
+        })
+        .map(Some)
     });
     let handle = window.window_handle();
     cx.spawn(async move |_, cx| {
@@ -475,4 +486,23 @@ pub(crate) fn refresh_saved_hosts(cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_addresses_stop_at_the_first_success() -> Result<()> {
+        let mut attempts = Vec::new();
+        let addresses = ["ssh://offline", "ssh://online", "ssh://spare"].map(String::from);
+        let (_, connected) = try_endpoints("fixture", addresses.into(), |address| {
+            attempts.push(address.to_owned());
+            anyhow::ensure!(address != "ssh://offline", "Connection refused");
+            Ok(())
+        })?;
+        assert_eq!(attempts, ["ssh://offline", "ssh://online"]);
+        assert_eq!(connected, "ssh://online");
+        Ok(())
+    }
 }
