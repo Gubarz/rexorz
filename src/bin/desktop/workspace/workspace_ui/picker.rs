@@ -1898,6 +1898,10 @@ impl WorkspaceUi {
             | Sheet::NavigateSession
             | Sheet::ActivityFilter => unreachable!(),
         };
+        let completion = picker
+            .browser
+            .as_ref()
+            .and_then(|browser| browser.path_completion(&picker.query, rows.get(picker.chosen)?));
         let input = if let Some(download) = &picker.download {
             div()
                 .p(px(12.))
@@ -1926,7 +1930,7 @@ impl WorkspaceUi {
                 .border_b_1()
                 .border_color(rgb(c.line))
                 .child(div().text_color(rgb(c.muted)).child("⌕"))
-                .child(self.picker_text_field(name, c, cx))
+                .child(self.picker_text_field(name, completion, c, cx))
         };
         let mut menu = div()
             .id("picker-menu")
