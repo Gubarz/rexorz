@@ -1,5 +1,8 @@
 use super::*;
+use anyhow::Context as _;
 use rex_api::audio::{self, AudioFlavor, SessionAudioDevice};
+use std::{collections::HashMap, path::Path, process::Stdio};
+use tokio::process::Command;
 
 #[derive(Default)]
 pub(super) struct DeviceAudio {
@@ -7,6 +10,18 @@ pub(super) struct DeviceAudio {
     devices: Vec<SessionAudioDevice>,
     error: Option<String>,
     task: Option<gpui::Task<()>>,
+    streams: HashMap<String, LocalStream>,
+}
+
+struct LocalStream {
+    abort: tokio::task::AbortHandle,
+    _watch: gpui::Task<()>,
+}
+
+impl Drop for LocalStream {
+    fn drop(&mut self) {
+        self.abort.abort();
+    }
 }
 
 enum AudioAction {
@@ -16,14 +31,17 @@ enum AudioAction {
 }
 
 impl Settings {
-    fn audio_request(&mut self, session: String, action: AudioAction, cx: &mut Context<Self>) {
-        if self.server.target.read_only
-            || !cx.global::<Preferences>().flag(options::general::DEVELOPER)
-            || self
+    fn can_manage_audio(&self, session: &str, cx: &App) -> bool {
+        !self.server.target.read_only
+            && cx.global::<Preferences>().flag(options::general::DEVELOPER)
+            && self
                 .resume_workspace(cx)
                 .and_then(|state| state.view.as_ref())
-                .is_none_or(|v| v.session_id != session)
-        {
+                .is_some_and(|v| v.session_id == session)
+    }
+
+    fn audio_request(&mut self, session: String, action: AudioAction, cx: &mut Context<Self>) {
+        if !self.can_manage_audio(&session, cx) {
             return;
         }
         if self.server.audio.session != session {
@@ -53,10 +71,14 @@ impl Settings {
                 audio.task = None;
                 match result {
                     Ok((devices, error)) => {
+                        audio
+                            .streams
+                            .retain(|id, _| devices.iter().any(|d| &d.block_id == id));
                         audio.devices = devices;
                         audio.error = error.map(|e| e.to_string());
                     }
                     Err(error) => {
+                        audio.streams.clear();
                         audio.devices.clear();
                         audio.error = Some(error.to_string());
                     }
@@ -67,6 +89,55 @@ impl Settings {
         cx.notify();
     }
 
+    fn toggle_audio(&mut self, id: String, flavor: AudioFlavor, cx: &mut Context<Self>) {
+        let audio = &mut self.server.audio;
+        if audio.streams.remove(&id).is_some() {
+            cx.notify();
+            return;
+        }
+        let session = audio.session.clone();
+        if !self.can_manage_audio(&session, cx) {
+            return;
+        }
+        let socket = self.server.target.socket.clone();
+        let audio = &mut self.server.audio;
+        let runtime = match crate::platform::runtime::shared() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                audio.error = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        audio.error = None;
+        let block = id.clone();
+        let worker =
+            runtime.spawn(async move { stream_audio(&socket, &session, &block, flavor).await });
+        let abort = worker.abort_handle();
+        let key = id.clone();
+        let watch = cx.spawn(async move |settings, cx| {
+            let result = worker.await;
+            let _ = settings.update(cx, |settings, cx| {
+                let audio = &mut settings.server.audio;
+                audio.streams.remove(&key);
+                audio.error = match result {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(format!("{flavor:?} stopped · {error:#}")),
+                    Err(error) => Some(error.to_string()),
+                };
+                cx.notify();
+            });
+        });
+        audio.streams.insert(
+            id,
+            LocalStream {
+                abort,
+                _watch: watch,
+            },
+        );
+        cx.notify();
+    }
+
     pub(in crate::settings) fn device_audio_panel(
         &mut self,
         prefs: &Preferences,
@@ -74,6 +145,7 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> Div {
         if !cfg!(target_os = "linux") || !prefs.flag(options::general::DEVELOPER) {
+            self.server.audio.streams.clear();
             return div();
         }
         let section = Self::section("Device Audio (Experimental)");
@@ -87,16 +159,19 @@ impl Settings {
             )
         };
         if self.server.target.read_only {
+            self.server.audio.streams.clear();
             return section.child(unavailable(
                 "Open a writable Rex session to manage audio devices.",
             ));
         }
         let Some(state) = self.resume_workspace(cx) else {
+            self.server.audio.streams.clear();
             return section.child(unavailable(
                 "Connect to a Rex session to manage audio devices.",
             ));
         };
         let Some(view) = &state.view else {
+            self.server.audio.streams.clear();
             return section.child(unavailable("Open a Rex session to manage audio devices."));
         };
         let session = view.session_id.clone();
@@ -109,11 +184,15 @@ impl Settings {
         .filter(|(_, f)| f.name().is_some_and(|n| state.block_flavors.contains(n)))
         .collect::<Vec<_>>();
         if available.is_empty() {
+            self.server.audio.streams.clear();
             return section.child(unavailable("This Rex server does not offer audio devices."));
         }
         if self.server.audio.session != session {
             self.audio_request(session.clone(), AudioAction::Inspect, cx);
         }
+        let section=section.child(div().text_color(rgb(c.muted)).child(
+            "Use this computer’s microphone or speakers with this session. Closing Settings stops streaming."
+        ));
         let audio = &self.server.audio;
         let pending = audio.task.is_some();
         let mut list = Self::list_group(c)
@@ -134,7 +213,28 @@ impl Settings {
                     Err(error) => error.to_string(),
                 };
                 list = list.child(Self::value_row(name, Self::muted(&detail, c)));
-                if !pending {
+                let active = audio.streams.contains_key(&device.block_id);
+                if active || (!pending && device.status.as_ref().is_ok_and(|s| s.ready)) {
+                    let id = device.block_id.clone();
+                    let label = match (flavor, active) {
+                        (AudioFlavor::Microphone, true) => "Stop Sharing Local Microphone",
+                        (AudioFlavor::Microphone, false) => {
+                            "Share Local Microphone with This Session"
+                        }
+                        (_, true) => "Stop Local Playback",
+                        (_, false) => "Play Session Audio on This Computer",
+                    };
+                    list = list.child(Self::list_button(
+                        format!("stream-audio-{id}"),
+                        label,
+                        c,
+                        cx,
+                        move |settings, cx| {
+                            settings.toggle_audio(id.clone(), flavor, cx);
+                        },
+                    ));
+                }
+                if !pending && !active {
                     let id = device.block_id.clone();
                     let session = session.clone();
                     list = list.child(Self::list_button(
@@ -200,4 +300,91 @@ fn device_status(status: &audio::AudioStatus) -> String {
     }
     details.extend(status.problems.iter().flatten().map(|p| p.message.clone()));
     details.join(" · ")
+}
+
+async fn stream_audio(
+    socket: &Path,
+    session: &str,
+    block: &str,
+    flavor: AudioFlavor,
+) -> anyhow::Result<()> {
+    let (tool, query, rate, channels) = match flavor {
+        AudioFlavor::Microphone => (
+            "parec",
+            "get-default-source",
+            "--rate=16000",
+            "--channels=1",
+        ),
+        AudioFlavor::Speaker => ("pacat", "get-default-sink", "--rate=48000", "--channels=2"),
+        AudioFlavor::Unknown => anyhow::bail!("Unknown Rex audio device"),
+    };
+    // Rex can become the default device when the server runs on this computer.
+    let default = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        Command::new("pactl").arg(query).kill_on_drop(true).output(),
+    )
+    .await
+    .context("Local audio server did not respond")?
+    .context("Start pactl (install PulseAudio utilities)")?;
+    ensure!(
+        default.status.success(),
+        "Check local PipeWire or PulseAudio · {}",
+        String::from_utf8_lossy(&default.stderr).trim()
+    );
+    let name = std::str::from_utf8(&default.stdout)?.trim();
+    ensure!(
+        !name.is_empty()
+            && !name.starts_with('@')
+            && !name.starts_with("rex_speaker")
+            && !name.starts_with("rex_microphone")
+            && !name.starts_with("auto_null"),
+        "Select a local input or output device in system sound settings"
+    );
+    let mut command = Command::new(tool);
+    command
+        .args([
+            "--raw",
+            "--format=s16le",
+            rate,
+            channels,
+            "--latency-msec=40",
+            "--property=node.dont-reconnect=true",
+            "--property=node.dont-fallback=true",
+            "--device",
+            name,
+        ])
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if flavor == AudioFlavor::Microphone {
+        command.stdin(Stdio::null()).stdout(Stdio::piped());
+    } else {
+        command
+            .arg("--playback")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null());
+    }
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("Start {tool} (install PulseAudio utilities)"))?;
+
+    let input = child.stdout.take();
+    let output = child.stdin.take();
+    let stream = async {
+        if let Some(input) = input {
+            audio::send_microphone(socket, session, block, input).await?;
+        } else {
+            let output = output.context("Missing playback input")?;
+            audio::receive_speaker(socket, session, block, output).await?;
+        }
+        Ok(())
+    };
+    tokio::select! {
+        biased;
+        status = child.wait_with_output() => {
+            let status = status?;
+            let detail = String::from_utf8_lossy(&status.stderr);
+            anyhow::bail!("{tool} exited ({}) · {}", status.status, detail.trim());
+        }
+        result = stream => result,
+    }
 }

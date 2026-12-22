@@ -865,7 +865,7 @@ async fn read_json_text(socket: &mut Socket) -> Result<Utf8Bytes> {
         _ => bail!("expected Rex control JSON message"),
     }
 }
-async fn next_message(socket: &mut Socket) -> Result<Option<Message>> {
+pub(crate) async fn next_message(socket: &mut Socket) -> Result<Option<Message>> {
     while let Some(msg) = socket.next().await {
         match msg? {
             Message::Ping(_) => socket.flush().await?,
