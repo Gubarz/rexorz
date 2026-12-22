@@ -194,7 +194,7 @@ impl Pairing {
                                 panel.error = None;
                                 panel.poll_error = false;
                             }
-                            panel.apply_status(status, link);
+                            panel.apply_status(status, link, cx);
                         }
                         Err(error) => {
                             if mutation || panel.error.is_none() || panel.poll_error {
@@ -221,7 +221,7 @@ impl Pairing {
         }
     }
 
-    fn apply_status(&mut self, status: Option<PairingStatus>, link: Option<String>) {
+    fn apply_status(&mut self, status: Option<PairingStatus>, link: Option<String>, cx: &App) {
         if link.is_none()
             && self
                 .status
@@ -258,7 +258,11 @@ impl Pairing {
             self.owned_until = None;
         }
         if status.is_none() {
-            self.error = Some("Manage pairing through the server’s local connection.".into());
+            let remote = cx
+                .global::<super::hosts::RemoteHosts>()
+                .lease(&self.socket)
+                .is_some();
+            self.error = Some(pairing_unavailable_message(remote).into());
         }
         self.status = status;
         self.expire_link();
@@ -559,6 +563,14 @@ impl Render for Pairing {
     }
 }
 
+fn pairing_unavailable_message(remote: bool) -> &'static str {
+    if remote {
+        "Manage pairing through the server’s local connection."
+    } else {
+        "This Rex server did not report pairing status."
+    }
+}
+
 fn close_enrollment(socket: PathBuf, executor: &gpui::BackgroundExecutor) {
     executor
         .spawn(async move {
@@ -604,4 +616,16 @@ fn qr_code(code: QrCode) -> impl IntoElement {
     )
     .size(px((width * cell) as f32))
     .flex_shrink_0()
+}
+
+#[test]
+fn pairing_unavailable_only_redirects_remote_connections() {
+    assert_eq!(
+        pairing_unavailable_message(false),
+        "This Rex server did not report pairing status."
+    );
+    assert_eq!(
+        pairing_unavailable_message(true),
+        "Manage pairing through the server’s local connection."
+    );
 }
