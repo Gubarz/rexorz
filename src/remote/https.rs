@@ -183,7 +183,9 @@ pub(super) enum NetworkEndpoint {
 
 impl NetworkEndpoint {
     pub(super) fn new(address: &str) -> Result<Self> {
-        if super::hosts::is_plugin_address(address) {
+        if super::hosts::is_plugin_address(address)
+            || super::hosts::paired_server_id(address).is_some()
+        {
             Ok(Self::Plugin(address.to_owned()))
         } else {
             Ok(Self::Web(WebEndpoint::new(address)?))
@@ -265,11 +267,15 @@ async fn plugin_upgrade<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     address: &str,
 ) -> Result<BufReader<S>> {
+    let (path, key, value, service) = match super::hosts::paired_server_id(address) {
+        Some(id) => ("pairing", "server", id, "pairing"),
+        None => ("net", "address", address, "network plugin"),
+    };
     let query = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("address", address)
+        .append_pair(key, value)
         .finish();
     let mut stream = BufReader::new(stream);
-    stream.write_all(format!("GET /api/net/dial?{query} HTTP/1.1\r\nHost: rex\r\nConnection: Upgrade\r\nUpgrade: rex.bytes.v1\r\n\r\n").as_bytes()).await?;
+    stream.write_all(format!("GET /api/{path}/dial?{query} HTTP/1.1\r\nHost: rex\r\nConnection: Upgrade\r\nUpgrade: rex.bytes.v1\r\n\r\n").as_bytes()).await?;
     let mut bounded = (&mut stream).take(HEADER_LIMIT as u64);
     let mut headers = Vec::new();
     loop {
@@ -309,7 +315,7 @@ async fn plugin_upgrade<S: AsyncRead + AsyncWrite + Unpin>(
             .map(|reply| reply.error)
             .unwrap_or_else(|_| String::from_utf8_lossy(&body).into_owned());
         anyhow::bail!(
-            "Rex network plugin returned HTTP {}: {}",
+            "Rex {service} returned HTTP {}: {}",
             response.code.unwrap_or_default(),
             message.trim()
         );
@@ -496,6 +502,24 @@ mod tests {
         stream.read_exact(&mut data).await?;
         assert_eq!(&data, b"hello");
         responder.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn paired_dial_uses_the_local_pairing_service() -> Result<()> {
+        let (client, mut peer) = tokio::io::duplex(1024);
+        let id = "0123456789abcdef0123456789abcdef";
+        peer.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: rex.bytes.v1\r\n\r\nhello").await?;
+        let mut stream = plugin_upgrade(client, &format!("pair://{id}")).await?;
+        let mut request = String::new();
+        BufReader::new(peer).read_line(&mut request).await?;
+        assert_eq!(
+            request,
+            format!("GET /api/pairing/dial?server={id} HTTP/1.1\r\n")
+        );
+        let mut data = [0; 5];
+        stream.read_exact(&mut data).await?;
+        assert_eq!(&data, b"hello");
         Ok(())
     }
 

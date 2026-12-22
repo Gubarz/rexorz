@@ -45,7 +45,7 @@ mod web {
             agent: Option<&Path>,
             progress: impl Fn(&str) + Send + Sync + 'static,
         ) -> Result<Self> {
-            if !hosts::is_web_address(address) && !hosts::is_plugin_address(address) {
+            if !hosts::is_network_address(address) {
                 return Self::connect_with_agent(
                     address,
                     agent,

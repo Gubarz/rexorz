@@ -37,6 +37,63 @@ pub(super) fn icons(picker: &Picker) -> Vec<Choice> {
 }
 
 impl WorkspaceUi {
+    pub(super) fn join_paired_host(
+        &mut self,
+        link: String,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        let id = picker.id;
+        let progress = hosts::connection_progress(Some(id), window, cx);
+        let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+        let job = cx.background_spawn(async move {
+            run_file_task(async {
+                tokio::select! {
+                    _ = cancelled => anyhow::bail!("Pairing cancelled"),
+                    result = rex_client::remote::hosts::pair_host(&link, &label, progress) => result,
+                }
+            })?;
+            let catalog = saved_hosts()?;
+            catalog.hosts.into_iter().find(|host| host.label == label)
+                .ok_or_else(|| anyhow::anyhow!("Paired successfully. Select the server from Remote Hosts."))
+        });
+        picker.key_error = None;
+        picker.host_progress = Some("Requesting pairing…".into());
+        picker.host_lookup = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = job.await;
+            drop(cancel);
+            let _ = view.update_in(cx, |ui, window, cx| {
+                let Some(picker) = ui.picker.as_mut().filter(|p| p.id == id) else {
+                    return;
+                };
+                picker.host_lookup = None;
+                picker.host_progress = None;
+                match result {
+                    Ok(host) => {
+                        ui.close_sheet(window, cx);
+                        hosts::refresh_saved_hosts(cx);
+                        hosts::open_saved_host(
+                            host,
+                            ui.connection.identity.read_only,
+                            false,
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        picker.key_error = Some(format!("{error:#}"));
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
+    }
+
     pub(in crate::workspace::workspace_ui) fn edit_saved_host(
         &mut self,
         host: SavedHost,
@@ -73,7 +130,11 @@ impl WorkspaceUi {
         };
         if picker.kind == Sheet::HostLabel {
             edit.label = value;
-            self.open_sheet(Sheet::EditAddress, edit.address.clone(), window, cx);
+            if rex_client::remote::hosts::paired_server_id(&edit.address).is_some() {
+                self.open_sheet(Sheet::EditIcon, String::new(), window, cx);
+            } else {
+                self.open_sheet(Sheet::EditAddress, edit.address.clone(), window, cx);
+            }
         } else {
             edit.address = value;
             self.open_sheet(Sheet::EditIcon, String::new(), window, cx);
