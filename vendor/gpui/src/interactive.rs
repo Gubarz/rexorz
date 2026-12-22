@@ -510,7 +510,17 @@ impl Render for ExternalPaths {
     }
 }
 
-/// A file drop event from the platform, generated when files are dragged and dropped onto the window.
+/// Plain UTF-8 text offered by an external drag source.
+#[derive(Clone, Debug)]
+pub struct ExternalText(pub String);
+
+impl Render for ExternalText {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// An external drop from the platform.
 #[derive(Debug, Clone)]
 pub enum FileDropEvent {
     /// The files have entered the window.
@@ -519,6 +529,13 @@ pub enum FileDropEvent {
         position: Point<Pixels>,
         /// The paths of the files that are being dragged.
         paths: ExternalPaths,
+    },
+    /// A plain-text drag has entered the window.
+    TextEntered {
+        /// Position relative to the window.
+        position: Point<Pixels>,
+        /// The source's UTF-8 text.
+        text: ExternalText,
     },
     /// The files are being dragged over the window
     Pending {
@@ -601,7 +618,7 @@ impl PlatformInput {
                 &mut e.position
             }
             Self::Pinch(e) => &mut e.position,
-            Self::FileDrop(FileDropEvent::Entered { position, .. } | FileDropEvent::Pending { position } | FileDropEvent::Submit { position }) => position,
+            Self::FileDrop(FileDropEvent::Entered { position, .. } | FileDropEvent::TextEntered { position, .. } | FileDropEvent::Pending { position } | FileDropEvent::Submit { position }) => position,
             _ => return self,
         };
         *position *= factor;

@@ -11,16 +11,26 @@ use rex_api::{
 #[derive(Default)]
 pub(crate) struct Capabilities {
     source: bool,
+    text_viewer: bool,
     accepts: Vec<String>,
     host_id: Option<String>,
 }
 
 impl Capabilities {
+    fn text_viewer(block: &WorkspaceBlock) -> bool {
+        block.flavor == "com.superlogical.viewer.file"
+            && block.drop.iter().any(|kind| kind == "text/plain")
+    }
+
     pub(crate) fn matches(&self, block: &WorkspaceBlock) -> bool {
-        self.source == block.drag && self.accepts == block.drop && self.host_id == block.host_id
+        self.text_viewer == Self::text_viewer(block)
+            && self.source == block.drag
+            && self.accepts == block.drop
+            && self.host_id == block.host_id
     }
     pub(crate) fn update(&mut self, block: &WorkspaceBlock) {
         self.source = block.drag;
+        self.text_viewer = Self::text_viewer(block);
         self.accepts.clone_from(&block.drop);
         self.host_id.clone_from(&block.host_id);
     }
@@ -122,6 +132,9 @@ impl TerminalPane {
         );
         element.when(!self.read_only && !self.copy_input, |el| {
             el.on_drop(cx.listener(Self::drop_block_files))
+                .when(self.file_drag.text_viewer, |el| {
+                    el.on_drop(cx.listener(Self::drop_viewer_text))
+                })
         })
     }
 
@@ -134,23 +147,61 @@ impl TerminalPane {
             return;
         };
         let accepted = self.file_drag.accepts.clone();
+        self.finish_drop(window, cx, async move {
+            let offer = offer.await.map_err(anyhow::Error::msg)?;
+            offer
+                .drop_on(target, &accepted, (cell.col, cell.row))
+                .await?;
+            Ok(())
+        });
+    }
+
+    fn drop_viewer_text(
+        &mut self,
+        drag: &gpui::ExternalText,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.file_drag.text_viewer || self.read_only || self.copy_input {
+            return;
+        }
+        let (Some(target), Some(cell)) =
+            (self.drop_endpoint(), self.hit_cell(window.mouse_position()))
+        else {
+            return;
+        };
+        let text = drag.0.clone();
+        self.finish_drop(window, cx, async move {
+            rex_api::files::drop_text(
+                &target.socket,
+                &target.session,
+                &target.block,
+                &text,
+                (cell.col, cell.row),
+            )
+            .await?;
+            Ok(())
+        });
+    }
+
+    fn finish_drop(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        operation: impl std::future::Future<Output = Result<()>> + Send + 'static,
+    ) {
         self.focus.focus(window);
         cx.emit(FilesDropped);
-        let job = cx.background_spawn(async move {
-            crate::platform::runtime::shared()?.block_on(async {
-                let offer = offer.await.map_err(anyhow::Error::msg)?;
-                offer
-                    .drop_on(target, &accepted, (cell.col, cell.row))
-                    .await?;
-                Ok::<(), anyhow::Error>(())
-            })
-        });
+        let job =
+            cx.background_spawn(
+                async move { crate::platform::runtime::shared()?.block_on(operation) },
+            );
         cx.spawn_in(window, async move |pane, cx| {
             if let Err(error) = job.await {
                 let _ = pane.update_in(cx, |_, window, cx| {
                     drop(window.prompt(
                         gpui::PromptLevel::Warning,
-                        "File drop failed",
+                        "Drop failed",
                         Some(&error.to_string()),
                         &["OK"],
                         cx,
@@ -159,5 +210,29 @@ impl TerminalPane {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_text_requires_a_viewer_with_an_explicit_text_offer() -> Result<()> {
+        let mut block: WorkspaceBlock = serde_json::from_value(serde_json::json!({
+            "block_id": "viewer", "flavor": "com.superlogical.viewer.file", "drop": ["file"]
+        }))?;
+        let mut capabilities = Capabilities::default();
+        capabilities.update(&block);
+        assert!(!capabilities.text_viewer);
+        block.drop.push("text/plain".into());
+        assert!(!capabilities.matches(&block));
+        capabilities.update(&block);
+        assert!(capabilities.text_viewer);
+        block.flavor = "com.superlogical.terminal.shell".into();
+        assert!(!capabilities.matches(&block));
+        capabilities.update(&block);
+        assert!(!capabilities.text_viewer);
+        Ok(())
     }
 }
