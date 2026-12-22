@@ -103,6 +103,7 @@ pub(crate) fn general_section(id: &str) -> Option<&'static str> {
     match id {
         #[cfg(target_os = "linux")]
         super::general::CHECK_INTERVAL => Some("Updates"),
+        super::general::CLIENT_LABEL | super::general::REMOTE_CONTROL => Some("Client Info"),
         ICON_SELECTION | ICON_VISIBILITY => Some("App Icon"),
         #[cfg(target_os = "linux")]
         OPEN_AT_LOGIN => Some("Launch"),

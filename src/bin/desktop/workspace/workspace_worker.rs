@@ -59,6 +59,7 @@ impl Drop for Delivery {
 }
 
 enum Command {
+    SetClientLabel(String),
     SetUndoCloseSeconds(u64),
     Action(
         WorkspaceAction,
@@ -119,6 +120,10 @@ pub struct WorkspaceCommands(
 );
 
 impl WorkspaceCommands {
+    pub(crate) fn set_client_label(&self, label: &str) {
+        let _ = self.enqueue(Command::SetClientLabel(label.trim().to_owned()));
+    }
+
     pub(crate) fn set_undo_close_seconds(&self, seconds: u64) {
         let _ = self.enqueue(Command::SetUndoCloseSeconds(seconds));
     }
@@ -927,6 +932,11 @@ async fn follow_workspace(
                         report_action(outcome, None, &performed, updates).await?;
                         false
                     }
+                    Command::SetClientLabel(label) => {
+                        let result = workspace.set_client_label(&label).await;
+                        report_action(result, None, &performed, updates).await?;
+                        false
+                    }
                     Command::SetUndoCloseSeconds(seconds) => {
                         workspace.set_undo_close_seconds(seconds);
                         false
@@ -1450,6 +1460,37 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink, process::Command};
     use test_server::Server;
+
+    #[tokio::test]
+    async fn connected_client_label_can_be_changed_and_cleared() -> Result<()> {
+        use serde_json::{Value, json};
+        let server = Server::start()?;
+        let mut workspace = Workspace::open(&server.socket, None).await?;
+        let id = workspace
+            .state()
+            .client_id
+            .clone()
+            .context("missing client id")?;
+        let inspect = || -> Result<Value> {
+            Ok(serde_json::from_str(&server.rex(&[
+                "api",
+                "call",
+                "client.inspect",
+                &json!({"client_id": id}).to_string(),
+            ])?)?)
+        };
+        workspace.set_client_label("studio").await?;
+        assert_eq!(inspect()?["client"]["info"]["label"], "studio");
+        workspace.set_client_label("").await?;
+        assert!(
+            inspect()?["client"]["info"]["label"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty()
+        );
+
+        Ok(())
+    }
 
     #[tokio::test]
     async fn drag_updates_keep_input_and_other_targets_in_order() {

@@ -183,6 +183,12 @@ impl HostConnection {
 
 impl ConnectionSession {
     pub(super) fn complete_connection(&mut self, commands: WorkspaceCommands, cx: &App) {
+        let label = cx
+            .global::<Preferences>()
+            .text(crate::settings::options::general::CLIENT_LABEL);
+        if !label.is_empty() {
+            commands.set_client_label(label);
+        }
         commands.set_undo_close_seconds(cx.global::<Preferences>().undo_close_seconds());
         if let Some(session) = self.select_on_connect.take() {
             let _ = commands.send(WorkspaceAction::SelectSession(session));
