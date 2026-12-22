@@ -737,6 +737,9 @@ impl Settings {
                 None => rows.into_element(),
             });
         }
+        if group == "general" {
+            list = list.child(self.connected_clients(c, cx));
+        }
         if group == "remote_hosts" {
             list = list.child(Self::list_group(c).child(Self::list_button(
                 "connect-host",
