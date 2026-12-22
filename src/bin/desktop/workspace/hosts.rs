@@ -1,3 +1,4 @@
+use crate::launch_target::{SessionLink, Target};
 use crate::{
     config::preferences::{Change, Preferences},
     workspace::workspace_ui::WorkspaceUi,
@@ -258,11 +259,68 @@ pub(crate) fn open_saved_host(
     );
 }
 
-#[derive(Clone, Copy, PartialEq)]
+pub(super) fn open_link_host(
+    id: String,
+    link: SessionLink,
+    read_only: bool,
+    window: &mut Window,
+    cx: &mut Context<WorkspaceUi>,
+) {
+    let load = cx.background_spawn(async move {
+        rex_client::remote::hosts::saved_hosts()?
+            .hosts
+            .into_iter()
+            .find(|host| host.id == id)
+            .context("This Rex link points to a host that is no longer saved.")
+    });
+    cx.spawn_in(window, async move |view, cx| {
+        let result = load.await;
+        let _ = view.update_in(cx, |ui, window, cx| match result {
+            Ok(host) => {
+                let addresses = host.desktop_endpoints().cloned().collect();
+                connect_host(
+                    host.label,
+                    addresses,
+                    HostOperation::Link(link),
+                    (read_only, false),
+                    window,
+                    cx,
+                );
+            }
+            Err(error) => ui.connection_notice(Some(format!("{error:#}")), cx),
+        });
+    })
+    .detach();
+}
+
+#[derive(PartialEq)]
 enum HostOperation {
+    Link(SessionLink),
     Add,
     Switch,
     Recent,
+}
+
+impl HostOperation {
+    fn open(
+        &self,
+        ui: &mut WorkspaceUi,
+        socket: PathBuf,
+        mode: (bool, bool),
+        window: &mut Window,
+        cx: &mut Context<WorkspaceUi>,
+    ) -> Result<()> {
+        let pinned = ui.pinned_tab.is_some();
+        let session = match self {
+            Self::Link(link) => Some(link.session.clone()),
+            _ => None,
+        };
+        ui.open_host_here(socket, session, mode.0, mode.1, window, cx)?;
+        if !pinned && let Self::Link(link) = self {
+            ui.open_targets(vec![Target::Session(link.clone())], window, cx);
+        }
+        Ok(())
+    }
 }
 
 fn connect_host(
@@ -278,14 +336,7 @@ fn connect_host(
         && let Some(remote) = lease
     {
         cx.defer_in(window, move |ui, window, cx| {
-            let result = ui.open_host_here(
-                remote.tunnel.socket().to_owned(),
-                None,
-                mode.0,
-                mode.1,
-                window,
-                cx,
-            );
+            let result = operation.open(ui, remote.tunnel.socket().to_owned(), mode, window, cx);
             if let Err(error) = result {
                 ui.connection_notice(Some(format!("{error:#}")), cx);
             }
@@ -345,8 +396,9 @@ fn establish_host(
     let preferences = cx.global::<Preferences>().clone();
     let skip_connection = existing.is_some();
     let progress = connection_progress(None, window, cx);
+    let adding = operation == HostOperation::Add;
     let connect = cx.background_spawn(async move {
-        if operation == HostOperation::Add {
+        if adding {
             add_desktop_host(&name, addresses.first().context("Missing Rex endpoint")?)?;
         }
         if skip_connection {
@@ -378,11 +430,10 @@ fn establish_host(
                         }
                         None => existing.context("Rex host disconnected while opening")?,
                     };
-                    ui.open_host_here(
+                    operation.open(
+                        ui,
                         lease.tunnel.socket().to_owned(),
-                        None,
-                        read_only,
-                        new_window,
+                        (read_only, new_window),
                         window,
                         cx,
                     )

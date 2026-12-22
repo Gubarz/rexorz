@@ -302,7 +302,27 @@ impl WorkspaceUi {
                             self.select_attached_host(host, window, cx);
                             self.send(WorkspaceAction::Layout(action), cx);
                         }
-                        Err(message) => self.connection_notice(Some(message.into()), cx),
+                        Err(message) => {
+                            if let Target::Session(mut link) = target
+                                && let Some(id) = link.saved_host.take()
+                                && !self.host_connections().any(|host| {
+                                    host.session
+                                        .state
+                                        .as_ref()
+                                        .is_some_and(|s| s.server.instance_id == link.instance)
+                                })
+                            {
+                                crate::workspace::hosts::open_link_host(
+                                    id,
+                                    link,
+                                    self.connection.identity.read_only,
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                self.connection_notice(Some(message.into()), cx);
+                            }
+                        }
                     }
                 }
             }
