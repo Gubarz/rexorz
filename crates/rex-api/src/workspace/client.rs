@@ -487,6 +487,12 @@ impl Workspace {
         Ok(())
     }
 
+    pub async fn set_client_label(&mut self, label: &str) -> Result<()> {
+        self.rpc("client.set_label", json!({"label": label}))
+            .await?;
+        Ok(())
+    }
+
     pub async fn configure_keys(&mut self, defaults: Value) -> Result<()> {
         if self.server_keymap.is_none() {
             let probe = self.rpc("client.keymap", json!({})).await;

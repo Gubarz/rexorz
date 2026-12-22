@@ -103,6 +103,12 @@ impl Spec {
                     .as_str()
                     .filter(|s| !s.contains('\0'))
                     .ok_or_else(|| anyhow::anyhow!("Enter text without null characters"))?;
+                if self.id == general::CLIENT_LABEL {
+                    ensure!(
+                        text.trim().len() <= 64 && !text.trim().chars().any(char::is_control),
+                        "Client labels must be at most 64 bytes and contain no control characters"
+                    );
+                }
                 terminal::validate_text(self.id, text)?;
             }
             Color(default) => ensure!(

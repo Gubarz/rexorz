@@ -1593,6 +1593,14 @@ mod tests {
                     crate::settings::options::general::CHECK_INTERVAL,
                     Some("Updates")
                 ),
+                (
+                    crate::settings::options::general::CLIENT_LABEL,
+                    Some("Client Info")
+                ),
+                (
+                    crate::settings::options::general::REMOTE_CONTROL,
+                    Some("Client Info")
+                ),
                 (crate::settings::options::general::AGENT_SKILL_ENABLED, None),
                 (ICON_SELECTION, Some("App Icon")),
                 (ICON_VISIBILITY, Some("App Icon")),

@@ -150,12 +150,23 @@ impl WorkspaceUi {
         cx.on_release(move |_, cx| crate::config::shortcuts::KeymapSnapshot::remove(owner, cx))
             .detach();
         focus.focus(window);
+        use crate::settings::options::general::CLIENT_LABEL;
+        let mut label = cx.global::<Preferences>().text(CLIENT_LABEL).to_owned();
         let mut undo_seconds = cx.global::<Preferences>().undo_close_seconds();
         cx.observe_global_in::<Preferences>(window, move |ui, window, cx| {
             ui.refresh_all_activity(window, cx);
             ui.prune_warm_hosts(cx);
             let prefs = cx.global::<Preferences>();
             ui.developer_mode = prefs.flag("client.setting.developer.mode.enabled");
+            if label != prefs.text(CLIENT_LABEL) {
+                for commands in ui
+                    .host_connections()
+                    .filter_map(|host| host.session.commands.as_ref())
+                {
+                    commands.set_client_label(prefs.text(CLIENT_LABEL));
+                }
+                label = prefs.text(CLIENT_LABEL).to_owned();
+            }
             if undo_seconds != prefs.undo_close_seconds() {
                 undo_seconds = prefs.undo_close_seconds();
                 for host in ui.host_connections() {

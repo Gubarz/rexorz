@@ -12,6 +12,10 @@ impl WorkspaceUi {
             return;
         };
         let action = &request.action;
+        if let Some(reason) = remote_control_refusal(&request, cx.global::<Preferences>()) {
+            let _ = commands.reply_perform(request.call_id, Err(("refused", reason)));
+            return;
+        }
         let current_session = self
             .connection
             .session
@@ -61,6 +65,20 @@ impl WorkspaceUi {
             let _ = commands.reply_perform(done.call_id, Ok(Value::Null));
         }
     }
+}
+
+fn remote_control_refusal(request: &PerformRequest, prefs: &Preferences) -> Option<&'static str> {
+    use crate::settings::options::general::REMOTE_CONTROL;
+    if !prefs.flag(REMOTE_CONTROL) {
+        return Some("Remote Control is disabled in General settings");
+    }
+    let action = request.action.as_str();
+    if action == REMOTE_CONTROL
+        || (action == "client.settings.set" && request.args["values"].get(REMOTE_CONTROL).is_some())
+    {
+        return Some("Change this preference in General settings");
+    }
+    None
 }
 
 /// Rex supplies the requesting principal. The displayed client name, requested
@@ -170,6 +188,23 @@ mod tests {
                 principal: json!({"kind":"peer","transport":"unix","uid":1000}),
             },
         }
+    }
+
+    #[test]
+    fn remote_control_precedes_url_and_settings_dispatch() {
+        use crate::settings::options::general::REMOTE_CONTROL;
+        let mut prefs = Preferences::default();
+        let url = requested("client.url.open");
+        assert!(remote_control_refusal(&url, &prefs).is_none());
+        let mut bulk = requested("client.settings.set");
+        bulk.args = json!({"values":{(REMOTE_CONTROL):false}});
+        assert!(remote_control_refusal(&bulk, &prefs).is_some());
+        assert!(remote_control_refusal(&requested(REMOTE_CONTROL), &prefs).is_some());
+        prefs
+            .options
+            .insert(REMOTE_CONTROL.to_owned(), json!(false));
+        assert!(remote_control_refusal(&url, &prefs).is_some());
+        assert!(remote_control_refusal(&requested("pane.split"), &prefs).is_some());
     }
 
     #[test]
