@@ -1,8 +1,8 @@
 //! Read-only file and web previews for links on the visible terminal screen.
 use crate::{
     auxiliary,
-    config::preferences::Preferences,
-    settings::{Colors, list_action_button, options::desktop::LINKS},
+    config::preferences::{Change, Preferences},
+    settings::{Colors, list_action_button},
     workspace::forward_link::ForwardLink,
     workspace::forwards::Forwards,
     workspace::workspace_ui::{hint, line_icon, window_resize_handles},
@@ -175,19 +175,27 @@ pub(crate) fn open_link(uri: &str, window: &mut Window, cx: &mut App) {
         "http" | "https" => cx.open_url(url.as_str()),
         // Keep file handling scoped to the selected Rex host via Quick Look.
         "file" | "data" | "javascript" | "blob" => (),
-        _ => match cx.global::<Preferences>().text(LINKS) {
+        _ => match cx.global::<Preferences>().app_link_policy(&url) {
             "always" => cx.open_url(url.as_str()),
             "ask" => {
                 let answer = window.prompt(
                     PromptLevel::Info,
                     "Open this link in another app?",
                     Some(url.as_str()),
-                    &["Cancel", "Open"],
+                    &["Cancel", "Open", "Always Open"],
                     cx,
                 );
                 cx.spawn(async move |cx| {
-                    if answer.await == Ok(1) {
-                        let _ = cx.update(|cx| cx.open_url(url.as_str()));
+                    if let Ok(choice @ (1 | 2)) = answer.await {
+                        let _ = cx.update(|cx| {
+                            if choice == 2 {
+                                let _ = cx.global::<Preferences>().set(Change::TrustedLink {
+                                    url: url.to_string(),
+                                    allow: true,
+                                });
+                            }
+                            cx.open_url(url.as_str());
+                        });
                     }
                 })
                 .detach();

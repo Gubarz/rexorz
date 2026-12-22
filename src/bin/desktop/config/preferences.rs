@@ -141,6 +141,7 @@ pub(crate) struct Preferences {
     pub cursor_interval_ms: u64,
     pub keybind_preset: KeybindPreset,
     pub server_release_channel: Channel,
+    pub trusted_links: std::collections::BTreeSet<String>,
     pub remote_hosts: Vec<String>,
     pub host_order: Vec<String>,
     pub(crate) options: Map<String, Value>,
@@ -184,6 +185,7 @@ impl Default for Preferences {
             cursor_interval_ms: 500,
             keybind_preset: KeybindPreset::Default,
             server_release_channel: Channel::default(),
+            trusted_links: Default::default(),
             remote_hosts: Vec::new(),
             host_order: Vec::new(),
             options: Map::new(),
@@ -199,6 +201,7 @@ impl Default for Preferences {
 
 #[derive(Clone)]
 pub(crate) enum Change {
+    TrustedLink { url: String, allow: bool },
     RecentPath { host: String, path: String },
     ActivityGrouping(bool),
     SeenActivity(Vec<(String, String)>),
@@ -592,6 +595,13 @@ impl Preferences {
         .as_deref()
     }
 
+    pub(crate) fn app_link_policy(&self, url: &url::Url) -> &str {
+        match self.text(crate::settings::options::desktop::LINKS) {
+            "ask" if self.trusted_links.contains(url.as_str()) => "always",
+            policy => policy,
+        }
+    }
+
     pub fn set(&self, change: Change) -> Result<()> {
         self.queue_change(change, None)
     }
@@ -733,6 +743,15 @@ impl Preferences {
 
     fn apply(object: &mut Map<String, Value>, change: Change) -> Result<Self> {
         let (key, value) = match change {
+            Change::TrustedLink { url, allow } => {
+                let mut links = Self::decode(object)?.trusted_links;
+                if allow {
+                    links.insert(url);
+                } else {
+                    links.remove(&url);
+                }
+                ("trusted_links", serde_json::to_value(links)?)
+            }
             Change::RecentPath { host, path } => {
                 let mut recent = Self::decode(object)?.recent_paths;
                 let entries = recent.entry(host).or_default();
@@ -943,6 +962,34 @@ mod tests {
         assert_eq!(prefs.integer(UNDO_CLOSE_SECONDS), 17);
         prefs.set_at(&path, Change::Option(UNDO_CLOSE_ENABLED, true.into()))?;
         assert_eq!(Preferences::read_at(&path)?.undo_close_seconds(), 17);
+        Ok(())
+    }
+
+    #[test]
+    fn trusted_links_are_exact_revocable_and_respect_never() -> Result<()> {
+        use crate::settings::options::desktop::LINKS;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("preferences.json");
+        let url = url::Url::parse("example://project/file?line=1")?;
+        let trust = |allow| Change::TrustedLink {
+            url: url.to_string(),
+            allow,
+        };
+        let mut prefs = Preferences::default();
+        prefs.set_at(&path, trust(true))?;
+        prefs.set_at(&path, trust(true))?;
+        prefs = Preferences::read_at(&path)?;
+        assert_eq!(prefs.trusted_links.len(), 1);
+        assert_eq!(prefs.app_link_policy(&url), "always");
+        assert_eq!(
+            prefs.app_link_policy(&url::Url::parse("example://project/file?line=2")?),
+            "ask"
+        );
+        prefs.set_at(&path, Change::Option(LINKS, "never".into()))?;
+        assert_eq!(prefs.app_link_policy(&url), "never");
+        prefs.set_at(&path, trust(false))?;
+        prefs.set_at(&path, Change::Option(LINKS, "ask".into()))?;
+        assert_eq!(Preferences::read_at(&path)?.app_link_policy(&url), "ask");
         Ok(())
     }
 

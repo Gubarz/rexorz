@@ -1,8 +1,7 @@
 //! The client.url.open action used by rex open.
 use super::*;
 use crate::{
-    settings::options::desktop::LINKS, terminal::preview::Source,
-    workspace::forward_link::ForwardLink,
+    config::preferences::Change, terminal::preview::Source, workspace::forward_link::ForwardLink,
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{PromptLevel, Task};
@@ -94,7 +93,9 @@ impl WorkspaceUi {
         };
         let result = (|| -> Result<Task<Result<()>>> {
             let url = parse_url(args)?;
-            let confirm = confirm_open(&url, cx.global::<Preferences>().text(LINKS), trusted)?;
+            let policy = cx.global::<Preferences>().app_link_policy(&url);
+            let confirm = confirm_open(&url, policy, trusted)?;
+            let remember = trusted && policy == "ask";
             let callback = if local {
                 None
             } else {
@@ -129,14 +130,27 @@ impl WorkspaceUi {
                     PromptLevel::Info,
                     "Open this link in another app?",
                     Some(&message),
-                    &["Cancel", "Open"],
+                    if remember {
+                        &["Cancel", "Open", "Always Open"][..]
+                    } else {
+                        &["Cancel", "Open"][..]
+                    },
                     cx,
                 )
             });
             let forwards = self.connection.port_forwards.clone();
             Ok(window.spawn(cx, async move |cx| {
                 if let Some(answer) = answer {
-                    ensure!(answer.await == Ok(1), "Opening the link was cancelled");
+                    match answer.await {
+                        Ok(1) => (),
+                        Ok(2) if remember => cx.update(|_, cx| {
+                            cx.global::<Preferences>().set(Change::TrustedLink {
+                                url: url.to_string(),
+                                allow: true,
+                            })
+                        })??,
+                        _ => bail!("Opening the link was cancelled"),
+                    }
                 }
                 if let Some(source) = source {
                     if let Some(link) = forward {

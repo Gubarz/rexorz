@@ -1403,6 +1403,24 @@ impl Settings {
                     .child(Self::list_group(c).child(choose_font).child(font_size_row)),
             )
             .child(Self::section("Cursor").child(cursor))
+            .when(!prefs.trusted_links.is_empty(), |view| {
+                let mut links = Self::list_group(c);
+                for (i, url) in prefs.trusted_links.iter().enumerate() {
+                    let target = url.clone();
+                    let remove = list_action_button(format!("forget-link-{i}"), "Remove", c)
+                        .on_click(cx.listener(move |settings, _, _, cx| {
+                            settings.change(
+                                Change::TrustedLink {
+                                    url: target.clone(),
+                                    allow: false,
+                                },
+                                cx,
+                            );
+                        }));
+                    links = links.child(Self::value_row(url.clone(), remove));
+                }
+                view.child(Self::section("Trusted Links").child(links))
+            })
     }
 }
 
