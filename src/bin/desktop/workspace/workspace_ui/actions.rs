@@ -1019,6 +1019,16 @@ impl WorkspaceUi {
             && rex_api::endpoint::is_personal_server_socket(&self.connection.identity.socket)
     }
 
+    pub(crate) fn client_script_connection(
+        &self,
+        socket: &std::path::Path,
+    ) -> Option<WorkspaceCommands> {
+        if self.connection.identity.read_only || self.connection.identity.socket != socket {
+            return None;
+        }
+        self.connection.session.commands.clone()
+    }
+
     pub(crate) fn server_resume_state(&self, socket: &std::path::Path) -> Option<&WorkspaceState> {
         (self.connection.identity.socket == socket)
             .then_some(self.connection.session.state.as_deref())

@@ -1,3 +1,4 @@
+mod client_scripts;
 mod custom_actions;
 use crate::workspace::workspace_keys::keymap_request;
 use anyhow::{Context, Result};
@@ -60,6 +61,7 @@ impl Drop for Delivery {
 
 enum Command {
     SetClientLabel(String),
+    SetClientScripts(Vec<(String, String)>, oneshot::Sender<Result<()>>),
     SetUndoCloseSeconds(u64),
     Action(
         WorkspaceAction,
@@ -117,6 +119,7 @@ pub struct WorkspaceCommands(
     rex_api::connection::TerminalClipboardEvents,
     Arc<AtomicU64>,
     Arc<tokio::sync::Notify>,
+    watch::Receiver<String>,
 );
 
 impl WorkspaceCommands {
@@ -423,6 +426,7 @@ async fn maintain(
 ) {
     const MIN_RETRY: Duration = Duration::from_millis(250);
     let mut retry = MIN_RETRY;
+    let mut client_scripts = client_scripts::Registration::default();
     let mut connected_before = false;
     let mut last_error = None;
     let mut start_error = None;
@@ -479,6 +483,7 @@ async fn maintain(
                         updates,
                         stopping.clone(),
                         (peer, &launch, &socket),
+                        &mut client_scripts,
                     )
                     .await
                 };
@@ -683,7 +688,15 @@ async fn follow_workspace(
         &WorkspaceLaunch,
         &std::path::Path,
     ),
+    client_scripts: &mut client_scripts::Registration,
 ) -> Result<()> {
+    if let Err(error) = client_scripts.restore(workspace).await {
+        let _ = updates
+            .send(WorkspaceUpdate::Error(format!(
+                "Could not reload client scripts. {error:#}"
+            )))
+            .await;
+    }
     // A sender belongs to one handshake. Dropping this receiver on transport loss
     // discards old mutations, including ones arriving while the UI still shows an old frame.
     let (commands, mut actions) = mpsc::unbounded_channel();
@@ -760,6 +773,7 @@ async fn follow_workspace(
                 workspace.clipboard_events(),
                 Arc::new(AtomicU64::new(1)),
                 first_snapshot.clone(),
+                client_scripts.status.subscribe(),
             ),
         })
         .await
@@ -931,6 +945,18 @@ async fn follow_workspace(
                         let outcome = workspace.release_terminal(&session, &block).await;
                         report_action(outcome, None, &performed, updates).await?;
                         false
+                    }
+                    Command::SetClientScripts(files, reply) => {
+                        if read_only || draining {
+                            let _ = reply.send(Err(anyhow::anyhow!(
+                                "The connection is read-only or closing"
+                            )));
+                            continue;
+                        }
+                        let result = client_scripts.replace(workspace, files).await;
+                        let changed = result.is_ok();
+                        let _ = reply.send(result);
+                        changed
                     }
                     Command::SetClientLabel(label) => {
                         let result = workspace.set_client_label(&label).await;
