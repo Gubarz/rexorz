@@ -48,6 +48,7 @@ pub struct Workspace {
     pub(super) split_ratio_overridden: bool,
     client_actions: Vec<(String, Value)>,
     requested_ownership: HashSet<String>,
+    focused_terminal: Option<String>,
     undo_close_seconds: u64,
     undo_attachments: HashMap<String, HashMap<String, Instant>>,
     history_walk: Option<Walk>,
@@ -93,6 +94,7 @@ impl Workspace {
             split_ratio_overridden: false,
             client_actions: Vec::new(),
             requested_ownership: HashSet::new(),
+            focused_terminal: None,
             undo_close_seconds: DEFAULT_UNDO_CLOSE_SECS,
             undo_attachments: HashMap::new(),
             history_walk: None,
@@ -390,6 +392,13 @@ impl Workspace {
         input: Input,
     ) -> Result<(&'static str, Value)> {
         self.check_terminal(session, block)?;
+        if let Input::Focus(focused) = input {
+            if focused {
+                self.focused_terminal = Some(block.to_owned());
+            } else if self.focused_terminal.as_deref() == Some(block) {
+                self.focused_terminal = None;
+            }
+        }
         if matches!(
             input,
             Input::Key(_)
@@ -685,6 +694,16 @@ impl Workspace {
         if let Some(old) = self.state.view.replace(view)
             && old.session_id != id
         {
+            // Rex remembers focus across detaches and suppresses repeated focus-in events.
+            if let Some(block) = self.focused_terminal.take() {
+                let (method, payload) =
+                    Input::Focus(false).into_request(&old.session_id, &block)?;
+                if let Err(error) = self.rpc(method, payload).await
+                    && error.rejection().is_none()
+                {
+                    return Err(error);
+                }
+            }
             self.release_session(&old.session_id).await?;
             self.requested_ownership.clear();
         }
