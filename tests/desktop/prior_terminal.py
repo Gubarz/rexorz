@@ -77,10 +77,10 @@ os.write(1, ('\\x1b[?2004h\\x1b[2J\\x1b[3J\\x1b[H'+'\\r\\n'.join(lines)).encode(
     w.until("keyboard page down restores shell tail", lambda: visible(last))
     w.passed("client.scroll.page_up", "client.scroll.page_down")
 
-    w.key("Control_L", "Home")
-    w.until("Ctrl+Home scrolls to the oldest row", lambda: visible(first))
-    w.key("Control_L", "End")
-    w.until("Ctrl+End returns to live output", lambda: visible(last))
+    w.key("Control_L", "Shift_L", "Home")
+    w.until("Ctrl+Shift+Home scrolls to the oldest row", lambda: visible(first))
+    w.key("Control_L", "Shift_L", "End")
+    w.until("Ctrl+Shift+End returns to live output", lambda: visible(last))
     w.action("client.scroll.lines", count=-1)
     w.until("scroll back one line", lambda: not visible(last))
     w.action("client.scroll.lines", count=1)
@@ -246,6 +246,12 @@ os.write(1, ('\\x1b[?2004h\\x1b[2J\\x1b[3J\\x1b[H'+'\\r\\n'.join(lines)).encode(
     )
     w.action("client.config.reload")
     time.sleep(0.15)
+    w.key("Control_L", "Home")
+    w.key("Control_L", "End")
+    w.until(
+        "Ctrl+Home and Ctrl+End reach the terminal",
+        lambda: received.read_bytes().endswith(b"\x1b[1;5H\x1b[1;5F"),
+    )
     base = len(received.read_bytes())
     for keys in [
         ("Control_L", "t"),
