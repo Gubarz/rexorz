@@ -320,7 +320,7 @@ def terminal_options(w):
     received = raw_terminal(
         w,
         """
-rows=['\\x1b[48;2;128;80;64m'+' '*40+'\\x1b[0m',
+rows=['\\x1b[48;2;128;80;64m'+'X '*20+'\\x1b[0m',
       '\\x1b[38;2;115;60;168m'+'█'*40+'\\x1b[0m',
       '\\x1b[48;2;48;48;48m\\x1b[38;2;55;55;55m'+'█'*40+'\\x1b[0m',
       '\\x1b[1;3m'+'Sample bold italic fi ffi ==> αβγ Ω'*2+'\\x1b[0m',
@@ -356,6 +356,21 @@ os.write(1,('\\x1b[2J\\x1b[3J\\x1b[H'+'\\r\\n'.join(rows)).encode())
         "custom clipboard selection colors drawn",
         lambda: visible((21, 108, 146)) and visible((252, 150, 52)),
     )
+    for keep_fg, keep_bg in [
+        (True, False),
+        (False, True),
+        (True, True),
+        (False, False),
+    ]:
+        set_value("selection.keep_cell_foreground", keep_fg)
+        set_value("selection.keep_cell_background", keep_bg)
+        w.until(
+            f"selected cell colors foreground={keep_fg} background={keep_bg}",
+            lambda keep_fg=keep_fg, keep_bg=keep_bg: visible(fg) == keep_fg
+            and visible(bg) == keep_bg
+            and visible((21, 108, 146)) != keep_bg
+            and visible((252, 150, 52)) != keep_fg,
+        )
     original = color_mask(w, (21, 108, 146)).tobytes()
     set_value("selection.corners", True)
     w.until(

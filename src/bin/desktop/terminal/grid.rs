@@ -228,8 +228,8 @@ struct RowShapes {
 #[derive(Clone, Debug)]
 pub(crate) struct RenderConfig {
     face_overrides: [Option<(gpui::FontWeight, gpui::FontStyle)>; 3],
-    selection_bg: Option<u32>,
-    selection_fg: Option<u32>,
+    selection_bg: settings::SelectionColor,
+    selection_fg: settings::SelectionColor,
     bold_bright_light: bool,
     bold_bright_dark: bool,
     cursor_thickness: f32,
@@ -252,13 +252,19 @@ pub(crate) struct RenderConfig {
 
 impl RenderConfig {
     pub(crate) fn read(prefs: &Preferences) -> Self {
-        let override_color =
-            |key| u32::from_str_radix(prefs.text(key).trim_start_matches('#'), 16).ok();
         let prefer_palette = prefs.flag(settings::PALETTE);
         let weight = prefs.text(settings::BOLD_ITALIC);
         Self {
-            selection_bg: override_color(settings::SELECTION_BG),
-            selection_fg: override_color(settings::SELECTION_FG),
+            selection_bg: settings::SelectionColor::read(
+                prefs,
+                settings::KEEP_CELL_BG,
+                settings::SELECTION_BG,
+            ),
+            selection_fg: settings::SelectionColor::read(
+                prefs,
+                settings::KEEP_CELL_FG,
+                settings::SELECTION_FG,
+            ),
             face_overrides: [
                 settings::FONT_BOLD,
                 settings::FONT_ITALIC,
@@ -1279,7 +1285,7 @@ impl GridFrame {
             overlay.config.bold_bright_light
         };
         let using_local_theme = self.background == overlay.theme.background_color();
-        let (mut selection_bg, mut selection_fg) = if using_local_theme {
+        let (selection_bg, selection_fg) = if using_local_theme {
             overlay.theme.selection()
         } else {
             (self.foreground, self.background)
@@ -1298,8 +1304,8 @@ impl GridFrame {
             ref padding_color,
             ..
         } = *overlay.config;
-        selection_bg = overlay.config.selection_bg.unwrap_or(selection_bg);
-        selection_fg = overlay.config.selection_fg.unwrap_or(selection_fg);
+        let selection_bg = overlay.config.selection_bg.override_for(selection_bg);
+        let selection_fg = overlay.config.selection_fg.override_for(selection_fg);
         let device = |color| {
             if display_p3 {
                 colors::p3_to_srgb(color)
@@ -1350,8 +1356,8 @@ impl GridFrame {
             let mut faces = [None, None, None, None];
             let has_find = !self.find.visible.is_empty() || self.find.selected.is_some();
             let device_cursor_color = device(self.cursor_color);
-            let device_selection_bg = device(selection_bg);
-            let device_selection_fg = device(selection_fg);
+            let device_selection_bg = selection_bg.map(device);
+            let device_selection_fg = selection_fg.map(device);
             let block_cursor = self
                 .cursor
                 .filter(|_| cursor_visible && cursor_style == CursorVisualStyle::Block);
@@ -1466,12 +1472,12 @@ impl GridFrame {
                                     let distance =
                                         (col as f32 / f32::from(self.cols.max(1)) - progress).abs();
                                     device(colors::blend(
-                                        selection_bg,
-                                        selection_fg,
+                                        selection_bg.unwrap_or(raw_bg),
+                                        selection_fg.unwrap_or(row.cells[col].style.foreground),
                                         (1. - distance * 4.).clamp(0., 1.) * 0.55,
                                     ))
                                 } else {
-                                    device_selection_bg
+                                    device_selection_bg.unwrap_or(bg)
                                 };
                             } else if has_find && let Some(found) = self.find.color_at(p) {
                                 cell_alpha = 255;
@@ -1640,8 +1646,8 @@ impl GridFrame {
                             let mut style = resolve_base(raw);
                             if entry.selected_at(p, selection) {
                                 style.selected = true;
-                                style.background = device_selection_bg;
-                                style.foreground = device_selection_fg;
+                                style.background = device_selection_bg.unwrap_or(style.background);
+                                style.foreground = device_selection_fg.unwrap_or(style.foreground);
                             } else if has_find && let Some(found) = self.find.color_at(p) {
                                 style.background = device(found);
                                 style.foreground = device(0x191919);
