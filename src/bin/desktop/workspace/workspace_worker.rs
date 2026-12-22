@@ -59,7 +59,14 @@ impl Drop for Delivery {
     }
 }
 
+type TargetReceipt = oneshot::Receiver<ApiResult<serde_json::Value>>;
+
 enum Command {
+    TargetLookup {
+        query: String,
+        resolve: bool,
+        reply: oneshot::Sender<ApiResult<TargetReceipt>>,
+    },
     SetClientLabel(String),
     SetClientScripts(Vec<(String, String)>, oneshot::Sender<Result<()>>),
     SetUndoCloseSeconds(u64),
@@ -262,6 +269,21 @@ impl WorkspaceCommands {
             .data
             .take()
             .ok_or_else(|| ApiError::Protocol("terminal stream already received".into()))
+    }
+
+    pub async fn lookup_target(
+        &self,
+        query: String,
+        resolve: bool,
+    ) -> ApiResult<serde_json::Value> {
+        let receipt = self
+            .request(|reply| Command::TargetLookup {
+                query,
+                resolve,
+                reply,
+            })
+            .await?;
+        receipt.await?
     }
 
     pub async fn check_control(&self) -> ApiResult<()> {
@@ -1151,6 +1173,16 @@ async fn follow_workspace(
                                     "pane no longer owns its data stream".into(),
                                 )));
                             }
+                        }
+                        false
+                    }
+                    Command::TargetLookup {
+                        query,
+                        resolve,
+                        reply,
+                    } => {
+                        if !reply.is_closed() {
+                            let _ = reply.send(workspace.begin_target_lookup(query, resolve));
                         }
                         false
                     }

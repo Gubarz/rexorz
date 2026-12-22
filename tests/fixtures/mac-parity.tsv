@@ -60,6 +60,7 @@ action	tab	-	client.tab.close_others	-	-	cstring	registered	layout	tests/desktop
 action	tab	-	client.tab.rename	-	-	cstring	registered	layout	tests/desktop/prior_actions.py
 action	tab	-	client.tab.next	-	-	bytes	registered	layout	tests/desktop/prior_actions.py
 action	tab	-	client.tab.previous	-	-	cstring	registered	layout	tests/desktop/prior_actions.py
+linux-action	app	-	rexorz.target.goto	-	-	n/a	registered	layout	src/bin/desktop/workspace/workspace_ui/picker/targets.rs
 action	tab	-	client.tab.goto	-	-	bytes	registered	layout	tests/desktop/workspace.py
 action	tab	-	client.tab.move	-	-	bytes	registered	layout	tests/desktop/layout_actions.py
 action	tab	-	client.tab.move.backward	-	-	cstring	registered	layout	tests/desktop/layout_actions.py

@@ -76,6 +76,7 @@ const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("session.new", "New Session", &["shift+cmd+n"]),
     ("session.switch", "Change Session…", &["cmd+k"]),
     ("session.select", "Go to Session", &[]),
+    ("rexorz.target.goto", "Go to Rex Target…", &[]),
     ("session.next", "Next Session", &[]),
     ("session.previous", "Previous Session", &[]),
     ("session.back", "Go Back One Session", &[]),
