@@ -327,13 +327,18 @@ def check_render_options(
         # Fading an inactive window also affects the selected pane.
         set_(interface, "active_panes.fade", "both")
         window = x.get_input_focus().focus
+        focused_chrome = before(chrome)
         x.screen().root.set_input_focus(X.RevertToParent, X.CurrentTime)
         x.sync()
+        until("inactive toolbar dims", lambda: different(focused_chrome, chrome))
         options(
             interface + "active_panes.inactive_window", False, True, (470, 87, 890, 290)
         )
         window.set_input_focus(X.RevertToParent, X.CurrentTime)
         x.sync()
+        until(
+            "toolbar contrast restored", lambda: not different(focused_chrome, chrome)
+        )
         set_(interface, "active_panes.fade", "off")
 
         # Two identical opaque patches should look the same even when one covers an old tile.

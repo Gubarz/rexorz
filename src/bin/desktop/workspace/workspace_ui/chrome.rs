@@ -8,6 +8,7 @@ use rex_client::terminal::TerminalProgress;
 use std::sync::{Arc, OnceLock};
 
 pub(super) const TOOLBAR_SIZE: f32 = 42.;
+const INACTIVE_CHROME_OPACITY: f32 = 0.72;
 pub(super) const TAB_HEIGHT: f32 = 29.;
 pub(super) const ACTION_WIDTH: f32 = 24.;
 pub(super) const ACTION_HEIGHT: f32 = 25.;
@@ -531,6 +532,9 @@ impl WorkspaceUi {
             .flex()
             .items_center()
             .when(vertical, |s| s.flex_col().w_full().flex_shrink_0())
+            .when(vertical && !c.active_window, |s| {
+                s.opacity(INACTIVE_CHROME_OPACITY)
+            })
             .when(!vertical, |s| {
                 s.overflow_x_scroll()
                     .track_scroll(&self.appearance.tab_scroll)
@@ -835,7 +839,8 @@ impl WorkspaceUi {
             .map(|v| label(&v.label, "Session"))
             .unwrap_or_else(|| "Sessions".into());
         let prefs = cx.global::<Preferences>();
-        let top = prefs.toolbar_layout == ToolbarLayout::Top;
+        let toolbar_layout = prefs.toolbar_layout;
+        let top = toolbar_layout == ToolbarLayout::Top;
         let tabs_fill = !self.sidebar && prefs.flag(opt::FILL);
         if !self.sidebar
             && let Some(view) = view
@@ -855,23 +860,11 @@ impl WorkspaceUi {
             self.appearance.last_tab_in_strip = Some(tab.window_id.clone());
         }
         let selector_bounds = self.appearance.session_selector_bounds.clone();
-        let corner_radius = window_corner_radius(window);
-        div()
-            .map(|toolbar| match prefs.toolbar_layout {
-                ToolbarLayout::Top => toolbar.rounded_t(corner_radius),
-                ToolbarLayout::Bottom => toolbar.rounded_b(corner_radius),
-                ToolbarLayout::Left => toolbar.rounded_l(corner_radius),
-                ToolbarLayout::Right => toolbar.rounded_r(corner_radius),
-            })
-            .bg(gpui::rgba(
-                (c.background << 8) | u32::from(c.background_alpha),
-            ))
-            .when(self.sidebar, |s| {
-                s.flex_col().w(px(TOOLBAR_SIZE)).h_full().py(px(7.))
-            })
-            .when(!self.sidebar, |s| {
-                s.h(px(TOOLBAR_SIZE)).px(px(6.)).pt(px(3.))
-            })
+        let controls = div()
+            .size_full()
+            .when(!c.active_window, |s| s.opacity(INACTIVE_CHROME_OPACITY))
+            .when(self.sidebar, |s| s.flex_col().py(px(7.)))
+            .when(!self.sidebar, |s| s.px(px(6.)).pt(px(3.)))
             .gap(px(8.))
             .flex_shrink_0()
             .flex()
@@ -971,7 +964,22 @@ impl WorkspaceUi {
                 matches!(window.window_decorations(), Decorations::Client { .. })
                     && !window.is_fullscreen(),
                 |s| s.child(window_control_stack(window, c.text, c.hover, self.sidebar)),
-            )
+            );
+        let corner_radius = window_corner_radius(window);
+        div()
+            .map(|toolbar| match toolbar_layout {
+                ToolbarLayout::Top => toolbar.rounded_t(corner_radius),
+                ToolbarLayout::Bottom => toolbar.rounded_b(corner_radius),
+                ToolbarLayout::Left => toolbar.rounded_l(corner_radius),
+                ToolbarLayout::Right => toolbar.rounded_r(corner_radius),
+            })
+            .bg(gpui::rgba(
+                (c.background << 8) | u32::from(c.background_alpha),
+            ))
+            .flex_shrink_0()
+            .when(self.sidebar, |s| s.w(px(TOOLBAR_SIZE)).h_full())
+            .when(!self.sidebar, |s| s.w_full().h(px(TOOLBAR_SIZE)))
+            .child(controls)
             .into_any_element()
     }
 
