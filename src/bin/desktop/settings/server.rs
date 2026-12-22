@@ -317,6 +317,32 @@ impl Settings {
         self.server_request(None, cx);
     }
 
+    fn restart_plugin(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.server.task.is_some() || !self.server.target.writable {
+            return;
+        }
+        self.error = None;
+        let socket = self.server.target.socket.clone();
+        let work = cx.background_spawn(async move {
+            crate::workspace::workspace_ui::run_file_task(rex_api::server::restart_plugin(
+                &socket, &name,
+            ))
+            .with_context(|| format!("Could not restart {name}"))
+        });
+        self.server.task = Some(cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.server.task = None;
+                match result {
+                    Ok(()) => view.refresh_server(cx),
+                    Err(error) => view.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn server_request(&mut self, action: Option<TailscaleAction>, cx: &mut Context<Self>) {
         if self.server.task.is_some() || action.is_some() && !self.server.target.writable {
             return;
@@ -704,6 +730,37 @@ impl Settings {
             rows = rows.child(div().p(px(14.)).child("Enter origins separated by commas. Changes apply the next time Rexorz starts this server. System services use their own launch options."));
             panel = panel.child(Self::section("Web Access").child(rows));
         }
+        if !status.plugins.is_empty() {
+            let mut section = Self::section("Server Block Plugins");
+            for (i, plugin) in status.plugins.iter().enumerate() {
+                let state = match &plugin.availability {
+                    None => "Running",
+                    Some(a) if a.state == "starting" => "Starting…",
+                    Some(_) => "Unavailable",
+                };
+                let mut rows = Self::list_group(c)
+                    .child(Self::value_row(plugin.name.clone(), Self::muted(state, c)))
+                    .child(
+                        div()
+                            .px(px(14.))
+                            .pb(px(12.))
+                            .text_color(rgb(c.muted))
+                            .child(plugin_details(plugin)),
+                    );
+                if writable {
+                    let name = plugin.name.clone();
+                    rows = rows.child(Self::list_button(
+                        format!("restart-plugin-{i}"),
+                        format!("Restart {name}"),
+                        c,
+                        cx,
+                        move |view, cx| view.restart_plugin(name.clone(), cx),
+                    ));
+                }
+                section = section.child(rows);
+            }
+            panel = panel.child(section);
+        }
         if !status.network_plugins.is_empty() {
             let mut rows = Self::list_group(c);
             for (i, plugin) in status.network_plugins.iter().enumerate() {
@@ -945,4 +1002,42 @@ impl Settings {
             .text_color(rgb(c.muted))
             .child(value.to_owned())
     }
+}
+
+fn plugin_details(plugin: &rex_api::server::ServerPlugin) -> String {
+    let mut runtime = Vec::new();
+    if let Some(version) = &plugin.version {
+        runtime.push(format!("Version {version}"));
+    }
+    if let Some(pid) = plugin.pid {
+        runtime.push(format!("PID {pid}"));
+    }
+    runtime.push(format!("Restarts: {}", plugin.restarts));
+    if plugin.update_pending {
+        runtime.push("Update pending restart".into());
+    }
+    let mut lines = vec![runtime.join(" · ")];
+    if let Some(creators) = &plugin.creators
+        && !creators.is_empty()
+    {
+        lines.push(format!("Creators: {}", creators.join(", ")));
+    }
+    if let Some(a) = &plugin.availability {
+        lines.push(a.message.as_ref().unwrap_or(&a.reason).clone());
+        if let Some(at) = &a.retry_at {
+            lines.push(format!("Next retry: {at}"));
+        }
+    }
+    if let Some(error) = &plugin.last_error {
+        let when = error
+            .at
+            .as_ref()
+            .map(|at| format!(" ({at})"))
+            .unwrap_or_default();
+        lines.push(format!("Last error{when}: {}", error.message));
+        if let Some(message) = &error.plugin_message {
+            lines.push(format!("Plugin: {message}"));
+        }
+    }
+    lines.join("\n")
 }
