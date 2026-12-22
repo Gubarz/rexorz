@@ -721,22 +721,22 @@ impl WorkspaceUi {
         host: &HostConnection,
         tab: &WorkspaceWindow,
         c: Chrome,
-        vertical: bool,
         cx: &App,
-    ) -> Option<gpui::AnyElement> {
+    ) -> Option<(gpui::AnyElement, Option<gpui::AnyElement>)> {
         let prefs = cx.global::<Preferences>();
         if prefs.muted_tabs.contains(&tab.window_id) {
-            return Some(
+            return Some((
                 div()
                     .flex_shrink_0()
                     .text_size(px(11.))
                     .text_color(rgb(c.muted))
                     .child("Muted")
                     .into_any_element(),
-            );
+                None,
+            ));
         }
         if host.activity.manual_unread.contains(&tab.window_id) {
-            return Some(activity_dot(c.text, None));
+            return Some((activity_dot(c.text, None), None));
         }
         if !prefs.flag(opt::TABS) {
             return None;
@@ -753,7 +753,7 @@ impl WorkspaceUi {
             })
             .min_by_key(|r| priority(&r.state))?;
         let color = status_color(&record.state, c);
-        Some(tab_activity_badge(color, record, prefs, vertical))
+        Some(tab_activity_badge(color, record, prefs))
     }
 
     pub(super) fn update_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1702,8 +1702,7 @@ fn tab_activity_badge(
     color: u32,
     record: &ProgramStatus,
     prefs: &Preferences,
-    vertical: bool,
-) -> gpui::AnyElement {
+) -> (gpui::AnyElement, Option<gpui::AnyElement>) {
     use gpui::{Animation, AnimationExt};
 
     let dot = div()
@@ -1723,39 +1722,58 @@ fn tab_activity_badge(
     } else {
         dot.into_any_element()
     };
-    let compact = vertical && prefs.sidebar_width < 224;
-    let row = div()
-        .flex()
-        .flex_shrink_0()
-        .when(vertical, |row| {
-            row.flex_row_reverse().min_w(px(ACTIVITY_DOT_SIZE))
-        })
-        .items_center()
-        .gap(px(4.))
-        .child(dot);
-    row.when(!compact && attention && !record.msg.is_empty(), |row| {
-        let text = div().relative().child(record.msg.clone());
-        let text = if motion {
-            text.with_animation(
-                "tab-activity-message",
-                Animation::new(Duration::from_millis(520)),
-                |text, value| text.left(px(12. * (1. - value))),
-            )
-            .into_any_element()
+    let message = record.msg.trim();
+    let message = (attention && !message.is_empty()).then(|| {
+        let text = if message.contains(['\n', '\r']) {
+            gpui::SharedString::from(message.replace(['\n', '\r'], " "))
         } else {
-            text.into_any_element()
+            gpui::SharedString::new(message)
         };
-        row.child(
-            div()
-                .max_w(px(112.))
+        if !motion {
+            return div()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_size(px(11.))
-                .child(text),
+                .flex_grow()
+                .truncate()
+                .text_size(px(12.))
+                .child(text)
+                .into_any_element();
+        }
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                if window.content_mask().bounds.intersect(&bounds).is_empty() {
+                    return;
+                }
+                let run = window.text_style().to_run(text.len());
+                let line = window
+                    .text_system()
+                    .shape_line(text.clone(), px(12.), &[run], None);
+                let overflow = f32::from(line.width - bounds.size.width);
+                let mut origin = bounds.origin;
+                if overflow > 0. {
+                    let elapsed = window.with_global_id(text.clone().into(), |id, window| {
+                        window.with_element_state(id, |since: Option<std::time::Instant>, _| {
+                            let start = since.unwrap_or_else(std::time::Instant::now);
+                            (start.elapsed().as_secs_f32(), start)
+                        })
+                    });
+                    let travel = overflow / 40.;
+                    let phase = elapsed % (2. * (travel + 1.));
+                    origin.x -=
+                        px(40. * (travel + 0.5 - (phase - travel - 1.5).abs()).clamp(0., travel));
+                    super::appearance::request_frame(window, "tab-message");
+                }
+                window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                    let _ = line.paint(origin, bounds.size.height, window, cx);
+                });
+            },
         )
-    })
-    .into_any_element()
+        .flex_1()
+        .min_w_0()
+        .h(px(18.))
+        .into_any_element()
+    });
+    (dot, message)
 }
 
 fn play_sound(state: &str, volume: i64) {

@@ -1,4 +1,4 @@
-"""Check that sidebar tab titles leave activity messages readable."""
+"""Check sidebar activity messages, title restoration and previews."""
 
 import base64
 import json
@@ -24,7 +24,7 @@ def prepare_tab_status(directory):
                 "sidebar_visible": True,
                 "sidebar_width": 480,
                 "options": {
-                    "client.setting.interface.animation.style": "off",
+                    "client.setting.interface.animation.style": "natural",
                     "client.setting.notifications.activity.system_notifications": False,
                 },
             }
@@ -49,20 +49,30 @@ def check_tab_status(rex, session, view, display, until, titled_window, dismiss_
             focus=False,
         )
     call("session.set_window_label", window_id=tab, label="Short title")
-    message = "Input needs response"
-    encoded = base64.b64encode(message.encode()).decode()
-    code = f"\\033]7501;state=blocked:msg={encoded}\\007"
-    rex("send", "-s", session, "-b", block, f"printf {shlex.quote(code)}; sleep 0.5\n")
-    until(
-        "blocked program status",
-        lambda: any(
-            record.get("msg") == message
-            for record in call(
-                "com.superlogical.terminal.program_status", block_id=block, args={}
-            )["records"]
-            or []
-        ),
-    )
+
+    def report(state, message):
+        encoded = base64.b64encode(message.encode()).decode()
+        code = f"\\033]7501;state={state}:msg={encoded}\\007"
+        rex(
+            "send",
+            "-s",
+            session,
+            "-b",
+            block,
+            f"printf {shlex.quote(code)}; sleep 0.5\n",
+        )
+        until(
+            f"{state} program status",
+            lambda: any(
+                record.get("msg") == message and record.get("state") == state
+                for record in call(
+                    "com.superlogical.terminal.program_status", block_id=block, args={}
+                )["records"]
+                or []
+            ),
+        )
+
+    report("blocked", "Input needs response")
     artifact = Path(os.environ.get("REX_DESKTOP_ARTIFACTS", "/tmp/rexorz-tab-status"))
     artifact.mkdir(parents=True, exist_ok=True)
     screenshot = artifact / "tab-status.png"
@@ -115,19 +125,14 @@ def check_tab_status(rex, session, view, display, until, titled_window, dismiss_
         print(f"PASS aligned session/tab status dots at {width}px: {centers}")
 
     try:
-        until("sidebar activity message beside a short title", readable)
+        until("sidebar activity message replaces a short title", readable)
         call(
             "session.set_window_label",
             window_id=tab,
             label="rex-client · " * 8 + "long window title",
         )
-        until(
-            "long sidebar title painted",
-            lambda: any(
-                "rex" in text for text, _, _ in words((0, 44, width, 250), psm=11)
-            ),
-        )
-        until("complete sidebar activity message beside a long title", readable)
+        until("complete sidebar activity message over a long title", readable)
+        assert not any("rex-client" in text for text, _, _ in seen)
         aligned_status_dots()
         print("PASS sidebar Input needs response with a long title at 480px")
         xtest.fake_input(display, X.MotionNotify, x=484, y=180)
@@ -151,6 +156,21 @@ def check_tab_status(rex, session, view, display, until, titled_window, dismiss_
         print(f"Tab status probe: {screenshot}")
 
     call("session.set_window_label", window_id=tab, label="Anchor")
+
+    def sidebar_text():
+        return "".join(text for text, _, _ in words((0, 44, width, 250), psm=11))
+
+    report("error", "Failure while trying to open the document in Orchard")
+    until("error message replaces tab title", lambda: "failure" in sidebar_text())
+    assert "anchor" not in sidebar_text()
+    until(
+        "end of long error message scrolls into view",
+        lambda: "orchard" in sidebar_text(),
+    )
+    report("done", "Finished")
+    until("title restored on completion", lambda: "anchor" in sidebar_text())
+    print("PASS long error scrolls and completion restores tab title")
+
     script = (
         'mkdir -p "$HOME/Orchard" && cd "$HOME/Orchard" && '
         r"""printf '\033]7;file://localhost%s\007' "$PWD"; """

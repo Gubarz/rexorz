@@ -585,7 +585,10 @@ impl WorkspaceUi {
                     None => gpui::StyledText::new(title.clone()),
                 };
                 let progress = Self::tab_progress(host, tab, cx);
-                let activity = Self::tab_activity_label(host, tab, c, vertical, cx).or_else(|| {
+                let (activity, message) = Self::tab_activity_label(host, tab, c, cx)
+                    .map(|(dot, msg)| (Some(dot), msg))
+                    .unwrap_or_default();
+                let activity = activity.or_else(|| {
                     reserve_status.then(|| {
                         div()
                             .size(px(super::activity::ACTIVITY_DOT_SIZE))
@@ -598,7 +601,9 @@ impl WorkspaceUi {
                         .id(gpui::SharedString::from(id.clone()))
                         .h(px(TAB_HEIGHT))
                         .flex_shrink_0()
-                        .when(!vertical && !fill, |s| s.max_w(px(232.)))
+                        .when(!vertical && !fill, |s| {
+                            s.max_w(px(232.)).when(message.is_some(), |s| s.w(px(232.)))
+                        })
                         .when(fill, |s| s.flex_1().min_w_0())
                         .when(fill && can_close, |s| s.min_w(px(112.)))
                         .px(px(11.))
@@ -650,14 +655,15 @@ impl WorkspaceUi {
                             )
                         })
                         .children(tab_icons(tab, state, c, &icons, selected, cx))
-                        .child(
+                        .child(message.unwrap_or_else(|| {
                             div()
                                 .min_w_0()
                                 .when(vertical || fill, |s| s.flex_grow())
                                 .truncate()
                                 .text_size(px(text_size))
-                                .child(tab_text),
-                        )
+                                .child(tab_text)
+                                .into_any_element()
+                        }))
                         .children(activity)
                         .map(|pill| {
                             if current_host
