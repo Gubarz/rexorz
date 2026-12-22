@@ -1,6 +1,6 @@
 //! Commands that create, forward to, pair with or restart the selected host.
 use super::*;
-use crate::workspace::hosts::{RemoteHosts, ssh_agent};
+use crate::workspace::hosts::{RemoteHosts, connect_workspace_endpoint, ssh_agent, try_endpoints};
 use anyhow::{Context as _, Result, anyhow};
 use rex_api::{prompt::PerformRequest, workspace::LayoutAction};
 use rex_client::remote::{hosts::SavedHost, operations};
@@ -302,24 +302,10 @@ impl WorkspaceUi {
                 connection
             } else {
                 let agent = ssh_agent(&preferences);
-                let mut error = anyhow!("No supported endpoint is configured for {label}");
-                for address in candidates {
-                    match crate::workspace::hosts::connect_workspace_endpoint(
-                        &address,
-                        &agent,
-                        progress.clone(),
-                    ) {
-                        Ok(connected) => {
-                            tunnel = Some(connected);
-                            break;
-                        }
-                        Err(failure) if !rex_client::remote::hosts::is_web_address(&address) => {
-                            return Err(failure);
-                        }
-                        Err(failure) => error = failure,
-                    }
-                }
-                let connected = tunnel.as_ref().ok_or(error)?;
+                let (connected, _) = try_endpoints(&label, candidates, |address| {
+                    connect_workspace_endpoint(address, &agent, progress.clone())
+                })?;
+                let connected = tunnel.insert(connected);
                 (
                     connected.socket().to_owned(),
                     connected.endpoint().to_owned(),
