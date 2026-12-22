@@ -6,9 +6,13 @@ pub(crate) fn summary(detail: &str) -> String {
         .lines()
         .rev()
         .find(|line| !line.trim().is_empty())
-        .unwrap_or(detail);
-    let mut text: String = line.trim().chars().take(180).collect();
-    if line.trim().chars().count() > 180 {
+        .unwrap_or(detail)
+        .trim();
+    if line.starts_with("ssh: connect to host ") && line.ends_with(": Connection refused") {
+        return "SSH connection refused. Check the port and that the SSH server is running.".into();
+    }
+    let mut text: String = line.chars().take(180).collect();
+    if line.chars().count() > 180 {
         text.push('…');
     }
     text
@@ -16,8 +20,9 @@ pub(crate) fn summary(detail: &str) -> String {
 
 pub(crate) fn render(id: &'static str, detail: &str, c: Chrome) -> AnyElement {
     let link = web_link(detail);
-    if link.is_none() && !detail.contains('\n') && detail.chars().count() <= 180 {
-        return div().child(detail.to_owned()).into_any_element();
+    let message = summary(detail);
+    if link.is_none() && message == detail {
+        return div().child(message).into_any_element();
     }
     let full = detail.to_owned();
     let copy = full.clone();
@@ -47,7 +52,7 @@ pub(crate) fn render(id: &'static str, detail: &str, c: Chrome) -> AnyElement {
                 .min_w_0()
                 .truncate()
                 .tooltip(move |_, cx| cx.new(|_| Details(full.clone())).into())
-                .child(summary(detail)),
+                .child(message),
         )
         .child(button("copy", "Copy Details").on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
@@ -90,6 +95,25 @@ impl Render for Details {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_refusal_keeps_the_approval_link_and_explains_what_to_check() {
+        let refusal = "ssh: connect to host lab port 2222: Connection refused";
+        let detail = format!("Approve at https://login.example.test/auth\n{refusal}");
+        assert_eq!(summary(&detail), summary(refusal));
+        assert_eq!(
+            summary(refusal),
+            "SSH connection refused. Check the port and that the SSH server is running."
+        );
+        assert_eq!(
+            web_link(&detail).unwrap().as_str(),
+            "https://login.example.test/auth"
+        );
+        assert_eq!(
+            summary("Database: Connection refused"),
+            "Database: Connection refused"
+        );
+    }
 
     #[test]
     fn approval_links_select_latest_web_address_and_exclude_other_schemes() {
