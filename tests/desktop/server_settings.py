@@ -25,7 +25,9 @@ def check_server_settings(
             (
                 (x, y)
                 for text, x, y in settings_words(settings, display)
-                if text == label and (x > 218) == (side == "content")
+                if text == label
+                and (x > 218) == (side == "content")
+                and (label != "apply" or x < 400)
             ),
             None,
         )
@@ -87,10 +89,6 @@ def check_server_settings(
                 key({"/": "slash", ".": "period"}.get(char, char))
         key("Return")
         until("control server editor applied", lambda: not word("apply", "content"))
-        if build["api_revision"] >= 32:
-            settings_click(
-                display, *until("Outbound Tailscale", lambda: seek("outbound", 4))
-            )
         settings_click(
             display, *until("Serve over Tailscale", lambda: seek("serve", 4))
         )
@@ -103,7 +101,8 @@ def check_server_settings(
         ]
         if build["api_revision"] >= 32:
             assert active["outbound"] is True, active
-            until("Settings shows the enabled server", lambda: word("https", "content"))
+            if build["api_revision"] >= 57:
+                until("Tailscale logout ready", lambda: seek("turn", 5))
             settings_click(
                 display, *until("Outbound Tailscale", lambda: seek("outbound", 5))
             )
@@ -111,12 +110,28 @@ def check_server_settings(
                 "outbound routing disabled",
                 lambda: not tailscale().get("outbound", False),
             )
-        settings_click(
-            display, *until("Serve over Tailscale", lambda: seek("serve", 4))
-        )
+        service = until("Serve over Tailscale", lambda: seek("serve", 4))
+        settings_click(display, *service)
         until(
             "Tailscale disabled by Settings", lambda: tailscale()["state"] == "disabled"
         )
+        if build["api_revision"] >= 57:
+            settings_click(
+                display,
+                *until("Serve over Tailscale", lambda: word("serve", "content")),
+            )
+            active = until(
+                "Tailscale enabled again",
+                lambda: value
+                if (value := tailscale())["state"] != "disabled"
+                else None,
+            )
+            assert not active.get("outbound", False), active
+            settings_click(
+                display,
+                *until("Sign Out and Turn Off Tailscale", lambda: seek("turn", 5)),
+            )
+            until("Tailscale signed out", lambda: tailscale()["state"] == "disabled")
     dismiss_window(settings)
     print(
         "PASS native Settings enabled and disabled Tailscale with a private custom control URL"

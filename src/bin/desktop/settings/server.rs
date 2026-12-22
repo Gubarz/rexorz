@@ -47,7 +47,7 @@ struct Setup {
     tags: Vec<String>,
     control_url: String,
     allow_members: Option<bool>,
-    outbound: bool,
+    outbound: Option<bool>,
 }
 
 pub(super) struct ServerSection {
@@ -407,6 +407,14 @@ impl Settings {
                             && status.supports_resume_rules();
                         let should_inspect_policy =
                             refresh && !local_policy && view.server.target.writable;
+                        if status.supports_tailscale_outbound()
+                            && !matches!(
+                                status.tailscale.state,
+                                TailscaleState::Disabled | TailscaleState::Unavailable
+                            )
+                        {
+                            view.server.setup.outbound = Some(status.tailscale.outbound);
+                        }
                         view.server.status = Some(status);
                         if let Some(build) = build {
                             view.server.build = build;
@@ -829,7 +837,7 @@ impl Settings {
         let outbound = status.supports_tailscale_outbound().then_some(if enabled {
             tail.outbound
         } else {
-            self.server.setup.outbound
+            self.server.setup.outbound.unwrap_or(true)
         });
         let service = Self::value_row("Serve over Tailscale", Self::switch(enabled, c));
         let limit = Self::value_row(
@@ -883,7 +891,7 @@ impl Settings {
                                 cx,
                             );
                         } else {
-                            view.server.setup.outbound = !outbound;
+                            view.server.setup.outbound = Some(!outbound);
                             cx.notify();
                         }
                     })
@@ -979,6 +987,15 @@ impl Settings {
                     |view, cx| view.server_request(Some(TailscaleAction::Login), cx),
                 ));
             }
+        }
+        if writable && enabled {
+            rows = rows.child(Self::list_button(
+                "logout-tailscale",
+                "Sign Out and Turn Off Tailscale",
+                c,
+                cx,
+                |view, cx| view.server_request(Some(TailscaleAction::Logout), cx),
+            ));
         }
         if let Some(error) = tail.error.as_deref() {
             rows = rows.child(div().p(px(14.)).child(error.to_owned()));
