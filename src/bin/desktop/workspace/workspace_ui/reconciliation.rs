@@ -17,6 +17,11 @@ pub(super) struct PanePlan<'a> {
 }
 
 impl PanePlan<'_> {
+    pub(super) fn remounts_focus(&self, focused: Option<&str>) -> bool {
+        // Reloading a plugin can replace its focus handle without changing its block ID.
+        self.mount.iter().any(|id| Some(id.as_str()) == focused)
+    }
+
     pub(super) fn action(&self, id: &str) -> PaneAction {
         self.existing
             .get(id)
@@ -75,6 +80,16 @@ mod tests {
 
     fn visible(ids: &[&str]) -> HashSet<String> {
         ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn plugin_reload_restores_focus_only_when_the_focused_pane_is_remounted() {
+        let shown = visible(&["shell", "plugin"]);
+        let live = HashSet::from(["shell", "plugin"]);
+        let plan = plan_panes(&shown, &live, [("shell", true)], &VecDeque::new());
+        assert!(plan.remounts_focus(Some("plugin")));
+        assert!(!plan.remounts_focus(Some("shell")));
+        assert!(!plan.remounts_focus(None));
     }
 
     #[test]
