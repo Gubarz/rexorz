@@ -73,13 +73,16 @@ impl CellMetrics {
         let height = (system.ascent(face, px(font_size)) + system.descent(face, px(font_size)))
             .ceil()
             .max(px((font_size * 4. / 3.).ceil()));
-        let adjust = |length: Pixels, key| {
-            (length + px(settings::adjustment(prefs.text(key), f32::from(length)).unwrap_or(0.)))
-                .max(px(1.))
-        };
+        let spacing =
+            settings::adjustment(prefs.text(settings::CHARACTER_SPACING), f32::from(width))
+                .unwrap_or(0.);
+        let extra = prefs
+            .value(settings::LINE_HEIGHT)
+            .as_f64()
+            .unwrap_or_default() as f32;
         Self {
-            width: adjust(width, settings::CHARACTER_SPACING),
-            height: adjust(height, settings::LINE_HEIGHT),
+            width: (width + px(spacing)).max(px(1.)),
+            height: (height + px(extra)).max(px(1.)),
             font_size,
             monospaced,
         }

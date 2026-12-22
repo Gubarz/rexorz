@@ -35,7 +35,7 @@ appearance_settings! {
     ICON_COUNT, "tabs.count", "Show Tab Icons", Integer(0, 5, 3);
     DENSITY, "panes.density", "Pane Style", Choice(&["comfortable", "compact"], "comfortable");
     HEADERS, "panes.headers", "Pane Header Behavior", Choice(&["always", "onHover", "onHeaderHover", "never"], "always");
-    SIDEBAR_SIZE, "window.sidebar_text_size", "Sidebar Text Size", Choice(&["system", "small", "medium", "large"], "system");
+    SIDEBAR_SIZE, "window.sidebar_text_size", "Sidebar Text Size", Integer(8, 32, 13);
     SIDEBAR_STATE, "window.sidebar_state", "Sidebar at Startup", Choice(&["alwaysOpen", "alwaysClosed", "lastState"], "lastState");
     NAVIGATION_BUTTONS, "window.show_history_buttons", "Show Back and Forward Buttons", Bool(false);
     PRESERVE_WIDTH, "window.window_width", "Preserve Width When Resizing Sidebar", Bool(true);
@@ -52,6 +52,6 @@ appearance_settings! {
     INACTIVE_WINDOW, "active_panes.inactive_window", "Fade Panes for Inactive Windows", Bool(false);
     MAX_FPS, "rendering.max_fps", "Max FPS (0 for display refresh rate)", Integer(0,250,0);
     AUTOBALANCE, "splits_focus.autobalance", "Autobalance Splits", Bool(true);
-    GESTURES, "gestures.use_gestures", "Use Trackpad Gestures", Bool(true);
+    GESTURES, "keyboard_trackpad.use_gestures", "Use Trackpad Gestures", Bool(true);
     ANIMATION, "animation.style", "Animation Style", Choice(&["snappy","natural","off"], "snappy");
 }

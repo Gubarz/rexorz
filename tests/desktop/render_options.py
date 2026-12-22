@@ -221,7 +221,7 @@ def check_render_options(
             ("colors.display_p3", False, True),
             ("colors.contrast", False, True),
             ("colors.palette", False, True),
-            ("typography.line_height", "0", "50%"),
+            ("typography.line_height", 0, 8),
             ("advanced_fonts.character_spacing", "0", "3"),
             ("advanced_fonts.smoothing", True, False),
             ("advanced_fonts.bold_italic", "both", "neither"),

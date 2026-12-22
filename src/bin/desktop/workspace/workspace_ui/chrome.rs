@@ -150,12 +150,7 @@ pub(crate) fn blend(a: u32, b: u32, weight: f32) -> u32 {
 }
 
 pub(super) fn sidebar_text_size(prefs: &Preferences) -> f32 {
-    match prefs.text(opt::SIDEBAR_SIZE) {
-        "small" => 11.,
-        "medium" => 13.,
-        "large" => 16.,
-        _ => 13. * super::system_appearance::text_scale().clamp(0.5, 3.),
-    }
+    prefs.integer(opt::SIDEBAR_SIZE) as f32 * super::system_appearance::text_scale().clamp(0.5, 3.)
 }
 
 type Strokes = &'static [&'static [(u8, u8)]];

@@ -111,6 +111,22 @@ def check_agent_settings(directory, perform, advertised):
         persisted["options"]["client.setting.interface.window.sidebar_state"]
         == "alwaysClosed"
     )
+    for name in (
+        "client.setting.terminal.advanced_fonts.ligatures",
+        "client.setting.interface.keyboard_trackpad.use_gestures",
+        "client.setting.terminal.cursor.force",
+    ):
+        current = call("client.settings.get", names=[name])["values"][name]
+        assert call(name)["values"][name] is not current
+        assert call(name)["values"][name] is current
+    line = "client.setting.terminal.typography.line_height"
+    assert call(line, value=2.5)["values"][line] == 2.5
+    assert call(line, decrease=2)["values"][line] == 0.5
+    assert call(line, reset=True)["values"][line] == initial["defaults"][line]
+    interval = "client.setting.terminal.cursor.interval"
+    assert call(interval, increase=2)["values"][interval] == 850
+    assert call(interval, value=-10)["values"][interval] == 1
+    call(interval, value=values[interval])
     check_documents(call, catalog)
     check_shortcuts(call, perform)
     check_plugin_configuration(directory, call)
