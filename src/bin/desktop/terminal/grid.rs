@@ -523,19 +523,24 @@ impl GridRow {
             let tag = raw.content_tag()?;
             let before = text.len();
             let mut single_char = None;
+            // Kitty encodes image coordinates in a placeholder and its combining marks.
+            // Ghostty already supplies those placements to the image renderer.
+            const KITTY_PLACEHOLDER: u32 = 0x10eeee;
             match tag {
                 CellContentTag::Codepoint => {
                     let cp = raw.codepoint()?;
-                    if cp != 0 {
+                    if cp != 0 && cp != KITTY_PLACEHOLDER {
                         let ch = char::from_u32(cp).ok_or(ghostty_vt::Error::InvalidValue)?;
                         text.push(ch);
                         single_char = Some(ch);
                     }
                 }
                 CellContentTag::CodepointGrapheme => {
-                    lazy_cells
-                        .select(col_index as u16)?
-                        .graphemes_utf8(&mut text)?;
+                    if raw.codepoint()? != KITTY_PLACEHOLDER {
+                        lazy_cells
+                            .select(col_index as u16)?
+                            .graphemes_utf8(&mut text)?;
+                    }
                 }
                 CellContentTag::BgColorPalette | CellContentTag::BgColorRgb => {}
             }
@@ -2432,6 +2437,21 @@ mod tests {
         assert_eq!(point, GridPoint { row: 0, col: 5 });
         assert_eq!(frame.selected_text(point, point), "z");
         assert_eq!(metrics.cell_bounds(bounds, point).origin.x, px(49.75));
+        Ok(())
+    }
+
+    #[test]
+    fn kitty_placeholders_reserve_cells_without_painting_glyphs() -> Result<()> {
+        let mut term = Terminal::new(Options {
+            cols: 10,
+            rows: 2,
+            ..Default::default()
+        })?;
+        term.vt_write("a\u{10eeee}\u{305}\u{305}\u{10eeee}\u{10eeee}e\u{301}".as_bytes());
+        let frame = GridRenderer::new()?.capture(&term)?;
+        let row = &frame.lines[0];
+        assert_eq!(row.text_at(0..5), "a   e\u{301}");
+        assert!(row.cells[1..4].iter().all(|cell| cell.empty));
         Ok(())
     }
 
