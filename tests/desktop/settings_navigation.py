@@ -218,6 +218,7 @@ def check_settings_navigation(
 
     choose("Remote", sidebar=True)
     heading("Remote Hosts")
+    word_position("Connect")
     socket = word_position("Socket")
     settings_click(display, *socket)
     popup_ok()

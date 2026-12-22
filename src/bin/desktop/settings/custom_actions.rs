@@ -357,27 +357,9 @@ impl Settings {
     }
 
     fn run_custom_from_settings(&mut self, args: &serde_json::Value, cx: &mut Context<Self>) {
-        self.error = None;
-        let source = self.server.target.source;
-        if let Some(handle) = cx
-            .windows()
-            .into_iter()
-            .filter_map(|window| window.downcast::<crate::workspace::workspace_ui::WorkspaceUi>())
-            .find(|window| {
-                window
-                    .entity(cx)
-                    .is_ok_and(|entity| entity.entity_id() == source)
-            })
-        {
-            if let Err(error) = handle.update(cx, |workspace, window, cx| {
-                workspace.test_custom_action(args, window, cx)
-            }) {
-                self.error = Some(error.to_string());
-            }
-        } else {
-            self.error = Some("Open a workspace to run the action".into());
-        }
-        cx.notify();
+        self.with_workspace(cx, |workspace, window, cx| {
+            workspace.test_custom_action(args, window, cx)
+        });
     }
 
     pub(super) fn custom_action_control(

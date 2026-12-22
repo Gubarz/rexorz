@@ -22,6 +22,7 @@ mod ssh_agent_status;
 pub(crate) mod text_field;
 mod theme_editor;
 use crate::settings::text_field::TextField as OptionField;
+use crate::workspace::workspace_ui::WorkspaceUi;
 use crate::{
     config::preferences::{
         Appearance, BlinkSpeed, Change, CursorShape, KeybindPreset, MAX_PADDING, Preferences,
@@ -663,6 +664,32 @@ impl Settings {
         .detach();
     }
 
+    fn with_workspace(
+        &mut self,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut WorkspaceUi, &mut Window, &mut Context<WorkspaceUi>),
+    ) {
+        self.error = None;
+        let source = self.server.target.source;
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<WorkspaceUi>())
+            .find(|window| {
+                window
+                    .entity(cx)
+                    .is_ok_and(|entity| entity.entity_id() == source)
+            })
+        {
+            if let Err(error) = handle.update(cx, run) {
+                self.error = Some(error.to_string());
+            }
+        } else {
+            self.error = Some("Open a workspace to run the action".into());
+        }
+        cx.notify();
+    }
+
     fn options_list(
         &self,
         group: &'static str,
@@ -707,6 +734,18 @@ impl Settings {
             });
         }
         if group == "remote_hosts" {
+            list = list.child(Self::list_group(c).child(Self::list_button(
+                "connect-host",
+                "Connect Host…",
+                c,
+                cx,
+                |view, cx| {
+                    view.with_workspace(cx, |workspace, window, cx| {
+                        window.activate_window();
+                        workspace.act("client.host.connect", &serde_json::Value::Null, window, cx);
+                    });
+                },
+            )));
             list = list.child(self.agent_status_row(c, cx)).child(
                 Self::section("Install Rex on Other Devices").child(
                     Self::list_group(c)
