@@ -118,6 +118,14 @@ pub(super) struct Picker {
     pending_key: Option<gpui::Task<()>>,
 }
 
+impl Picker {
+    fn pairing(&self) -> bool {
+        self.host_address
+            .as_deref()
+            .is_some_and(|address| address.starts_with("rex://pair?"))
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Choice {
     pub(super) title: String,
@@ -1131,7 +1139,14 @@ impl WorkspaceUi {
             }
             Sheet::SshHost | Sheet::DiscoverHost => {
                 if !new_label.is_empty() && picker.host_lookup.is_none() {
-                    self.discover_host(new_label, window, cx);
+                    if new_label.starts_with("rex://pair?") {
+                        self.open_sheet(Sheet::HostLabel, String::new(), window, cx);
+                        if let Some(picker) = &mut self.picker {
+                            picker.host_address = Some(new_label);
+                        }
+                    } else {
+                        self.discover_host(new_label, window, cx);
+                    }
                 }
                 return;
             }
@@ -1143,6 +1158,12 @@ impl WorkspaceUi {
                 if !new_label.is_empty()
                     && let Some(address) = picker.host_address.clone()
                 {
+                    if picker.pairing() {
+                        if picker.host_lookup.is_none() {
+                            self.join_paired_host(address, new_label, window, cx);
+                        }
+                        return;
+                    }
                     self.close_sheet(window, cx);
                     crate::workspace::hosts::add_host(
                         new_label,
@@ -1775,6 +1796,9 @@ impl WorkspaceUi {
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
+        if picker.pairing() && picker.host_lookup.is_some() {
+            return;
+        }
         let replacement = range
             .or_else(|| picker.marked.clone())
             .unwrap_or_else(|| picker.selection.clone());
@@ -1880,7 +1904,7 @@ impl WorkspaceUi {
             }
             Sheet::ListeningPorts => "Find a listening port…",
             Sheet::ForwardTarget => "Port or host:port on the server",
-            Sheet::SshHost => "Rex host name, ssh://host or HTTP(S) address",
+            Sheet::SshHost => "Rex host, SSH or HTTP(S) address, or pairing link",
             Sheet::DiscoverHost => "Rex host name or account@host…",
             Sheet::HostLabel => "Name for this host",
             Sheet::EditHost => "Edit Host…",
@@ -2097,6 +2121,8 @@ impl WorkspaceUi {
                     .child(self.action_button("Find Next", "↓", "client.find.next", c, cx)),
             );
         } else {
+            let cancel = picker.kind == Sheet::DownloadProgress
+                || (picker.pairing() && picker.host_lookup.is_some());
             menu = menu.child(
                 div().flex().justify_end().p_1().child(
                     div()
@@ -2106,8 +2132,10 @@ impl WorkspaceUi {
                         .bg(rgb(c.selected))
                         .px_2()
                         .py_1()
-                        .child(if picker.kind == Sheet::DownloadProgress {
+                        .child(if cancel {
                             "Cancel"
+                        } else if picker.pairing() {
+                            "Pair"
                         } else if matches!(picker.kind, Sheet::CopyCharacter | Sheet::CopySearch) {
                             "Find"
                         } else if matches!(picker.kind, Sheet::ProjectPath(..)) {
@@ -2125,12 +2153,8 @@ impl WorkspaceUi {
                         } else {
                             "Rename"
                         })
-                        .on_click(cx.listener(|ui, _, w, cx| {
-                            if ui
-                                .picker
-                                .as_ref()
-                                .is_some_and(|p| p.kind == Sheet::DownloadProgress)
-                            {
+                        .on_click(cx.listener(move |ui, _, w, cx| {
+                            if cancel {
                                 ui.close_sheet(w, cx);
                             } else {
                                 ui.submit_sheet(w, cx);

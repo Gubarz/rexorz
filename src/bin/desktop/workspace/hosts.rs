@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AppContext, BorrowAppContext, Context, Global, Window};
 use rex_client::remote::{
     SshPromptMode,
-    hosts::{SavedHost, add_desktop_host, desktop_address, is_web_address, remove_saved_host},
+    hosts::{SavedHost, add_desktop_host, desktop_address, is_network_address, remove_saved_host},
     reconnect::WorkspaceTunnel,
 };
 #[cfg(unix)]
@@ -427,7 +427,7 @@ pub(crate) fn connect_workspace_endpoint(
     agent: &Result<Option<PathBuf>>,
     progress: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<WorkspaceTunnel> {
-    if is_web_address(address) || rex_client::remote::hosts::is_plugin_address(address) {
+    if is_network_address(address) {
         WorkspaceTunnel::connect_endpoint(address, None, progress)
     } else {
         WorkspaceTunnel::connect_with_agent(

@@ -24,12 +24,30 @@ impl SavedHost {
 
     #[cfg(feature = "desktop")]
     pub fn desktop_endpoints(&self) -> impl Iterator<Item = &String> {
-        self.endpoints.iter().filter(|endpoint| {
-            endpoint.starts_with("ssh://")
-                || super::https::parse(endpoint).is_ok()
-                || is_plugin_address(endpoint)
-        })
+        self.endpoints
+            .iter()
+            .filter(|endpoint| {
+                endpoint.starts_with("ssh://")
+                    || super::https::parse(endpoint).is_ok()
+                    || is_plugin_address(endpoint)
+            })
+            .chain(
+                self.endpoints
+                    .iter()
+                    .filter(|e| paired_server_id(e).is_some()),
+            )
     }
+}
+
+#[cfg(feature = "desktop")]
+pub fn paired_server_id(address: &str) -> Option<&str> {
+    let id = address.strip_prefix("pair://")?;
+    (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+}
+
+#[cfg(feature = "desktop")]
+pub fn is_network_address(address: &str) -> bool {
+    is_web_address(address) || is_plugin_address(address) || paired_server_id(address).is_some()
 }
 
 #[cfg(feature = "desktop")]
@@ -133,7 +151,13 @@ pub fn add_ssh_host(label: &str, address: &str) -> Result<()> {
 
 #[cfg(feature = "desktop")]
 pub fn desktop_address(address: &str) -> Result<String> {
-    if is_plugin_address(address) {
+    if address.starts_with("pair://") {
+        ensure!(
+            paired_server_id(address).is_some(),
+            "Expected pair:// followed by a 32-digit hexadecimal server ID"
+        );
+        Ok(address.to_owned())
+    } else if is_plugin_address(address) {
         Ok(address.to_owned())
     } else if is_web_address(address) {
         Ok(super::https::parse(address)?.into())
@@ -194,7 +218,10 @@ pub fn discover_desktop_address(
     }
     let result: Location =
         serde_json::from_slice(&output.stdout).context("reading the discovered Rex endpoint")?;
-    if result.endpoint.starts_with("ssh://") || is_plugin_address(&result.endpoint) {
+    if result.endpoint.starts_with("ssh://")
+        || is_plugin_address(&result.endpoint)
+        || paired_server_id(&result.endpoint).is_some()
+    {
         return desktop_address(&result.endpoint);
     }
     let mut endpoint = super::https::parse(&result.endpoint)?;
@@ -206,6 +233,52 @@ pub fn discover_desktop_address(
             .map_err(|()| anyhow::anyhow!("Invalid Rex account name"))?;
     }
     Ok(super::https::parse(endpoint.as_str())?.into())
+}
+
+#[cfg(feature = "desktop")]
+pub async fn pair_host(link: &str, label: &str, progress: impl Fn(&str)) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut command = tokio::process::Command::from(crate::server_install::command()?);
+    let mut child = command
+        .args([
+            "--autostart=false",
+            "--timeout",
+            "5m",
+            "pair",
+            "--name",
+            label,
+            "--",
+            link,
+        ])
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Starting Rex pairing")?;
+    let mut lines =
+        BufReader::new(child.stdout.take().context("Reading Rex pairing code")?).lines();
+    let read_code = async {
+        while let Some(line) = lines.next_line().await? {
+            if let Some(code) = line.strip_prefix("Code: ") {
+                progress(&format!(
+                    "Compare {code} with the other device. Approve there only if the codes match."
+                ));
+            }
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    let (output, ()) = tokio::try_join!(child.wait_with_output(), read_code)?;
+    ensure!(
+        output.status.success(),
+        "Pairing failed. {}",
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .replace(link, "[pairing link]")
+    );
+    Ok(())
 }
 
 #[cfg(feature = "desktop")]
@@ -249,6 +322,10 @@ fn edit_arguments<'a>(
         .next()
         .context("No desktop endpoint")?;
     if desktop_address(primary)? != address {
+        ensure!(
+            paired_server_id(primary).is_none(),
+            "A paired server address cannot be replaced"
+        );
         // --endpoint replaces the entire list. Dropping a pair:// entry would unpair the host.
         let mut replace = Some(primary);
         for endpoint in &host.endpoints {
@@ -312,6 +389,30 @@ mod tests {
         });
         let saved: SavedHost = serde_json::from_value(row.clone())?;
         assert_eq!(serde_json::to_value(saved)?, row);
+        Ok(())
+    }
+
+    #[test]
+    fn paired_endpoints_are_fallbacks_and_survive_edits() -> Result<()> {
+        let pair = "pair://0123456789abcdef0123456789abcdef";
+        let mut host: SavedHost = serde_json::from_value(json!({
+            "id":"host:lab","label":"Lab","endpoints":[pair, "ssh://lab"]
+        }))?;
+        assert_eq!(
+            host.desktop_endpoints()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["ssh://lab", pair]
+        );
+        assert_eq!(desktop_address(pair)?, pair);
+        assert!(desktop_address("pair://invalid").is_err());
+        assert!(desktop_address(&format!("{pair}/extra")).is_err());
+        host.endpoints.truncate(1);
+        assert_eq!(
+            edit_arguments(&host, "New", pair, "")?,
+            ["edit", "--label", "New", "--", "Lab"]
+        );
+        assert!(edit_arguments(&host, "New", "ssh://other", "").is_err());
         Ok(())
     }
 
