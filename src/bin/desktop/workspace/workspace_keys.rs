@@ -475,16 +475,6 @@ pub(crate) fn keymap_request(preset: KeybindPreset) -> Value {
                 json!({"session_id":{"type":"string"},"window_id":{"type":"string"},"to_session_id":{"type":"string"}}),
                 vec![],
             )),
-            "client.setting.interface.pane_padding.horizontal"
-            | "client.setting.interface.pane_padding.vertical" => Some((
-                json!({"value":{"type":"integer","minimum":0,"maximum":48}}),
-                vec![],
-            )),
-            "client.setting.interface.splits_focus.focus_follows_mouse"
-            | "client.setting.themes.light.extended_palette"
-            | "client.setting.themes.dark.extended_palette" => {
-                Some((json!({"value":{"type":"boolean"}}), vec![]))
-            }
             "client.tab.goto" => Some((json!({"index":{"type":"integer"}}), vec!["index"])),
             "pane.move" => Some((
                 json!({"direction":{"type":"string","enum":["left","right","up","down"]},"wrap":{"type":"boolean"}}),
@@ -540,13 +530,11 @@ pub(crate) fn keymap_request(preset: KeybindPreset) -> Value {
                 "Create and apply a complete named Rexorz theme in one call. The saved theme includes terminal colors, application colors, focus ring, glass and background opacity. Use args.examples for a complete appearance. The result confirms saved colors, appearance and settings."
             );
             action["args"] = theme_import_schema();
-        } else if let Some(spec) = crate::settings::options::find(name) {
+        } else if let Some(spec) = crate::settings::options::find(name).or_else(|| {
+            crate::config::preferences::controls::find(name).map(|setting| &setting.spec)
+        }) {
             action["args"] = spec.schema();
-        } else if let Some(setting) = crate::config::preferences::controls::find(name) {
-            action["args"] = setting.schema();
-            action["description"] = json!(
-                "Set value directly and receive the saved value. Omit value to open Settings. Read current values with client.settings.get."
-            );
+            action["description"] = json!(spec.action_description());
         } else if let Some(schema) = crate::workspace::workspace_ui::settings_actions::schema(name)
             .or_else(|| crate::workspace::workspace_ui::config_actions::config_action_schema(name))
             .or_else(|| {

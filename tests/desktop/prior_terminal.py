@@ -301,7 +301,7 @@ def terminal_options(w):
     with ThreadPoolExecutor(max_workers=1) as caller:
         with prefs.with_suffix(".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            reply = caller.submit(set_value, "typography.line_height", "40%")
+            reply = caller.submit(set_value, "typography.line_height", 7.5)
             assert settled_grid(w.window, w.display, terminal_size, w.until) == base
             assert not reply.done()
         reply.result(timeout=8)
@@ -309,13 +309,13 @@ def terminal_options(w):
         "live row count decreases with increased line height",
         lambda: dimensions()[1] < base[1],
     )
-    assert w.prefs()["options"][terminal_prefix + "typography.line_height"] == "40%"
+    assert w.prefs()["options"][terminal_prefix + "typography.line_height"] == 7.5
     set_value("advanced_fonts.character_spacing", "3")
     w.until(
         "live column count decreases with increased character spacing",
         lambda: dimensions()[0] < base[0],
     )
-    set_value("typography.line_height", "0")
+    set_value("typography.line_height", 0)
     set_value("advanced_fonts.character_spacing", "0")
     w.until(
         "restoring cell geometry restores server PTY dimensions",

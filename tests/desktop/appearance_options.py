@@ -795,10 +795,10 @@ def check_sidebar_width_and_motion(perform, terminal_size, block, window, until)
         def sidebar_image():
             return ImageGrab.grab(region, xdisplay=os.environ["DISPLAY"]).convert("RGB")
 
-        set_value("window.sidebar_text_size", "small")
+        set_value("window.sidebar_text_size", 11)
         time.sleep(0.18)
         small = sidebar_image()
-        set_value("window.sidebar_text_size", "large")
+        set_value("window.sidebar_text_size", 16)
 
         def changed_pixels():
             changes = ImageChops.difference(small, sidebar_image())
@@ -812,7 +812,7 @@ def check_sidebar_width_and_motion(perform, terminal_size, block, window, until)
             "larger sidebar type changes native session and tab labels",
             lambda: changed_pixels() > 80,
         )
-        set_value("window.sidebar_text_size", "system")
+        set_value("window.sidebar_text_size", 13)
     finally:
         x.close()
     perform("client.sidebar.toggle")

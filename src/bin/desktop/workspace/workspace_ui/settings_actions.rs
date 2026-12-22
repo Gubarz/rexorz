@@ -136,13 +136,17 @@ impl WorkspaceUi {
                 .cloned()
                 .filter(|values| !values.is_empty())
                 .context("Provide a nonempty values object")
-        } else if controls::find(action).is_some()
-            || crate::settings::options::find(action).is_some()
+        } else if let Some(spec) = controls::find(action)
+            .map(|setting| &setting.spec)
+            .or_else(|| crate::settings::options::find(action))
         {
-            let Some(value) = args.get("value") else {
-                return false;
-            };
-            Ok(Map::from_iter([(action.to_owned(), value.clone())]))
+            match value(cx.global::<Preferences>(), action)
+                .and_then(|current| spec.action_value(&current, args))
+            {
+                Ok(Some(value)) => Ok(Map::from_iter([(action.to_owned(), value)])),
+                Ok(None) => return false,
+                Err(error) => Err(error),
+            }
         } else {
             return false;
         };

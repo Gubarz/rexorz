@@ -1,6 +1,6 @@
 use super::{Change, MAX_PADDING, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, Preferences};
 use crate::settings::options::{Kind, Spec};
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,7 +54,7 @@ settings! {
     LightTheme, "themes.light.palette", "Light Theme", Kind::Text("merino-light");
     DarkTheme, "themes.dark.palette", "Dark Theme", Kind::Text("merino-dark");
     FontFamily, "terminal.typography.font", "Terminal Font", Kind::Text("");
-    FontSize, "terminal.typography.size", "Terminal Font Size", Kind::Integer(6, 96, 12);
+    FontSize, "terminal.typography.size", "Terminal Font Size", Kind::Number(6., 96., 12.);
     CursorBlink, "terminal.cursor.blink", "Cursor Blink Speed", Kind::Choice(&["off", "slow", "normal", "fast", "custom"], "normal");
     CursorInterval, "terminal.cursor.interval", "Cursor Blink Interval", Kind::Integer(1, 60_000, 500);
     CursorShape, "terminal.cursor.style", "Cursor Style", Kind::Choice(&["block", "bar", "underline"], "block");
@@ -77,14 +77,6 @@ pub(crate) fn find(id: &str) -> Option<&'static Setting> {
 }
 
 impl Setting {
-    pub(crate) fn schema(&self) -> Value {
-        let mut schema = self.spec.schema();
-        if self.field == Field::FontSize {
-            schema["properties"]["value"]["type"] = "number".into();
-        }
-        schema
-    }
-
     pub(crate) fn value(&self, prefs: &Preferences) -> Value {
         match self.field {
             Field::PaddingX => prefs.padding_x.into(),
@@ -117,16 +109,7 @@ impl Setting {
         reason = "The setting validates the JSON type and range before conversion"
     )]
     pub(crate) fn change(&self, value: &Value, system: gpui::WindowAppearance) -> Result<Change> {
-        if let (Field::FontSize, Kind::Integer(min, max, _)) = (self.field, self.spec.kind) {
-            ensure!(
-                value.as_f64().is_some_and(
-                    |number| number.is_finite() && (min as f64..=max as f64).contains(&number)
-                ),
-                "Enter a font size from {min} to {max}"
-            );
-        } else {
-            self.spec.validate(value)?;
-        }
+        self.spec.validate(value)?;
         Ok(match self.field {
             Field::PaddingX | Field::PaddingY => Change::Padding {
                 vertical: self.field == Field::PaddingY,
@@ -194,7 +177,7 @@ mod tests {
     fn numeric_and_enum_settings_enforce_their_declared_wire_values() -> Result<()> {
         let system = gpui::WindowAppearance::Light;
         let size = find("client.setting.terminal.typography.size").unwrap();
-        assert_eq!(size.schema()["properties"]["value"]["type"], "number");
+        assert_eq!(size.spec.schema()["properties"]["value"]["type"], "number");
         assert!(
             matches!(size.change(&json!(13.5), system)?, Change::FontSize(value) if value == 13.5)
         );

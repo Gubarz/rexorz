@@ -292,7 +292,9 @@ def settings(w):
         "cursor_shape",
         "underline",
     )
-    run("terminal.cursor.force", lambda: choose("force"), "force_cursor_shape", True)
+    w.action("client.setting.terminal.cursor.force")
+    w.until("force cursor shape toggled", lambda: w.prefs().get("force_cursor_shape"))
+    w.passed("client.setting.terminal.cursor.force")
     run(
         "terminal.cursor.blink",
         lambda: choose("custom"),

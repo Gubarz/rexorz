@@ -13,7 +13,7 @@ terminal_settings! {
     FONT_ITALIC, "client.setting.terminal.typography.italic_face", "Italic Font Face", Text("Automatic");
     FONT_BOLD_ITALIC, "client.setting.terminal.typography.bold_italic_face", "Bold Italic Font Face", Text("Automatic");
     FONT_STYLE, "client.setting.terminal.typography.style", "Terminal Font Style", Text("Regular");
-    LINE_HEIGHT, "client.setting.terminal.typography.line_height", "Line Height", Text("0");
+    LINE_HEIGHT, "client.setting.terminal.typography.line_height", "Line Height", Number(-1000., 1000., 0.);
     CHARACTER_SPACING, "client.setting.terminal.advanced_fonts.character_spacing", "Character Spacing", Text("0");
     LIGATURES, "client.setting.terminal.advanced_fonts.ligatures", "Terminal Font Ligatures", Bool(false);
     BOLD_ITALIC, "client.setting.terminal.advanced_fonts.bold_italic", "Render Bold and Italic", Choice(&["both","boldOnly","italicOnly","neither"],"both");
@@ -103,7 +103,7 @@ pub(crate) fn adjustment(value: &str, base: f32) -> anyhow::Result<f32> {
 }
 
 pub(crate) fn validate_text(id: &str, value: &str) -> anyhow::Result<()> {
-    if matches!(id, LINE_HEIGHT | CHARACTER_SPACING) {
+    if id == CHARACTER_SPACING {
         adjustment(value, 1.0)?;
     }
     Ok(())
@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(adjustment("10%", 20.).unwrap(), 2.);
         assert_eq!(adjustment("-2.5", 20.).unwrap(), -2.5);
         for value in ["NaN", "-inf", "1em", "20000%", ""] {
-            assert!(validate_text(LINE_HEIGHT, value).is_err());
+            assert!(validate_text(CHARACTER_SPACING, value).is_err());
         }
     }
 }
