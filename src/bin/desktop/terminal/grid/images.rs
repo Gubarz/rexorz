@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use ghostty_vt::{
     Terminal,
     kitty::graphics::{Image, ImageFormat},
-    render::{ImageIterator, ImageLayer, ImagePlacement, Snapshot},
+    render::{ImageIterator, ImageLayer, ImagePlacement, KittyPlacementKind, Snapshot},
 };
 use gpui::{Bounds, Corners, Pixels, Point, RenderImage, Window, point, size};
 use image::{Frame, RgbaImage};
@@ -81,11 +81,19 @@ impl Images {
         let mut images: HashMap<_, Arc<RenderImage>> = HashMap::new();
         let mut items = Vec::new();
         let mut remaining = MAX_BYTES;
-        for placement in std::iter::once(first)
+        let cell_height = terminal.height_px()? / u32::from(rows.max(1));
+        let mut placements = std::iter::once(first)
             .chain(std::iter::from_fn(|| iter.next()))
             .flatten()
             .take(1024)
-        {
+            .peekable();
+        while let Some(mut placement) = placements.next() {
+            while let Some(next) = placements.peek() {
+                if !join_virtual_row(&mut placement, next, cell_height) {
+                    break;
+                }
+                placements.next();
+            }
             let key = ImageKey {
                 alternate,
                 id: placement.image_id,
@@ -140,6 +148,41 @@ impl Images {
         self.last_frame = frame.clone();
         Ok(frame)
     }
+}
+
+// Ghostty emits one strip per placeholder row. Sampling each strip separately
+// blends its edges with the atlas padding when the image is scaled.
+fn join_virtual_row(image: &mut ImagePlacement, next: &ImagePlacement, cell_height: u32) -> bool {
+    if image.kind != KittyPlacementKind::Virtual
+        || next.kind != image.kind
+        || image.image_id != next.image_id
+        || image.image_generation != next.image_generation
+        || image.placement_id != next.placement_id
+        || image.layer != next.layer
+        || image.z != next.z
+        || image.viewport_col != next.viewport_col
+        || image.viewport_row.checked_add_unsigned(image.grid_rows) != Some(next.viewport_row)
+        || image.cell_offset_x != next.cell_offset_x
+        || image.pixel_width != next.pixel_width
+        || image.source_x != next.source_x
+        || image.source_width != next.source_width
+        || next.cell_offset_y != 0
+        || image.cell_offset_y + image.pixel_height != image.grid_rows * cell_height
+    {
+        return false;
+    }
+    // The source offset and height round independently at fractional scales.
+    let bottom = next.source_y + next.source_height;
+    if next.source_y.abs_diff(image.source_y + image.source_height) > 1
+        || next.source_y < image.source_y
+        || bottom - image.source_y > MAX_EDGE
+    {
+        return false;
+    }
+    image.source_height = bottom - image.source_y;
+    image.pixel_height += next.pixel_height;
+    image.grid_rows += next.grid_rows;
+    true
 }
 
 fn render_crop(source: &Image<'_>, crop: [u32; 4]) -> Result<Option<Arc<RenderImage>>> {
@@ -218,4 +261,36 @@ impl ImageFrame {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scaled_virtual_rows_share_a_crop_but_gaps_split_the_image() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ghostty_vt::terminal::Options;
+    let mut term = Terminal::new(Options {
+        cols: 40,
+        rows: 16,
+        ..Default::default()
+    })?;
+    term.resize(40, 16, 8, 16)?;
+    term.set_kitty_image_storage_limit(1_000_000)?;
+    let pixels = STANDARD.encode(vec![128u8; 130 * 90 * 3]);
+    term.vt_write(
+        format!("\x1b_Ga=T,f=24,i=1,s=130,v=90,c=33,r=7,U=1,q=2;{pixels}\x1b\\").as_bytes(),
+    );
+    let marks = "\u{305}\u{30d}\u{30e}\u{310}\u{312}\u{33d}\u{33e}";
+    let rest = "\u{10eeee}".repeat(32);
+    for mark in marks.chars() {
+        term.vt_write(format!("\x1b[38;5;1m\u{10eeee}{mark}\u{305}{rest}\r\n").as_bytes());
+    }
+    let mut renderer = super::GridRenderer::new()?;
+    let frame = renderer.capture(&term)?;
+    assert_eq!(frame.images.items.len(), 1);
+    let placement = frame.images.items[0].0;
+    assert_eq!((placement.source_height, placement.pixel_height), (90, 112));
+    term.vt_write(b"\x1b[4;1H\x1b[2K");
+    let frame = renderer.capture(&term)?;
+    assert_eq!(frame.images.items.len(), 2);
+    Ok(())
 }
