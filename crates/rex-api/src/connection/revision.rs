@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::fmt;
 
-pub(crate) const MAX: u64 = 57;
+pub(crate) const MAX: u64 = 64;
 pub(crate) const TIMED_UNDO_CLOSE: u64 = 33;
 pub(crate) const TERMINAL_INPUT: u64 = 35;
 pub(crate) const TERMINAL_FORMAT_AREA: u64 = 37;
@@ -203,15 +203,11 @@ mod tests {
         for revision in 0..=MAX {
             assert_eq!(negotiated(&json!({"api_revision":revision}))?, revision);
         }
-        for invalid in [
-            json!(null),
-            json!("0"),
-            json!(-1),
-            json!(1.5),
-            json!(MAX + 1),
-        ] {
+        for invalid in [json!(null), json!("0"), json!(-1), json!(1.5)] {
             assert!(negotiated(&json!({"api_revision":invalid})).is_err());
         }
+        let error = negotiated(&json!({"api_revision": MAX + 1})).unwrap_err();
+        assert!(error.to_string().contains(&format!("supports 0–{MAX}")));
         Ok(())
     }
 
