@@ -340,3 +340,68 @@ async fn interactive_controls() -> Result<()> {
     second.close().await?;
     anyhow::Ok(())
 }
+
+#[tokio::test]
+async fn the_viewer_in_use_takes_the_terminal_size() -> Result<()> {
+    use rex_api::{
+        connection::{Attachment, Input},
+        workspace::Workspace,
+    };
+
+    let server = Server::start()?;
+    let session: Value = serde_json::from_str(&server.rex(&[
+        "new",
+        "--json",
+        "--shell=none",
+        "shared",
+        "--",
+        "/bin/cat",
+    ])?)?;
+    let session = session["session_id"].as_str().context("missing session")?;
+    let view: Value =
+        serde_json::from_str(&server.rex(&["api", "call", "-s", session, "session.view"])?)?;
+    let block = view["windows"][0]["focused_block_id"]
+        .as_str()
+        .context("no terminal")?;
+    let size = || -> Result<(Option<u64>, Option<u64>)> {
+        let size: Value = serde_json::from_str(
+            &server.rex(&["block", "call", "-s", session, "-b", block, "size"])?,
+        )?;
+        Ok((size["columns"].as_u64(), size["rows"].as_u64()))
+    };
+    let resize = |cols, rows| Input::Resize {
+        cols,
+        rows,
+        cell_width_px: 8,
+        cell_height_px: 16,
+    };
+    let (large, small) = ((Some(200), Some(60)), (Some(100), Some(30)));
+    let mut remote =
+        Attachment::open_interactive(&server.socket, Some(session), Some(block)).await?;
+    remote.input(resize(200, 60)).await?;
+    let mut local = Workspace::open(&server.socket, Some(session)).await?;
+    // Showing the terminal somewhere else leaves the size with its current user.
+    local
+        .terminal_input(session, block, resize(100, 30))
+        .await?;
+    assert_eq!(size()?, large);
+    local
+        .terminal_input(session, block, Input::TakeOwnership)
+        .await?;
+    assert_eq!(size()?, small);
+    // Either viewer can take it again, and a repeated take changes nothing.
+    remote.input(Input::TakeOwnership).await?;
+    assert_eq!(size()?, large);
+    for _ in 0..2 {
+        local
+            .terminal_input(session, block, Input::TakeOwnership)
+            .await?;
+        assert_eq!(size()?, small);
+    }
+    // A viewer that stops showing the terminal gives the size back.
+    local.release_terminal(session, block).await?;
+    assert_eq!(size()?, large);
+    local.close().await?;
+    remote.close().await?;
+    Ok(())
+}

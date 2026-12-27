@@ -572,6 +572,11 @@ impl TerminalPane {
             &input,
             Input::Paste(_) | Input::Key(_) | Input::DirectKey(_) | Input::KeySequence { .. }
         );
+        if keyboard
+            && !matches!(&input, Input::Key(key) | Input::DirectKey(key) | Input::KeySequence { key, .. } if key.action != rex_api::connection::KeyAction::Press)
+        {
+            self.reclaim_size(cx);
+        }
         let bootstrap = matches!(&input, Input::Resize { .. } | Input::Theme(_));
         if !self.read_only && (self.frame.is_some() || keyboard || bootstrap) {
             // The next real terminal frame can beat the compositor's next frame callback.
@@ -595,6 +600,16 @@ impl TerminalPane {
                 },
                 cx,
             );
+        }
+    }
+
+    /// Another viewer can take the size while this pane keeps its focus. Using
+    /// the pane again takes it back, or the grid would stay clipped to this view.
+    fn reclaim_size(&mut self, cx: &mut Context<Self>) {
+        if let (Some(frame), Some((cols, rows, ..))) = (&self.frame, self.last_size)
+            && (frame.cols, frame.rows) != (cols, rows)
+        {
+            self.send(Input::TakeOwnership, cx);
         }
     }
 
