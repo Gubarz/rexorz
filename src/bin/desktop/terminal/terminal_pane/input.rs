@@ -826,6 +826,9 @@ impl TerminalPane {
             cx.notify();
         }
         if !self.read_only {
+            if focused {
+                self.send(Input::TakeOwnership, cx);
+            }
             self.send(Input::Focus(focused), cx);
         }
     }
@@ -918,6 +921,7 @@ impl TerminalPane {
             cx.stop_propagation();
             return;
         }
+        self.reclaim_size(cx);
         let click_count = self.input.selection_click_count(event.click_count);
         self.clear_all_selection(cx);
         let Some(cell) = self.hit_cell(event.position) else {

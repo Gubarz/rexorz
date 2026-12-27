@@ -133,6 +133,9 @@ pub enum Input {
     Mouse(MouseInput),
     Wheel(WheelInput),
     Focus(bool),
+    /// Make this viewer's size and theme win over the other viewers of the block.
+    /// Send it when the user starts using the terminal here, not on passive layout.
+    TakeOwnership,
     Resize {
         cols: u16,
         rows: u16,
@@ -183,6 +186,11 @@ impl Input {
                 "focus",
                 json!({"action": if focused { "in" } else { "out" }}),
             ),
+            Input::TakeOwnership => {
+                let mut args = super::ownership_args(session, block);
+                args["mode"] = json!("take");
+                return Ok(("session.own_block", args));
+            }
             Input::Resize {
                 cols,
                 rows,

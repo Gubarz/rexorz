@@ -1237,6 +1237,7 @@ async fn follow(
                     }
                     let return_to_live = scrolled && (matches!(&event, Input::Paste(_))
                         || matches!(&event, Input::Key(key) | Input::DirectKey(key) | Input::KeySequence { key, .. } if key.action != rex_api::connection::KeyAction::Release));
+                    let taking = matches!(&event, Input::TakeOwnership);
                     let sent = attachment.begin_input(event).await;
                     if sent.is_ok() && return_to_live {
                         mirror.scroll_to_bottom();
@@ -1248,6 +1249,11 @@ async fn follow(
                         let result = match sent {
                             Ok(receipt) => receipt.await,
                             Err(error) => Err(error),
+                        };
+                        // A server without ownership has no size to take, and input still works.
+                        let result = match result {
+                            Err(error) if taking && error.rejection().is_some() => Ok(()),
+                            result => result,
                         };
                         if let Some(reply) = reply {
                             let _ = reply.send(result.as_ref().map(|_| ()).map_err(|error| anyhow::anyhow!("{error:#}")));
