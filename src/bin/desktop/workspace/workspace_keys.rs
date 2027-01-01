@@ -845,17 +845,21 @@ impl Chord {
     }
 }
 
+fn modifier_labels(modifiers: Modifiers) -> impl Iterator<Item = &'static str> {
+    [
+        (modifiers.control, "Ctrl"),
+        (modifiers.alt, "Alt"),
+        (modifiers.shift, "Shift"),
+        (modifiers.platform, "Super"),
+    ]
+    .into_iter()
+    .filter_map(|(pressed, name)| pressed.then_some(name))
+}
+
 impl fmt::Display for Chord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (pressed, name) in [
-            (self.modifiers.control, "Ctrl"),
-            (self.modifiers.alt, "Alt"),
-            (self.modifiers.shift, "Shift"),
-            (self.modifiers.platform, "Super"),
-        ] {
-            if pressed {
-                write!(f, "{name}+")?;
-            }
+        for name in modifier_labels(self.modifiers) {
+            write!(f, "{name}+")?;
         }
         let physical = self
             .key
@@ -870,8 +874,8 @@ impl fmt::Display for Chord {
         let name = match key {
             "esc" | "escape" => "Esc",
             "enter" | "return" => "Enter",
-            "pageup" => "Page Up",
-            "pagedown" => "Page Down",
+            "pgup" | "pageup" => "Page Up",
+            "pgdown" | "pagedown" => "Page Down",
             "arrowleft" => "Left",
             "arrowright" => "Right",
             "arrowup" => "Up",
@@ -931,6 +935,8 @@ impl Stroke {
         let logical = match chord.key.as_str() {
             "escape" => "esc",
             "return" => "enter",
+            "pgup" => "pageup",
+            "pgdown" => "pagedown",
             key => key,
         };
         logical == self.logical || (logical == self.physical && nonprinting_key(logical))
@@ -945,11 +951,49 @@ struct Binding {
     args: Value,
     mode: Option<String>,
     source: Option<String>,
+    block_type: Option<String>,
 }
 
-pub(crate) struct CommandShortcuts<'a>(HashMap<(&'a str, &'a Value), &'a [Chord]>);
+impl Binding {
+    fn matches_block_key(&self, stroke: &Stroke, event: &Keystroke) -> bool {
+        let [chord] = self.keys.as_slice() else {
+            return false;
+        };
+        // Block bindings use the character as typed, including case and punctuation.
+        // Named and physical keys still use the ordinary modifier rules.
+        if chord.key.chars().count() != 1 {
+            return stroke.matches(chord);
+        }
+        let Some(ch) = self.spelling[0].chars().next_back() else {
+            return false;
+        };
+        let mods = stroke.modifiers;
+        let mut expected = chord.modifiers;
+        if let Some(text) = event.key_char.as_deref().filter(|s| !s.is_empty()) {
+            // The typed character includes implicit Shift. Explicit Shift is still required.
+            if text.chars().eq([ch]) {
+                expected.shift |= mods.shift;
+                return mods == expected;
+            }
+            if !mods.control && !mods.alt && !mods.platform && !expected.shift {
+                return false;
+            }
+        }
+        // Ctrl may yield a control byte and Alt may compose an unrelated glyph.
+        let base = us_base(ch);
+        expected.shift |= ch.is_uppercase() || base != ch;
+        mods == expected && (stroke.logical == chord.key || stroke.logical.chars().eq([base]))
+    }
+}
 
-fn shortcut_args(args: &Value) -> &Value {
+enum ShortcutLabel<'a> {
+    Chords(&'a [Chord]),
+    Block(&'a str),
+}
+
+pub(crate) struct CommandShortcuts<'a>(HashMap<(&'a str, &'a Value), ShortcutLabel<'a>>);
+
+pub(super) fn shortcut_args(args: &Value) -> &Value {
     if args.as_object().is_some_and(serde_json::Map::is_empty) {
         &Value::Null
     } else {
@@ -959,14 +1003,24 @@ fn shortcut_args(args: &Value) -> &Value {
 
 impl CommandShortcuts<'_> {
     pub(crate) fn label(&self, action: &str, args: &Value) -> Option<String> {
-        Some(
-            self.0
-                .get(&(action, shortcut_args(args)))?
+        Some(match self.0.get(&(action, shortcut_args(args)))? {
+            ShortcutLabel::Block(key) => {
+                let chord = Chord::parse(key);
+                // Ordinary chord labels capitalize letters. In a block, g and G differ.
+                if chord.key.chars().count() == 1 && chord.key.starts_with(char::is_alphabetic) {
+                    let mut labels: Vec<_> = modifier_labels(chord.modifiers).collect();
+                    labels.push(key.rsplit('+').next()?);
+                    labels.join("+")
+                } else {
+                    chord.to_string()
+                }
+            }
+            ShortcutLabel::Chords(keys) => keys
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", "),
-        )
+        })
     }
 }
 
@@ -979,6 +1033,7 @@ struct WireBinding {
     mode: Option<String>,
     #[serde(default)]
     source: Option<String>,
+    block_type: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1022,11 +1077,27 @@ impl WorkspaceKeymap {
         for binding in self
             .bindings
             .iter()
-            .filter(|binding| binding.mode.is_none())
+            .filter(|binding| binding.mode.is_none() && binding.block_type.is_none())
         {
             shortcuts
                 .entry((binding.action.as_str(), shortcut_args(&binding.args)))
-                .or_insert(binding.keys.as_slice());
+                .or_insert(ShortcutLabel::Chords(&binding.keys));
+        }
+        // client.keymap includes this client's effective block keys, including defaults
+        // that are absent from the ordered list of explicit bindings.
+        if let Some(source) = &self.source {
+            for action in source["actions"].as_array().into_iter().flatten() {
+                let Some(name) = action["name"].as_str() else {
+                    continue;
+                };
+                for binding in action["keys"].as_array().into_iter().flatten() {
+                    if let Some(key) = binding["key"].as_str().filter(|s| !s.is_empty()) {
+                        shortcuts
+                            .entry((name, shortcut_args(&binding["args"])))
+                            .or_insert(ShortcutLabel::Block(key));
+                    }
+                }
+            }
         }
         CommandShortcuts(shortcuts)
     }
@@ -1164,6 +1235,7 @@ impl WorkspaceKeymap {
                 args: item.args,
                 mode: item.mode,
                 source: item.source,
+                block_type: item.block_type,
             })
             .collect();
         self.modes = serde_json::from_value(response["modes"].clone()).unwrap_or_default();
@@ -1257,7 +1329,7 @@ impl WorkspaceKeymap {
         us: bool,
         available: impl Fn(&str, &Value) -> bool,
     ) -> Option<Shortcut> {
-        self.resolve_with_copy(event, shift, us, || false, available)
+        self.resolve_with_copy(event, shift, us, None, || false, available)
     }
 
     pub(crate) fn resolve_with_copy(
@@ -1265,6 +1337,7 @@ impl WorkspaceKeymap {
         event: &KeyDownEvent,
         shift: bool,
         us: bool,
+        creator: Option<&str>,
         forward_copy: impl FnOnce() -> bool,
         available: impl Fn(&str, &Value) -> bool,
     ) -> Option<Shortcut> {
@@ -1288,8 +1361,16 @@ impl WorkspaceKeymap {
         for depth in (0..=self.active.len()).rev() {
             let mode = depth.checked_sub(1).map(|i| self.active[i].name.as_str());
             choice = self.bindings.iter().find(|b| {
-                b.mode.as_deref() == mode
-                    && b.keys.len() >= self.prefix.len()
+                if b.mode.as_deref() != mode {
+                    return false;
+                }
+                if let Some(owner) = b.block_type.as_deref() {
+                    return Some(owner) == creator
+                        && self.prefix.len() == 1
+                        && b.matches_block_key(&self.prefix[0], &event.keystroke)
+                        && available(&b.action, &b.args);
+                }
+                b.keys.len() >= self.prefix.len()
                     && self.prefix.iter().zip(&b.keys).all(|(s, k)| s.matches(k))
                     && (b.action == "client.key.forward" || available(&b.action, &b.args))
             });
@@ -1337,6 +1418,11 @@ impl WorkspaceKeymap {
             }
             return incomplete.then_some(Shortcut::Consumed);
         };
+        if binding.block_type.is_some() {
+            // The block gets first refusal, including when a text field is active.
+            self.prefix.clear();
+            return Some(Shortcut::Forward { prefix: Vec::new() });
+        }
         if binding.keys.len() > self.prefix.len() {
             self.hint_due = Some(std::time::Instant::now() + std::time::Duration::from_millis(350));
             self.held.insert(id);
@@ -1461,6 +1547,134 @@ mod tests {
             keystroke: Keystroke::parse(text).unwrap(),
             is_held: false,
         }
+    }
+
+    #[test]
+    fn block_keys_match_modified_characters_and_page_aliases() {
+        for (wire, input, text, matches) in [
+            ("pgup", "pageup", None, true),
+            ("pgdown", "pagedown", None, true),
+            ("ctrl+f", "ctrl-f", Some("\u{6}"), true),
+            ("alt+f", "alt-f", Some("ƒ"), true),
+            ("shift+g", "shift-g", Some("G"), true),
+            ("shift+g", "g", Some("g"), false),
+            ("ctrl+shift+f", "ctrl-shift-f", Some("\u{6}"), true),
+            ("ctrl+?", "ctrl-shift-/", None, true),
+            ("ctrl+?", "ctrl-/", None, false),
+            ("ctrl+/", "ctrl-shift-/", None, false),
+            ("g", "shift-g", Some("G"), false),
+            ("G", "g", Some("g"), false),
+        ] {
+            let mut map = WorkspaceKeymap::default();
+            map.update(
+                &json!({"bindings":[{"keys":[wire],"action":"demo.go","block_type":"demo"}]}),
+            );
+            let mut event = key(input);
+            event.keystroke.key_char = text.map(str::to_owned);
+            let result =
+                map.resolve_with_copy(&event, false, true, Some("demo"), || false, |_, _| true);
+            assert_eq!(
+                matches!(result, Some(Shortcut::Forward { .. })),
+                matches,
+                "{wire} / {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn block_key_labels_use_client_formatting_and_preserve_letter_case() {
+        for (key, expected) in [
+            ("g", "g"),
+            ("G", "G"),
+            ("esc", "Esc"),
+            ("enter", "Enter"),
+            ("pgup", "Page Up"),
+            ("pgdown", "Page Down"),
+            ("shift+tab", "Shift+Tab"),
+            ("ctrl+shift+tab", "Ctrl+Shift+Tab"),
+        ] {
+            let mut map = WorkspaceKeymap::default();
+            map.update(&json!({"actions":[{"name":"action","keys":[{"key":key}]}]}));
+            assert_eq!(
+                map.command_shortcuts()
+                    .label("action", &json!({}))
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn read_only_block_does_not_hide_client_find() {
+        let mut map = WorkspaceKeymap::default();
+        map.update(&json!({"bindings":[
+            {"keys":["ctrl+f"],"block_type":"demo","action":"demo.filter"},
+            {"keys":["ctrl+f"],"action":"client.find.open"}
+        ]}));
+        let shortcut = map.resolve_with_copy(
+            &key("ctrl-f"),
+            false,
+            true,
+            Some("demo"),
+            || false,
+            |action, _| action == "client.find.open",
+        );
+        assert!(
+            matches!(shortcut, Some(Shortcut::Perform{action,..}) if action == "client.find.open")
+        );
+    }
+
+    #[test]
+    fn block_keys_preserve_case_and_only_shadow_later_bindings_in_their_block() {
+        let mut map = WorkspaceKeymap::default();
+        map.update(&json!({
+            "bindings":[
+                {"keys":["G"],"block_type":"demo","action":"demo.go"},
+                {"keys":["?"],"block_type":"demo","action":"demo.help"},
+                {"keys":["ctrl+f"],"block_type":"demo","action":"demo.filter"},
+                {"keys":["ctrl+f"],"action":"client.find.open"},
+                {"keys":["g"],"action":"session.switch"}
+            ],
+            "actions":[
+                {"name":"demo.go","keys":[{"key":"G"},{"key":"home"}]},
+                {"name":"demo.help","keys":[{"key":"?"}]},
+                {"name":"demo.view","keys":[{"key":"h","args":{"view":"hex"}}]}
+            ]
+        }));
+        let labels = map.command_shortcuts();
+        assert_eq!(labels.label("demo.go", &Value::Null).as_deref(), Some("G"));
+        assert_eq!(
+            labels.label("demo.help", &Value::Null).as_deref(),
+            Some("?")
+        );
+        assert_eq!(labels.label("demo.view", &Value::Null), None);
+        assert_eq!(
+            labels.label("demo.view", &json!({"view":"hex"})).as_deref(),
+            Some("h")
+        );
+        let mut resolve = |mut event: KeyDownEvent, text: Option<&str>, creator| {
+            event.keystroke.key_char = text.map(str::to_owned);
+            let result =
+                map.resolve_with_copy(&event, false, true, Some(creator), || false, |_, _| true);
+            map.release(&event.keystroke);
+            result
+        };
+        for (input, text) in [
+            ("shift-g", Some("G")),
+            ("shift-/", Some("?")),
+            ("ctrl-f", None),
+        ] {
+            assert_eq!(
+                resolve(key(input), text, "demo"),
+                Some(Shortcut::Forward { prefix: vec![] })
+            );
+        }
+        assert!(
+            matches!(resolve(key("g"), Some("g"), "demo"), Some(Shortcut::Perform {action, ..}) if action == "session.switch")
+        );
+        assert!(
+            matches!(resolve(key("ctrl-f"), None, "other"), Some(Shortcut::Perform {action, ..}) if action == "client.find.open")
+        );
     }
 
     fn press(map: &mut WorkspaceKeymap, event: &KeyDownEvent) -> Option<Shortcut> {
@@ -1631,7 +1845,7 @@ mod tests {
         for source in ["ctrl-shift-t", "ctrl-c"] {
             let event = key(source);
             assert_eq!(
-                map.resolve_with_copy(&event, false, true, || true, |_, _| true),
+                map.resolve_with_copy(&event, false, true, None, || true, |_, _| true),
                 Some(Shortcut::ForwardCopy)
             );
             map.release(&event.keystroke);
@@ -1645,7 +1859,7 @@ mod tests {
         }
         assert_eq!(press(&mut map, &key("ctrl-g")), Some(Shortcut::Consumed));
         assert_eq!(
-            map.resolve_with_copy(&key("c"), false, true, || true, |_, _| true),
+            map.resolve_with_copy(&key("c"), false, true, None, || true, |_, _| true),
             Some(Shortcut::Perform {
                 action: "pane.copy".into(),
                 args: Value::Null

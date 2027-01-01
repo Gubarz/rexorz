@@ -1234,6 +1234,12 @@ impl WorkspaceUi {
             event,
             window.modifiers().shift,
             us,
+            self.connection
+                .session
+                .focused
+                .as_deref()
+                .filter(|_| !self.connection.identity.read_only)
+                .and_then(|id| self.block_creator(id)),
             forward_copy,
             |action, args| {
                 matches!(
@@ -1289,6 +1295,13 @@ impl WorkspaceUi {
             _ if self.copy_input.is_some() => (),
             None if event.keystroke.key == "f"
                 && event.keystroke.modifiers == gpui::Modifiers::control()
+                && !self.connection.identity.read_only
+                && self
+                    .connection
+                    .session
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| !s.server.supports_block_actions())
                 && self
                     .connection
                     .session
@@ -1307,7 +1320,7 @@ impl WorkspaceUi {
                             })
                     }) =>
             {
-                if !event.is_held && !self.connection.identity.read_only {
+                if !event.is_held {
                     self.perform(
                         "pane.send_key",
                         &serde_json::json!({"key": "/"}),

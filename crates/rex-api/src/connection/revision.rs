@@ -6,7 +6,10 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::fmt;
 
-pub(crate) const MAX: u64 = 64;
+pub(crate) const FILE_BROWSER_SHORTCUTS: u64 = 65;
+pub(crate) const BLOCK_ACTIONS: u64 = 77;
+pub(crate) const SERVER_DIAGNOSTICS: u64 = 77;
+pub(crate) const MAX: u64 = SERVER_DIAGNOSTICS;
 pub(crate) const TIMED_UNDO_CLOSE: u64 = 33;
 pub(crate) const TERMINAL_INPUT: u64 = 35;
 pub(crate) const TERMINAL_FORMAT_AREA: u64 = 37;
@@ -88,6 +91,9 @@ pub(crate) fn prepare(revision: u64, method: &str, payload: &mut Value) -> Resul
         | "com.superlogical.terminal.program_status" => 1,
         "session.own_block" | "session.disown_block" => BLOCK_OWNERSHIP,
         "server.stop" => 4,
+        "server.diagnostics" => SERVER_DIAGNOSTICS,
+        "com.superlogical.fs.shortcuts" => FILE_BROWSER_SHORTCUTS,
+        "com.superlogical.fs.menu" => BLOCK_ACTIONS,
         "session.set_layer_state" => 9,
         "com.superlogical.terminal.upload_begin" => 11,
         "com.superlogical.terminal.download_begin" => 13,
@@ -217,6 +223,9 @@ mod tests {
             ("session.own_block", 1),
             ("session.move", 1),
             ("server.stop", 4),
+            ("server.diagnostics", SERVER_DIAGNOSTICS),
+            ("com.superlogical.fs.shortcuts", FILE_BROWSER_SHORTCUTS),
+            ("com.superlogical.fs.menu", BLOCK_ACTIONS),
             ("session.set_layer_state", 9),
             ("com.superlogical.terminal.upload_begin", 11),
             ("com.superlogical.terminal.download_begin", 13),

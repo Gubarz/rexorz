@@ -519,6 +519,8 @@ impl WorkspaceUi {
         let selected = picker.chosen.min(rows.len() - 1);
         let selection = blend(c.panel, c.accent, if c.dark { 0.26 } else { 0.20 });
         let command = picker.kind == Sheet::Commands;
+        let disabled = picker.block_actions.disabled_reason(&row.action, &row.args);
+        let checked = picker.block_actions.checked(&row.action, &row.args);
         let mut row_chrome = c;
         if i == selected {
             row_chrome.muted = blend(c.muted, c.text, 0.42);
@@ -542,9 +544,10 @@ impl WorkspaceUi {
             .to_owned();
         let mut option = div()
             .id(("choice", i))
-            .when(command && !self.can(&row.action, &row.args), |row| {
-                row.opacity(0.5)
-            })
+            .when(
+                command && (disabled.is_some() || !self.can(&row.action, &row.args)),
+                |row| row.opacity(0.5),
+            )
             .w_full()
             .h(px(if !command && (project || detail.is_some()) {
                 43.
@@ -590,6 +593,13 @@ impl WorkspaceUi {
                 }),
                 |item, id| self.draggable_session(item, id, &row.title, picker.origin, cx),
             )
+            .when(checked, |item| {
+                item.child(div().text_color(rgb(c.accent)).child(line_icon(&[&[
+                    (2, 8),
+                    (6, 12),
+                    (14, 3),
+                ]])))
+            })
             .child(if project {
                 Self::project_row(row, row_chrome)
             } else {
@@ -615,6 +625,17 @@ impl WorkspaceUi {
                         )
                     })
                     .into_any_element()
+            })
+            .when_some(disabled, |item, reason| {
+                let reason = reason.to_owned();
+                item.child(
+                    div()
+                        .max_w(relative(0.42))
+                        .truncate()
+                        .text_size(px(11.))
+                        .child(reason.clone()),
+                )
+                .tooltip(move |window, cx| hint(reason.clone(), window, cx))
             })
             .when_some(shortcut, |item, shortcut| {
                 item.child(

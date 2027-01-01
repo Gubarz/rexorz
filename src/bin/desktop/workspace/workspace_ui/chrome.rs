@@ -1576,6 +1576,7 @@ impl WorkspaceUi {
                 .and_then(|state| state.view.as_ref())
             && (over_header
                 || event.modifiers.shift
+                || self.block_menu_creator(id).is_some()
                 || !self
                     .connection
                     .pane_registry
@@ -1583,7 +1584,7 @@ impl WorkspaceUi {
                     .get(id)
                     .is_some_and(|pane| {
                         let pane = pane.read(cx);
-                        pane.bounds.contains(&event.position)
+                        pane.grid_bounds().contains(&event.position)
                             && pane
                                 .frame
                                 .as_ref()
@@ -1594,6 +1595,7 @@ impl WorkspaceUi {
                     session: view.session_id.clone(),
                     id: id.to_owned(),
                 },
+                over_header,
                 event,
                 cx,
             )

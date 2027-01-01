@@ -4,6 +4,7 @@ use rex_client::remote::{
     hosts::{SavedHost, saved_hosts},
     operations::SessionForward,
 };
+mod block_actions;
 mod detached;
 mod field;
 mod host_edit;
@@ -92,6 +93,7 @@ pub(super) struct Picker {
     pub(super) browser: Option<super::file_actions::Browser>,
     pub(super) download: Option<super::file_actions::Download>,
     ports: Option<PortsPicker>,
+    block_actions: block_actions::BlockActions,
     target_rows: Vec<Choice>,
     target_request: Option<gpui::Task<()>>,
     detached: Option<Vec<Choice>>,
@@ -641,16 +643,23 @@ impl WorkspaceUi {
                     args: json!({"flavor": flavor}),
                 }));
             }
-            for action in self.extra_actions() {
+            let creator = self.active_id().and_then(|id| self.block_creator(id));
+            for action in self
+                .extra_actions()
+                .filter(|a| super::actions::palette_action(a, creator))
+            {
                 if let (Some(name), Some(title)) =
                     (action["name"].as_str(), action["title"].as_str())
                     && !title.is_empty()
                 {
-                    items.push(Choice {
+                    let row = Choice {
                         title: title.to_owned(),
                         action: name.to_owned(),
                         args: Value::Null,
-                    });
+                    };
+                    if picker.block_actions.includes(action, &row.args) {
+                        items.push(row);
+                    }
                 }
             }
         }
@@ -691,7 +700,18 @@ impl WorkspaceUi {
                     .navigation_filter
                     .includes(palette::section(picker.kind, row))
             });
-            items.sort_by_key(|row| palette::section(picker.kind, row));
+            // Keep each section together and let an exact command win over a prefix.
+            let exact = |row: &Choice| {
+                picker.kind == Sheet::Commands && row.title.eq_ignore_ascii_case(query.trim())
+            };
+            let first = items
+                .iter()
+                .find(|row| exact(row))
+                .map(|row| palette::section(picker.kind, row));
+            items.sort_by_key(|row| {
+                let section = palette::section(picker.kind, row);
+                (Some(section) != first, section, !exact(row))
+            });
         }
         items
     }
@@ -767,6 +787,7 @@ impl WorkspaceUi {
             browser: None,
             download: None,
             ports: None,
+            block_actions: Default::default(),
             target_rows: Vec::new(),
             target_request: None,
             detached: None,
@@ -815,6 +836,9 @@ impl WorkspaceUi {
         ) && !self.connection.identity.read_only
         {
             self.load_projects(window, cx);
+        }
+        if kind == Sheet::Commands {
+            self.sync_block_actions(cx);
         }
         if kind == Sheet::Targets {
             self.lookup_target(None, window, cx);
@@ -921,6 +945,10 @@ impl WorkspaceUi {
         let Some(p) = self.picker.as_ref() else {
             return;
         };
+        if p.kind == Sheet::Commands {
+            self.sync_block_actions(cx);
+            return;
+        }
         let session = self
             .connection
             .session
@@ -1244,8 +1272,16 @@ impl WorkspaceUi {
 
     fn choose_row(&mut self, row: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let kind = self.picker.as_ref().map(|p| p.kind);
-        if kind == Some(Sheet::Commands) && !self.can(&row.action, &row.args) {
-            let reason = if row.action == "client.notice.dismiss" {
+        let disabled = self
+            .picker
+            .as_ref()
+            .and_then(|p| p.block_actions.disabled_reason(&row.action, &row.args));
+        if kind == Some(Sheet::Commands)
+            && (disabled.is_some() || !self.can(&row.action, &row.args))
+        {
+            let reason = if let Some(reason) = disabled {
+                reason
+            } else if row.action == "client.notice.dismiss" {
                 "There is no notice to dismiss."
             } else if self.connection.session.commands.is_none() {
                 "Connect to a Rex server to use this command."

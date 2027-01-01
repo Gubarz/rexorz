@@ -1,0 +1,207 @@
+//! Live protocol checks require Rex 1.1.0-preview.5 or newer on PATH.
+mod common;
+
+use anyhow::{Context, Result, ensure};
+use common::Server;
+use rex_api::{
+    connection::Input,
+    prompt::{PromptAnswer, PromptEvent, PromptKind},
+    workspace::{Workspace, client::WorkspaceQuery},
+};
+use serde_json::{Value, json};
+use std::{fs, time::Duration};
+
+async fn browser(server: &Server) -> Result<(Workspace, String, String)> {
+    let created: Value = serde_json::from_str(&server.rex(&["new", "--json", "files"])?)?;
+    let session = created["session_id"].as_str().context("missing session")?;
+    let mut workspace = Workspace::open(&server.socket, Some(session)).await?;
+    ensure!(
+        workspace.state().server.supports_block_actions(),
+        "requires Rex 1.1.0-preview.5 or newer"
+    );
+    let root = server.socket.parent().context("missing test directory")?;
+    fs::write(root.join("protocol-fixture"), [])?;
+    fs::write(root.join("other-entry"), [])?;
+    let block: Value = serde_json::from_str(&server.rex(&[
+        "block",
+        "new",
+        "-s",
+        session,
+        "com.superlogical.fs.browser",
+        "--json",
+    ])?)?;
+    let block = block["block_ids"][0].as_str().context("missing browser")?;
+    workspace.refresh_active_view().await?;
+    workspace
+        .terminal_input(
+            session,
+            block,
+            Input::Resize {
+                cols: 73,
+                rows: 18,
+                cell_width_px: 8,
+                cell_height_px: 16,
+            },
+        )
+        .await?;
+    Ok((workspace, session.into(), block.into()))
+}
+
+#[tokio::test]
+async fn local_diagnostics_use_the_existing_workspace_client() -> Result<()> {
+    let server = Server::start()?;
+    server.rex(&["new", "local"])?;
+    let mut workspace = Workspace::open(&server.socket, None).await?;
+    assert_eq!(workspace.state().server.transport.as_deref(), Some("unix"));
+    let first = workspace.begin_query(WorkspaceQuery::Diagnostics)?;
+    let second = workspace.begin_query(WorkspaceQuery::Diagnostics)?;
+    for snapshot in [first.await??, second.await??] {
+        assert_eq!(snapshot["counts"]["sessions"], 1);
+        assert_eq!(snapshot["counts"]["clients"], 1);
+        assert_eq!(snapshot["counts"]["blocks"], 1);
+        assert!(snapshot["queues"]["client_events"].is_u64());
+    }
+    workspace.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn client_keymap_preserves_palette_visibility_and_effective_keys() -> Result<()> {
+    let server = Server::start()?;
+    let (mut workspace, _, _) = browser(&server).await?;
+    workspace.configure_keys(json!({})).await?;
+    let actions = workspace.state().keymap["actions"]
+        .as_array()
+        .context("missing actions")?;
+    for (method, key) in [
+        ("filter", "/"),
+        ("page_up", "pgup"),
+        ("page_down", "pgdown"),
+    ] {
+        let name = format!("com.superlogical.fs.{method}");
+        let action = actions.iter().find(|a| a["name"] == name).context(name)?;
+        assert!(
+            action["keys"]
+                .as_array()
+                .is_some_and(|keys| keys.iter().any(|k| k["key"] == key)),
+            "{action}"
+        );
+    }
+    assert!(
+        actions
+            .iter()
+            .any(|a| a["name"] == "com.superlogical.fs.select_next" && a["no_palette"] == true)
+    );
+    workspace.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_shortcuts_follow_the_filter_and_hidden_toggle() -> Result<()> {
+    let server = Server::start()?;
+    let (mut workspace, session, block) = browser(&server).await?;
+    let shortcuts = || WorkspaceQuery::Shortcuts {
+        session: session.clone(),
+        block: block.clone(),
+    };
+    let before = workspace.begin_query(shortcuts())?.await??;
+    let actions = before["actions"].as_array().context("missing shortcuts")?;
+    assert!(actions.iter().any(|a| a["method"] == "filter"));
+    assert!(
+        actions
+            .iter()
+            .any(|a| a["action"] == "toggle_hidden" && a["checked"] != true)
+    );
+    assert!(!actions.iter().any(|a| a["action"] == "clear_filter"));
+    for (method, args) in [
+        ("filter", json!({"text":"fixture"})),
+        ("toggle_hidden", json!({})),
+    ] {
+        let (_, action) = workspace.begin_routed_action(
+            &format!("com.superlogical.fs.{method}"),
+            &args,
+            "palette",
+            Some(&block),
+            vec![],
+        )?;
+        workspace.finish_server_action(action.await??).await?;
+    }
+    let after = workspace.begin_query(shortcuts())?.await??;
+    let actions = after["actions"]
+        .as_array()
+        .context("missing updated shortcuts")?;
+    assert!(actions.iter().any(|a| a["action"] == "clear_filter"));
+    assert!(
+        actions
+            .iter()
+            .any(|a| a["action"] == "toggle_hidden" && a["checked"] == true)
+    );
+    let mut data = workspace.open_terminal(&session, &block).await?;
+    let mut mirror = rex_client::terminal::TerminalMirror::new(data.channel_nonce());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !mirror.is_ready() {
+            mirror.push(&data.next_chunk().await?.context("file browser closed")?)?;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    let text = mirror.viewport()?;
+    assert!(
+        text.contains("protocol-fixture") && !text.contains("other-entry"),
+        "{text}"
+    );
+    data.close().await?;
+    workspace.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn menu_targets_the_clicked_row_and_prompts_on_the_same_connection() -> Result<()> {
+    let server = Server::start()?;
+    let (mut workspace, session, block) = browser(&server).await?;
+    let mut paths = Vec::new();
+    for row in [1, 2] {
+        let menu = workspace
+            .begin_query(WorkspaceQuery::Menu {
+                session: session.clone(),
+                block: block.clone(),
+                col: 4,
+                row,
+            })?
+            .await??;
+        let rename = menu["items"]
+            .as_array()
+            .context("missing menu")?
+            .iter()
+            .find(|a| a["action"] == "rename")
+            .context("missing rename")?;
+        paths.push(
+            rename["args"]["path"]
+                .as_str()
+                .context("missing path")?
+                .to_owned(),
+        );
+    }
+    assert_ne!(paths[0], paths[1]);
+    let (replies, mut prompts) = workspace.enable_prompts()?;
+    let (_, action) = workspace.begin_routed_action(
+        "com.superlogical.fs.rename",
+        &json!({"path": paths[1]}),
+        "palette",
+        Some(&block),
+        vec![],
+    )?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let Some(PromptEvent::Requested(request)) = prompts.recv().await else {
+            anyhow::bail!("expected a file browser rename prompt");
+        };
+        let name = std::path::Path::new(&paths[1]).file_name().context("missing filename")?;
+        assert!(matches!(request.kind, PromptKind::Input { value } if value == name.to_string_lossy()));
+        replies.reply(request.call_id.clone(), PromptAnswer::Cancel)?;
+        assert!(matches!(prompts.recv().await, Some(PromptEvent::Ended { call_id, .. }) if call_id == request.call_id));
+        workspace.finish_server_action(action.await??).await?;
+        anyhow::Ok(())
+    }).await.context("waiting for the block's rename prompt and reply")??;
+    workspace.close().await?;
+    Ok(())
+}

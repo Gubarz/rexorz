@@ -29,6 +29,21 @@ use tokio::time::{Instant, timeout, timeout_at};
 pub const DEFAULT_UNDO_CLOSE_SECS: u64 = 60;
 pub const MAX_UNDO_CLOSE_SECS: u64 = 600;
 
+/// Read-only UI requests on the workspace's attached control connection.
+pub enum WorkspaceQuery {
+    Shortcuts {
+        session: String,
+        block: String,
+    },
+    Menu {
+        session: String,
+        block: String,
+        col: u16,
+        row: u16,
+    },
+    Diagnostics,
+}
+
 pub struct Workspace {
     path: PathBuf,
     terminal_compression: bool,
@@ -174,22 +189,28 @@ impl Workspace {
     pub async fn complete_bootstrap(&mut self, peer: Option<LocalPeer>) -> Result<()> {
         let pid = self.state.server.pid;
         let local = tokio::task::spawn_blocking(move || same_account_rex_server(peer, pid));
+        let whoami = (self.state.server.api_revision >= revision::SERVER_DIAGNOSTICS)
+            .then_some("server.whoami");
         self.read_snapshots(
-            [
-                (true, "server.version", json!({})),
-                (false, "block_creator.list", json!({})),
-            ]
-            .into_iter(),
-            |workspace, version, result| {
+            ["server.version", "block_creator.list"]
+                .into_iter()
+                .chain(whoami)
+                .map(|method| (method, method, json!({}))),
+            |workspace, method, result| {
                 let (_, value) = match result {
                     Ok(response) => response,
                     Err(error) if error.rejection().is_some() => return Ok(()),
                     Err(error) => return Err(error),
                 };
-                if version {
-                    workspace.state.server.build = serde_json::from_value(value).ok();
-                } else {
-                    workspace.update_creators(&value);
+                match method {
+                    "server.version" => {
+                        workspace.state.server.build = serde_json::from_value(value).ok()
+                    }
+                    "server.whoami" => {
+                        workspace.state.server.transport =
+                            value["principal"]["transport"].as_str().map(str::to_owned)
+                    }
+                    _ => workspace.update_creators(&value),
                 }
                 Ok(())
             },
@@ -306,6 +327,51 @@ impl Workspace {
         let (method, payload) = self.prepare_input(session, block, input).await?;
         let id = self.request_id()?;
         self.socket.start_input(id, method, payload)
+    }
+
+    pub fn begin_query(
+        &mut self,
+        query: WorkspaceQuery,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<Value>>> {
+        let (method, payload) = match query {
+            WorkspaceQuery::Diagnostics => {
+                ensure!(
+                    self.state.server.supports_server_diagnostics(),
+                    "Server diagnostics require a supported local connection"
+                );
+                ("server.diagnostics", json!({}))
+            }
+            WorkspaceQuery::Shortcuts { session, block } => {
+                revision::require(
+                    self.state.server.api_revision,
+                    revision::BLOCK_ACTIONS,
+                    "Live block actions",
+                )?;
+                (
+                    "block.method",
+                    json!({"session_id": session, "block_id": block, "method": "shortcuts"}),
+                )
+            }
+            WorkspaceQuery::Menu {
+                session,
+                block,
+                col,
+                row,
+            } => {
+                revision::require(
+                    self.state.server.api_revision,
+                    revision::BLOCK_ACTIONS,
+                    "Block menus",
+                )?;
+                (
+                    "block.method",
+                    json!({"session_id": session, "block_id": block, "method": "menu",
+                    "args": {"at": {"x": col, "y": row}}}),
+                )
+            }
+        };
+        let id = self.request_id()?.to_string();
+        self.socket.start_request(id, method, payload)
     }
 
     pub fn begin_target_lookup(
