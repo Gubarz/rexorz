@@ -14,6 +14,8 @@ pub struct ServerIdentity {
     pub instance_id: Option<String>,
     pub host_id: Option<String>,
     pub api_revision: u64,
+    /// Original transport reported by Rex, even when the client connects through a relay.
+    pub transport: Option<String>,
     pub started_at: Option<String>,
     /// The kernel identifies this control socket's peer as the reported Rex server,
     /// running under the current account. Forwarded connections fail this check.
@@ -21,6 +23,15 @@ pub struct ServerIdentity {
 }
 
 impl ServerIdentity {
+    pub fn supports_block_actions(&self) -> bool {
+        self.api_revision >= revision::BLOCK_ACTIONS
+    }
+
+    pub fn supports_server_diagnostics(&self) -> bool {
+        self.api_revision >= revision::SERVER_DIAGNOSTICS
+            && matches!(self.transport.as_deref(), Some("unix" | "named_pipe"))
+    }
+
     pub fn supports_visible_screen_capture(&self) -> bool {
         self.api_revision >= revision::TERMINAL_FORMAT_AREA
     }
@@ -445,6 +456,7 @@ mod tests {
             (29, ServerIdentity::supports_socket_forwarding),
             (30, ServerIdentity::supports_device_pairing),
             (37, ServerIdentity::supports_visible_screen_capture),
+            (77, ServerIdentity::supports_block_actions),
         ];
         for (minimum, supports) in capabilities {
             let mut server = ServerIdentity {

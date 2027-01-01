@@ -14,7 +14,7 @@ use rex_api::{
     prompt::{PerformRequest, PromptAnswer, PromptEvent},
     workspace::{
         ActionPane, BlockEvent, DesktopNotification, FocusTarget, Workspace, WorkspaceAction,
-        WorkspaceState,
+        WorkspaceState, client::WorkspaceQuery,
     },
 };
 use std::{
@@ -62,6 +62,7 @@ impl Drop for Delivery {
 type TargetReceipt = oneshot::Receiver<ApiResult<serde_json::Value>>;
 
 enum Command {
+    Query(WorkspaceQuery, oneshot::Sender<ApiResult<TargetReceipt>>),
     TargetLookup {
         query: String,
         resolve: bool,
@@ -130,6 +131,10 @@ pub struct WorkspaceCommands(
 );
 
 impl WorkspaceCommands {
+    pub(super) fn same_connection(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+
     pub(crate) fn set_client_label(&self, label: &str) {
         let _ = self.enqueue(Command::SetClientLabel(label.trim().to_owned()));
     }
@@ -269,6 +274,11 @@ impl WorkspaceCommands {
             .data
             .take()
             .ok_or_else(|| ApiError::Protocol("terminal stream already received".into()))
+    }
+
+    pub async fn query(&self, query: WorkspaceQuery) -> ApiResult<serde_json::Value> {
+        let receipt = self.request(|reply| Command::Query(query, reply)).await?;
+        receipt.await?
     }
 
     pub async fn lookup_target(
@@ -1173,6 +1183,12 @@ async fn follow_workspace(
                                     "pane no longer owns its data stream".into(),
                                 )));
                             }
+                        }
+                        false
+                    }
+                    Command::Query(query, reply) => {
+                        if !reply.is_closed() {
+                            let _ = reply.send(workspace.begin_query(query));
                         }
                         false
                     }

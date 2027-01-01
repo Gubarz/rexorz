@@ -39,7 +39,20 @@ fn applies_to_creator(action: &Value, creator: Option<&str>) -> bool {
     }
 }
 
+pub(super) fn palette_action(action: &Value, creator: Option<&str>) -> bool {
+    action["no_palette"] != true && applies_to_creator(action, creator)
+}
+
 impl WorkspaceUi {
+    pub(super) fn block_creator(&self, id: &str) -> Option<&str> {
+        self.tab()?
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.blocks)
+            .find(|block| block.block_id == id)
+            .map(|block| block.creator_name.as_str())
+    }
+
     pub(super) fn extra_actions(&self) -> impl Iterator<Item = &Value> {
         self.connection
             .session
@@ -224,13 +237,7 @@ impl WorkspaceUi {
             | "pane.close" | "pane.rename" => editable && pane,
             "client.close" => self.connection.identity.read_only || editable || !tab,
             _ => {
-                let creator = self.tab().and_then(|tab| {
-                    tab.layers
-                        .iter()
-                        .flat_map(|layer| &layer.blocks)
-                        .find(|block| Some(block.block_id.as_str()) == active)
-                        .map(|block| block.creator_name.as_str())
-                });
+                let creator = active.and_then(|id| self.block_creator(id));
                 editable
                     && self
                         .extra_actions()
@@ -1151,6 +1158,23 @@ impl WorkspaceUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_respects_block_scope_and_leaves_key_only_actions_bindable() {
+        let browser = Some("com.superlogical.fs");
+        let movement =
+            json!({"kind":"block","name":"com.superlogical.fs.select_next","no_palette":true});
+        assert!(applies_to_creator(&movement, browser));
+        assert!(!palette_action(&movement, browser));
+        let filter = json!({"kind":"block","name":"com.superlogical.fs.filter","args":{"required":["text"]}});
+        assert!(palette_action(&filter, browser));
+        assert!(!palette_action(&filter, None));
+        assert!(!palette_action(
+            &json!({"kind":"block","name":"com.superlogical.terminal.clear"}),
+            browser
+        ));
+        assert!(palette_action(&json!({"kind":"lua","name":"ask"}), None));
+    }
 
     #[test]
     fn fixed_actions_and_raw_method_bindings_require_their_own_creator() {
