@@ -1,7 +1,103 @@
-use super::{Command, MAX_PENDING_INPUTS};
-use rex_api::{ApiError, Result, connection::Input};
-use std::collections::VecDeque;
-use tokio::sync::oneshot;
+use super::{Command, MAX_PENDING_INPUTS, PinnedTab, Streams, WorkspaceLaunch};
+use rex_api::{
+    ApiError, Result,
+    connection::{Input, LocalPeer},
+    workspace::Workspace,
+};
+use std::{collections::VecDeque, time::Duration};
+use tokio::{
+    sync::{Notify, oneshot},
+    time,
+};
+
+// Queue ownership before focus history and before the UI can submit input.
+// Neither reply may borrow the workspace while the worker services commands.
+pub(super) fn begin(
+    workspace: &mut Workspace,
+    streams: &mut Streams,
+    launch: &WorkspaceLaunch,
+    registering: bool,
+) -> Result<(
+    Claim,
+    impl Future<Output = Result<()>> + use<>,
+    impl Future<Output = Result<()>> + use<>,
+)> {
+    if launch.remote {
+        let tab = launch.pinned_tab.as_ref().map(|pin| match pin {
+            PinnedTab::Detached(id) | PinnedTab::QuickTerminal(id) => id.as_str(),
+        });
+        streams.prefetch(workspace, tab);
+    }
+    let target = streams.prefetched_key().filter(|_| registering).cloned();
+    let ownership = target
+        .as_ref()
+        .map(|(session, block)| workspace.preclaim_terminal(session, block))
+        .transpose()?;
+    let focus = if registering {
+        workspace.begin_focus_history()?
+    } else {
+        None
+    };
+    Ok((
+        Claim::new(target),
+        async move {
+            if let Some(receipt) = ownership {
+                receipt.await?;
+            }
+            Ok(())
+        },
+        async move {
+            if let Some(receipt) = focus
+                && let Err(error) = receipt.await
+                && error.rejection().is_none()
+            {
+                return Err(error);
+            }
+            Ok(())
+        },
+    ))
+}
+
+pub(super) fn wait_for_snapshot(
+    first: &Notify,
+    remote: bool,
+    has_view: bool,
+) -> impl Future<Output = ()> + '_ {
+    // Start the deadline before Connected, even if the scheduler cannot poll us yet.
+    let timeout = time::sleep(match (remote, has_view) {
+        (true, true) => Duration::from_millis(500),
+        (false, true) => Duration::from_millis(100),
+        (_, false) => Duration::ZERO,
+    });
+    async move {
+        tokio::select! {
+            _ = first.notified() => (),
+            _ = timeout => (),
+        }
+        if remote && has_view {
+            time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+pub(super) async fn complete(
+    workspace: &mut Workspace,
+    peer: Option<LocalPeer>,
+    remote: bool,
+    read_only: bool,
+) -> anyhow::Result<()> {
+    workspace.complete_bootstrap(peer).await?;
+    crate::platform::perf_trace::mark("t_workspace_metadata_ready");
+    if !read_only {
+        if workspace.state().server.same_account_server_peer {
+            tokio::task::spawn_blocking(crate::platform::shell_integration::prepare).await?;
+        }
+        if !remote {
+            workspace.enable_focus_history().await?;
+        }
+    }
+    Ok(())
+}
 
 type InputRequest = (String, String, Input, oneshot::Sender<Result<()>>);
 
@@ -12,7 +108,7 @@ pub(super) struct Claim {
 }
 
 impl Claim {
-    pub(super) fn new(target: Option<(String, String)>) -> Self {
+    fn new(target: Option<(String, String)>) -> Self {
         Self {
             target,
             waiting: VecDeque::new(),
@@ -46,7 +142,25 @@ impl Claim {
         None
     }
 
-    pub(super) fn finish(&mut self, result: Result<()>) -> Result<Option<(String, String)>> {
+    pub(super) async fn settle(
+        &mut self,
+        result: Result<()>,
+        workspace: &mut Workspace,
+        streams: &Streams,
+    ) -> Result<()> {
+        let accepted = result.is_ok();
+        if let Some(key) = self.finish(result)? {
+            if accepted {
+                workspace.accept_preclaim(&key.0, &key.1);
+            }
+            if !streams.reserves(&key) {
+                workspace.release_terminal(&key.0, &key.1).await?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, result: Result<()>) -> Result<Option<(String, String)>> {
         if let Err(error) = result {
             let Some(rejected) = error.rejection() else {
                 return Err(error);
@@ -70,10 +184,88 @@ impl Claim {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_server::Server;
     use super::{
-        ApiError, Claim, Command, Input, InputRequest, MAX_PENDING_INPUTS, Result, oneshot,
+        ApiError, Claim, Command, Duration, Input, InputRequest, MAX_PENDING_INPUTS, Notify,
+        Result, Streams, Workspace, WorkspaceLaunch, begin, oneshot, time, wait_for_snapshot,
     };
+    use anyhow::Context;
+    use futures_util::FutureExt;
     use rex_api::connection::{TerminalTheme, ThemeScheme};
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn first_snapshot_releases_local_metadata_but_remote_views_keep_the_grace_period()
+    -> anyhow::Result<()> {
+        let first = Notify::new();
+        first.notify_one();
+        assert!(
+            wait_for_snapshot(&first, false, true)
+                .now_or_never()
+                .is_some()
+        );
+
+        first.notify_one();
+        let remote = wait_for_snapshot(&first, true, true);
+        tokio::pin!(remote);
+        assert!(remote.as_mut().now_or_never().is_none());
+        time::timeout(Duration::from_secs(2), remote).await?;
+
+        // No renderer notification. The original deadline must still wake the worker.
+        let started = time::Instant::now();
+        time::timeout(
+            Duration::from_secs(2),
+            wait_for_snapshot(&first, false, true),
+        )
+        .await?;
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn late_claim_is_released_when_shutdown_already_dropped_the_prefetch()
+    -> anyhow::Result<()> {
+        let server = Server::start()?;
+        server.rex(&["new", "--shell=none", "startup", "--", "/bin/cat"])?;
+        let (mut workspace, _) = Workspace::bootstrap(&server.socket, None, None).await?;
+        let launch = WorkspaceLaunch {
+            remote: true,
+            ..Default::default()
+        };
+        let mut streams = Streams::default();
+        let (mut claim, ownership, focus) = begin(&mut workspace, &mut streams, &launch, true)?;
+        let (session, block) = streams.prefetched_key().context("no prefetch")?.clone();
+        let params = json!({"block_id":block,"args":{}}).to_string();
+        let size = || -> anyhow::Result<Value> {
+            let response = server.rex(&[
+                "api",
+                "call",
+                "-s",
+                &session,
+                "com.superlogical.terminal.size",
+                &params,
+            ])?;
+            Ok(serde_json::from_str(&response)?)
+        };
+        streams.release_prefetch(&mut workspace).await?;
+        assert!(streams.is_empty());
+        assert!(!claim.is_idle());
+        let (result, registration) = time::timeout(Duration::from_secs(5), async {
+            tokio::join!(ownership, focus)
+        })
+        .await?;
+        registration?;
+        let client = workspace
+            .state()
+            .client_id
+            .as_deref()
+            .context("missing client")?;
+        assert_eq!(size()?["owner"], client);
+        claim.settle(result, &mut workspace, &streams).await?;
+        assert!(claim.is_idle());
+        assert!(size()?["owner"].is_null());
+        Ok(())
+    }
 
     fn resize(cols: u16) -> Input {
         Input::Resize {
