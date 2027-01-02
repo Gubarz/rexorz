@@ -3,16 +3,16 @@ use super::{
     Caller, HostId, Picker, Sheet, WorkspaceUi, block_actions::BlockActions, palette::section,
 };
 use crate::{
+    action_catalog::palette_settings,
     config::{custom_actions::Catalog, preferences::Preferences},
     workspace::{
-        workspace_keys::{CommandShortcuts, ShortcutArgs, additional_actions},
-        workspace_ui::{actions::palette_action, settings_actions::automation_action, updates},
+        workspace_keys::{CommandShortcuts, ShortcutArgs},
+        workspace_ui::{actions::palette_action, updates},
     },
 };
 use gpui::{App, Context, ListAlignment, ListState, Window, px};
 use rex_api::workspace::action::ActionOrigin;
 use rex_commands::{Builtin, Command};
-use rex_config::options;
 use serde_json::Value;
 
 pub(in crate::workspace::workspace_ui) struct CommandPalette {
@@ -135,11 +135,10 @@ impl CommandPalette {
 
     fn catalog(cx: &App) -> Vec<CommandRow> {
         let prefs = cx.global::<Preferences>();
-        let visible = |id| options::find_generic(id).is_none_or(|spec| prefs.shows_option(spec));
         let mut rows: Vec<_> = Builtin::ALL
             .iter()
             .copied()
-            .filter(|builtin| builtin.in_palette() && visible(builtin.id()))
+            .filter(|builtin| builtin.in_palette())
             .map(|builtin| {
                 let title = if builtin == Builtin::UpdateAccept {
                     updates::accept_title(cx).unwrap_or_else(|| builtin.title().into())
@@ -150,9 +149,8 @@ impl CommandPalette {
             })
             .collect();
         rows.extend(
-            additional_actions()
-                .filter(|(id, _)| !automation_action(id) && visible(id))
-                .map(|(id, title)| CommandRow::new(title.into(), Selection::Registered(id))),
+            palette_settings(prefs)
+                .map(|spec| CommandRow::new(spec.title.into(), Selection::Registered(spec.id))),
         );
         rows
     }
@@ -201,7 +199,8 @@ impl WorkspaceUi {
             }
         }
         rows.extend(
-            self.plugin_palette_choices(cx)
+            self.plugins
+                .palette_choices(cx.global::<crate::plugins::Plugins>())
                 .into_iter()
                 .map(|(title, name, args)| palette.extension(title, name, args)),
         );
@@ -216,9 +215,8 @@ impl WorkspaceUi {
             Selection::Custom(_) => self.custom_action_available(),
             Selection::Split(flavor) => self.can_split_plugin(flavor),
             Selection::Extension { name, args } => self.can(name, args),
-            Selection::Registered(_) | Selection::Builtin(_) => {
-                self.can(selection.id(), &Value::Null)
-            }
+            Selection::Registered(id) => self.can_extension(id),
+            Selection::Builtin(builtin) => self.can_builtin(*builtin, &Value::Null),
         }
     }
 
@@ -289,7 +287,14 @@ impl WorkspaceUi {
                 self.perform_command(command, ActionOrigin::Palette, Caller::Local, window, cx)
             }
             Selection::Unavailable(_) => {}
-            Selection::Builtin(builtin) => self.act(builtin.id(), &Value::Null, window, cx),
+            Selection::Builtin(builtin) => self.perform_builtin(
+                builtin,
+                &Value::Null,
+                ActionOrigin::Palette,
+                Caller::Local,
+                window,
+                cx,
+            ),
             Selection::Registered(id) => self.act(id, &Value::Null, window, cx),
             Selection::Custom(id) => {
                 let spec = cx.global::<Catalog>().resolve_id(&id);

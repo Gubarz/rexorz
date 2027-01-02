@@ -22,16 +22,6 @@ use serde_json::Value;
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::Arc};
 use supervisor::{HostEffect, PluginSnapshot, Supervisor, SupervisorCommand, WorkspaceEvents};
 
-#[derive(Clone)]
-pub(crate) struct SidebarSurface {
-    pub(crate) plugin_id: String,
-    pub(crate) surface_id: String,
-    pub(crate) title: String,
-    pub(crate) icon: String,
-    pub(crate) tree: Option<Arc<UiNode>>,
-    pub(crate) last_error: Option<String>,
-}
-
 pub(crate) struct BlockSurface {
     pub(crate) plugin_id: String,
     pub(crate) surface_id: String,
@@ -339,36 +329,6 @@ impl Plugins {
                     && let Some(surface) = plugin.surfaces.get(&spec.id)
                 {
                     out.push((plugin.manifest.id.clone(), spec.id.clone(), surface.clone()));
-                }
-            }
-        }
-        out
-    }
-
-    pub(crate) fn sidebar_surfaces(&self, slot: Slot) -> Vec<SidebarSurface> {
-        let snapshot = self.snapshot();
-        let mut out = Vec::new();
-        for plugin in snapshot
-            .plugins
-            .iter()
-            .filter(|plugin| plugin.manifest.enabled)
-        {
-            for spec in &plugin.manifest.surfaces {
-                if spec.slot == slot {
-                    let title = plugin.title(spec).to_owned();
-                    let icon = spec
-                        .icon
-                        .clone()
-                        .unwrap_or_else(|| title.chars().next().unwrap_or('P').to_string());
-                    let tree = plugin.surfaces.get(&spec.id).cloned();
-                    out.push(SidebarSurface {
-                        plugin_id: plugin.manifest.id.clone(),
-                        surface_id: spec.id.clone(),
-                        title,
-                        icon,
-                        tree,
-                        last_error: plugin.last_error.clone(),
-                    });
                 }
             }
         }

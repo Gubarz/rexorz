@@ -120,7 +120,7 @@ impl ConnectionSession {
         if let Some(commands) = &self.commands {
             let _ = commands.send(WorkspaceAction::Layout(
                 rex_api::workspace::LayoutAction::ApplyKeymapDefaults(
-                    crate::workspace::workspace_keys::keymap_defaults(preset),
+                    crate::action_catalog::keymap_defaults(preset),
                 ),
             ));
         } else {

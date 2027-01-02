@@ -1,10 +1,8 @@
 use super::{Target, run_file_task};
-use crate::auxiliary::{self, TITLEBAR_HEIGHT};
+use crate::auxiliary::{self, TITLEBAR_HEIGHT, window_corner_radius, window_resize_handles};
 use crate::config::preferences::Preferences;
+use crate::presentation::{hint, line_icon};
 use crate::settings::{Colors, text_field::TextField};
-use crate::workspace::workspace_ui::{
-    hint, line_icon, window_corner_radius, window_resize_handles,
-};
 use anyhow::Result;
 use gpui::{
     App, Context, Decorations, Entity, ExternalPaths, KeyDownEvent, Render, TitlebarOptions,

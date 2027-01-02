@@ -1,5 +1,6 @@
-use super::chrome::{ACTION_HEIGHT, ACTION_INSET, ACTION_WIDTH, line_icon};
+use super::chrome::{ACTION_HEIGHT, ACTION_INSET, ACTION_WIDTH};
 use super::*;
+use crate::presentation::{self, Chrome};
 use crate::workspace::hosts::RemoteHosts;
 use gpui::Div;
 use rex_api::workspace::action::ActionOrigin;
@@ -25,7 +26,7 @@ impl SidebarHostAction {
 }
 
 pub(super) fn host_icon(local: bool) -> gpui::AnyElement {
-    super::chrome::line_icon(if local {
+    presentation::line_icon(if local {
         &[
             &[(1, 2), (15, 2), (15, 11), (1, 11), (1, 2)],
             &[(8, 11), (8, 14)],
@@ -41,7 +42,7 @@ pub(super) fn host_icon(local: bool) -> gpui::AnyElement {
 
 fn saved_host_icon(icon: &str) -> gpui::AnyElement {
     match icon {
-        "globe" => line_icon(&[
+        "globe" => presentation::line_icon(&[
             &[
                 (1, 8),
                 (2, 4),
@@ -60,7 +61,7 @@ fn saved_host_icon(icon: &str) -> gpui::AnyElement {
             &[(8, 1), (5, 5), (5, 11), (8, 15), (11, 11), (11, 5), (8, 1)],
             &[(1, 8), (15, 8)],
         ]),
-        "cloud" => line_icon(&[&[
+        "cloud" => presentation::line_icon(&[&[
             (4, 13),
             (1, 11),
             (1, 8),
@@ -76,11 +77,11 @@ fn saved_host_icon(icon: &str) -> gpui::AnyElement {
             (13, 13),
             (4, 13),
         ]]),
-        "macbook" => line_icon(&[
+        "macbook" => presentation::line_icon(&[
             &[(3, 11), (3, 3), (13, 3), (13, 11)],
             &[(1, 11), (15, 11), (13, 13), (3, 13), (1, 11)],
         ]),
-        "mac-mini" => line_icon(&[
+        "mac-mini" => presentation::line_icon(&[
             &[
                 (1, 7),
                 (4, 4),
@@ -93,7 +94,7 @@ fn saved_host_icon(icon: &str) -> gpui::AnyElement {
             ],
             &[(11, 10), (12, 10)],
         ]),
-        "mac-studio" => line_icon(&[
+        "mac-studio" => presentation::line_icon(&[
             &[
                 (2, 5),
                 (4, 3),
@@ -266,7 +267,7 @@ impl WorkspaceUi {
                     .child(
                         div()
                             .text_color(rgb(c.muted))
-                            .child(super::chrome::line_icon(if host.collapsed {
+                            .child(presentation::line_icon(if host.collapsed {
                                 &[&[(5, 4), (9, 8), (5, 12)]]
                             } else {
                                 &[&[(3, 6), (7, 10), (11, 6)]]
@@ -463,7 +464,7 @@ fn saved_host_actions(
     cx: &Context<WorkspaceUi>,
 ) -> Div {
     let edit = host.clone();
-    let pencil = line_icon(&[
+    let pencil = presentation::line_icon(&[
         &[(2, 14), (3, 10), (11, 2), (14, 5), (6, 13), (2, 14)],
         &[(9, 4), (12, 7)],
     ]);
@@ -523,6 +524,6 @@ fn host_button(
         .flex_shrink_0()
         .text_color(rgb(c.muted))
         .hover(move |style| style.bg(rgb(c.hover)).text_color(rgb(c.text)))
-        .tooltip(move |window, cx| super::chrome::hint(title, window, cx))
+        .tooltip(move |window, cx| presentation::hint(title, window, cx))
         .child(icon)
 }

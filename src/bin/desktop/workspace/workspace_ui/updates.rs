@@ -6,9 +6,9 @@ mod store;
 mod tests;
 
 use super::*;
+use crate::action_catalog::{CHANNELS, LEVELS};
 use anyhow::{Context as _, Result};
 use gpui::{App, Global, PromptLevel};
-use rex_commands::Builtin;
 use std::time::{Duration, Instant};
 use store::Location;
 
@@ -43,20 +43,6 @@ fn metered() -> bool {
             })
         })
         .is_some_and(|value| matches!(value, 1 | 3))
-}
-const LEVELS: [&str; 3] = ["notify", "download", "install"];
-const CHANNELS: [&str; 2] = ["preview", "snapshot"];
-
-pub(crate) fn update_schema(command: Builtin) -> Option<Value> {
-    let (field, allowed) = match command {
-        Builtin::UpdateSetAutomation => ("level", LEVELS.as_slice()),
-        Builtin::UpdateSetChannel => ("channel", CHANNELS.as_slice()),
-        _ => return None,
-    };
-    Some(
-        json!({"type":"object","properties":{(field):{"type":"string","enum":allowed}},
-        "required":[field],"additionalProperties":false}),
-    )
 }
 
 pub(crate) struct Updater {

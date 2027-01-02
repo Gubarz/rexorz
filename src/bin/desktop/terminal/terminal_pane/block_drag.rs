@@ -1,4 +1,5 @@
 use super::*;
+use crate::presentation::Chrome;
 use futures_util::{
     FutureExt,
     future::{BoxFuture, Shared},
@@ -46,7 +47,7 @@ impl Global for DragFiles {}
 struct Badge;
 impl Render for Badge {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        pane_overlay(workspace_ui::Chrome::appearance(window, cx))
+        pane_overlay(Chrome::appearance(window, cx))
             .px_2()
             .py_1()
             .child("Copy")

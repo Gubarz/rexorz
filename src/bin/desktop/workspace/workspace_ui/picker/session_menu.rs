@@ -1,5 +1,6 @@
 use super::navigation::{Heading, Row, Section, Selection};
-use super::{Chrome, Preferences, ProjectList, Sheet, ToolbarLayout, WorkspaceUi, label};
+use super::{Preferences, ProjectList, Sheet, ToolbarLayout, WorkspaceUi, label};
+use crate::presentation::{Chrome, hint, line_icon};
 use crate::workspace::workspace_ui::activity_hosts::SidebarHostAction;
 use gpui::{
     Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
@@ -83,8 +84,9 @@ impl WorkspaceUi {
                 .iter()
                 .position(|row| row.current)
             && let Some(picker) = &mut self.picker
+            && let Sheet::SessionMenu { projects, .. } = &mut picker.kind
         {
-            picker.chosen = index;
+            projects.chosen = index;
             picker.scroll.scroll_to_item(index);
         }
     }
@@ -167,8 +169,6 @@ impl WorkspaceUi {
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> Div {
-        use crate::workspace::workspace_ui::chrome::line_icon;
-
         let icon = crate::workspace::workspace_ui::activity_hosts::host_icon(host.local);
         div()
             .flex()
@@ -189,13 +189,7 @@ impl WorkspaceUi {
                         .rounded(px(5.))
                         .cursor_pointer()
                         .hover(move |button| button.bg(rgb(c.hover)).text_color(rgb(c.text)))
-                        .tooltip(|window, cx| {
-                            crate::workspace::workspace_ui::hint(
-                                "New Session on this host",
-                                window,
-                                cx,
-                            )
-                        })
+                        .tooltip(|window, cx| hint("New Session on this host", window, cx))
                         .child(line_icon(&[&[(3, 8), (13, 8)], &[(8, 3), (8, 13)]]))
                         .on_click(cx.listener(move |ui, _, window, cx| {
                             ui.close_sheet(window, cx);

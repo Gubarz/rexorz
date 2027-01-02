@@ -140,7 +140,6 @@ impl Page {
     }
 }
 
-pub(crate) use plugins::BarPreset;
 pub(super) use server::{ServerTarget, refresh_server_access};
 
 pub(super) fn update_workspace_target(target: ServerTarget, cx: &mut App) {
@@ -417,11 +416,7 @@ pub(crate) fn modal_backdrop<V: 'static>(
                     } else {
                         0x171a244d
                     };
-                    crate::workspace::workspace_ui::paint_window_surface(
-                        bounds,
-                        gpui::rgba(scrim),
-                        window,
-                    );
+                    crate::auxiliary::paint_window_surface(bounds, gpui::rgba(scrim), window);
                 },
             )
             .absolute()
@@ -1373,7 +1368,7 @@ impl Render for Settings {
         let dark = theme::current(window, cx).dark;
         let c = Colors::appearance(window, cx);
         crate::config::theme::appearance::apply_backdrop_color(window, &prefs);
-        let corner_radius = crate::workspace::workspace_ui::window_corner_radius(window);
+        let corner_radius = crate::auxiliary::window_corner_radius(window);
         let material = if corner_radius > px(0.) {
             gpui::WindowBackgroundAppearance::Transparent
         } else {
@@ -1521,9 +1516,7 @@ impl Render for Settings {
                 root.child(self.picker_drag_tracker(cx))
             })
             .child(Self::slider_drag_tracker(cx))
-            .children(crate::workspace::workspace_ui::window_resize_handles(
-                window,
-            ))
+            .children(crate::auxiliary::window_resize_handles(window))
             .children(self.render_preference(c, dark, corner_radius, window, cx))
             .children(self.render_shortcut_record(&prefs, c, cx))
             .children(self.render_layout_dialog(c, cx))
@@ -1572,7 +1565,7 @@ mod tests {
 
     #[test]
     fn every_declared_setting_action_opens_its_own_panel() {
-        let request = crate::workspace::workspace_keys::default_keymap_request();
+        let request = crate::action_catalog::default_keymap_request();
         let settings: Vec<_> = request
             .actions
             .iter()

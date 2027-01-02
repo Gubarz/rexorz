@@ -1,15 +1,12 @@
 use super::{
     ActivityChanged, Picker, Sheet, WorkspaceUi, activity, browser,
-    connection_session::ConnectionSession,
-    floating, script_prompt,
-    terminal_registry::{TerminalRegistry, WarmBudget},
+    connection_session::ConnectionSession, floating, script_prompt,
+    terminal_registry::TerminalRegistry,
 };
 use crate::{
     config::preferences::Preferences,
     workspace::hosts::{RemoteHost, RemoteHosts},
-    workspace::workspace_worker::{
-        WorkspaceCommands, WorkspaceStartup, WorkspaceUpdate, WorkspaceWorker,
-    },
+    workspace::workspace_worker::{WorkspaceStartup, WorkspaceUpdate, WorkspaceWorker},
 };
 use gpui::{AppContext, BorrowAppContext, Context, Entity, Window};
 use rex_api::{
@@ -75,14 +72,13 @@ struct PromptQueue {
 }
 
 impl PromptQueue {
-    fn defer(&mut self, event: PromptEvent, commands: Option<&WorkspaceCommands>) {
+    fn defer(&mut self, event: PromptEvent) -> Option<(String, PromptAnswer)> {
         if self.deferred.len() < 64 {
             self.deferred.push_back(event);
-        } else if let PromptEvent::Requested(request) = event
-            && let Some(commands) = commands
-        {
-            let _ = commands.reply_prompt(request.call_id, PromptAnswer::Cancel);
+        } else if let PromptEvent::Requested(request) = event {
+            return Some((request.call_id, PromptAnswer::Cancel));
         }
+        None
     }
 
     fn clear(&mut self) {
@@ -167,9 +163,11 @@ impl WorkspaceUi {
     }
 
     pub(super) fn host_connection_mut(&mut self, id: HostId) -> Option<&mut HostConnection> {
-        std::iter::once(&mut self.connection)
-            .chain(self.attached.iter_mut())
-            .find(|host| host.identity.id == id)
+        if self.connection.identity.id == id {
+            Some(&mut self.connection)
+        } else {
+            self.attached.get_mut(id)
+        }
     }
 
     pub(super) fn attached_host(&self, socket: &Path, read_only: bool) -> Option<HostId> {
@@ -248,12 +246,12 @@ impl WorkspaceUi {
         self.finish_divider(cx);
         self.finish_floating(cx);
         self.clear_drag_geometry();
-        self.cancel_sidebar_drag(false);
+        self.appearance.sidebar.cancel_drag();
         self.leave_previous_copy(None, cx);
         if self
             .picker
             .as_ref()
-            .is_some_and(|picker| picker.kind == Sheet::Prompt)
+            .is_some_and(|picker| matches!(picker.kind, Sheet::Prompt))
         {
             self.connection.prompts.suspended = self.prompt.take().zip(self.picker.take());
         } else {
@@ -263,17 +261,8 @@ impl WorkspaceUi {
         self.context_menu = None;
         self.prompt = None;
         self.clear_browsers(window, cx);
-        for (_, pane) in self.connection.pane_registry.terminals.iter() {
-            pane.update(cx, |pane, cx| {
-                pane.set_workspace_focus(false, window, cx);
-                pane.set_tab_visible(false, cx);
-            });
-        }
-        self.connection.activity.pause_clock();
-        self.attached.activate(&mut self.connection, selection);
-        self.prune_warm_hosts(cx);
-        self.connection.session.keys.reset();
-        self.connection.session.focused = None;
+        self.attached
+            .activate(&mut self.connection, selection, window, cx);
         self.appearance.tab_strip = Default::default();
         crate::config::shortcuts::KeymapSnapshot::remove(cx.entity_id(), cx);
         if let Some(snapshot) = self.connection.session.keys.snapshot() {
@@ -331,38 +320,6 @@ impl WorkspaceUi {
         Ok(())
     }
 
-    pub(super) fn refresh_all_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for host in self.attached.iter_mut() {
-            activity::update_host_activity(host, None, window, cx);
-        }
-        self.update_activity(window, cx);
-    }
-
-    pub(super) fn prune_warm_hosts(&mut self, cx: &mut Context<Self>) {
-        let mut budget = WarmBudget::new(
-            cx.global::<Preferences>()
-                .flag(rex_config::options::hosts::WARM_BACKGROUND_PANES),
-        );
-        for host in self.attached.iter_mut() {
-            let view = host
-                .session
-                .state
-                .as_ref()
-                .and_then(|state| state.view.as_ref());
-            let active = host
-                .session
-                .focus
-                .warm_tab(view)
-                .and_then(|id| view?.windows.iter().find(|tab| tab.window_id == id));
-            host.pane_registry.terminals.keep_warm(
-                host.session.focused.as_deref(),
-                active,
-                &mut budget,
-                cx,
-            );
-        }
-    }
-
     fn route_host_update(
         &mut self,
         id: HostId,
@@ -408,7 +365,7 @@ impl WorkspaceUi {
             self.apply_host_update(update, window, cx);
             return;
         }
-        let Some(host) = self.attached.iter_mut().find(|host| host.identity.id == id) else {
+        let Some(host) = self.attached.get_mut(id) else {
             return;
         };
         if matches!(
@@ -443,7 +400,11 @@ impl WorkspaceUi {
                 return;
             }
             WorkspaceUpdate::Prompt(event) => {
-                host.prompts.defer(event, host.session.commands.as_ref());
+                if let Some((call_id, answer)) = host.prompts.defer(event)
+                    && let Some(commands) = &host.session.commands
+                {
+                    let _ = commands.reply_prompt(call_id, answer);
+                }
                 return;
             }
             WorkspaceUpdate::BlockEvents(events) => {
@@ -469,5 +430,46 @@ impl WorkspaceUi {
         activity::update_host_activity(host, None, window, cx);
         self.sync_activity_badge(window, cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PromptAnswer, PromptEvent, PromptQueue};
+    use rex_api::prompt::{PromptKind, PromptRequest};
+
+    #[test]
+    fn background_prompts_keep_fifo_order_and_cancel_only_overflow_requests() {
+        let mut queue = PromptQueue::default();
+        for i in 0..64 {
+            let ended = PromptEvent::Ended {
+                call_id: i.to_string(),
+                reason: "timeout".into(),
+            };
+            assert_eq!(queue.defer(ended), None);
+        }
+        let overflow = PromptEvent::Requested(PromptRequest {
+            call_id: "extra".into(),
+            action: "test".into(),
+            title: "Type".into(),
+            placeholder: None,
+            confirm: None,
+            kind: PromptKind::Input {
+                value: String::new(),
+            },
+            timeout_ms: 1000,
+        });
+        assert_eq!(
+            queue.defer(overflow),
+            Some(("extra".into(), PromptAnswer::Cancel))
+        );
+        assert_eq!(queue.deferred.len(), 64);
+        for (i, event) in queue.deferred.iter().enumerate() {
+            assert!(
+                matches!(event, PromptEvent::Ended { call_id, .. } if call_id == &i.to_string())
+            );
+        }
+        queue.clear();
+        assert!(queue.deferred.is_empty());
     }
 }

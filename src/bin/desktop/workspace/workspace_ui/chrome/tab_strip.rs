@@ -1,9 +1,10 @@
 //! Layout, scrolling and selection animation for the toolbar and sidebar tab strips.
 use super::{
-    ACTION_HEIGHT, ACTION_INSET, ACTION_WIDTH, Chrome, INACTIVE_CHROME_OPACITY, TAB_HEIGHT,
-    TAB_RADIUS, chrome_glyph, hint, progress_bar, sidebar_text_size,
+    ACTION_HEIGHT, ACTION_INSET, ACTION_WIDTH, INACTIVE_CHROME_OPACITY, TAB_HEIGHT, TAB_RADIUS,
+    chrome_glyph, progress_bar, sidebar_text_size,
 };
 use crate::config::preferences::Preferences;
+use crate::presentation::{Chrome, hint};
 use crate::workspace::workspace_keys::WorkspaceKeymap;
 use crate::workspace::workspace_ui::{
     activity::ACTIVITY_DOT_SIZE,

@@ -1,13 +1,17 @@
 use super::inspector::{details_chevron, status_ink, status_text};
-use super::*;
+use super::{Colors, Edit, Page, Settings};
+use crate::config::preferences::Preferences;
 use crate::plugins::{
     Plugins,
-    config::{install, set_enabled, set_plugin_config, step_plugin_config, write_bars},
-    manifest::{BarSpec, BarsConfig, SettingKind, SettingSpec, config_dir},
+    config::{BarPreset, ConfigEdit, install, set_enabled, update_plugin_config, write_bars},
+    manifest::{SettingKind, SettingSpec, config_dir},
     supervisor::{PluginRuntimeState, PluginStatus},
 };
-use anyhow::Context as _;
-use serde_json::Value;
+use anyhow::{Context as _, Result};
+use gpui::{
+    AppContext, Context, Div, InteractiveElement, ParentElement, SharedString, Styled, div, px, rgb,
+};
+use serde_json::{Map, Value};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -32,90 +36,6 @@ impl PluginEdit {
 
     pub(super) fn value(&self) -> &Value {
         &self.value
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum BarPreset {
-    Default,
-    Status,
-    Compact,
-}
-
-impl BarPreset {
-    pub(crate) const ALL: [Self; 3] = [Self::Default, Self::Status, Self::Compact];
-
-    pub(crate) fn title(self) -> &'static str {
-        match self {
-            Self::Default => "Default",
-            Self::Status => "Status Bar (Bottom)",
-            Self::Compact => "Compact Workspace",
-        }
-    }
-
-    pub(super) fn current(cx: &App) -> Option<Self> {
-        let snapshot = cx.global::<Plugins>().snapshot();
-        snapshot
-            .bars_error
-            .is_none()
-            .then(|| Self::matching(&snapshot.bars))
-            .flatten()
-    }
-
-    fn matching(config: &BarsConfig) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|preset| preset.config() == *config)
-    }
-
-    pub(crate) fn config(self) -> BarsConfig {
-        if self == Self::Default {
-            return BarsConfig::default();
-        }
-        let compact = self == Self::Compact;
-        let status = ["activity_summary", "ports_pill", "clock"];
-        let top_bar = compact
-            .then(|| {
-                bar(
-                    "workspace",
-                    30.,
-                    &[
-                        "sidebar_toggle",
-                        "palette_button",
-                        "session_name",
-                        "tabs_compact",
-                    ],
-                    &["window_controls"],
-                )
-            })
-            .into_iter()
-            .collect();
-        let bottom_bar = vec![bar(
-            "status",
-            26.,
-            if compact {
-                &["mode_badge", "cwd_short"]
-            } else {
-                &["mode_badge", "host_pill", "cwd_short"]
-            },
-            &status,
-        )];
-        BarsConfig {
-            hide_default_toolbar: compact,
-            top_bar,
-            bottom_bar,
-        }
-    }
-}
-
-fn bar(id: &str, height: f32, left: &[&str], right: &[&str]) -> BarSpec {
-    BarSpec {
-        id: id.into(),
-        height,
-        left: left.iter().map(|name| (*name).to_owned()).collect(),
-        right: right.iter().map(|name| (*name).to_owned()).collect(),
-        center: Vec::new(),
     }
 }
 
@@ -328,7 +248,7 @@ impl Settings {
                     .child(label.flex_1().min_w_0())
                     .child(Self::switch(enabled, c));
                 Self::list_button(id, row, c, cx, move |view, cx| {
-                    view.set_plugin_value(setting.clone(), (!enabled).to_string(), cx);
+                    view.set_plugin_value(setting.clone(), Value::Bool(!enabled), cx);
                 })
             }
             SettingKind::Integer { default, min, max } => {
@@ -362,11 +282,13 @@ impl Settings {
     pub(super) fn set_plugin_value(
         &mut self,
         setting: PluginEdit,
-        value: String,
+        value: Value,
         cx: &mut Context<Self>,
     ) {
         self.write_plugin_config(cx, move |dir| {
-            set_plugin_config(dir, &setting.id, &setting.spec.key, &value)
+            let values = Map::from_iter([(setting.spec.key.clone(), value)]);
+            update_plugin_config(dir, &setting.id, ConfigEdit::Values(&values))?;
+            Ok(())
         });
     }
 
@@ -386,7 +308,15 @@ impl Settings {
         cx: &mut Context<Self>,
     ) {
         self.write_plugin_config(cx, move |dir| {
-            step_plugin_config(dir, &setting.id, &setting.spec.key, increase)
+            update_plugin_config(
+                dir,
+                &setting.id,
+                ConfigEdit::Step {
+                    key: &setting.spec.key,
+                    increase,
+                },
+            )?;
+            Ok(())
         });
     }
 
@@ -417,22 +347,5 @@ impl Settings {
             });
         })
         .detach();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detects_presets_and_custom_bar_layouts() {
-        for preset in BarPreset::ALL {
-            let config = preset.config();
-            let roundtrip = BarsConfig::parse(&serde_json::to_string(&config).unwrap()).unwrap();
-            assert_eq!(BarPreset::matching(&roundtrip), Some(preset));
-        }
-        let mut custom = BarPreset::Compact.config();
-        custom.top_bar[0].right.push("clock".into());
-        assert_eq!(BarPreset::matching(&custom), None);
     }
 }

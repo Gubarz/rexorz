@@ -6,7 +6,7 @@ use tokio::sync::{oneshot, watch};
 
 impl WorkspaceCommands {
     pub(crate) fn script_status(&self) -> String {
-        self.6.borrow().clone()
+        self.script_status.borrow().clone()
     }
 
     pub(crate) async fn set_client_scripts(&self, files: Vec<(String, String)>) -> Result<()> {
@@ -76,8 +76,8 @@ impl Registration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::{
-        workspace_keys::default_keymap_request, workspace_worker::test_server::Server,
+    use crate::{
+        action_catalog::default_keymap_request, workspace::workspace_worker::test_server::Server,
     };
 
     fn has_binding(workspace: &Workspace) -> bool {

@@ -1,10 +1,11 @@
 mod actions;
 mod client_scripts;
 mod custom_actions;
+mod delivery;
 mod publication;
 mod startup;
 mod streams;
-use crate::workspace::workspace_keys::keymap_request;
+use crate::action_catalog::keymap_request;
 use anyhow::{Context, Result};
 pub(crate) use custom_actions::Run as CustomActionRun;
 use futures_util::{
@@ -119,19 +120,19 @@ enum Command {
 /// All commands in one window share a control identity and one ordered queue.
 /// A new bootstrap supplies a new handle even when Rex recovers the same session.
 #[derive(Clone)]
-pub struct WorkspaceCommands(
-    mpsc::UnboundedSender<Command>,
-    Option<PromptResponder>,
-    PromptResponder,
-    rex_api::connection::TerminalClipboardEvents,
-    Arc<AtomicU64>,
-    Arc<tokio::sync::Notify>,
-    watch::Receiver<String>,
-);
+pub struct WorkspaceCommands {
+    sender: mpsc::UnboundedSender<Command>,
+    prompt_responder: Option<PromptResponder>,
+    perform_responder: PromptResponder,
+    clipboard_events: rex_api::connection::TerminalClipboardEvents,
+    next_geometry_request: Arc<AtomicU64>,
+    first_snapshot: Arc<tokio::sync::Notify>,
+    script_status: watch::Receiver<String>,
+}
 
 impl WorkspaceCommands {
     pub(super) fn same_connection(&self, other: &Self) -> bool {
-        self.0.same_channel(&other.0)
+        self.sender.same_channel(&other.sender)
     }
 
     pub(crate) fn set_client_label(&self, label: &str) {
@@ -143,15 +144,15 @@ impl WorkspaceCommands {
     }
 
     pub fn received_snapshot(&self) {
-        self.5.notify_one();
+        self.first_snapshot.notify_one();
     }
 
     pub fn clipboard_events(&self) -> rex_api::connection::TerminalClipboardEvents {
-        self.3.clone()
+        self.clipboard_events.clone()
     }
 
     fn enqueue(&self, command: Command) -> Result<()> {
-        self.0.send(command).map_err(|error| {
+        self.sender.send(command).map_err(|error| {
             if let Command::Action(actions::Request {
                 receipt: Some(receipt),
                 ..
@@ -165,14 +166,14 @@ impl WorkspaceCommands {
 
     pub fn reply_prompt(&self, call_id: String, answer: PromptAnswer) -> Result<()> {
         Ok(self
-            .1
+            .prompt_responder
             .as_ref()
             .context("This window cannot answer prompts")?
             .reply(call_id, answer)?)
     }
 
     pub(super) fn perform_responder(&self) -> PromptResponder {
-        self.2.clone()
+        self.perform_responder.clone()
     }
 
     pub fn reply_perform(
@@ -180,15 +181,15 @@ impl WorkspaceCommands {
         call_id: String,
         outcome: Result<serde_json::Value, (&str, &str)>,
     ) -> Result<()> {
-        Ok(self.2.performed(call_id, outcome)?)
+        Ok(self.perform_responder.performed(call_id, outcome)?)
     }
 
     pub async fn closed(&self) {
-        self.0.closed().await
+        self.sender.closed().await
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.0.is_closed()
+        self.sender.is_closed()
     }
 
     pub(super) fn perform_action(
@@ -250,7 +251,7 @@ impl WorkspaceCommands {
             ),
             "Expected a floating pane or split resize"
         );
-        let request = self.4.fetch_add(1, Ordering::Relaxed);
+        let request = self.next_geometry_request.fetch_add(1, Ordering::Relaxed);
         self.enqueue(Command::DragGeometry { action, request })?;
         Ok(request)
     }
@@ -275,7 +276,9 @@ impl WorkspaceCommands {
         E: From<ApiError>,
     {
         let (reply, result) = oneshot::channel();
-        self.0.send(build(reply)).map_err(|_| ApiError::Closed)?;
+        self.sender
+            .send(build(reply))
+            .map_err(|_| ApiError::Closed)?;
         result.await.map_err(ApiError::from)?
     }
 
@@ -356,7 +359,7 @@ impl WorkspaceCommands {
     ) -> impl Future<Output = ApiResult<()>> + use<> {
         let (reply, receipt) = oneshot::channel();
         let sent = self
-            .0
+            .sender
             .send(Command::Input(session.into(), block.into(), input, reply));
         async move {
             sent.map_err(|_| ApiError::Closed)?;
@@ -715,10 +718,6 @@ async fn follow_workspace(
             )))
             .await;
     }
-    // A sender belongs to one handshake. Dropping this receiver on transport loss
-    // discards old mutations, including ones arriving while the UI still shows an old frame.
-    let (commands, mut actions) = mpsc::unbounded_channel();
-    let actor = commands.downgrade();
     let first_snapshot = Arc::new(tokio::sync::Notify::new());
     let last = Arc::new(workspace.state().clone());
     let remote = launch.remote;
@@ -730,27 +729,20 @@ async fn follow_workspace(
     tokio::pin!(initial_claim, initial_focus, startup);
     let mut setup = Some(peer);
     *preferred_session = last.view.as_ref().map(|view| view.session_id.clone());
-    let (performed, mut performances) = workspace.enable_perform()?;
-    let (responder, mut prompts) = if read_only {
-        (None, None)
-    } else {
-        let (responder, events) = workspace.enable_prompts()?;
-        (Some(responder), Some(events))
-    };
+    let (commands, mut receivers) = delivery::register(
+        workspace,
+        read_only,
+        first_snapshot.clone(),
+        client_scripts.status.subscribe(),
+    )?;
+    let actor = commands.sender.downgrade();
+    let performed = commands.perform_responder();
     static CONNECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     crate::platform::perf_trace::first("t_workspace_connected", &CONNECTED);
     if updates
         .send(WorkspaceUpdate::Connected {
             state: last.clone(),
-            commands: WorkspaceCommands(
-                commands,
-                responder,
-                performed.clone(),
-                workspace.clipboard_events(),
-                Arc::new(AtomicU64::new(1)),
-                first_snapshot.clone(),
-                client_scripts.status.subscribe(),
-            ),
+            commands,
         })
         .await
         .is_err()
@@ -779,7 +771,7 @@ async fn follow_workspace(
                 && focus_replies.is_empty()
                 && startup_claim.is_idle()
             {
-                actions.close();
+                receivers.actions.close();
             }
             let mut initialize = false;
             let command = tokio::select! {
@@ -818,7 +810,7 @@ async fn follow_workspace(
                     if let Some(command) = startup_claim.next_ready() {
                         return Some(command);
                     }
-                    next_workspace_command(&mut actions, &mut deferred, &mut publication.geometry).await
+                    next_workspace_command(&mut receivers.actions, &mut deferred, &mut publication.geometry).await
                 }, if (!scripts.is_blocking() || draining) && input_replies.len() + focus_replies.len() < MAX_PENDING_INPUTS => {
                     let Some(command) = command else { return Ok(()) };
                     Some(command)
@@ -1126,33 +1118,11 @@ async fn follow_workspace(
             }
         }
     };
-    let forward = async {
-        if let Some(events) = prompts.as_mut() {
-            while let Some(event) = events.recv().await {
-                if let PromptEvent::Requested(prompt) = &event {
-                    let _ = yield_script.send(prompt.action.clone());
-                }
-                if updates.send(WorkspaceUpdate::Prompt(event)).await.is_err() {
-                    break;
-                }
-            }
-        }
-        // The ordered loop owns recovery and delivers the reason if the socket closes.
-        std::future::pending::<()>().await
-    };
-    let forward_perform = async {
-        while let Some(request) = performances.recv().await {
-            if updates
-                .send(WorkspaceUpdate::Perform(request))
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
-        std::future::pending::<()>().await
-    };
-    tokio::select! { result = process => result, _ = forward => unreachable!(), _ = forward_perform => unreachable!() }
+    tokio::select! {
+        result = process => result,
+        _ = delivery::forward_prompts(receivers.prompts, yield_script, updates) => unreachable!(),
+        _ = delivery::forward_perform(receivers.performances, updates) => unreachable!(),
+    }
 }
 
 async fn report_action(
@@ -1269,7 +1239,7 @@ mod tests {
         let pending = pending_refresh().await?;
         // Lose just the actor queue while the original control socket can still reply.
         let mut closed = pending.commands.clone();
-        closed.0 = mpsc::unbounded_channel().0;
+        closed.sender = mpsc::unbounded_channel().0;
         assert!(
             closed
                 .perform_action(pending.receipt, WorkspaceAction::Refresh)
@@ -1575,7 +1545,7 @@ mod tests {
                     match updates.recv().await? {
                         WorkspaceUpdate::Snapshot(state) => {
                             if let Some(last) = previous.replace(state.clone())
-                                && !commands.0.same_channel(&observer.0)
+                                && !commands.same_connection(&observer)
                                 && state == last
                             {
                                 assert!(Arc::ptr_eq(&state, &last));
@@ -1906,10 +1876,17 @@ end }
             WorkspaceWorker::start(socket.clone(), None, false, WorkspaceLaunch::default())?;
         let (state, old_commands) = next_update(&changes, connected).await?;
         assert!(state.view.is_none());
+        assert!(old_commands.prompt_responder.is_some());
 
         let (observer, observed) =
             WorkspaceWorker::start(socket.clone(), None, true, WorkspaceLaunch::default())?;
         let (_, observer_commands) = next_update(&observed, connected).await?;
+        assert!(!observer_commands.same_connection(&old_commands));
+        assert!(
+            observer_commands
+                .reply_prompt("unused".into(), PromptAnswer::Cancel)
+                .is_err()
+        );
         observer_commands.send(WorkspaceAction::NewSession)?;
         next_update(&observed, |update| match update {
             WorkspaceUpdate::Error(reason) if reason.contains("read-only") => Some(()),
@@ -1931,6 +1908,9 @@ end }
         let (reopened, new_commands) = next_update(&changes, connected).await?;
         assert!(reopened.sessions.is_empty());
         assert!(reopened.view.is_none());
+        assert!(old_commands.is_closed());
+        assert!(!new_commands.same_connection(&old_commands));
+        assert!(new_commands.prompt_responder.is_some());
         assert!(old_commands.send(WorkspaceAction::NewSession).is_err());
         new_commands.send(WorkspaceAction::NewSession)?;
         assert_ne!(next_update(&changes, created).await?, initial_id);

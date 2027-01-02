@@ -504,7 +504,12 @@ impl BarsConfig {
 
     pub(crate) fn parse(raw: &str) -> Result<Self> {
         let config: Self = serde_json::from_str(raw)?;
-        for bars in [&config.top_bar, &config.bottom_bar] {
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        for bars in [&self.top_bar, &self.bottom_bar] {
             let mut ids = HashSet::new();
             for bar in bars {
                 ensure!(
@@ -524,7 +529,7 @@ impl BarsConfig {
                 }
             }
         }
-        Ok(config)
+        Ok(())
     }
 }
 

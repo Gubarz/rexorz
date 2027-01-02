@@ -1,10 +1,12 @@
 //! Workspace toolbar, tab strip, and pane cards.
 use super::*;
+use crate::auxiliary::{window_control_stack, window_corner_radius};
+use crate::presentation::{Chrome, SEARCH, hint, line_icon, menu_icon, sidebar_icon};
 use ghostty_vt::terminal::ProgressState;
 use gpui::SharedString;
 use gpui::{App, fill, img, point, size};
 use rex_config::options::appearance as opt;
-use rex_config::theme::{appearance::Colors, blend};
+use rex_config::theme::blend;
 use rex_terminal_model::TerminalProgress;
 use std::sync::{Arc, OnceLock};
 
@@ -17,61 +19,6 @@ pub(super) const TAB_RADIUS: f32 = 15.;
 pub(super) const ACTION_WIDTH: f32 = 24.;
 pub(super) const ACTION_HEIGHT: f32 = 25.;
 pub(super) const ACTION_INSET: f32 = 6.;
-
-#[derive(Clone, Copy)]
-pub(crate) struct Chrome {
-    pub(super) dark: bool,
-    pub(super) specular: bool,
-    active_window: bool,
-    pub(crate) background_alpha: u8,
-    pub(crate) accent: u32,
-    progress_error: u32,
-    progress_pause: u32,
-    terminal_bg: u32,
-    terminal_fg: u32,
-    pub(crate) background: u32,
-    pub(crate) panel: u32,
-    pub(crate) tab_well: u32,
-    pub(crate) selected: u32,
-    pub(crate) line: u32,
-    pub(crate) text: u32,
-    pub(crate) muted: u32,
-    pub(crate) hover: u32,
-}
-
-impl Chrome {
-    pub(crate) fn appearance(window: &Window, cx: &App) -> Self {
-        let theme = crate::config::theme::current(window, cx);
-        let prefs = cx.global::<Preferences>();
-        let dark = theme.dark;
-        let active_window = window.is_window_active();
-        let background_alpha = crate::config::theme::appearance::alpha(
-            crate::quick_terminal::opacity(window, false, cx),
-        );
-        let terminal_bg = theme.background_color();
-        let terminal_fg = theme.foreground_color();
-        let colors = Colors::resolve(&theme, prefs.flag(opt::TINT), prefs.text(opt::STYLE));
-        Self {
-            dark,
-            active_window,
-            specular: prefs.text(opt::STYLE) == "glass" && prefs.flag(opt::SPECULAR),
-            background_alpha,
-            accent: colors.accent,
-            progress_error: theme.palette_color(1),
-            progress_pause: theme.palette_color(3),
-            terminal_bg,
-            terminal_fg,
-            background: colors.background,
-            panel: colors.panel,
-            tab_well: colors.field,
-            selected: colors.selected,
-            line: colors.line,
-            text: colors.text,
-            muted: colors.muted,
-            hover: colors.hover,
-        }
-    }
-}
 
 pub(super) fn specular_edge() -> gpui::Div {
     let shine = |angle| {
@@ -150,244 +97,6 @@ pub(super) fn sidebar_text_size(prefs: &Preferences) -> f32 {
     prefs.integer(opt::SIDEBAR_SIZE) as f32 * super::system_appearance::text_scale().clamp(0.5, 3.)
 }
 
-type Strokes = &'static [&'static [(u8, u8)]];
-
-pub(crate) const SEARCH: Strokes = &[
-    &[
-        (2, 6),
-        (3, 3),
-        (6, 2),
-        (9, 3),
-        (10, 6),
-        (9, 9),
-        (6, 10),
-        (3, 9),
-        (2, 6),
-    ],
-    &[(9, 9), (14, 14)],
-];
-
-pub(crate) fn line_icon(strokes: Strokes) -> gpui::AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let color = window.text_style().color;
-            let thickness = px(1.5);
-            let diagonal = strokes.iter().any(|stroke| {
-                stroke
-                    .windows(2)
-                    .any(|edge| edge[0].0 != edge[1].0 && edge[0].1 != edge[1].1)
-            });
-            if diagonal {
-                let mut path = gpui::PathBuilder::stroke(thickness);
-                let position = |(x, y)| bounds.origin + point(px(f32::from(x)), px(f32::from(y)));
-                for stroke in strokes {
-                    let Some((&first, rest)) = stroke.split_first() else {
-                        continue;
-                    };
-                    let closed = rest.len() > 1 && rest.last() == Some(&first);
-                    path.move_to(position(first));
-                    for &next in &rest[..rest.len() - usize::from(closed)] {
-                        path.line_to(position(next));
-                    }
-                    if closed {
-                        path.close();
-                    }
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-                return;
-            }
-            for stroke in strokes {
-                for segment in stroke.windows(2) {
-                    let [(x, y), (nx, ny)] =
-                        [segment[0], segment[1]].map(|(x, y)| (f32::from(x), f32::from(y)));
-                    let origin = bounds.origin
-                        + point(
-                            px(x.min(nx)) - thickness / 2.,
-                            px(y.min(ny)) - thickness / 2.,
-                        );
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            origin,
-                            size(
-                                px((nx - x).abs()) + thickness,
-                                px((ny - y).abs()) + thickness,
-                            ),
-                        ),
-                        color,
-                    ));
-                }
-            }
-        },
-    )
-    .size(px(16.))
-    .flex_shrink_0()
-    .into_any_element()
-}
-
-pub(crate) fn sidebar_icon(right: bool) -> gpui::AnyElement {
-    const OUTLINE: &[(u8, u8)] = &[(1, 2), (15, 2), (15, 14), (1, 14), (1, 2)];
-    if right {
-        line_icon(&[OUTLINE, &[(11, 2), (11, 14)]])
-    } else {
-        line_icon(&[OUTLINE, &[(5, 2), (5, 14)]])
-    }
-}
-
-pub(crate) fn menu_icon() -> gpui::AnyElement {
-    line_icon(&[&[(1, 3), (15, 3)], &[(1, 8), (15, 8)], &[(1, 13), (15, 13)]])
-}
-
-pub(crate) fn window_corner_radius(window: &Window) -> Pixels {
-    if !window.is_fullscreen()
-        && !window.is_maximized()
-        && matches!(window.window_decorations(), Decorations::Client { tiling } if !tiling.is_tiled())
-    {
-        px(12.)
-    } else {
-        px(0.)
-    }
-}
-
-pub(crate) fn paint_window_surface(bounds: Bounds<Pixels>, color: gpui::Rgba, window: &mut Window) {
-    let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
-    let quad = gpui::fill(viewport, color).corner_radii(window_corner_radius(window));
-    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-        window.paint_quad(quad);
-    });
-}
-
-/// Put these hit areas last on the window root, above the title bar and pane input.
-pub(crate) fn window_resize_handles(window: &Window) -> impl Iterator<Item = gpui::Div> + use<> {
-    use gpui::ResizeEdge::*;
-
-    let tiled = match window.window_decorations() {
-        Decorations::Client { tiling } if !window.is_fullscreen() && !window.is_maximized() => {
-            tiling
-        }
-        _ => gpui::Tiling::tiled(),
-    };
-    [
-        (Top, !tiled.top),
-        (Bottom, !tiled.bottom),
-        (Left, !tiled.left),
-        (Right, !tiled.right),
-        (TopLeft, !tiled.top && !tiled.left),
-        (TopRight, !tiled.top && !tiled.right),
-        (BottomLeft, !tiled.bottom && !tiled.left),
-        (BottomRight, !tiled.bottom && !tiled.right),
-    ]
-    .into_iter()
-    .filter(|(_, enabled)| *enabled)
-    .map(|(edge, _)| {
-        let grip = div().absolute().occlude();
-        let border = px(5.);
-        let corner = px(12.);
-        let grip = match edge {
-            Top => grip.top_0().left_0().right_0().h(border).cursor_ns_resize(),
-            Bottom => grip
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(border)
-                .cursor_ns_resize(),
-            Left => grip
-                .left_0()
-                .top_0()
-                .bottom_0()
-                .w(border)
-                .cursor_ew_resize(),
-            Right => grip
-                .right_0()
-                .top_0()
-                .bottom_0()
-                .w(border)
-                .cursor_ew_resize(),
-            TopLeft => grip.top_0().left_0().size(corner).cursor_nwse_resize(),
-            TopRight => grip.top_0().right_0().size(corner).cursor_nesw_resize(),
-            BottomLeft => grip.bottom_0().left_0().size(corner).cursor_nesw_resize(),
-            BottomRight => grip.bottom_0().right_0().size(corner).cursor_nwse_resize(),
-        };
-        grip.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            window.start_window_resize(edge);
-            cx.stop_propagation();
-        })
-    })
-}
-
-pub(crate) fn window_controls(window: &Window, text: u32, hover: u32) -> gpui::AnyElement {
-    window_control_stack(window, text, hover, false)
-}
-
-fn window_control_stack(
-    window: &Window,
-    text: u32,
-    hover: u32,
-    vertical: bool,
-) -> gpui::AnyElement {
-    const MINIMIZE: Strokes = &[&[(3, 10), (13, 10)]];
-    const MAXIMIZE: Strokes = &[&[(3, 3), (13, 3), (13, 13), (3, 13), (3, 3)]];
-    const RESTORE: Strokes = &[
-        &[(5, 3), (13, 3), (13, 11)],
-        &[(3, 5), (11, 5), (11, 13), (3, 13), (3, 5)],
-    ];
-    let maximize = if window.is_maximized() {
-        ("Restore", WindowControlArea::Max, RESTORE)
-    } else {
-        ("Maximize", WindowControlArea::Max, MAXIMIZE)
-    };
-    let mut buttons = div()
-        .flex()
-        .when(vertical, |stack| stack.flex_col())
-        .items_center()
-        .flex_shrink_0()
-        .gap(px(2.));
-    for (name, area, strokes) in [
-        ("Minimize", WindowControlArea::Min, MINIMIZE),
-        maximize,
-        ("Close Window", WindowControlArea::Close, &[]),
-    ] {
-        buttons = buttons.child(
-            div()
-                .id(name)
-                .w(px(30.))
-                .h(px(28.))
-                .rounded(px(4.))
-                .text_color(rgb(text))
-                .window_control_area(area)
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| match area {
-                    WindowControlArea::Close => s.bg(rgb(0xb12f38)).text_color(rgb(0xffffff)),
-                    _ => s.bg(rgb(hover)),
-                })
-                .tooltip(move |window, cx| hint(name, window, cx))
-                .child(if area == WindowControlArea::Close {
-                    div()
-                        .text_size(px(18.))
-                        .line_height(px(16.))
-                        .child("×")
-                        .into_any_element()
-                } else {
-                    line_icon(strokes)
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    match area {
-                        WindowControlArea::Close => window.remove_window(),
-                        WindowControlArea::Min => window.minimize_window(),
-                        _ => window.zoom_window(),
-                    }
-                }),
-        );
-    }
-    buttons.into_any_element()
-}
-
 impl WorkspaceUi {
     pub(super) fn action_button(
         &self,
@@ -422,7 +131,7 @@ impl WorkspaceUi {
             .text_size(px(16.))
             .text_color(rgb(c.muted))
             .when(
-                action == "client.sidebar.toggle" && self.sidebar_visible,
+                action == "client.sidebar.toggle" && self.appearance.sidebar.visible(),
                 |s| s.bg(rgb(c.selected)).text_color(rgb(c.text)),
             )
             .cursor_pointer()
@@ -452,7 +161,7 @@ impl WorkspaceUi {
                 self.pane_tab_drop_target(button, None, false, cx)
             })
             .when(
-                action == "client.sidebar.toggle" && !self.sidebar_visible,
+                action == "client.sidebar.toggle" && !self.appearance.sidebar.visible(),
                 |button| self.pane_sidebar_hover_target(button, cx),
             )
             .into_any_element()
@@ -524,10 +233,12 @@ impl WorkspaceUi {
                     let session = session.clone();
                     cx.listener(move |ui, _: &gpui::ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        ui.close_tabs_on(
+                        ui.request_close(
                             host_id,
-                            session.clone(),
-                            vec![target.clone()],
+                            layout_actions::Close::Tabs {
+                                session: session.clone(),
+                                windows: vec![target.clone()],
+                            },
                             &mut Caller::Local,
                             window,
                             cx,
@@ -660,19 +371,20 @@ impl WorkspaceUi {
         let prefs = cx.global::<Preferences>();
         let toolbar_layout = prefs.window.toolbar_layout;
         let top = toolbar_layout == ToolbarLayout::Top;
-        let tabs_fill = !self.sidebar && prefs.flag(opt::FILL);
+        let vertical = self.appearance.sidebar.vertical();
+        let tabs_fill = !vertical && prefs.flag(opt::FILL);
         let selector_bounds = self.appearance.session_selector_bounds.clone();
         let controls = div()
             .size_full()
             .when(!c.active_window, |s| s.opacity(INACTIVE_CHROME_OPACITY))
-            .when(self.sidebar, |s| s.flex_col().py(px(7.)))
-            .when(!self.sidebar, |s| s.px(px(6.)).pt(px(3.)))
+            .when(vertical, |s| s.flex_col().py(px(7.)))
+            .when(!vertical, |s| s.px(px(6.)).pt(px(3.)))
             .gap(px(8.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .child(self.action_button(
-                if self.sidebar_visible {
+                if self.appearance.sidebar.visible() {
                     "Hide Sidebar"
                 } else {
                     "Show Sidebar"
@@ -693,19 +405,19 @@ impl WorkspaceUi {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .when(self.sidebar, |s| {
+                    .when(vertical, |s| {
                         s.size(px(28.))
                             .justify_center()
                             .tooltip(|window, cx| hint("Switch Session", window, cx))
                     })
-                    .when(!self.sidebar, |s| {
+                    .when(!vertical, |s| {
                         s.max_w(px(220.)).px(px(5.)).h(px(36.)).gap(px(6.))
                     })
                     .cursor_pointer()
                     .rounded(px(6.))
                     .hover(move |s| s.bg(rgb(c.hover)))
                     .child(chrome_glyph("ui-host", c))
-                    .when(!self.sidebar, |selector| {
+                    .when(!vertical, |selector| {
                         selector.child(
                             div()
                                 .flex()
@@ -741,7 +453,7 @@ impl WorkspaceUi {
                         ui.open_session_menu(event.position(), window, cx);
                     })),
             )
-            .when(!self.sidebar, |s| {
+            .when(!vertical, |s| {
                 let hints = self.strip_hints(None, cx.global::<Preferences>());
                 s.child(self.tabs(&self.connection, view, c, false, hints.as_ref(), cx))
             })
@@ -751,8 +463,8 @@ impl WorkspaceUi {
             .child(
                 div()
                     .id("drag-toolbar")
-                    .when(self.sidebar, |s| s.w_full())
-                    .when(!self.sidebar, |s| s.h_full().min_w(px(12.)))
+                    .when(vertical, |s| s.w_full())
+                    .when(!vertical, |s| s.h_full().min_w(px(12.)))
                     .when(!tabs_fill, |s| s.flex_1())
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
@@ -766,7 +478,7 @@ impl WorkspaceUi {
             .when(
                 matches!(window.window_decorations(), Decorations::Client { .. })
                     && !window.is_fullscreen(),
-                |s| s.child(window_control_stack(window, c.text, c.hover, self.sidebar)),
+                |s| s.child(window_control_stack(window, c.text, c.hover, vertical)),
             );
         let corner_radius = window_corner_radius(window);
         div()
@@ -780,8 +492,8 @@ impl WorkspaceUi {
                 (c.background << 8) | u32::from(c.background_alpha),
             ))
             .flex_shrink_0()
-            .when(self.sidebar, |s| s.w(px(TOOLBAR_SIZE)).h_full())
-            .when(!self.sidebar, |s| s.w_full().h(px(TOOLBAR_SIZE)))
+            .when(vertical, |s| s.w(px(TOOLBAR_SIZE)).h_full())
+            .when(!vertical, |s| s.w_full().h(px(TOOLBAR_SIZE)))
             .child(controls)
             .into_any_element()
     }
@@ -933,7 +645,8 @@ impl WorkspaceUi {
                     .tooltip(move |window, cx| hint(label.clone(), window, cx)),
             );
         }
-        header = header.children(self.render_pane_plugin_slot(
+        header = header.children(super::plugin_slots::pane_slot(
+            self.connection.session.state.as_deref(),
             crate::plugins::manifest::Slot::PaneHeader,
             block,
             selected,
@@ -1024,7 +737,8 @@ impl WorkspaceUi {
         } else {
             (None, None)
         };
-        let pane_footers = self.render_pane_plugin_slot(
+        let pane_footers = super::plugin_slots::pane_slot(
+            self.connection.session.state.as_deref(),
             crate::plugins::manifest::Slot::PaneFooter,
             block,
             selected,
@@ -1090,7 +804,7 @@ impl WorkspaceUi {
         } else if let Some(browser) = self.connection.pane_registry.browsers.get(&id) {
             body = body.child(browser.clone());
         } else if let Some(pane) = self.connection.pane_registry.terminals.get(&id) {
-            let defer = visual.moving || self.appearance.sidebar_motion.is_some();
+            let defer = visual.moving || self.appearance.sidebar.animating();
             let prefs = cx.global::<Preferences>();
             let surface = crate::terminal::grid::PaneSurface {
                 padding_x: px(f32::from(prefs.window.padding_x)),
@@ -1153,8 +867,13 @@ impl WorkspaceUi {
                 .global::<crate::plugins::Plugins>()
                 .block_renderer_for(&block.creator_name, &target)
         {
-            let dispatch =
-                self.plugin_dispatch_for(&surface.plugin_id, &surface.surface_id, Some(target), cx);
+            let dispatch = super::plugin_slots::bind(
+                crate::plugins::manifest::Slot::BlockRenderer,
+                &surface.plugin_id,
+                &surface.surface_id,
+                Some(target),
+                cx,
+            );
             body = body.child(
                 div()
                     .flex_1()
@@ -1194,7 +913,8 @@ impl WorkspaceUi {
                 .unwrap_or_else(|| format!("Unsupported block · {}", block.creator_name));
             body = body.child(div().p_2().text_color(rgb(c.muted)).child(message));
         }
-        let pane_overlays = self.render_pane_plugin_slot(
+        let pane_overlays = super::plugin_slots::pane_slot(
+            self.connection.session.state.as_deref(),
             crate::plugins::manifest::Slot::PaneOverlay,
             block,
             selected,
@@ -1593,27 +1313,4 @@ fn tinted_glyph(name: &str, ink: u32, cx: &mut gpui::App) -> gpui::AnyElement {
         })
         .clone();
     img(image).size(px(12.)).into_any_element()
-}
-
-struct Hint(SharedString);
-impl Render for Hint {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = Chrome::appearance(window, cx);
-        div()
-            .max_w(px(360.))
-            .bg(rgb(c.panel))
-            .text_color(rgb(c.text))
-            .text_size(px(11.))
-            .rounded(px(4.))
-            .px_2()
-            .py_1()
-            .child(self.0.clone())
-    }
-}
-pub(crate) fn hint(
-    text: impl Into<SharedString>,
-    _: &mut Window,
-    cx: &mut gpui::App,
-) -> gpui::AnyView {
-    cx.new(|_| Hint(text.into())).into()
 }

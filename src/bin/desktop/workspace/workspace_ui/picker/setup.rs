@@ -142,7 +142,7 @@ impl WorkspaceUi {
                 let nav = Navigator::new(Scope::Session(session), cx);
                 self.open_sheet(Sheet::Navigate(nav), String::new(), window, cx);
             }
-            Selection::Project(project) => self.choose_project_row(project, window, cx),
+            Selection::Project(project) => self.choose_project(project.into(), window, cx),
             Selection::Builtin(builtin) => {
                 self.close_sheet(window, cx);
                 self.act(builtin.id(), &Value::Null, window, cx);

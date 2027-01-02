@@ -1,6 +1,6 @@
 mod syntax;
 
-use crate::workspace::workspace_ui::Chrome;
+use crate::presentation::Chrome;
 use anyhow::{Context, Result, ensure};
 use gpui::{
     App, ClipboardItem, HighlightStyle, Hsla, IntoElement, ListHorizontalSizingBehavior,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::presentation::{Chrome, hint};
 use crate::settings::{Colors, list_action_button};
 use rex_api::files;
 use rex_config::options;
@@ -313,7 +314,7 @@ impl TerminalPane {
 
     pub(super) fn upload_list(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let c = Colors::appearance(window, cx);
-        let card = pane_overlay(workspace_ui::Chrome::appearance(window, cx))
+        let card = pane_overlay(Chrome::appearance(window, cx))
             .absolute()
             .top(px(8.))
             .right(px(8.))
@@ -356,9 +357,7 @@ impl TerminalPane {
                             .min_w(px(72.))
                             .truncate()
                             .child(name.clone())
-                            .tooltip(move |window, cx| {
-                                workspace_ui::hint(name.clone(), window, cx)
-                            }),
+                            .tooltip(move |window, cx| hint(name.clone(), window, cx)),
                     );
                     if job.finished {
                         let path = job.path.clone();

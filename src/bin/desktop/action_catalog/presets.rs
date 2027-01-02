@@ -8,7 +8,7 @@ use rex_config::preferences::KeybindPreset;
 use serde_json::{Value, json};
 
 pub(super) const TMUX_LAYER: &str = "tmux";
-pub(super) const ZELLIJ_LAYER: &str = "zellij";
+pub(crate) const ZELLIJ_LAYER: &str = "zellij";
 pub(super) const ZELLIJ_LOCKED: &str = "locked";
 
 const ZELLIJ_MODES: &[(&str, &str)] = &[
@@ -33,15 +33,15 @@ pub(super) fn extra_layers(preset: KeybindPreset) -> Vec<KeymapLayer> {
     }]
 }
 
-pub(super) fn is_passthrough_mode(mode: &str, from_zellij: bool) -> bool {
+pub(crate) fn is_passthrough_mode(mode: &str, from_zellij: bool) -> bool {
     from_zellij && mode == ZELLIJ_LOCKED
 }
 
-pub(super) fn is_exclusive_mode(mode: &str, from_zellij: bool) -> bool {
+pub(crate) fn is_exclusive_mode(mode: &str, from_zellij: bool) -> bool {
     from_zellij && ZELLIJ_MODES.iter().any(|(name, _)| *name == mode)
 }
 
-pub(super) fn exits_mode(mode: &str, action: &str, source: Option<&str>) -> bool {
+pub(crate) fn exits_mode(mode: &str, action: &str, source: Option<&str>) -> bool {
     if source != Some(ZELLIJ_LAYER) {
         return false;
     }
@@ -83,7 +83,7 @@ pub(super) fn exits_mode(mode: &str, action: &str, source: Option<&str>) -> bool
     }
 }
 
-pub(super) fn mode_banner(
+pub(crate) fn mode_banner(
     mode: &str,
     from_zellij: bool,
 ) -> Option<(&'static str, &'static [&'static str])> {

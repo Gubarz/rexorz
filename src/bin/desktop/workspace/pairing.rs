@@ -1,6 +1,6 @@
-use crate::auxiliary;
+use crate::auxiliary::{self, window_resize_handles};
 use crate::settings::{Colors, list_action_button};
-use crate::workspace::workspace_ui::{run_file_task, window_resize_handles};
+use crate::workspace::workspace_ui::run_file_task;
 use anyhow::{Context as _, Result};
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Render, Window, WindowBounds,

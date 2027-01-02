@@ -238,7 +238,7 @@ impl Row {
 
 #[cfg(test)]
 mod tests {
-    use super::{Destination, Filter, HostId, ProjectRow, Row, Section, Selection};
+    use super::{Destination, Filter, HostId, ProjectList, ProjectRow, Row, Section, Selection};
     use rex_commands::Builtin;
 
     fn tab(destination: Destination) -> Row {
@@ -325,12 +325,13 @@ mod tests {
             Section::Commands,
             Section::Working
         ]));
-        assert_eq!(
-            after
-                .iter()
-                .position(|row| row.selection == before[3].selection),
-            Some(4)
-        );
+        let mut projects = ProjectList::default();
+        assert_eq!(projects.step(before.len(), true), 4);
+        assert_eq!(projects.step(before.len(), true), 3);
+        let selected = &before[projects.chosen].selection;
+        assert!(matches!(selected, Selection::Builtin(Builtin::SessionNew)));
+        assert_eq!(projects.reconcile(selected, &after), Some(4));
+        assert!(after[projects.chosen].selection == *selected);
         assert_eq!(after[3].detail.as_deref(), Some("Pinned · local · /work"));
     }
 

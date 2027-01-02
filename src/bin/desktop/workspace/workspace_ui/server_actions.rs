@@ -268,7 +268,7 @@ fn external_permission(
         Some(("refused", "Open listening ports from the workspace"))
     } else if action == super::activity::JUMP_BLOCKED {
         Some(("refused", "Jump to blocked activity from the workspace"))
-    } else if !crate::workspace::workspace_keys::declares_client_action(action) {
+    } else if !crate::action_catalog::declares_client_action(action) {
         Some(("not_supported", "This client does not declare that action"))
     } else if request
         .session_id
@@ -335,8 +335,8 @@ mod tests {
     #[tokio::test]
     async fn ui_replies_deliver_values_and_error_context_on_the_original_connection()
     -> anyhow::Result<()> {
-        use crate::workspace::{
-            workspace_keys::keymap_request, workspace_worker::test_server::Server,
+        use crate::{
+            action_catalog::keymap_request, workspace::workspace_worker::test_server::Server,
         };
         use anyhow::Context as _;
         use rex_api::workspace::Workspace;
@@ -434,6 +434,10 @@ mod tests {
             "pane.paste",
             "pane.send_key",
             "client.settings",
+            "client.shortcuts.set",
+            "client.plugins.configure",
+            "client.skills.setup",
+            "client.layout.assign",
             "client.config.reload",
             "client.debug.copy",
         ] {

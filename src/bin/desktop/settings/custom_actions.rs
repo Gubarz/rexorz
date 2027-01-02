@@ -721,7 +721,7 @@ impl Settings {
             if field == Field::Shell {
                 row.id("custom-shell-row")
                     .tooltip(|window, cx| {
-                        crate::workspace::workspace_ui::hint(
+                        crate::presentation::hint(
                             "Enter none to run the command directly",
                             window,
                             cx,

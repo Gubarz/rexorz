@@ -1,6 +1,7 @@
 //! Diagnostics follow the workspace that opened the window, including its SSH connection.
-use super::{Caller, Chrome, WorkspaceUi, hint, window_resize_handles};
-use crate::auxiliary;
+use super::{Caller, WorkspaceUi};
+use crate::auxiliary::{self, window_resize_handles};
+use crate::presentation::{Chrome, hint};
 use crate::workspace::{hosts::RemoteHosts, workspace_worker::WorkspaceCommands};
 use gpui::{
     App, ClipboardItem, Entity, EntityId, FocusHandle, FontWeight, KeyDownEvent, Window,

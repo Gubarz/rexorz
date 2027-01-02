@@ -439,7 +439,7 @@ setting	interface	quick-terminal	setting-quick-terminal-window-toolbar	-	-	n/a	n
 setting	interface	quick-terminal	setting-quick-terminal-window-transparency	-	-	n/a	n/a	n/a	n/a
 setting	interface	quick-terminal	setting-quick-terminal-window-width	-	-	n/a	n/a	n/a	n/a
 action	host	-	client.host.close_port_forward	-	-	docs	registered	hosts	tests/desktop/host_actions.py
-linux-action	pane	-	rexorz.block.split	-	-	n/a	registered	layout	src/bin/desktop/workspace/workspace_keys.rs#advertised_actions_match_the_linux_column_in_the_mac_inventory
+linux-action	pane	-	rexorz.block.split	-	-	n/a	registered	layout	src/bin/desktop/action_catalog/tests.rs#advertised_actions_match_the_linux_column_in_the_mac_inventory
 linux-action	pane	-	pane.split.on_host	-	-	n/a	registered	hosts	tests/desktop/host_actions.py
 setting	server	pair-from-another-device	setting-pair-from-another-device-remote-address	-	-	n/a	n/a	n/a	n/a
 setting	server	paired-devices	setting-paired-devices-paired-devices	-	-	n/a	n/a	n/a	n/a

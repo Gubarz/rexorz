@@ -1,4 +1,4 @@
-use super::manifest::{BarsConfig, PluginManifest, SettingKind, valid_id};
+use super::manifest::{BarSpec, BarsConfig, PluginManifest, SettingKind, valid_id};
 use anyhow::{Context, Result, bail, ensure};
 #[cfg(unix)]
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, openat, statat};
@@ -154,6 +154,81 @@ fn revision(metadata: &Metadata) -> Revision {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BarPreset {
+    Default,
+    Status,
+    Compact,
+}
+
+impl BarPreset {
+    pub(crate) const ALL: [Self; 3] = [Self::Default, Self::Status, Self::Compact];
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Status => "Status Bar (Bottom)",
+            Self::Compact => "Compact Workspace",
+        }
+    }
+
+    pub(crate) fn matching(config: &BarsConfig) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|preset| preset.config() == *config)
+    }
+
+    pub(crate) fn config(self) -> BarsConfig {
+        if self == Self::Default {
+            return BarsConfig::default();
+        }
+        let compact = self == Self::Compact;
+        let status = ["activity_summary", "ports_pill", "clock"];
+        let top_bar = compact
+            .then(|| {
+                bar(
+                    "workspace",
+                    30.,
+                    &[
+                        "sidebar_toggle",
+                        "palette_button",
+                        "session_name",
+                        "tabs_compact",
+                    ],
+                    &["window_controls"],
+                )
+            })
+            .into_iter()
+            .collect();
+        let bottom_bar = vec![bar(
+            "status",
+            26.,
+            if compact {
+                &["mode_badge", "cwd_short"]
+            } else {
+                &["mode_badge", "host_pill", "cwd_short"]
+            },
+            &status,
+        )];
+        BarsConfig {
+            hide_default_toolbar: compact,
+            top_bar,
+            bottom_bar,
+        }
+    }
+}
+
+fn bar(id: &str, height: f32, left: &[&str], right: &[&str]) -> BarSpec {
+    BarSpec {
+        id: id.into(),
+        height,
+        left: left.iter().map(|name| (*name).to_owned()).collect(),
+        right: right.iter().map(|name| (*name).to_owned()).collect(),
+        center: Vec::new(),
+    }
+}
+
 pub(crate) fn read_bars(config: &Path) -> Result<BarsConfig> {
     let path = config.join(BARS);
     match fs::read_to_string(&path) {
@@ -292,49 +367,76 @@ pub(crate) fn resolve_plugin_config(
     )
 }
 
-pub(crate) fn set_plugin_config(config: &Path, id: &str, key: &str, raw: &str) -> Result<()> {
-    update_plugin_config(config, id, key, |kind, _| kind.parse(raw))
+#[derive(Clone, Copy)]
+pub(crate) enum ConfigEdit<'a> {
+    Values(&'a Map<String, Value>),
+    Input { key: &'a str, raw: &'a str },
+    Step { key: &'a str, increase: bool },
 }
 
-pub(crate) fn step_plugin_config(config: &Path, id: &str, key: &str, increase: bool) -> Result<()> {
-    update_plugin_config(config, id, key, |kind, value| {
-        let SettingKind::Integer { min, max, default } = kind else {
-            bail!("Expected an integer setting");
-        };
-        let number = value.and_then(Value::as_i64).unwrap_or(*default);
-        let delta = if increase { 1 } else { -1 };
-        Ok(number.saturating_add(delta).clamp(*min, *max).into())
-    })
-}
-
-fn update_plugin_config(
+pub(crate) fn update_plugin_config(
     config: &Path,
     id: &str,
-    key: &str,
-    update: impl FnOnce(&SettingKind, Option<&Value>) -> Result<Value>,
-) -> Result<()> {
+    edit: ConfigEdit<'_>,
+) -> Result<PluginManifest> {
     let _lock = lock_plugin_writes(&config.join("plugins"))?;
     let manifest = installed_manifest(config, id)?;
-    let setting = manifest
-        .settings
-        .iter()
-        .find(|setting| setting.key == key)
-        .with_context(|| format!("Unknown setting '{key}' for {id}"))?;
+    if matches!(&edit, ConfigEdit::Values(values) if values.is_empty()) {
+        return Ok(manifest);
+    }
+    let kind = |key: &str| {
+        manifest
+            .settings
+            .iter()
+            .find(|setting| setting.key == key)
+            .map(|setting| &setting.kind)
+            .with_context(|| format!("Unknown setting '{key}' for {id}"))
+    };
     let mut overrides = read_plugin_config(&manifest)?;
-    let current = overrides
-        .get(key)
-        .filter(|value| setting.kind.accepts(value));
-    let value =
-        update(&setting.kind, current).with_context(|| format!("Invalid value for '{key}'"))?;
-    if overrides.get(key) != Some(&value) {
-        overrides.insert(key.into(), value);
+    let mut changed = false;
+    let mut assign = |key: &str, value: &Value, overrides: &mut Map<String, Value>| {
+        if overrides.get(key) != Some(value) {
+            overrides.insert(key.to_owned(), value.clone());
+            changed = true;
+        }
+    };
+
+    match edit {
+        ConfigEdit::Values(values) => {
+            for (key, value) in values {
+                ensure!(kind(key)?.accepts(value), "Invalid value for '{key}'");
+                assign(key, value, &mut overrides);
+            }
+        }
+        ConfigEdit::Input { key, raw } => {
+            let value = kind(key)?
+                .parse(raw)
+                .with_context(|| format!("Invalid value for '{key}'"))?;
+            assign(key, &value, &mut overrides);
+        }
+        ConfigEdit::Step { key, increase } => {
+            let kind = kind(key)?;
+            let SettingKind::Integer { min, max, default } = kind else {
+                bail!("Invalid value for '{key}': Expected an integer setting");
+            };
+            let number = overrides
+                .get(key)
+                .filter(|value| kind.accepts(value))
+                .and_then(Value::as_i64)
+                .unwrap_or(*default);
+            let delta = if increase { 1 } else { -1 };
+            let value = number.saturating_add(delta).clamp(*min, *max).into();
+            assign(key, &value, &mut overrides);
+        }
+    }
+    if changed {
         ensure!(
             (serde_json::to_vec_pretty(&overrides)?.len() as u64) < MAX_CONFIG_BYTES,
             "Config exceeds 64 KiB",
         );
         write_json(&manifest.root.join(PLUGIN_CONFIG), &overrides)?;
     }
-    Ok(())
+    Ok(manifest)
 }
 
 pub(super) fn reset_plugin_config(config: &Path, id: &str, key: Option<&str>) -> Result<()> {
@@ -615,5 +717,22 @@ mod tests {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::{BarPreset, BarsConfig};
+
+    #[test]
+    fn detects_presets_and_custom_bar_layouts() {
+        for preset in BarPreset::ALL {
+            let config = preset.config();
+            let roundtrip = BarsConfig::parse(&serde_json::to_string(&config).unwrap()).unwrap();
+            assert_eq!(BarPreset::matching(&roundtrip), Some(preset));
+        }
+        let mut custom = BarPreset::Compact.config();
+        custom.top_bar[0].right.push("clock".into());
+        assert_eq!(BarPreset::matching(&custom), None);
     }
 }

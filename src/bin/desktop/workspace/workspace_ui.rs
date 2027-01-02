@@ -2,7 +2,9 @@
 use super::selection;
 use super::workspace_keys::{Shortcut, ShortcutCandidate};
 use super::workspace_worker::{PerformReceipt, WorkspaceCommands, WorkspaceUpdate};
+use crate::auxiliary::{paint_window_surface, window_corner_radius, window_resize_handles};
 use crate::config::preferences::{Change, Preferences};
+use crate::presentation::Chrome;
 use crate::terminal::terminal_pane::{
     FilesDropped, PaneEndpoint, TerminalPane, input::utf16_range,
 };
@@ -15,7 +17,7 @@ use rex_api::workspace::{
     Direction, FocusTarget, LayoutNode, SessionView, WorkspaceAction, WorkspaceBlock,
     WorkspaceState, WorkspaceWindow, action::ActionOrigin,
 };
-use rex_commands::{Command, terminal::TerminalCommand};
+use rex_commands::{Builtin, Command, terminal::TerminalCommand};
 use rex_config::{
     preferences::{KeybindPreset, ToolbarLayout},
     theme::Appearance,
@@ -34,9 +36,9 @@ mod accessibility;
 mod actions;
 mod activity;
 mod activity_hosts;
-pub(crate) mod config_actions;
-pub(crate) mod preference_documents;
-pub(crate) mod settings_actions;
+mod config_actions;
+mod preference_documents;
+mod settings_actions;
 #[cfg(target_os = "linux")]
 pub(crate) use activity::open_notification;
 pub(crate) use activity::{ActivityChanged, NotificationTarget};
@@ -44,7 +46,6 @@ mod appearance;
 mod appearance_motion;
 mod browser;
 mod chrome;
-pub(crate) use chrome::hint;
 pub(crate) mod connection_notice;
 mod connection_session;
 mod context_menu;
@@ -76,6 +77,7 @@ mod server_actions;
 use server_actions::{Caller, Invocation, PerformReply};
 mod session_layouts;
 mod setup;
+mod sidebar;
 mod tab_groups;
 mod tab_order;
 mod tabs;
@@ -84,11 +86,6 @@ mod tunnel;
 #[cfg_attr(not(target_os = "linux"), path = "workspace_ui/updates_portable.rs")]
 pub(crate) mod updates;
 mod window_role;
-pub(crate) use chrome::Chrome;
-pub(crate) use chrome::{
-    SEARCH, line_icon, menu_icon, paint_window_surface, sidebar_icon, window_controls,
-    window_corner_radius, window_resize_handles,
-};
 use picker::{Picker, Sheet};
 pub(crate) use window_role::WindowRole;
 
@@ -96,7 +93,7 @@ pub(crate) struct WorkspaceUi {
     pending_targets: Vec<crate::launch_target::Target>,
     connection: HostConnection,
     attached: AttachedHosts,
-    last_badge: usize,
+    activity_list: Entity<activity::ActivityList>,
     accessibility: crate::platform::accessibility::Bridge,
     pub(super) role: WindowRole,
     developer_mode: bool,
@@ -112,12 +109,11 @@ pub(crate) struct WorkspaceUi {
     navigation_history: navigation_history::History,
     copy_input: Option<copy_keys::CopyInput>,
     prompt: Option<script_prompt::ScriptPrompt>,
-    sidebar: bool,
-    sidebar_visible: bool,
     appearance: appearance::AppearanceState,
     divider: divider::State,
     floating: floating::State,
     plugins: plugin_slots::PluginUiState,
+    plugin_sidebar_focus: FocusHandle,
 }
 
 pub(crate) struct ProgramResumeUpdated;
@@ -162,8 +158,9 @@ impl WorkspaceUi {
         let mut label = cx.global::<Preferences>().text(CLIENT_LABEL).to_owned();
         let mut undo_seconds = cx.global::<Preferences>().undo_close_seconds();
         cx.observe_global_in::<Preferences>(window, move |ui, window, cx| {
-            ui.refresh_all_activity(window, cx);
-            ui.prune_warm_hosts(cx);
+            ui.attached.refresh_activity(window, cx);
+            ui.update_activity(window, cx);
+            ui.attached.retain_warm_panes(cx);
             let prefs = cx.global::<Preferences>();
             ui.developer_mode = prefs.flag("client.setting.developer.mode.enabled");
             if label != prefs.text(CLIENT_LABEL) {
@@ -209,19 +206,25 @@ impl WorkspaceUi {
         })
         .detach();
         cx.observe_global::<crate::workspace::hosts::RemoteHosts>(|ui, cx| {
-            if ui.sidebar {
+            if ui.appearance.sidebar.vertical() {
                 cx.notify();
             }
         })
         .detach();
         cx.observe_global::<ActivityChanged>(|ui, cx| {
-            if ui.connection.activity.open || ui.sidebar {
+            if ui.connection.activity.open || ui.appearance.sidebar.vertical() {
                 cx.notify();
             }
         })
         .detach();
         cx.observe_global_in::<crate::plugins::PluginsChanged>(window, |ui, window, cx| {
-            ui.refresh_plugin_ui(window, cx);
+            let snapshot = cx.global::<crate::plugins::Plugins>().snapshot();
+            if ui.plugins.reconcile(&snapshot) {
+                ui.focus_terminal(window, cx);
+            }
+            if !ui.plugins.right_visible(&snapshot) {
+                ui.hide_plugin_dock(window, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -234,7 +237,7 @@ impl WorkspaceUi {
                 ui.connection.session.keys.reset();
                 ui.finish_divider(cx);
                 ui.finish_floating(cx);
-                ui.cancel_sidebar_drag(false);
+                ui.appearance.sidebar.cancel_drag();
             }
         })
         .detach();
@@ -243,7 +246,7 @@ impl WorkspaceUi {
             pending_targets: Vec::new(),
             connection: HostConnection::new(attached.allocate_id(), socket, read_only, cx),
             attached,
-            last_badge: 0,
+            activity_list: Self::new_activity_list(window, cx),
             accessibility: crate::platform::accessibility::Bridge::new(
                 window,
                 cx,
@@ -265,12 +268,11 @@ impl WorkspaceUi {
             navigation_history: Default::default(),
             copy_input: None,
             prompt: None,
-            sidebar: false,
-            sidebar_visible: true,
             appearance: Default::default(),
             divider: divider::State::default(),
             floating: floating::State::default(),
-            plugins: plugin_slots::PluginUiState::new(cx),
+            plugins: plugin_slots::PluginUiState::default(),
+            plugin_sidebar_focus: cx.focus_handle(),
         };
         cx.observe_in(&cx.entity(), window, |ui, _, window, cx| {
             ui.publish_plugin_events(window, cx)
@@ -628,7 +630,10 @@ impl WorkspaceUi {
                         || next != header_color
                         || next_progress != progress
                         || (ui.connection.session.focused.as_ref() == Some(&observed_id)
-                            && ui.picker.as_ref().is_some_and(|p| p.kind == Sheet::Find))
+                            && ui
+                                .picker
+                                .as_ref()
+                                .is_some_and(|p| matches!(p.kind, Sheet::Find)))
                     {
                         header_color = next;
                         progress = next_progress;
@@ -1004,15 +1009,16 @@ impl WorkspaceUi {
             |candidate| match candidate {
                 ShortcutCandidate::Command(command) => self.can_command(command, false),
                 ShortcutCandidate::SelectSession(_) => self.can_session_navigation(),
-                ShortcutCandidate::Binding(binding) => {
+                ShortcutCandidate::Builtin(builtin, args) => {
                     matches!(
-                        binding.action.as_str(),
-                        "client.mode.enter"
-                            | "client.mode.exit"
-                            | "client.mode.exit_all"
-                            | "client.key_hints.show"
-                    ) || self.can(&binding.action, &binding.args)
+                        builtin,
+                        Builtin::ModeEnter
+                            | Builtin::ModeExit
+                            | Builtin::ModeExitAll
+                            | Builtin::KeyHintsShow
+                    ) || self.can_builtin(*builtin, args)
                 }
+                ShortcutCandidate::Binding(binding) => self.can_extension(&binding.action),
             },
         );
         if let Some(delay) = keys.hint_delay() {
@@ -1030,6 +1036,9 @@ impl WorkspaceUi {
         match shortcut {
             Some(Shortcut::Command(command)) => {
                 self.perform_command(command, ActionOrigin::Key, Caller::Local, window, cx)
+            }
+            Some(Shortcut::Builtin(builtin, args)) => {
+                self.perform_builtin(builtin, &args, ActionOrigin::Key, Caller::Local, window, cx)
             }
             Some(Shortcut::Perform { action, args }) => self.perform(
                 Invocation::local(&action, &args, ActionOrigin::Key),
@@ -1140,7 +1149,7 @@ impl Render for WorkspaceUi {
         let dragging = preview.is_some()
             || self.divider.dragging()
             || self.floating.dragging()
-            || self.appearance.sidebar_drag_active()
+            || self.appearance.sidebar.dragging()
             || pane_drag::PaneDrag::active(cx).is_some();
         let prefs = cx.global::<Preferences>();
         self.appearance.panes.animate(
@@ -1368,37 +1377,36 @@ impl Render for WorkspaceUi {
         } else {
             (None, toolbar)
         };
-        let sidebar_width = self.sidebar_width(self.sidebar_visible && !quick_panel, window, cx);
-        let sidebar_on_right = layout == ToolbarLayout::Right;
         let top_plugin_bars =
             self.render_plugin_bars(crate::plugins::manifest::Slot::TopBar, c, window, cx);
         let bottom_plugin_bars =
             self.render_plugin_bars(crate::plugins::manifest::Slot::BottomBar, c, window, cx);
-        let toolbar_width =
-            if dock_toolbar && matches!(layout, ToolbarLayout::Left | ToolbarLayout::Right) {
-                chrome::TOOLBAR_SIZE
-            } else {
-                0.
-            };
-        let right_limit =
-            (f32::from(window.viewport_size().width) - sidebar_width - toolbar_width - 244.)
-                .max(0.);
-        let right_width = if quick_panel
-            || self.plugins.right_hidden
-            || right_limit < 110.
-            || !snapshot.has_slot(crate::plugins::manifest::Slot::RightSidebar)
-        {
-            0.
+        let toolbar_width = if dock_toolbar && self.appearance.sidebar.vertical() {
+            chrome::TOOLBAR_SIZE
         } else {
-            self.plugin_sidebar_width(right_limit, cx)
+            0.
         };
+        let sidebar::Geometry {
+            width: sidebar_width,
+            right: sidebar_on_right,
+            plugin_width: right_width,
+            handle: sidebar_handle,
+            plugin_handle,
+        } = self.appearance.sidebar.geometry(
+            &cx.global::<Preferences>().window,
+            f32::from(window.viewport_size().width),
+            toolbar_width,
+            quick_panel,
+            || self.plugins.right_visible(&snapshot),
+        );
         if right_width == 0. {
             self.hide_plugin_dock(window, cx);
         }
-        let right_plugin_sidebar = self.render_right_sidebar_dock(right_width, c, cx);
-        let plugin_sidebar_handle =
-            self.plugin_sidebar_resize_handle(right_width, right_limit, c, cx);
-        let plugin_overlays = self.render_plugin_overlays(c, window, cx);
+        let right_plugin_sidebar =
+            self.plugins
+                .right_dock(&snapshot, right_width, &self.plugin_sidebar_focus, c, cx);
+        let plugin_sidebar_handle = self.resize_handle(plugin_handle, c, cx);
+        let plugin_overlays = self.plugins.overlay(&snapshot, c, window, cx);
         let mut workspace = div()
             .id("workspace")
             .track_focus(&self.focus)
@@ -1496,7 +1504,7 @@ impl Render for WorkspaceUi {
                                                     bounds,
                                                     covers.chain(sidebar),
                                                 ) {
-                                                    chrome::paint_window_surface(
+                                                    paint_window_surface(
                                                         background,
                                                         gpui::rgba(
                                                             (c.background << 8)
@@ -1511,6 +1519,12 @@ impl Render for WorkspaceUi {
                                         .inset_0(),
                                     )
                                     .when(sidebar_width > 0., |s| {
+                                        let body = self
+                                            .plugins
+                                            .left_panel(&snapshot, c, cx)
+                                            .unwrap_or_else(|| {
+                                                self.activity_sidebar(c, window.window_handle(), cx)
+                                            });
                                         s.child(
                                             div()
                                                 .w(px(sidebar_width))
@@ -1521,20 +1535,13 @@ impl Render for WorkspaceUi {
                                                 .overflow_hidden()
                                                 .flex()
                                                 .flex_col()
-                                                .child(self.render_left_sidebar_dock(
-                                                    c,
-                                                    window.window_handle(),
-                                                    cx,
-                                                )),
+                                                .child(
+                                                    self.plugins.left_dock(&snapshot, body, c, cx),
+                                                ),
                                         )
                                     })
                                     .child(panels)
-                                    .children(self.sidebar_resize_handle(
-                                        sidebar_width,
-                                        sidebar_on_right,
-                                        c,
-                                        cx,
-                                    )),
+                                    .children(self.resize_handle(sidebar_handle, c, cx)),
                             )
                             .children(right_plugin_sidebar)
                             .children(plugin_sidebar_handle),

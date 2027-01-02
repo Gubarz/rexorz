@@ -1,4 +1,7 @@
+use super::sidebar::{Handle, Resize, Sidebar};
 use super::*;
+use crate::auxiliary::window_corner_radius;
+use crate::presentation::Chrome;
 use gpui::{
     App, DispatchPhase, HitboxBehavior, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     ScrollDelta, ScrollWheelEvent, TouchPhase, WindowBackgroundAppearance,
@@ -119,7 +122,7 @@ async fn import_theme(args: Value, cx: &mut gpui::AsyncWindowContext) -> anyhow:
 
 fn theme_result(theme: &Theme, previous: &Theme, window: &Window, cx: &App) -> Value {
     let prefs = cx.global::<Preferences>();
-    let ui = super::chrome::Chrome::appearance(window, cx);
+    let ui = Chrome::appearance(window, cx);
     let active_theme = crate::config::theme::current(window, cx);
     let colors = json!({
                 "background":format!("#{:06X}",ui.background),"panel":format!("#{:06X}",ui.panel),
@@ -159,9 +162,7 @@ pub(super) struct AppearanceState {
     reveal_toolbar: Option<Instant>,
     reveal_header: Option<(String, Instant)>,
     material: Option<WindowBackgroundAppearance>,
-    sidebar_shown: Option<bool>,
-    pub(super) sidebar_motion: Option<(f32, Instant)>,
-    sidebar_drag: Option<SidebarDrag>,
+    pub(super) sidebar: Sidebar,
     pub(super) panes: super::appearance_motion::PaneAnimations,
     pub(super) floating_tab_bounds: [std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>; 2],
     swipe: SidebarSwipe,
@@ -172,10 +173,6 @@ pub(super) struct AppearanceState {
 }
 
 impl AppearanceState {
-    pub(super) fn sidebar_drag_active(&self) -> bool {
-        self.sidebar_drag.is_some()
-    }
-
     pub(super) fn track_rects(
         &mut self,
         tab: Option<&WorkspaceWindow>,
@@ -231,27 +228,6 @@ impl AppearanceState {
         });
         self.border_owner = active.map(str::to_owned);
     }
-}
-
-struct SidebarDrag {
-    origin: Pixels,
-    initial_width: f32,
-    width: f32,
-    right: bool,
-    plugin_limit: Option<f32>,
-}
-
-const MIN_SIDEBAR_WIDTH: f32 = rex_config::options::MIN_SIDEBAR_WIDTH as f32;
-const MAX_SIDEBAR_WIDTH: f32 = rex_config::options::MAX_SIDEBAR_WIDTH as f32;
-
-fn preferred_sidebar_width(p: &Preferences) -> f32 {
-    f32::from(p.window.sidebar_width).clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
-}
-
-fn fit_sidebar(width: f32, window: &Window) -> f32 {
-    width
-        .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
-        .min((f32::from(window.viewport_size().width) - 240.).max(0.))
 }
 
 #[derive(Clone, Copy)]
@@ -407,7 +383,7 @@ impl WorkspaceUi {
             && window.supports_background_blur()
         {
             WindowBackgroundAppearance::Blurred
-        } else if super::chrome::window_corner_radius(window) > px(0.)
+        } else if window_corner_radius(window) > px(0.)
             || crate::quick_terminal::opacity(window, false, cx) < 100
             || crate::quick_terminal::opacity(window, true, cx) < 100
         {
@@ -418,173 +394,64 @@ impl WorkspaceUi {
         if self.appearance.material.replace(material) != Some(material) {
             window.set_background_appearance(material);
         }
-        let vertical = matches!(
-            p.window.toolbar_layout,
-            ToolbarLayout::Left | ToolbarLayout::Right
-        );
-        let right = p.window.toolbar_layout == ToolbarLayout::Right;
-        let shown = p.window.sidebar_visible || self.connection.activity.open;
-        if let Some(before) = self.appearance.sidebar_shown.replace(shown) {
-            if before != shown {
-                let previous = self.sidebar_width(before, window, cx);
-                self.appearance.sidebar_motion = Some((previous, Instant::now()));
-            }
-            // Only vertical tabs have the option to expand the outer window.
-            let docked = vertical && shown;
-            if (self.sidebar && before) != docked
-                && !p.flag(opt::PRESERVE_WIDTH)
-                && !window.is_fullscreen()
-                && !window.is_maximized()
-            {
-                let mut size = window.viewport_size();
-                let width = preferred_sidebar_width(p);
-                size.width = (size.width + px(if docked { width } else { -width })).max(px(320.));
-                window.resize(size);
-            }
-        }
-        if self
-            .appearance
-            .sidebar_drag
-            .as_ref()
-            .is_some_and(|drag| drag.plugin_limit.is_none() && (!shown || drag.right != right))
+        if let Some(width) = self.appearance.sidebar.update(
+            &p.window,
+            self.connection.activity.open,
+            f32::from(window.viewport_size().width),
+            duration(p),
+            Instant::now(),
+        ) && !p.flag(opt::PRESERVE_WIDTH)
+            && !window.is_fullscreen()
+            && !window.is_maximized()
         {
-            self.appearance.sidebar_drag = None;
+            let mut size = window.viewport_size();
+            size.width = px(width);
+            window.resize(size);
         }
-        self.sidebar = vertical;
-        self.sidebar_visible = shown;
-        if let Some((_, time)) = self.appearance.sidebar_motion {
-            if time.elapsed().as_secs_f32() < duration(p) {
-                request_frame(window, "sidebar");
-            } else {
-                self.appearance.sidebar_motion = None;
-            }
+        if self.appearance.sidebar.animating() {
+            request_frame(window, "sidebar");
         }
     }
 
-    pub(super) fn sidebar_width(&self, shown: bool, window: &Window, cx: &Context<Self>) -> f32 {
-        let to = if shown {
-            fit_sidebar(
-                self.appearance.sidebar_drag.as_ref().map_or_else(
-                    || preferred_sidebar_width(cx.global::<Preferences>()),
-                    |drag| {
-                        if drag.plugin_limit.is_none() {
-                            drag.width
-                        } else {
-                            preferred_sidebar_width(cx.global::<Preferences>())
-                        }
-                    },
+    pub(super) fn resize_handle(
+        &self,
+        handle: Option<Handle>,
+        c: Chrome,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let handle = handle?;
+        let active = self.appearance.sidebar.resizing(handle);
+        Some(
+            div()
+                .id(if handle.plugin() {
+                    "plugin-sidebar-resize"
+                } else {
+                    "sidebar-resize"
+                })
+                .absolute()
+                .top_0()
+                .bottom(px(if handle.plugin() { 0. } else { 4. }))
+                .when(handle.right, |s| s.right(px(handle.width)))
+                .when(!handle.right, |s| s.left(px(handle.width)))
+                .w(px(8.))
+                .cursor_ew_resize()
+                .occlude()
+                .flex()
+                .justify_center()
+                .hover(|s| s.bg(gpui::rgba((c.selected << 8) | 0xc0)))
+                .when(active, |s| s.bg(rgb(c.selected)))
+                .child(div().w(px(1.)).h_full().bg(rgb(c.line)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |ui, event: &gpui::MouseDownEvent, _, cx| {
+                        ui.appearance
+                            .sidebar
+                            .begin_resize(handle, f32::from(event.position.x));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
                 ),
-                window,
-            )
-        } else {
-            0.
-        };
-        if let Some((from, start)) = self.appearance.sidebar_motion {
-            let d = duration(cx.global::<Preferences>());
-            let t = if d > 0. {
-                (start.elapsed().as_secs_f32() / d).min(1.)
-            } else {
-                1.
-            };
-            return from + (to - from) * (t * t * (3. - 2. * t));
-        }
-        to
-    }
-
-    pub(super) fn cancel_sidebar_drag(&mut self, plugin_only: bool) {
-        if !plugin_only
-            || self
-                .appearance
-                .sidebar_drag
-                .as_ref()
-                .is_some_and(|drag| drag.plugin_limit.is_some())
-        {
-            self.appearance.sidebar_drag = None;
-        }
-    }
-
-    pub(super) fn sidebar_resize_handle(
-        &self,
-        width: f32,
-        right: bool,
-        c: Chrome,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        if !self.sidebar_visible || width == 0. || self.appearance.sidebar_motion.is_some() {
-            return None;
-        }
-        Some(self.resize_handle(width, right, None, c, cx))
-    }
-
-    pub(super) fn plugin_sidebar_width(&self, limit: f32, cx: &App) -> f32 {
-        let width = self
-            .appearance
-            .sidebar_drag
-            .as_ref()
-            .filter(|drag| drag.plugin_limit.is_some())
-            .map_or_else(
-                || f32::from(cx.global::<Preferences>().window.plugin_sidebar_width),
-                |drag| drag.width,
-            );
-        width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH).min(limit)
-    }
-
-    pub(super) fn plugin_sidebar_resize_handle(
-        &self,
-        width: f32,
-        limit: f32,
-        c: Chrome,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        (width > 0.).then(|| self.resize_handle(width, true, Some(limit), c, cx))
-    }
-
-    fn resize_handle(
-        &self,
-        width: f32,
-        right: bool,
-        plugin_limit: Option<f32>,
-        c: Chrome,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let active = self
-            .appearance
-            .sidebar_drag
-            .as_ref()
-            .is_some_and(|drag| drag.plugin_limit.is_some() == plugin_limit.is_some());
-        div()
-            .id(if plugin_limit.is_some() {
-                "plugin-sidebar-resize"
-            } else {
-                "sidebar-resize"
-            })
-            .absolute()
-            .top_0()
-            .bottom(px(if plugin_limit.is_some() { 0. } else { 4. }))
-            .when(right, |s| s.right(px(width)))
-            .when(!right, |s| s.left(px(width)))
-            .w(px(8.))
-            .cursor_ew_resize()
-            .occlude()
-            .flex()
-            .justify_center()
-            .hover(|s| s.bg(gpui::rgba((c.selected << 8) | 0xc0)))
-            .when(active, |s| s.bg(rgb(c.selected)))
-            .child(div().w(px(1.)).h_full().bg(rgb(c.line)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |ui, event: &gpui::MouseDownEvent, _, cx| {
-                    ui.appearance.sidebar_drag = Some(SidebarDrag {
-                        origin: event.position.x,
-                        initial_width: width,
-                        width,
-                        right,
-                        plugin_limit,
-                    });
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
+        )
     }
 
     fn resize_sidebar(
@@ -594,39 +461,17 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(drag) = &mut self.appearance.sidebar_drag else {
-            return;
-        };
-        let delta = f32::from(x - drag.origin);
-        let requested = drag.initial_width + if drag.right { -delta } else { delta };
-        let width = drag.plugin_limit.map_or_else(
-            || fit_sidebar(requested, window),
-            |limit| {
-                requested
-                    .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
-                    .min(limit)
-            },
-        );
-        if done {
-            let initial_width = drag.initial_width.round() as u16;
-            let plugin = drag.plugin_limit.is_some();
-            self.appearance.sidebar_drag = None;
-            let width = width.round() as u16;
-            if width != initial_width {
-                self.save_preference(
-                    if plugin {
-                        Change::PluginSidebarWidth(width)
-                    } else {
-                        Change::SidebarWidth(width.max(MIN_SIDEBAR_WIDTH as u16))
-                    },
-                    None,
-                    cx,
-                );
+        match self.appearance.sidebar.resize(
+            f32::from(x),
+            done,
+            f32::from(window.viewport_size().width),
+        ) {
+            Resize::Unchanged => return,
+            Resize::Redraw => (),
+            Resize::Workspace(width) => self.save_preference(Change::SidebarWidth(width), None, cx),
+            Resize::Plugin(width) => {
+                self.save_preference(Change::PluginSidebarWidth(width), None, cx)
             }
-        } else if width != drag.width {
-            drag.width = width;
-        } else {
-            return;
         }
         cx.notify();
         self.present_drag(window, cx);
@@ -844,15 +689,14 @@ impl WorkspaceUi {
         canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
-                if view.read(cx).appearance.sidebar_drag.is_some() {
+                if view.read(cx).appearance.sidebar.dragging() {
                     window.set_window_cursor_style(gpui::CursorStyle::ResizeLeftRight);
                 }
                 let resize_move = view.clone();
                 let resize_up = view.clone();
                 window.on_mouse_event(
                     move |event: &MouseMoveEvent, phase: DispatchPhase, window, cx| {
-                        if phase.capture() && resize_move.read(cx).appearance.sidebar_drag.is_some()
-                        {
+                        if phase.capture() && resize_move.read(cx).appearance.sidebar.dragging() {
                             resize_move.update(cx, |ui, cx| {
                                 ui.resize_sidebar(
                                     event.position.x,
@@ -869,7 +713,7 @@ impl WorkspaceUi {
                     move |event: &MouseUpEvent, phase: DispatchPhase, window, cx| {
                         if phase.capture()
                             && event.button == MouseButton::Left
-                            && resize_up.read(cx).appearance.sidebar_drag.is_some()
+                            && resize_up.read(cx).appearance.sidebar.dragging()
                         {
                             resize_up.update(cx, |ui, cx| {
                                 ui.resize_sidebar(event.position.x, true, window, cx);
@@ -961,7 +805,7 @@ impl WorkspaceUi {
             p.window.toolbar_layout,
         );
         if let SwipeOutcome::Show(visible) = outcome
-            && visible != self.sidebar_visible
+            && visible != self.appearance.sidebar.visible()
         {
             self.act("client.sidebar.toggle", &Value::Null, window, cx);
         }

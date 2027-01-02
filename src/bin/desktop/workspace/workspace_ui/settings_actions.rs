@@ -3,50 +3,7 @@ use anyhow::{Context as _, Result};
 use rex_config::options::{self, Spec};
 use serde::Deserialize;
 use serde_json::json;
-
-pub(crate) const ACTIONS: &[(&str, &str)] = &[
-    ("client.settings.get", "Read App Settings"),
-    ("client.settings.set", "Change App Settings"),
-];
-
-pub(crate) fn automation_action(name: &str) -> bool {
-    ACTIONS
-        .iter()
-        .copied()
-        .chain(super::config_actions::catalog())
-        .chain(super::preference_documents::ACTIONS.iter().copied())
-        .chain(
-            crate::config::agent_skills::ACTIONS
-                .iter()
-                .map(|(id, title, _)| (*id, *title)),
-        )
-        .any(|(action, _)| action == name)
-}
-
-pub(crate) fn schema(name: &str) -> Option<Value> {
-    if crate::config::agent_skills::ACTIONS
-        .iter()
-        .any(|(id, _, _)| *id == name)
-    {
-        return Some(json!({"type":"object","additionalProperties":false,"properties":{}}));
-    }
-    Some(match name {
-        "client.settings.get" => json!({
-            "type":"object", "additionalProperties":false,
-            "properties":{
-                "names":{"type":"array","items":{"type":"string"},"description":"Setting action IDs to read. Omit to read all app settings."},
-                "include_choices":{"type":"boolean","default":false,"description":"Include available theme IDs and installed font families."}
-            },
-            "examples":[{"names":["client.setting.interface.window.sidebar_state"]}]
-        }),
-        "client.settings.set" => json!({
-            "type":"object", "additionalProperties":false, "required":["values"],
-            "properties":{"values":{"type":"object","minProperties":1,"description":"Map setting action IDs to typed values. Values are validated before writing. Returns saved settings after persistence."}},
-            "examples":[{"values":{"client.setting.interface.window.sidebar_state":"lastState"}}]
-        }),
-        _ => return None,
-    })
-}
+use tokio::sync::oneshot;
 
 fn requested_setting(name: &str) -> Result<&'static Spec> {
     options::find(name).with_context(|| format!("Unknown app setting: {name}"))
@@ -75,6 +32,13 @@ fn snapshot(prefs: &Preferences, specs: &[&Spec]) -> Value {
             .map(|spec| (spec.id.to_owned(), prefs.setting(spec)))
             .collect(),
     )
+}
+
+async fn wait_for_writes(receipts: Vec<oneshot::Receiver<Result<()>>>) -> Result<()> {
+    for receipt in receipts {
+        receipt.await.context("preference writer stopped")??;
+    }
+    Ok(())
 }
 
 impl WorkspaceUi {
@@ -147,6 +111,17 @@ impl WorkspaceUi {
         } else {
             return false;
         };
+        self.persist_settings(requested, system, caller, cx);
+        true
+    }
+
+    pub(super) fn persist_settings(
+        &mut self,
+        requested: Result<(Vec<&'static Spec>, Vec<Change>)>,
+        system: gpui::WindowAppearance,
+        caller: &mut Caller<'_>,
+        cx: &mut Context<Self>,
+    ) {
         let result = requested.and_then(|(specs, changes)| {
             let receipts = cx
                 .global::<Preferences>()
@@ -157,15 +132,13 @@ impl WorkspaceUi {
             Ok(pending) => pending,
             Err(error) => {
                 self.reply_settings(Err(error), "invalid_args", caller, cx);
-                return true;
+                return;
             }
         };
         let reply = caller.take_reply();
         cx.spawn(async move |view, cx| {
             let result = async {
-                for receipt in receipts {
-                    receipt.await.context("preference writer stopped")??;
-                }
+                wait_for_writes(receipts).await?;
                 cx.update(|cx| json!({"values":snapshot(cx.global::<Preferences>(), &specs)}))
             }
             .await;
@@ -174,7 +147,6 @@ impl WorkspaceUi {
             }
         })
         .detach();
-        true
     }
 
     fn reply_settings(
@@ -196,7 +168,31 @@ impl WorkspaceUi {
 
 #[cfg(test)]
 mod tests {
-    use super::{Change, Preferences, Result, Value, json, options, requested_changes, snapshot};
+    use super::{
+        Change, Preferences, Result, Value, json, oneshot, options, requested_changes, snapshot,
+        wait_for_writes,
+    };
+
+    #[tokio::test]
+    async fn settings_wait_for_every_receipt_and_propagate_failures() {
+        let (first, first_write) = oneshot::channel();
+        let (last, last_write) = oneshot::channel();
+        first.send(Ok(())).unwrap();
+        let writes = tokio::spawn(wait_for_writes(vec![first_write, last_write]));
+        tokio::task::yield_now().await;
+        assert!(!writes.is_finished());
+        last.send(Err(anyhow::anyhow!("read only"))).unwrap();
+        assert_eq!(writes.await.unwrap().unwrap_err().to_string(), "read only");
+        let (sender, receipt) = oneshot::channel();
+        drop(sender);
+        assert_eq!(
+            wait_for_writes(vec![receipt])
+                .await
+                .unwrap_err()
+                .to_string(),
+            "preference writer stopped"
+        );
+    }
 
     #[test]
     fn settings_batch_resolves_fields_and_options_before_writing() -> Result<()> {

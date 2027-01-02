@@ -1,9 +1,8 @@
 //! Linux grants screen capture per session and applies the user's filesystem access.
 use super::*;
 use crate::{
-    auxiliary,
+    auxiliary::{self, window_resize_handles},
     settings::{Colors, list_action_button},
-    workspace::workspace_ui::window_resize_handles,
 };
 use gpui::{Bounds, FontWeight, Render, WindowBounds, WindowOptions, div, px, rgb, size};
 use std::process::Command;

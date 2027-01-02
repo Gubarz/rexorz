@@ -1,4 +1,8 @@
 use super::*;
+use crate::action_catalog::{
+    action_declarations,
+    automation::{DOCUMENTS, PLUGINS, SHORTCUTS},
+};
 use crate::config::shortcuts::{self, Edit, KeymapSnapshot};
 use anyhow::{Context as _, Result, ensure};
 use rex_api::workspace::keymap::{ClientKeymap, shortcut_args};
@@ -6,52 +10,6 @@ use rex_keys::same_chord;
 use serde::Deserialize;
 
 mod plugins;
-
-const ACTIONS: &[(&str, &str)] = &[
-    ("client.shortcuts.get", "Read Keyboard Shortcuts"),
-    ("client.shortcuts.set", "Set Keyboard Shortcut"),
-    ("client.shortcuts.remove", "Remove Keyboard Shortcut"),
-    ("client.shortcuts.reset", "Reset Keyboard Shortcuts"),
-];
-
-pub(crate) fn catalog() -> impl Iterator<Item = (&'static str, &'static str)> {
-    ACTIONS.iter().chain(plugins::ACTIONS).copied()
-}
-
-pub(crate) fn config_action_schema(name: &str) -> Option<Value> {
-    let mut properties = json!({
-        "action":{"type":"string","minLength":1,"description":"Action ID from client.shortcuts.get."},
-        "args":{"type":"object","description":"Arguments identifying the action's shortcut variant."},
-        "mode":{"type":"string","enum":["default","copy"],"default":"default"},
-        "original_keys":{"type":"array","items":{"type":"string"},"minItems":1,
-            "description":"For copy mode, original_keys from client.shortcuts.get identifies the binding."}
-    });
-    let required = match name {
-        "client.shortcuts.get" => {
-            return Some(json!({"type":"object","additionalProperties":false,
-                "properties":{"action":properties["action"]}}));
-        }
-        "client.shortcuts.set" => {
-            properties["keys"] = json!({"type":"array","items":{"type":"string","minLength":1},"minItems":1,
-                "description":"Ordered chord sequence, for example [\"ctrl+shift+n\"]. Conflicts are displaced as in Settings."});
-            properties["previous_keys"] = json!({"type":"array","items":{"type":"string","minLength":1},"minItems":1,
-                "description":"The existing default-mode binding to replace. Omit to add a binding."});
-            vec!["action", "keys"]
-        }
-        "client.shortcuts.remove" => {
-            properties["keys"] = json!({"type":"array","items":{"type":"string","minLength":1},"minItems":1,
-                "description":"Default-mode binding to remove. Copy mode uses original_keys."});
-            vec!["action"]
-        }
-        "client.shortcuts.reset" => Vec::new(),
-        _ => return plugins::schema(name),
-    };
-    Some(json!({"type":"object","additionalProperties":false,
-        "description":if name == "client.shortcuts.reset" {
-            "Restore one action's recorded shortcuts, or omit action to restore all recorded shortcuts."
-        } else { "Persist shortcut changes using the same collision handling as Settings." },
-        "properties":properties,"required":required}))
-}
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -149,7 +107,7 @@ fn snapshot(owner: gpui::EntityId, filter: Option<&str>, cx: &gpui::App) -> Valu
         .iter()
         .filter(|entry| filter.is_none_or(|action| entry.action == action))
         .collect();
-    let declarations = shortcuts::action_declarations(&keymap);
+    let declarations = action_declarations(&keymap);
     let actions: Vec<_> = declarations
         .into_values()
         .filter(|entry| filter.is_none_or(|action| entry.name == action))
@@ -174,13 +132,11 @@ impl WorkspaceUi {
         caller: &mut Caller<'_>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !ACTIONS.iter().any(|(name, _)| *name == action) {
-            let plugin = plugins::ACTIONS.iter().find(|(name, _)| *name == action);
-            let Some(&(action, _)) = plugin.or_else(|| {
-                preference_documents::ACTIONS
-                    .iter()
-                    .find(|(name, _)| *name == action)
-            }) else {
+        if !SHORTCUTS.iter().any(|(name, _, _)| *name == action) {
+            let plugin = PLUGINS.iter().find(|(name, _, _)| *name == action);
+            let Some(&(action, _, _)) =
+                plugin.or_else(|| DOCUMENTS.iter().find(|(name, _, _)| *name == action))
+            else {
                 return false;
             };
             let reply = caller.take_reply();

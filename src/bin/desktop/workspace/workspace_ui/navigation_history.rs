@@ -113,14 +113,6 @@ impl History {
     }
 }
 
-pub(super) fn direction(action: &str) -> Option<bool> {
-    match action {
-        "client.navigate.back" => Some(false),
-        "client.navigate.forward" => Some(true),
-        _ => None,
-    }
-}
-
 impl WorkspaceUi {
     pub(super) fn navigation_buttons(
         &self,
@@ -193,7 +185,7 @@ impl WorkspaceUi {
                                         }),
                                     )
                             })
-                            .tooltip(move |window, cx| super::chrome::hint(title, window, cx))
+                            .tooltip(move |window, cx| crate::presentation::hint(title, window, cx))
                     }),
                 )
                 .into_any_element(),
@@ -345,7 +337,7 @@ impl WorkspaceUi {
             .then_some((host, state, tab))
     }
 
-    pub(super) fn history_rows(&self, forward: bool, cx: &App) -> Vec<picker::Choice> {
+    pub(super) fn history_rows(&self, forward: bool, cx: &App) -> Vec<(String, (usize, Place))> {
         let generated = cx
             .global::<Preferences>()
             .flag(rex_config::options::terminal::PREFER_GENERATED);
@@ -364,16 +356,15 @@ impl WorkspaceUi {
                 } else {
                     ""
                 };
-                Some(picker::Choice {
-                    title: format!(
+                Some((
+                    format!(
                         "{} · {} · {}{description}",
                         label(&state.display_title(pane, generated), "Pane"),
                         label(&view.label, "Session"),
                         host.identity.name
                     ),
-                    action: String::new(),
-                    args: json!({"index":index}),
-                })
+                    (index, place.clone()),
+                ))
             })
             .collect()
     }

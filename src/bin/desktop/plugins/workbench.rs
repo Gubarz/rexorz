@@ -3,7 +3,7 @@ use super::{
     protocol::{Tone, UiAction, UiNode, validate_control_id},
     render::{ActionDispatch, render_node, tone_color},
 };
-use crate::workspace::workspace_ui::Chrome;
+use crate::presentation::Chrome;
 use anyhow::{Result, ensure};
 use gpui::{
     AnyElement, App, Div, FontWeight, IntoElement, KeyDownEvent, RenderOnce, SharedString, Window,

@@ -1,6 +1,11 @@
 //! Background connections in most-recently-active order.
-use super::{ConnectionSession, HostConnection, HostId, HostIdentity};
-use std::path::Path;
+use super::{ConnectionSession, HostConnection, HostId, HostIdentity, activity};
+use crate::config::preferences::Preferences;
+use gpui::{App, Window};
+use rex_config::options::hosts::WARM_BACKGROUND_PANES;
+use std::{collections::HashSet, path::Path};
+
+const MAX_BACKGROUND_PANES: usize = 4;
 
 #[derive(Default)]
 pub(in super::super) struct AttachedHosts {
@@ -37,8 +42,10 @@ impl AttachedHosts {
         self.background.iter()
     }
 
-    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut HostConnection> {
-        self.background.iter_mut()
+    pub(super) fn get_mut(&mut self, id: HostId) -> Option<&mut HostConnection> {
+        self.background
+            .iter_mut()
+            .find(|host| host.identity.id == id)
     }
 
     pub(in super::super) fn sessions_mut(
@@ -68,11 +75,49 @@ impl AttachedHosts {
         Some(Selection { id, slot })
     }
 
-    pub(super) fn activate(&mut self, active: &mut HostConnection, selection: &Selection) {
+    pub(super) fn activate(
+        &mut self,
+        active: &mut HostConnection,
+        selection: &Selection,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let next = &mut self.background[selection.slot];
         debug_assert_eq!(next.identity.id, selection.id);
+        for (_, pane) in active.pane_registry.terminals.iter() {
+            pane.update(cx, |pane, cx| {
+                pane.set_workspace_focus(false, window, cx);
+                pane.set_tab_visible(false, cx);
+            });
+        }
+        active.activity.pause_clock();
         next.activity.follow_view(&active.activity);
         promote(active, &mut self.background, selection.slot);
+        self.retain_warm_panes(cx);
+        active.session.keys.reset();
+        active.session.focused = None;
+    }
+
+    pub(in super::super) fn refresh_activity(&mut self, window: &Window, cx: &mut App) {
+        for host in &mut self.background {
+            activity::update_host_activity(host, None, window, cx);
+        }
+    }
+
+    pub(in super::super) fn retain_warm_panes(&mut self, cx: &mut App) {
+        let mut budget = WarmBudget::new(cx.global::<Preferences>());
+        for host in &mut self.background {
+            let session = &host.session;
+            let view = session.state.as_ref().and_then(|state| state.view.as_ref());
+            let active = session
+                .focus
+                .warm_tab(view)
+                .and_then(|id| view?.windows.iter().find(|tab| tab.window_id == id));
+            let terminals = &mut host.pane_registry.terminals;
+            let keep =
+                budget.reserve(terminals.warm_candidates(session.focused.as_deref(), active));
+            terminals.retain_background(&keep, cx);
+        }
     }
 
     pub(in super::super) fn can_disconnect(&self, host: &HostIdentity) -> bool {
@@ -104,6 +149,31 @@ impl AttachedHosts {
     }
 }
 
+/// Each background host draws from the same window budget in activation order.
+struct WarmBudget(usize);
+
+impl WarmBudget {
+    fn new(prefs: &Preferences) -> Self {
+        Self(if prefs.flag(WARM_BACKGROUND_PANES) {
+            MAX_BACKGROUND_PANES
+        } else {
+            0
+        })
+    }
+
+    fn reserve<'a>(&mut self, mut order: impl Iterator<Item = &'a str>) -> HashSet<String> {
+        let mut keep = HashSet::new();
+        while self.0 > 0 {
+            let Some(id) = order.next() else { break };
+            if !keep.contains(id) {
+                keep.insert(id.to_owned());
+                self.0 -= 1;
+            }
+        }
+        keep
+    }
+}
+
 impl Disconnect {
     fn replacement(recent: Option<HostId>, local: bool, workspace: bool) -> Self {
         if let Some(host) = recent {
@@ -125,8 +195,10 @@ fn promote<T>(active: &mut T, background: &mut [T], slot: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AttachedHosts, Disconnect, HostId, HostIdentity, promote};
-    use std::path::Path;
+    use super::{AttachedHosts, Disconnect, HostId, HostIdentity, WarmBudget, promote};
+    use crate::config::preferences::Preferences;
+    use rex_config::options::hosts::WARM_BACKGROUND_PANES;
+    use std::{collections::HashSet, path::Path};
 
     #[test]
     fn allocated_ids_are_never_reused_for_late_updates() {
@@ -172,6 +244,49 @@ mod tests {
         promote(&mut active, &mut others, 0);
         assert_eq!(active, HostId(0));
         assert_eq!(others, [HostId(3), HostId(1), HostId(2), HostId(4)]);
+    }
+
+    #[test]
+    fn background_panes_use_one_budget_and_distinct_host_scopes() {
+        let mut prefs = Preferences::default();
+        prefs
+            .client
+            .options
+            .insert(WARM_BACKGROUND_PANES.into(), true.into());
+        let mut budget = WarmBudget::new(&prefs);
+        let first = budget.reserve(["same-id", "same-id", "second"].into_iter());
+        let second = budget.reserve(["same-id", "third", "fourth"].into_iter());
+        assert_eq!(first, HashSet::from(["same-id".into(), "second".into()]));
+        assert_eq!(second, HashSet::from(["same-id".into(), "third".into()]));
+        assert!(budget.reserve(["fifth"].into_iter()).is_empty());
+    }
+
+    #[test]
+    fn switching_then_disconnecting_restores_the_previous_active_host() {
+        let mut active = HostId(0);
+        let mut others = [HostId(1), HostId(2), HostId(3)];
+        promote(&mut active, &mut others, 1);
+        promote(&mut active, &mut others, 2);
+        assert_eq!(active, HostId(3));
+        assert_eq!(
+            Disconnect::replacement(others.first().copied(), true, true),
+            Disconnect::Activate(HostId(2))
+        );
+    }
+
+    #[test]
+    fn toggling_background_panes_recomputes_the_whole_window_budget() {
+        let mut prefs = Preferences::default();
+        for (enabled, expected) in [(true, 4), (false, 0), (true, 4)] {
+            prefs
+                .client
+                .options
+                .insert(WARM_BACKGROUND_PANES.into(), enabled.into());
+            let mut budget = WarmBudget::new(&prefs);
+            let keep = budget.reserve(["a", "b", "c", "d", "e"].into_iter());
+            assert_eq!(keep.len(), expected);
+            assert!(budget.reserve(["other-host"].into_iter()).is_empty());
+        }
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Availability and dispatch for Rex client and server actions.
+use super::layout_actions::Close;
 use super::*;
 use anyhow::{Context as _, Result};
-use rex_api::workspace::{action::ActionOrigin, keymap::ActionDecl};
+use rex_api::workspace::{ScratchpadKind, action::ActionOrigin, keymap::ActionDecl};
 use rex_commands::{
     Builtin, Command,
     navigation::{SessionCommand, TabCommand},
@@ -58,6 +59,70 @@ fn applies_to_creator(action: &ActionDecl, creator: Option<&str>) -> bool {
 
 pub(super) fn palette_action(action: &ActionDecl, creator: Option<&str>) -> bool {
     !action.no_palette && applies_to_creator(action, creator)
+}
+
+/// Actions that need no selected tab, pane or other live UI state.
+fn window_allows_basic_action(builtin: Builtin, connected: bool, read_only: bool) -> Option<bool> {
+    Some(match builtin {
+        Builtin::TargetGoto | Builtin::SessionSwitch => connected,
+        Builtin::UrlOpen
+        | Builtin::ConfigReload
+        | Builtin::SessionNew
+        | Builtin::SessionNewWithLayout => connected && !read_only,
+        Builtin::QuickTerminalToggle
+        | Builtin::Permissions
+        | Builtin::VisibilityToggle
+        | Builtin::ToolbarReveal
+        | Builtin::PaneHeaderReveal
+        | Builtin::ThemeImport
+        | Builtin::ThemeSetColor
+        | Builtin::UpdateAccept
+        | Builtin::UpdateAcceptWhenIdle
+        | Builtin::UpdateCheck
+        | Builtin::UpdateStatus
+        | Builtin::UpdateInstall
+        | Builtin::UpdateSetAutomation
+        | Builtin::UpdateSetChannel
+        | Builtin::ShortcutsCopyAsLua
+        | Builtin::Diagnostics
+        | Builtin::VersionCopy
+        | Builtin::DebugCopy
+        | Builtin::WindowClose
+        | Builtin::WindowNew
+        | Builtin::Settings
+        | Builtin::SettingsCustomActions
+        | Builtin::ThemeChange
+        | Builtin::AppearanceSwitchMode
+        | Builtin::WindowFullscreenToggle
+        | Builtin::PaletteToggle
+        | Builtin::TabStyleToggle
+        | Builtin::SidebarToggle
+        | Builtin::ShellsList
+        | Builtin::ZoomIn
+        | Builtin::ZoomOut
+        | Builtin::ZoomReset => true,
+        _ => return None,
+    })
+}
+
+fn server_action_for_local_origin(
+    action: &str,
+    args: &Value,
+    origin: ActionOrigin,
+    active: Option<&str>,
+) -> Option<WorkspaceAction> {
+    if origin == ActionOrigin::Api {
+        return None;
+    }
+    Some(WorkspaceAction::PerformServer {
+        action: action.to_owned(),
+        args: args.clone(),
+        origin,
+        // Rex reserves dotted server action names for creator actions and methods.
+        block_id: action
+            .contains('.')
+            .then(|| active.unwrap_or_default().to_owned()),
+    })
 }
 
 impl WorkspaceUi {
@@ -189,77 +254,85 @@ impl WorkspaceUi {
         }
     }
 
+    pub(super) fn can_set_option(&self, spec: &options::Spec) -> bool {
+        !spec
+            .id
+            .starts_with("client.setting.developer.experimental.")
+            || self.developer_mode
+    }
+
     pub(super) fn can(&self, action: &str, args: &Value) -> bool {
-        if let Some(builtin) = Builtin::from_id(action) {
-            // Mode and sequence hints only need permission, not an owned session ID.
-            if builtin == Builtin::SessionSelect {
-                return self.can_session_navigation();
-            }
-            match Command::decode(builtin, args) {
-                Ok(Some(command)) => return self.can_command(&command, false),
-                Err(_) => return false,
-                Ok(None) => {}
-            }
-        } else if action.starts_with("pane.copy_mode.") {
-            // Unknown copy-mode names are reserved, even if a plugin declares one.
+        let Some(builtin) = Builtin::from_id(action) else {
+            return self.can_extension(action);
+        };
+        // Mode and sequence hints only need permission, not an owned session ID.
+        if builtin == Builtin::SessionSelect {
+            return self.can_session_navigation();
+        }
+        match Command::decode(builtin, args) {
+            Ok(Some(command)) => self.can_command(&command, false),
+            Ok(None) => self.can_builtin(builtin, args),
+            Err(_) => false,
+        }
+    }
+
+    pub(super) fn can_extension(&self, action: &str) -> bool {
+        // Unknown names in these namespaces are reserved, even if a plugin declares one.
+        if action.starts_with("pane.copy_mode.") || action.starts_with("client.update.") {
             return false;
         }
-        if super::settings_actions::automation_action(action) {
+        if crate::action_catalog::automation_action(action) {
             return true;
         }
-        if action == crate::config::custom_actions::ACTION {
-            return self.custom_action_available();
-        }
-        if action == "rexorz.settings.custom_actions" {
+        if super::plugin_slots::handles(action) {
             return true;
         }
-        if let Some(available) = Self::can_plugin_action(action) {
-            return available;
+        if let Some(spec) = options::find(action) {
+            return self.can_set_option(spec);
         }
-        if let Some(available) = self.can_activity_action(action, args) {
-            return available;
+        if action.starts_with("client.setting.") {
+            return picker::setting(action).is_some();
         }
-        if options::find(action).is_some() {
-            return !action.starts_with("client.setting.developer.experimental.")
-                || self.developer_mode;
+        if self.connection.session.commands.is_none() || self.connection.identity.read_only {
+            return false;
         }
-        if let Some(forward) = super::navigation_history::direction(action) {
-            return self.navigation_destination(forward).is_some();
-        }
+        let creator = self.active_id().and_then(|id| self.block_creator(id));
+        self.extra_actions()
+            .any(|a| a.name == action && applies_to_creator(a, creator))
+    }
+
+    pub(super) fn can_builtin(&self, builtin: Builtin, args: &Value) -> bool {
         let connected = self.connection.session.commands.is_some();
-        let editable = connected && !self.connection.identity.read_only;
-        let tab = self.tab().is_some();
-        let active = self.active_id();
-        let pane = active.is_some();
-        if rex_api::history::HistoryAction::from_id(action).is_some() {
-            return editable && tab;
+        let read_only = self.connection.identity.read_only;
+        if let Some(allowed) = window_allows_basic_action(builtin, connected, read_only) {
+            return allowed;
         }
-        match action {
-            "client.key_hints.show" => self.connection.session.keys.has_pending_sequence(),
-            "client.list.next" | "client.list.previous" => self
+        let editable = connected && !read_only;
+        let has_view = self
+            .connection
+            .session
+            .state
+            .as_ref()
+            .is_some_and(|s| s.view.is_some());
+        match builtin {
+            Builtin::CustomActionRun => self.custom_action_available(),
+            Builtin::NavigateBack | Builtin::NavigateForward => self
+                .navigation_destination(builtin == Builtin::NavigateForward)
+                .is_some(),
+            Builtin::KeyHintsShow => self.connection.session.keys.has_pending_sequence(),
+            Builtin::ListNext | Builtin::ListPrevious => self
                 .picker
                 .as_ref()
                 .is_some_and(|p| p.kind.list_mode().is_some()),
-            "client.quick_terminal.toggle"
-            | "client.permissions"
-            | "client.visibility.toggle"
-            | "client.toolbar.reveal"
-            | "client.pane_header.reveal"
-            | "client.theme.import"
-            | crate::config::theme::SET_COLOR => true,
-            id if id.starts_with("client.update.") => {
-                crate::workspace::workspace_keys::declares_client_action(id)
+            Builtin::BrowserOpen | Builtin::BlockDetach | Builtin::BlockReattach => {
+                editable && self.active_id().is_some()
             }
-            "client.url.open" => editable,
-            "client.browser.open" | "rexorz.block.detach" | "rexorz.block.reattach" => {
-                editable && pane
-            }
-            "rexorz.block.split" => args["flavor"]
+            Builtin::BlockSplit => args["flavor"]
                 .as_str()
                 .is_some_and(|flavor| self.can_split_plugin(flavor)),
-            "rexorz.browser.split" => {
+            Builtin::BrowserSplit => {
                 editable
-                    && pane
+                    && self.active_id().is_some()
                     && self
                         .connection
                         .session
@@ -267,51 +340,22 @@ impl WorkspaceUi {
                         .as_ref()
                         .is_some_and(|state| state.block_flavors.contains(super::browser::FLAVOR))
             }
-            "client.shortcuts.copy_as_lua" => true,
-            "client.config.copy_path" => self.client_config_path().is_some(),
-            "client.config.reload" => editable,
-            "client.diagnostics" | "client.version.copy" | "client.debug.copy" => true,
-            "client.notice.dismiss" => self.connection.session.notice.is_some(),
-            action if action.starts_with("client.setting.") => picker::setting(action).is_some(),
-            "client.window.close"
-            | "client.window.new"
-            | "client.settings"
-            | "client.theme.change"
-            | "client.appearance.switch_mode"
-            | "client.window.fullscreen.toggle"
-            | "client.palette.toggle"
-            | "client.tab_style.toggle"
-            | "client.sidebar.toggle" => true,
-            "rexorz.target.goto" | "session.switch" => connected,
-            "session.new" | "session.new.with_layout" => editable,
-            "session.layout.save_current" => self
-                .connection
-                .session
-                .state
-                .as_ref()
-                .is_some_and(|state| state.view.is_some()),
-            "client.shells.list" => true,
-            "session.rename" | "client.tab.new" | "client.tab.new.shell" => {
-                editable
-                    && self
-                        .connection
-                        .session
-                        .state
-                        .as_ref()
-                        .is_some_and(|s| s.view.is_some())
+            Builtin::ConfigCopyPath => self.client_config_path().is_some(),
+            Builtin::NoticeDismiss => self.connection.session.notice.is_some(),
+            Builtin::SessionLayoutSaveCurrent => has_view,
+            Builtin::SessionRename | Builtin::TabNew | Builtin::TabNewShell => editable && has_view,
+            Builtin::TabRename | Builtin::QuickScratchpadToggle => editable && self.tab().is_some(),
+            Builtin::ScratchpadToggle => {
+                editable && self.role.is_workspace() && self.tab().is_some()
             }
-            "client.tab.rename" => editable && tab,
-            "client.scratchpad.toggle" => editable && tab && self.role.is_workspace(),
-            "rexorz.quick_scratchpad.toggle" => editable && tab,
-            "client.zoom.in" | "client.zoom.out" | "client.zoom.reset" => true,
-            "client.close" => self.connection.identity.read_only || editable || !tab,
-            _ => {
-                let creator = active.and_then(|id| self.block_creator(id));
-                editable
-                    && self
-                        .extra_actions()
-                        .any(|a| a.name == action && applies_to_creator(a, creator))
-            }
+            Builtin::Close => read_only || editable || self.tab().is_none(),
+            _ => self
+                .can_activity_action(builtin.id(), args)
+                .unwrap_or_else(|| {
+                    editable
+                        && self.tab().is_some()
+                        && rex_api::history::HistoryAction::from_id(builtin.id()).is_some()
+                }),
         }
     }
 
@@ -555,11 +599,13 @@ impl WorkspaceUi {
                 );
             }
             PaneCommand::Close => {
-                let close = WorkspaceAction::CloseBlock(pane.block_id.clone());
-                if self.confirm_bulk_close(&close, false, caller, window, cx) {
-                    return;
-                }
-                close
+                return self.request_close(
+                    self.connection.identity.id,
+                    Close::Pane(pane.block_id.clone()),
+                    caller,
+                    window,
+                    cx,
+                );
             }
             PaneCommand::Zoom => WorkspaceAction::ZoomBlock(pane.block_id.clone()),
             PaneCommand::Split(request) | PaneCommand::Focus(request) => {
@@ -599,7 +645,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picker.as_ref().is_some_and(|p| p.kind == sheet) {
+        if self.picker.as_ref().is_some_and(|p| p.kind.toggles(&sheet)) {
             self.close_sheet(window, cx);
         } else if self.can_open_action_sheet(caller) {
             self.open_sheet(sheet, text, window, cx);
@@ -648,7 +694,12 @@ impl WorkspaceUi {
             TerminalCommand::CopyMode(action) => self.copy_command(action, caller, window, cx),
             TerminalCommand::Paste => pane.update(cx, |pane, cx| pane.paste_clipboard(window, cx)),
             TerminalCommand::PromptForKey if origin == ActionOrigin::Palette => {
-                self.open_sheet(Sheet::SendKey, String::new(), window, cx);
+                self.open_sheet(
+                    Sheet::SendKey(picker::SendKey::new(pane.entity_id())),
+                    String::new(),
+                    window,
+                    cx,
+                );
             }
             TerminalCommand::PromptForKey | TerminalCommand::MissingKey => {
                 self.reject_send_key("Expected a key chord".into(), caller.take_reply(), cx)
@@ -687,93 +738,99 @@ impl WorkspaceUi {
             mut caller,
         } = invocation;
         if let Some(builtin) = Builtin::from_id(action) {
-            match Command::decode(builtin, args) {
-                Ok(Some(command)) => {
-                    return self.perform_command(command, origin, caller, window, cx);
-                }
-                Err(_) => return caller.unavailable(),
-                Ok(None) => {}
-            }
+            return match Command::decode(builtin, args) {
+                Ok(Some(command)) => self.perform_command(command, origin, caller, window, cx),
+                Ok(None) => self.perform_builtin(builtin, args, origin, caller, window, cx),
+                Err(_) => caller.unavailable(),
+            };
         }
-        if !self.can(action, args) {
+        if !self.can_extension(action) {
             return caller.unavailable();
-        }
-        if action == "client.key_hints.show" {
-            self.connection.session.keys.show_hints();
-            cx.notify();
-            return;
-        }
-        if matches!(action, "client.list.next" | "client.list.previous") {
-            self.move_picker_row(action == "client.list.previous", cx);
-            return;
         }
         if self.perform_settings_action(action, args, &mut caller, window, cx)
             || self.perform_config_action(action, args, &mut caller, cx)
+            || self.perform_plugin_action(action, args, window, cx)
         {
             return;
-        }
-        if matches!(action, "client.shells.list" | "client.tab.new.shell") {
-            self.choose_shell(action, args, &mut caller, window, cx);
-            return;
-        }
-        if action == "client.url.open" {
-            self.open_requested_url(args, super::open_url::UrlSource::Local(origin), window, cx);
-            return;
-        }
-        if let Some(forward) = super::navigation_history::direction(action) {
-            self.navigate_history(forward, &mut caller, window, cx);
-            return;
-        }
-        match action {
-            crate::config::custom_actions::ACTION => {
-                let spec = cx
-                    .global::<crate::config::custom_actions::Catalog>()
-                    .resolve(args);
-                return self.run_custom_action(spec, caller.take_reply(), window, cx);
-            }
-            "rexorz.settings.custom_actions" => {
-                self.open_settings(Some(action), cx);
-                return;
-            }
-            _ => (),
         }
         if let Some(spec) = options::find(action)
             && self.open_option(spec, &mut caller, window, cx)
         {
             return;
         }
-        if self.layout_action(action, args, &mut caller, window, cx)
-            || self.perform_plugin_action(action, args, window, cx)
-            || self.perform_presence_action(action, window, cx)
-            || self.perform_activity_action(action, &mut caller, window, cx)
-            || self.perform_appearance(action, args, &mut caller, window, cx)
-            || self.perform_update(action, args, &mut caller, window, cx)
-            || self.diagnostic_action(action, &mut caller, cx)
-        {
+        if picker::setting(action).is_some() {
+            self.open_settings(Some(action), cx);
             return;
         }
-        if let Some(step) = rex_api::history::HistoryAction::from_id(action) {
-            self.send_with_hosts(
-                WorkspaceAction::History(step),
-                Vec::new(),
-                caller.take_receipt(),
-                cx,
-            );
+        let Some(wire) = server_action_for_local_origin(action, args, origin, self.active_id())
+        else {
             return;
+        };
+        let hosts = if action.contains('.') {
+            Vec::new()
+        } else {
+            self.lua_hosts(window, cx)
+        };
+        self.send_with_hosts(wire, hosts, caller.take_receipt(), cx);
+    }
+
+    pub(super) fn perform_builtin(
+        &mut self,
+        builtin: Builtin,
+        args: &Value,
+        origin: ActionOrigin,
+        mut caller: Caller<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_builtin(builtin, args) {
+            return caller.unavailable();
         }
-        let tab = self.tab();
-        let tab_id = tab.map(|t| t.window_id.clone()).unwrap_or_default();
-        let pane_id = self
-            .connection
-            .session
-            .focus
-            .panes(tab)
-            .active
-            .unwrap_or_default()
-            .to_owned();
-        let wire = match action {
-            "rexorz.block.detach" => WorkspaceAction::DetachBlock(pane_id),
-            "rexorz.block.reattach" => {
+        let wire = match builtin {
+            Builtin::KeyHintsShow => {
+                self.connection.session.keys.show_hints();
+                cx.notify();
+                return;
+            }
+            Builtin::ListNext | Builtin::ListPrevious => {
+                return self.move_picker_row(builtin == Builtin::ListPrevious, cx);
+            }
+            Builtin::ShellsList | Builtin::TabNewShell => {
+                return self.choose_shell(builtin, args, &mut caller, window, cx);
+            }
+            Builtin::UrlOpen => {
+                return self.open_requested_url(
+                    args,
+                    super::open_url::UrlSource::Local(origin),
+                    window,
+                    cx,
+                );
+            }
+            Builtin::NavigateBack | Builtin::NavigateForward => {
+                return self.navigate_history(
+                    builtin == Builtin::NavigateForward,
+                    &mut caller,
+                    window,
+                    cx,
+                );
+            }
+            Builtin::CustomActionRun => {
+                let spec = cx
+                    .global::<crate::config::custom_actions::Catalog>()
+                    .resolve(args);
+                return self.run_custom_action(spec, caller.take_reply(), window, cx);
+            }
+            Builtin::Settings | Builtin::SettingsCustomActions => {
+                self.open_settings(
+                    (builtin == Builtin::SettingsCustomActions).then_some(builtin.id()),
+                    cx,
+                );
+                return;
+            }
+            Builtin::BlockDetach => {
+                WorkspaceAction::DetachBlock(self.active_id().unwrap_or_default().to_owned())
+            }
+            Builtin::BlockReattach => {
                 if self.can_open_action_sheet(&mut caller)
                     && let Some(view) = self
                         .connection
@@ -785,7 +842,7 @@ impl WorkspaceUi {
                     self.open_sheet(
                         Sheet::Placement(picker::Placement::Reattach {
                             session: view.session_id.clone(),
-                            anchor: pane_id,
+                            anchor: self.active_id().unwrap_or_default().to_owned(),
                             panes: None,
                         }),
                         String::new(),
@@ -795,13 +852,13 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            "rexorz.browser.split" => WorkspaceAction::SplitBlock {
-                block_id: pane_id,
+            Builtin::BrowserSplit => WorkspaceAction::SplitBlock {
+                block_id: self.active_id().unwrap_or_default().to_owned(),
                 direction: Direction::Right,
                 flavor: super::browser::FLAVOR.into(),
                 options: Default::default(),
             },
-            "rexorz.block.split" => {
+            Builtin::BlockSplit => {
                 let Some(flavor) = args["flavor"].as_str() else {
                     return;
                 };
@@ -812,13 +869,16 @@ impl WorkspaceUi {
                 };
                 return self.split_plugin(flavor.to_owned(), options, caller, cx);
             }
-            "client.browser.open" => {
+            Builtin::BrowserOpen => {
                 let address = args["url"].as_str();
                 if address.is_none() && origin != ActionOrigin::Api {
                     self.open_sheet(Sheet::BrowserAddress, String::new(), window, cx);
                     return;
                 }
-                match browser_split(pane_id, address.unwrap_or_default()) {
+                match browser_split(
+                    self.active_id().unwrap_or_default().to_owned(),
+                    address.unwrap_or_default(),
+                ) {
                     Ok(wire) => wire,
                     Err(error) => {
                         let message = error.to_string();
@@ -830,49 +890,75 @@ impl WorkspaceUi {
                     }
                 }
             }
-            "client.quick_terminal.toggle" => {
+            Builtin::QuickTerminalToggle => {
                 cx.defer(crate::quick_terminal::toggle);
                 return;
             }
-            "rexorz.quick_scratchpad.toggle" => {
-                self.toggle_quick_terminal(&mut caller, cx);
+            Builtin::QuickScratchpadToggle => {
+                self.scratchpad_action(ScratchpadKind::QuickTerminal, &mut caller, cx);
                 return;
             }
-            "client.scratchpad.toggle" => {
-                self.scratchpad_action(args, &mut caller, window, cx);
+            Builtin::ScratchpadToggle => {
+                if let Some(name) = args["name"].as_str() {
+                    self.scratchpad_action(
+                        ScratchpadKind::Named {
+                            name: name.to_owned(),
+                            create_only: args["create_only"] == true,
+                        },
+                        &mut caller,
+                        cx,
+                    );
+                } else if self.can_open_action_sheet(&mut caller) {
+                    self.open_sheet(Sheet::Scratchpads, String::new(), window, cx);
+                }
                 return;
             }
-            "client.shortcuts.copy_as_lua" => {
+            Builtin::ShortcutsCopyAsLua => {
                 let error = crate::config::shortcuts::copy_as_lua(cx).err();
                 self.connection_notice(error.map(|e| e.to_string()), cx);
                 return;
             }
-            "client.config.copy_path" => {
+            Builtin::ConfigCopyPath => {
                 if let Some(path) = self.client_config_path() {
                     cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
                 }
                 return;
             }
-            "client.config.reload" => WorkspaceAction::ReloadConfig,
-            "client.tab.new" => WorkspaceAction::NewWindow,
-            "client.close" if self.connection.identity.read_only || tab_id.is_empty() => {
-                window.remove_window();
-                return;
+            Builtin::ConfigReload => WorkspaceAction::ReloadConfig,
+            Builtin::TabNew => WorkspaceAction::NewWindow,
+            Builtin::Close => {
+                let tab_id = self
+                    .tab()
+                    .map(|tab| tab.window_id.as_str())
+                    .unwrap_or_default();
+                if self.connection.identity.read_only || tab_id.is_empty() {
+                    window.remove_window();
+                    return;
+                }
+                let target = match self.active_id() {
+                    Some(id) if !id.is_empty() => Close::Pane(id.to_owned()),
+                    _ => Close::Tab(tab_id.to_owned()),
+                };
+                return self.request_close(
+                    self.connection.identity.id,
+                    target,
+                    &mut caller,
+                    window,
+                    cx,
+                );
             }
-            "client.close" if pane_id.is_empty() => WorkspaceAction::CloseWindow(tab_id),
-            "client.close" => WorkspaceAction::CloseBlock(pane_id),
-            "session.switch"
-            | "rexorz.target.goto"
-            | "client.palette.toggle"
-            | "session.rename"
-            | "client.tab.rename" => {
-                let (sheet, text) = match action {
-                    "session.switch" => (Sheet::Sessions(Default::default()), String::new()),
-                    "rexorz.target.goto" => (
+            Builtin::SessionSwitch
+            | Builtin::TargetGoto
+            | Builtin::PaletteToggle
+            | Builtin::SessionRename
+            | Builtin::TabRename => {
+                let (sheet, text) = match builtin {
+                    Builtin::SessionSwitch => (Sheet::Sessions(Default::default()), String::new()),
+                    Builtin::TargetGoto => (
                         Sheet::Targets(picker::TargetDialog::new(&self.connection)),
                         String::new(),
                     ),
-                    "session.rename" => (
+                    Builtin::SessionRename => (
                         Sheet::RenameSession,
                         self.connection
                             .session
@@ -882,9 +968,9 @@ impl WorkspaceUi {
                             .map(|v| v.label.clone())
                             .unwrap_or_default(),
                     ),
-                    "client.tab.rename" => (
+                    Builtin::TabRename => (
                         Sheet::RenameTab,
-                        tab.map(|t| t.label.clone()).unwrap_or_default(),
+                        self.tab().map(|t| t.label.clone()).unwrap_or_default(),
                     ),
                     _ => (
                         Sheet::Commands(Box::new(picker::CommandPalette::new(
@@ -895,11 +981,7 @@ impl WorkspaceUi {
                 };
                 return self.toggle_action_sheet(sheet, text, &mut caller, window, cx);
             }
-            action if action == "client.settings" || picker::setting(action).is_some() => {
-                self.open_settings((action != "client.settings").then_some(action), cx);
-                return;
-            }
-            "client.window.new" => {
+            Builtin::WindowNew => {
                 let session = self
                     .connection
                     .session
@@ -918,7 +1000,7 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            "client.theme.change" => {
+            Builtin::ThemeChange => {
                 if let Some(id) = args.get("theme").and_then(Value::as_str) {
                     if let Some(theme) = crate::config::theme::import::available()
                         .into_iter()
@@ -943,7 +1025,7 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            "client.appearance.switch_mode" => {
+            Builtin::AppearanceSwitchMode => {
                 let appearance = if crate::config::theme::current(window, cx).dark {
                     Appearance::Light
                 } else {
@@ -956,20 +1038,20 @@ impl WorkspaceUi {
                 );
                 return;
             }
-            "client.zoom.in" | "client.zoom.out" | "client.zoom.reset" => {
-                let delta = match action {
-                    "client.zoom.in" => 1,
-                    "client.zoom.out" => -1,
+            Builtin::ZoomIn | Builtin::ZoomOut | Builtin::ZoomReset => {
+                let delta = match builtin {
+                    Builtin::ZoomIn => 1,
+                    Builtin::ZoomOut => -1,
                     _ => 0,
                 };
                 TerminalPane::adjust_zoom(delta, cx);
                 return;
             }
-            "client.sidebar.toggle" => {
+            Builtin::SidebarToggle => {
                 self.toggle_sidebar(caller.take_reply(), cx);
                 return;
             }
-            "client.tab_style.toggle" => {
+            Builtin::TabStyleToggle => {
                 let vertical = matches!(
                     cx.global::<Preferences>().window.toolbar_layout,
                     ToolbarLayout::Left | ToolbarLayout::Right
@@ -982,37 +1064,43 @@ impl WorkspaceUi {
                 self.save_preference(Change::ToolbarLayout(layout), caller.take_reply(), cx);
                 return;
             }
-            "client.window.close" => {
+            Builtin::WindowClose => {
                 window.remove_window();
                 return;
             }
-            "client.window.fullscreen.toggle" => {
+            Builtin::WindowFullscreenToggle => {
                 window.toggle_fullscreen();
                 return;
             }
-            _ if origin != ActionOrigin::Api => WorkspaceAction::PerformServer {
-                action: action.to_owned(),
-                args: args.clone(),
-                origin,
-                // Rex reserves dotted server action names for creator actions and methods.
-                block_id: action.contains('.').then_some(pane_id),
-            },
-            _ => return,
+            Builtin::Permissions | Builtin::VisibilityToggle => {
+                if self.perform_presence_action(builtin.id(), window, cx) {
+                    return;
+                }
+                // The portable presence backend leaves permissions to Rex.
+                let Some(wire) =
+                    server_action_for_local_origin(builtin.id(), args, origin, self.active_id())
+                else {
+                    return;
+                };
+                wire
+            }
+            _ => {
+                let action = builtin.id();
+                if self.layout_action(action, args, &mut caller, window, cx)
+                    || self.perform_activity_action(action, &mut caller, window, cx)
+                    || self.perform_appearance(action, args, &mut caller, window, cx)
+                    || self.perform_update(action, args, &mut caller, window, cx)
+                    || self.diagnostic_action(action, &mut caller, cx)
+                {
+                    return;
+                }
+                let Some(step) = rex_api::history::HistoryAction::from_id(action) else {
+                    return;
+                };
+                WorkspaceAction::History(step)
+            }
         };
-        if matches!(
-            wire,
-            WorkspaceAction::CloseBlock(_) | WorkspaceAction::CloseWindow(_)
-        ) && self.confirm_bulk_close(&wire, false, &mut caller, window, cx)
-        {
-            return;
-        }
-        let hosts =
-            if matches!(wire, WorkspaceAction::PerformServer { .. }) && !action.contains('.') {
-                self.lua_hosts(window, cx)
-            } else {
-                Vec::new()
-            };
-        self.send_with_hosts(wire, hosts, caller.take_receipt(), cx);
+        self.send_with_hosts(wire, Vec::new(), caller.take_receipt(), cx);
     }
 
     pub(super) fn open_settings(&mut self, page: Option<&str>, cx: &mut Context<Self>) {
@@ -1163,6 +1251,53 @@ impl WorkspaceUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_builtin_access() {
+        for builtin in [
+            Builtin::SessionNew,
+            Builtin::SessionNewWithLayout,
+            Builtin::UrlOpen,
+            Builtin::ConfigReload,
+        ] {
+            assert_eq!(window_allows_basic_action(builtin, true, true), Some(false));
+            assert_eq!(window_allows_basic_action(builtin, true, false), Some(true));
+            assert_eq!(
+                window_allows_basic_action(builtin, false, false),
+                Some(false)
+            );
+        }
+        assert_eq!(
+            window_allows_basic_action(Builtin::SessionSwitch, true, true),
+            Some(true)
+        );
+        assert_eq!(
+            window_allows_basic_action(Builtin::SessionSwitch, false, true),
+            Some(false)
+        );
+        assert_eq!(
+            window_allows_basic_action(Builtin::Settings, false, true),
+            Some(true)
+        );
+        assert_eq!(
+            window_allows_basic_action(Builtin::TabRename, true, true),
+            None
+        );
+    }
+
+    #[test]
+    fn extension_dispatch_never_reflects_api_calls() {
+        let args = json!({"scope":"all"});
+        for (name, target) in [("demo.filter", Some("pane")), ("ask", None)] {
+            let dispatch =
+                |origin| server_action_for_local_origin(name, &args, origin, Some("pane"));
+            assert!(dispatch(ActionOrigin::Api).is_none());
+            assert!(matches!(dispatch(ActionOrigin::Key),
+                Some(WorkspaceAction::PerformServer { action, args: sent, origin: ActionOrigin::Key, block_id })
+                    if action == name && sent == args && block_id.as_deref() == target
+            ));
+        }
+    }
 
     #[test]
     fn palette_respects_block_scope_and_leaves_key_only_actions_bindable() -> serde_json::Result<()>

@@ -1,7 +1,7 @@
 use super::navigation::{Filter, Navigator, Row, Scope, Section, Selection};
 use super::projects::ProjectRow;
-use super::{Chrome, Picker, Sheet, WorkspaceUi, commands::CommandRow, hint};
-use crate::workspace::workspace_ui::chrome::line_icon;
+use super::{Picker, Sheet, WorkspaceUi, commands::CommandRow};
+use crate::presentation::{Chrome, hint, line_icon, sidebar_icon};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, relative, rgb,
@@ -34,7 +34,7 @@ impl Section {
                 &[(4, 2), (15, 2), (15, 11)],
                 &[(1, 5), (12, 5), (12, 14), (1, 14), (1, 5)],
             ]),
-            Self::Tabs | Self::Panes => crate::workspace::workspace_ui::chrome::sidebar_icon(false),
+            Self::Tabs | Self::Panes => sidebar_icon(false),
             Self::Projects => {
                 line_icon(&[&[(1, 4), (6, 4), (8, 6), (15, 6), (15, 13), (1, 13), (1, 4)]])
             }
@@ -127,14 +127,14 @@ fn keycap(key: &'static str, c: Chrome) -> gpui::Div {
 impl WorkspaceUi {
     pub(super) fn filter_navigation(picker: &mut Picker, next: Filter) {
         let Sheet::Navigate(Navigator {
-            scope: Scope::Browse { filter, .. },
+            scope: Scope::Browse { filter, projects },
             ..
         }) = &mut picker.kind
         else {
             return;
         };
         *filter = next;
-        picker.chosen = 0;
+        projects.filter_changed();
         picker.scroll.scroll_to_top_of_item(0);
     }
 
@@ -204,9 +204,7 @@ impl WorkspaceUi {
                         .cursor_pointer()
                         .hover(move |button| button.bg(rgb(c.hover)).text_color(rgb(c.text)))
                         .child(line_icon(&[&[(4, 4), (12, 12)], &[(12, 4), (4, 12)]]))
-                        .tooltip(|window, cx| {
-                            crate::workspace::workspace_ui::hint("Clear search", window, cx)
-                        })
+                        .tooltip(|window, cx| crate::presentation::hint("Clear search", window, cx))
                         .on_click(cx.listener(|ui, _, window, cx| {
                             if let Some(field) = ui.picker.as_mut().and_then(Picker::editable_field)
                             {
@@ -270,10 +268,10 @@ impl WorkspaceUi {
             menu = menu.child(filters);
         }
         if let Some(projects) = picker.kind.projects() {
-            if let Some(notice) = self.projects_notice(projects) {
+            if let Some(notice) = projects.notice(self.project_hosts()) {
                 menu = menu.child(div().px_3().py_1().text_color(rgb(c.muted)).child(notice));
             }
-            if projects.busy {
+            if projects.busy() {
                 menu = menu.child(
                     div()
                         .px_3()
@@ -383,7 +381,11 @@ impl WorkspaceUi {
             .filter(|_| matches!(picker.kind, Sheet::Sessions(_)))
             .map(|keys| keys.session_labels());
         let mut previous = None;
-        let selected = picker.chosen.min(rows.len().saturating_sub(1));
+        let selected = picker
+            .kind
+            .projects()
+            .map_or(picker.chosen, |list| list.chosen)
+            .min(rows.len().saturating_sub(1));
         for (i, row) in rows.into_iter().enumerate() {
             let group = (row.section, row.heading.as_ref().map(|host| host.id));
             let heading = (previous != Some(group)).then(|| {

@@ -1,9 +1,10 @@
 use super::custom_actions::{ActionControl, ChoiceGroup};
-use super::plugins::{BarPreset, PluginEdit};
+use super::plugins::PluginEdit;
 use super::*;
 use crate::{
-    plugins::manifest::SettingKind, settings::text_field::TextField,
-    workspace::workspace_ui::line_icon,
+    plugins::{Plugins, config::BarPreset, manifest::SettingKind},
+    presentation::line_icon,
+    settings::text_field::TextField,
 };
 use anyhow::Context as _;
 use gpui::{Bounds, KeyUpEvent, MouseButton, Pixels, rgba};
@@ -141,7 +142,7 @@ impl Edit {
                 .into_iter()
                 .find(|theme| theme.id == prefs.themes.resolved_id(*dark))
                 .map_or_else(String::new, |theme| theme.name.clone()),
-            Self::BarsPreset => BarPreset::current(cx)
+            Self::BarsPreset => current_bar_preset(cx)
                 .map_or("Custom", BarPreset::title)
                 .into(),
             Self::Plugin(plugin) => plugin.value().as_str().unwrap_or_default().to_owned(),
@@ -151,6 +152,14 @@ impl Edit {
                 .map_or_else(String::new, |(label, _, _)| (*label).into()),
         }
     }
+}
+
+fn current_bar_preset(cx: &App) -> Option<BarPreset> {
+    let snapshot = cx.global::<Plugins>().snapshot();
+    if snapshot.bars_error.is_some() {
+        return None;
+    }
+    BarPreset::matching(&snapshot.bars)
 }
 
 fn choice_name<T: Copy + PartialEq>(choices: &[(&str, T)], current: T) -> String {
@@ -316,7 +325,7 @@ impl Draft {
                 BarPreset::ALL
                     .into_iter()
                     .map(|preset| (preset.title().into(), Selection::BarsPreset(preset))),
-                BarPreset::current(cx).map(Selection::BarsPreset).as_ref(),
+                current_bar_preset(cx).map(Selection::BarsPreset).as_ref(),
                 &Selection::BarsPreset(BarPreset::Default),
             ),
             Edit::Padding(vertical) => Self::text(
@@ -724,7 +733,7 @@ impl Settings {
             }
             Ok(Some(SettingChange::BarsPreset(preset))) => self.apply_bar_preset(preset, cx),
             Ok(Some(SettingChange::Plugin(plugin, value))) => {
-                self.set_plugin_value(plugin, value, cx)
+                self.set_plugin_value(plugin, Value::String(value), cx)
             }
             Ok(Some(SettingChange::CustomAction(action))) => {
                 self.custom_action_control(action, window, cx)
@@ -939,9 +948,7 @@ impl Settings {
                     .rounded(px(6.))
                     .when(active, |row| row.bg(rgb(c.selected)))
                     .when_some(item.description(), |row, hint| {
-                        row.tooltip(move |window, cx| {
-                            crate::workspace::workspace_ui::hint(hint, window, cx)
-                        })
+                        row.tooltip(move |window, cx| crate::presentation::hint(hint, window, cx))
                     })
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.choose_preference(index, window, cx)

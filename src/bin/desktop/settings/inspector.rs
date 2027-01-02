@@ -5,7 +5,7 @@ use crate::{
         config::InvalidPlugin,
         supervisor::{PluginRuntimeState, PluginSnapshot, PluginStatus},
     },
-    workspace::workspace_ui::line_icon,
+    presentation::line_icon,
 };
 use gpui::ClipboardItem;
 use std::{collections::BTreeMap, path::PathBuf};

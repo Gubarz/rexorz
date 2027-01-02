@@ -10,7 +10,6 @@ use std::{
 
 const MAX_SCREENS: usize = 32;
 const MAX_SAVED_CELLS: u64 = 262_144;
-const MAX_BACKGROUND_PANES: usize = 4;
 
 #[derive(Default)]
 pub(super) struct TerminalRegistry {
@@ -29,27 +28,6 @@ pub(super) struct Mounts {
 enum Retention<'a> {
     Foreground(&'a PanePlan<'a>),
     Background(&'a HashSet<String>),
-}
-
-/// Each background host draws from the same window budget in activation order.
-pub(super) struct WarmBudget(usize);
-
-impl WarmBudget {
-    pub(super) fn new(enabled: bool) -> Self {
-        Self(if enabled { MAX_BACKGROUND_PANES } else { 0 })
-    }
-
-    fn reserve<'a>(&mut self, mut order: impl Iterator<Item = &'a str>) -> HashSet<String> {
-        let mut keep = HashSet::new();
-        while self.0 > 0 {
-            let Some(id) = order.next() else { break };
-            if !keep.contains(id) {
-                keep.insert(id.to_owned());
-                self.0 -= 1;
-            }
-        }
-        keep
-    }
 }
 
 impl TerminalRegistry {
@@ -203,26 +181,26 @@ impl TerminalRegistry {
         });
     }
 
-    pub(super) fn keep_warm(
-        &mut self,
-        focused: Option<&str>,
-        active: Option<&WorkspaceWindow>,
-        budget: &mut WarmBudget,
-        cx: &mut App,
-    ) {
+    pub(super) fn warm_candidates<'a>(
+        &'a self,
+        focused: Option<&'a str>,
+        active: Option<&'a WorkspaceWindow>,
+    ) -> impl Iterator<Item = &'a str> {
         let visible = active
             .into_iter()
             .flat_map(|tab| &tab.layers)
             .flat_map(|layer| &layer.blocks)
             .map(|block| block.block_id.as_str());
-        let order = focused
+        focused
             .into_iter()
             .chain(visible)
             .chain(self.recent.iter().map(String::as_str))
             .chain(self.mounted.keys().map(String::as_str))
-            .filter(|id| self.mounted.contains_key(*id));
-        let keep = budget.reserve(order);
-        self.apply_retention(&Retention::Background(&keep), cx);
+            .filter(move |id| self.mounted.contains_key(*id))
+    }
+
+    pub(super) fn retain_background(&mut self, keep: &HashSet<String>, cx: &mut App) {
+        self.apply_retention(&Retention::Background(keep), cx);
     }
 
     fn apply_retention(&mut self, policy: &Retention<'_>, cx: &mut App) {
@@ -274,7 +252,7 @@ impl TerminalRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::{TerminalRegistry, WarmBudget, plan_panes};
+    use super::{TerminalRegistry, plan_panes};
     use crate::terminal::grid::GridRenderer;
     use ghostty_vt::{Terminal, terminal::Options};
     use rex_api::workspace::{SessionInfo, WorkspaceState};
@@ -323,21 +301,6 @@ mod tests {
         assert_eq!(registry.watches.len(), 2);
         registry.disconnected();
         assert!(registry.watches.is_empty());
-    }
-
-    #[test]
-    fn background_panes_use_one_budget_and_distinct_host_scopes() {
-        let mut budget = WarmBudget::new(true);
-        let first = budget.reserve(["same-id", "same-id", "second"].into_iter());
-        let second = budget.reserve(["same-id", "third", "fourth"].into_iter());
-        assert_eq!(first, HashSet::from(["same-id".into(), "second".into()]));
-        assert_eq!(second, HashSet::from(["same-id".into(), "third".into()]));
-        assert!(budget.reserve(["fifth"].into_iter()).is_empty());
-        assert!(
-            WarmBudget::new(false)
-                .reserve(["first"].into_iter())
-                .is_empty()
-        );
     }
 
     #[test]

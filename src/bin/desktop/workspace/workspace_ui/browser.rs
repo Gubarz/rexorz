@@ -680,7 +680,7 @@ impl Render for BrowserPane {
         let ready = !self.source.read_only && self.request.is_none();
         let nav = |id, text, title, enabled, cx: &mut Context<Self>| {
             control(id, text, enabled, c)
-                .tooltip(move |window, cx| super::hint(title, window, cx))
+                .tooltip(move |window, cx| crate::presentation::hint(title, window, cx))
                 .when(enabled, |button| {
                     button.on_click(cx.listener(move |pane, _, _, cx| {
                         pane.call(id, json!({}), cx);

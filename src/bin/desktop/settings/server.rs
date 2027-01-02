@@ -670,7 +670,7 @@ impl Settings {
                     .id((title, index))
                     .when_some(row.detail, |status, detail| {
                         status.tooltip(move |window, cx| {
-                            crate::workspace::workspace_ui::hint(detail.clone(), window, cx)
+                            crate::presentation::hint(detail.clone(), window, cx)
                         })
                     });
                 group = group.child(status);
