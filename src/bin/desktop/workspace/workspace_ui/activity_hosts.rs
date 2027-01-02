@@ -3,7 +3,7 @@ use super::*;
 use crate::workspace::hosts::RemoteHosts;
 use gpui::Div;
 use rex_api::workspace::action::ActionOrigin;
-use rex_client::remote::hosts::SavedHost;
+use rex_config::hosts::SavedHost;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum SidebarHostAction {

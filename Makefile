@@ -86,7 +86,8 @@ mutation-terminal: MUTATION_FILES = crates/rex-api/src/connection.rs crates/rex-
 	src/terminal.rs src/stream.rs crates/rex-api/src/history.rs src/main.rs
 mutation-terminal: MUTATION_TESTS = --lib --test headless --test history --test replay --test terminal_preferences
 
-mutation-remote: MUTATION_FILES = src/remote.rs src/remote/{askpass,hosts,reconnect}.rs
+mutation-remote: MUTATION_PACKAGES = --package rexorz --package rex-config --test-package rexorz --test-package rex-config
+mutation-remote: MUTATION_FILES = src/remote.rs src/remote/{askpass,hosts,reconnect}.rs crates/rex-config/src/hosts.rs
 mutation-remote: MUTATION_TESTS = --lib --test remote --test host_actions
 
 mutation-workflows: MUTATION_FILES = src/workflow.rs

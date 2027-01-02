@@ -1,5 +1,6 @@
 //! Relay Rex WebSockets from a private Unix socket to a network endpoint.
 use anyhow::{Context, Result, ensure};
+use rex_config::hosts::{is_plugin_address, paired_server_id, parse_web_address};
 #[cfg(unix)]
 use rustix::net::sockopt;
 #[cfg(unix)]
@@ -36,43 +37,6 @@ struct Https {
     connector: TlsConnector,
 }
 
-pub(super) fn parse(address: &str) -> Result<Url> {
-    let mut url = Url::parse(address.trim()).context("Invalid Rex network address")?;
-    ensure!(
-        matches!(url.scheme(), "https" | "http" | "wss" | "ws") && url.has_host(),
-        "Enter a Rex HTTPS or HTTP address"
-    );
-    ensure!(
-        url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && url.path() == "/",
-        "Enter the server address and optional account without a password, path, query or fragment"
-    );
-    account(&url)?;
-    let scheme = if matches!(url.scheme(), "https" | "wss") {
-        "https"
-    } else {
-        "http"
-    };
-    url.set_scheme(scheme)
-        .map_err(|_| anyhow::anyhow!("Invalid Rex HTTP scheme"))?;
-    Ok(url)
-}
-
-fn account(url: &Url) -> Result<Option<String>> {
-    if url.username().is_empty() {
-        return Ok(None);
-    }
-    let name = percent_encoding::percent_decode_str(url.username()).decode_utf8()?;
-    ensure!(
-        name.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&b)),
-        "The Rex account name contains characters that cannot be sent in a WebSocket subprotocol"
-    );
-    Ok(Some(name.into_owned()))
-}
-
 impl Https {
     fn new(host: &str) -> Result<Self> {
         let name = ServerName::try_from(host.trim_matches(['[', ']']).to_owned())
@@ -105,7 +69,7 @@ impl Https {
 
 impl WebEndpoint {
     pub(super) fn new(address: &str) -> Result<Self> {
-        let url = parse(address)?;
+        let (url, account) = parse_web_address(address)?;
         let host = url.host_str().context("Missing Rex host")?;
         let authority = match url.port() {
             Some(port) => format!("{host}:{port}"),
@@ -114,7 +78,6 @@ impl WebEndpoint {
         let tls = (url.scheme() == "https")
             .then(|| Https::new(host))
             .transpose()?;
-        let account = account(&url)?;
         Ok(Self {
             url,
             authority,
@@ -183,9 +146,7 @@ pub(super) enum NetworkEndpoint {
 
 impl NetworkEndpoint {
     pub(super) fn new(address: &str) -> Result<Self> {
-        if super::hosts::is_plugin_address(address)
-            || super::hosts::paired_server_id(address).is_some()
-        {
+        if is_plugin_address(address) || paired_server_id(address).is_some() {
             Ok(Self::Plugin(address.to_owned()))
         } else {
             Ok(Self::Web(WebEndpoint::new(address)?))
@@ -267,7 +228,7 @@ async fn plugin_upgrade<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     address: &str,
 ) -> Result<BufReader<S>> {
-    let (path, key, value, service) = match super::hosts::paired_server_id(address) {
+    let (path, key, value, service) = match paired_server_id(address) {
         Some(id) => ("pairing", "server", id, "pairing"),
         None => ("net", "address", address, "network plugin"),
     };

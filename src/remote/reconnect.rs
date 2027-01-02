@@ -181,7 +181,7 @@ impl WorkspaceTunnel {
         agent: Option<&Path>,
         progress: impl Fn(&str) + Send + Sync + 'static,
     ) -> Result<Self> {
-        if super::hosts::is_network_address(address) {
+        if rex_config::hosts::is_network_address(address) {
             let endpoint = super::https::NetworkEndpoint::new(address)?;
             let address = endpoint.address().to_owned();
             let directory = tempfile::Builder::new()

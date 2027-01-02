@@ -126,7 +126,7 @@ impl Pairing {
                 let url = host
                     .endpoints
                     .iter()
-                    .find(|e| rex_client::remote::hosts::is_web_address(e))
+                    .find(|e| rex_config::hosts::is_web_address(e))
                     .and_then(|e| rex_client::remote::hosts::desktop_address(e).ok());
                 let socket = catalog
                     .find_endpoint(&host.endpoints)

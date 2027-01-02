@@ -46,6 +46,7 @@ ureq = { version = "3.5", default-features = false, features = ["rustls"], optio
 qrcodegen = { version = "1.8", optional = true }
 rex-api = { path = "crates/rex-api" }
 rex-commands = { path = "crates/rex-commands", optional = true }
+rex-config = { path = "crates/rex-config" }
 rustix = { workspace = true, features = ["event", "net"] }
 rustls-native-certs = { version = "0.8", optional = true }
 serde.workspace = true

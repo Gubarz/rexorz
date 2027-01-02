@@ -3,7 +3,8 @@ use super::*;
 use crate::workspace::hosts::{RemoteHosts, connect_workspace_endpoint, ssh_agent, try_endpoints};
 use anyhow::{Context as _, Result, anyhow};
 use rex_api::{prompt::PerformRequest, workspace::LayoutAction};
-use rex_client::remote::{hosts::SavedHost, operations};
+use rex_client::remote::operations;
+use rex_config::hosts::SavedHost;
 
 type Pending = Option<(WorkspaceCommands, PerformRequest)>;
 

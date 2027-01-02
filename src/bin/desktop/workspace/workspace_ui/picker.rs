@@ -1,11 +1,9 @@
 //! Searchable session and command pickers and their native text input.
 use super::*;
 use rex_api::workspace::action::ActionOrigin;
-use rex_client::remote::{
-    hosts::{SavedHost, saved_hosts},
-    operations::SessionForward,
-};
+use rex_client::remote::{hosts::saved_hosts, operations::SessionForward};
 use rex_commands::{Command, terminal::TerminalCommand};
+use rex_config::hosts::SavedHost;
 mod block_actions;
 mod detached;
 mod field;
@@ -1561,7 +1559,7 @@ impl WorkspaceUi {
             .split('/')
             .next()
             .unwrap_or("");
-        let suggestion = if rex_client::remote::hosts::is_web_address(&address) {
+        let suggestion = if rex_config::hosts::is_web_address(&address) {
             authority
         } else {
             authority.rsplit('@').next().unwrap_or(authority)

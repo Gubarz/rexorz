@@ -1,0 +1,18 @@
+[package]
+name = "rex-config"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+percent-encoding.workspace = true
+serde.workspace = true
+url = "2"
+
+[dev-dependencies]
+serde_json.workspace = true

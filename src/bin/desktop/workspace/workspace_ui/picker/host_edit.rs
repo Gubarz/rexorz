@@ -24,7 +24,7 @@ impl HostEdit {
         }
         let address = rex_client::remote::hosts::desktop_address(value)?;
         anyhow::ensure!(
-            rex_client::remote::hosts::paired_server_id(&address).is_none(),
+            rex_config::hosts::paired_server_id(&address).is_none(),
             "Pair devices through Add Remote Host."
         );
         for (i, existing) in self.addresses.iter().enumerate() {

@@ -7,9 +7,10 @@ use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AppContext, BorrowAppContext, Context, Global, Window};
 use rex_client::remote::{
     SshPromptMode,
-    hosts::{SavedHost, add_desktop_host, desktop_address, is_network_address, remove_saved_host},
+    hosts::{add_desktop_host, desktop_address, remove_saved_host},
     reconnect::WorkspaceTunnel,
 };
+use rex_config::hosts::{SavedHost, is_network_address};
 #[cfg(unix)]
 use std::process::Command;
 use std::{
