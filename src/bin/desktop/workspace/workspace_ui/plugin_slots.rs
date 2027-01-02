@@ -1,4 +1,5 @@
-use super::{Caller, Chrome, HostId, Sheet, WorkspaceUi, chrome, hint, label, picker, selection};
+use super::{Caller, HostId, Sheet, WorkspaceUi, label, picker, selection};
+use crate::auxiliary::paint_window_surface;
 use crate::config::preferences::Preferences;
 use crate::plugins::{
     Plugins,
@@ -9,6 +10,7 @@ use crate::plugins::{
     render::{ActionDispatch, render_node},
     supervisor::WorkspaceEvents,
 };
+use crate::presentation::{Chrome, hint};
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
@@ -712,7 +714,7 @@ impl WorkspaceUi {
                     gpui::canvas(
                         |_, _, _| (),
                         move |bounds, (), window, _| {
-                            chrome::paint_window_surface(
+                            paint_window_surface(
                                 bounds,
                                 gpui::rgba((c.panel << 8) | u32::from(c.background_alpha)),
                                 window,
@@ -806,11 +808,7 @@ impl WorkspaceUi {
                         gpui::canvas(
                             |_, _, _| (),
                             |bounds, (), window, _| {
-                                chrome::paint_window_surface(
-                                    bounds,
-                                    gpui::rgba(0x00000066),
-                                    window,
-                                );
+                                paint_window_surface(bounds, gpui::rgba(0x00000066), window);
                             },
                         )
                         .absolute()

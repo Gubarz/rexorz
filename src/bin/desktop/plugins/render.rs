@@ -5,8 +5,8 @@ use super::{
     protocol::{Align, DrawOp, Justify, TextWeight, Tone, UiAction, UiNode},
     supervisor::HostEffect,
 };
-use crate::auxiliary;
-use crate::workspace::workspace_ui::{Chrome, hint, window_resize_handles};
+use crate::auxiliary::{self, window_resize_handles};
+use crate::presentation::{Chrome, hint};
 use gpui::{
     AnyElement, App, Bounds, Context, FontWeight, MouseButton, PathBuilder, Render, SharedString,
     Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, rgb,

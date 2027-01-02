@@ -2,12 +2,10 @@
 use super::chrome::{ACTION_INSET, ACTION_WIDTH};
 use super::host_connection::HostIdentity;
 use super::tab_order::{Hints, Scope, TabOrder};
-use super::{
-    Caller, Chrome, HostConnection, HostId, PerformReply, Sheet, WindowRole, WorkspaceUi, hint,
-    label,
-};
+use super::{Caller, HostConnection, HostId, PerformReply, Sheet, WindowRole, WorkspaceUi, label};
 use crate::config::preferences::{Change, Preferences};
 use crate::platform::notifications;
+use crate::presentation::{Chrome, hint, line_icon};
 use gpui::{
     AnyWindowHandle, App, BorrowAppContext, Context, FontWeight, Global, InteractiveElement,
     IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, WindowHandle,
@@ -1402,13 +1400,13 @@ impl WorkspaceUi {
                                 .when(!current_session, |row| {
                                     row.hover(move |r| r.bg(rgb(c.hover)))
                                 })
-                                .child(div().text_color(rgb(c.muted)).child(
-                                    super::chrome::line_icon(if collapsed {
+                                .child(div().text_color(rgb(c.muted)).child(line_icon(
+                                    if collapsed {
                                         &[&[(5, 4), (9, 8), (5, 12)]]
                                     } else {
                                         &[&[(3, 6), (7, 10), (11, 6)]]
-                                    }),
-                                ))
+                                    },
+                                )))
                                 .child(
                                     div()
                                         .flex_1()

@@ -1,11 +1,11 @@
 //! Read-only file and web previews for links on the visible terminal screen.
 use crate::{
-    auxiliary,
+    auxiliary::{self, window_resize_handles},
     config::preferences::{Change, Preferences},
+    presentation::{hint, line_icon},
     settings::{Colors, list_action_button},
     workspace::forward_link::ForwardLink,
     workspace::forwards::Forwards,
-    workspace::workspace_ui::{hint, line_icon, window_resize_handles},
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{

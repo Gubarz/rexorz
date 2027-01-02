@@ -1,6 +1,6 @@
 //! A menu's navigation and rendering live as long as its GPUI entity.
 use super::{Command, Item};
-use crate::workspace::workspace_ui::{Chrome, hint, line_icon};
+use crate::presentation::{Chrome, hint, line_icon};
 use gpui::{
     Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
     ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,

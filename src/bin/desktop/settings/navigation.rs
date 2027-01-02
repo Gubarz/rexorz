@@ -1,7 +1,5 @@
 use super::*;
-use crate::workspace::workspace_ui::{SEARCH, hint, line_icon};
-
-type Strokes = &'static [&'static [(u8, u8)]];
+use crate::presentation::{SEARCH, Strokes, hint, line_icon};
 
 const INTERFACE: Strokes = &[
     &[(1, 2), (15, 2), (15, 12), (1, 12), (1, 2)],
@@ -357,9 +355,7 @@ impl Settings {
                         .h_full()
                         .flex()
                         .items_center()
-                        .child(crate::workspace::workspace_ui::window_controls(
-                            window, c.text, c.hover,
-                        )),
+                        .child(crate::auxiliary::window_controls(window, c.text, c.hover)),
                 )
             })
     }

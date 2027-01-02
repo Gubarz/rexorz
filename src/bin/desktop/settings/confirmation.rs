@@ -153,11 +153,7 @@ impl Confirmation {
                             .justify_center()
                             .when(self.opt_out, |box_| {
                                 box_.bg(rgb(c.accent)).text_color(rgb(0xffffff)).child(
-                                    crate::workspace::workspace_ui::line_icon(&[&[
-                                        (3, 8),
-                                        (6, 11),
-                                        (13, 4),
-                                    ]]),
+                                    crate::presentation::line_icon(&[&[(3, 8), (6, 11), (13, 4)]]),
                                 )
                             }),
                     )

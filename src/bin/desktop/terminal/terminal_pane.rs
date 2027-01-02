@@ -11,6 +11,7 @@ use crate::{
     config::theme,
     platform::desktop_presence,
     platform::perf_trace,
+    presentation::Chrome,
     terminal::grid::{self, CellMetrics, GridFrame, Overlay},
     terminal::worker::{self, Command, PaneTarget, Update, Worker},
     workspace::forwards,
@@ -775,7 +776,7 @@ impl TerminalPane {
     }
 }
 
-fn pane_overlay(c: workspace_ui::Chrome) -> gpui::Div {
+fn pane_overlay(c: Chrome) -> gpui::Div {
     div()
         .rounded(px(10.))
         .border_1()
@@ -827,7 +828,7 @@ impl Render for TerminalPane {
                 el.child(self.upload_list(window, cx))
             })
             .when_some(self.status.clone(), |el, message| {
-                let c = workspace_ui::Chrome::appearance(window, cx);
+                let c = Chrome::appearance(window, cx);
                 el.child(
                     pane_overlay(c)
                         .absolute()

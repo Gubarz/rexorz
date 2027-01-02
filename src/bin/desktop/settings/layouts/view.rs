@@ -2,7 +2,7 @@ use super::{
     editor::{EditLayout, Handle, PanePath, split_rect},
     *,
 };
-use crate::workspace::workspace_ui::line_icon;
+use crate::presentation::line_icon;
 use gpui::{AnyElement, CursorStyle, Pixels, canvas};
 use rex_api::workspace::{PaneTemplate, TabTemplate};
 use rex_config::theme::blend;

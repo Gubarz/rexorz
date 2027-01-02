@@ -1,6 +1,7 @@
 //! Floating layers use the server's window-coordinate space and stacking order.
-use super::{Caller, Chrome, WorkspaceUi, actions::workspace_direction, hint, label, line_icon};
+use super::{Caller, WorkspaceUi, actions::workspace_direction, label};
 use crate::config::preferences::{Change, Preferences};
+use crate::presentation::{Chrome, hint, line_icon};
 use crate::workspace::selection;
 use gpui::{
     AppContext, Bounds, Context, DispatchPhase, InteractiveElement, IntoElement, MouseButton,

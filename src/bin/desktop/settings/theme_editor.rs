@@ -4,7 +4,7 @@ mod color_math;
 mod picker;
 
 use super::*;
-use crate::workspace::workspace_ui::hint;
+use crate::presentation::hint;
 use anyhow::ensure;
 use color_math::{
     ANSI_NAMES, ANSI_SHORT, TERMINAL_COLORS, contrast_badge, contrast_ratio, is_light_color,

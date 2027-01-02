@@ -1,7 +1,7 @@
 use super::navigation::{Filter, Navigator, Row, Scope, Section, Selection};
 use super::projects::ProjectRow;
-use super::{Chrome, Picker, Sheet, WorkspaceUi, commands::CommandRow, hint};
-use crate::workspace::workspace_ui::chrome::line_icon;
+use super::{Picker, Sheet, WorkspaceUi, commands::CommandRow};
+use crate::presentation::{Chrome, hint, line_icon, sidebar_icon};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, relative, rgb,
@@ -34,7 +34,7 @@ impl Section {
                 &[(4, 2), (15, 2), (15, 11)],
                 &[(1, 5), (12, 5), (12, 14), (1, 14), (1, 5)],
             ]),
-            Self::Tabs | Self::Panes => crate::workspace::workspace_ui::chrome::sidebar_icon(false),
+            Self::Tabs | Self::Panes => sidebar_icon(false),
             Self::Projects => {
                 line_icon(&[&[(1, 4), (6, 4), (8, 6), (15, 6), (15, 13), (1, 13), (1, 4)]])
             }
@@ -204,9 +204,7 @@ impl WorkspaceUi {
                         .cursor_pointer()
                         .hover(move |button| button.bg(rgb(c.hover)).text_color(rgb(c.text)))
                         .child(line_icon(&[&[(4, 4), (12, 12)], &[(12, 4), (4, 12)]]))
-                        .tooltip(|window, cx| {
-                            crate::workspace::workspace_ui::hint("Clear search", window, cx)
-                        })
+                        .tooltip(|window, cx| crate::presentation::hint("Clear search", window, cx))
                         .on_click(cx.listener(|ui, _, window, cx| {
                             if let Some(field) = ui.picker.as_mut().and_then(Picker::editable_field)
                             {

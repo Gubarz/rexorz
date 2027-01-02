@@ -468,7 +468,7 @@ impl GraphView {
         div()
             .id(label)
             .tooltip(move |window, cx| {
-                crate::workspace::workspace_ui::hint(
+                crate::presentation::hint(
                     match label {
                         "+" => "Zoom in (+)",
                         "−" => "Zoom out (−)",

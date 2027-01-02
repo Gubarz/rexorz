@@ -1,4 +1,6 @@
 use super::*;
+use crate::auxiliary::window_corner_radius;
+use crate::presentation::Chrome;
 use gpui::{
     App, DispatchPhase, HitboxBehavior, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     ScrollDelta, ScrollWheelEvent, TouchPhase, WindowBackgroundAppearance,
@@ -119,7 +121,7 @@ async fn import_theme(args: Value, cx: &mut gpui::AsyncWindowContext) -> anyhow:
 
 fn theme_result(theme: &Theme, previous: &Theme, window: &Window, cx: &App) -> Value {
     let prefs = cx.global::<Preferences>();
-    let ui = super::chrome::Chrome::appearance(window, cx);
+    let ui = Chrome::appearance(window, cx);
     let active_theme = crate::config::theme::current(window, cx);
     let colors = json!({
                 "background":format!("#{:06X}",ui.background),"panel":format!("#{:06X}",ui.panel),
@@ -407,7 +409,7 @@ impl WorkspaceUi {
             && window.supports_background_blur()
         {
             WindowBackgroundAppearance::Blurred
-        } else if super::chrome::window_corner_radius(window) > px(0.)
+        } else if window_corner_radius(window) > px(0.)
             || crate::quick_terminal::opacity(window, false, cx) < 100
             || crate::quick_terminal::opacity(window, true, cx) < 100
         {

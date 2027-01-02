@@ -4,6 +4,7 @@ mod config;
 mod launch_target;
 mod platform;
 mod plugins;
+mod presentation;
 mod quick_terminal;
 mod settings;
 mod terminal;

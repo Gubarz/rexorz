@@ -2,7 +2,9 @@
 use super::selection;
 use super::workspace_keys::{Shortcut, ShortcutCandidate};
 use super::workspace_worker::{PerformReceipt, WorkspaceCommands, WorkspaceUpdate};
+use crate::auxiliary::{paint_window_surface, window_corner_radius, window_resize_handles};
 use crate::config::preferences::{Change, Preferences};
+use crate::presentation::Chrome;
 use crate::terminal::terminal_pane::{
     FilesDropped, PaneEndpoint, TerminalPane, input::utf16_range,
 };
@@ -44,7 +46,6 @@ mod appearance;
 mod appearance_motion;
 mod browser;
 mod chrome;
-pub(crate) use chrome::hint;
 pub(crate) mod connection_notice;
 mod connection_session;
 mod context_menu;
@@ -84,11 +85,6 @@ mod tunnel;
 #[cfg_attr(not(target_os = "linux"), path = "workspace_ui/updates_portable.rs")]
 pub(crate) mod updates;
 mod window_role;
-pub(crate) use chrome::Chrome;
-pub(crate) use chrome::{
-    SEARCH, line_icon, menu_icon, paint_window_surface, sidebar_icon, window_controls,
-    window_corner_radius, window_resize_handles,
-};
 use picker::{Picker, Sheet};
 pub(crate) use window_role::WindowRole;
 
@@ -1496,7 +1492,7 @@ impl Render for WorkspaceUi {
                                                     bounds,
                                                     covers.chain(sidebar),
                                                 ) {
-                                                    chrome::paint_window_surface(
+                                                    paint_window_surface(
                                                         background,
                                                         gpui::rgba(
                                                             (c.background << 8)

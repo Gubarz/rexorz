@@ -1,6 +1,6 @@
 use crate::{
+    presentation::Chrome,
     terminal::terminal_pane::input::{replace_utf16, utf16_range},
-    workspace::workspace_ui::Chrome,
 };
 use anyhow::Result;
 use gpui::{

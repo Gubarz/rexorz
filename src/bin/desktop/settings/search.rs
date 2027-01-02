@@ -361,7 +361,7 @@ impl Settings {
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.clear_settings_search(window, cx);
                             }))
-                            .child(crate::workspace::workspace_ui::line_icon(&[
+                            .child(crate::presentation::line_icon(&[
                                 &[(4, 4), (12, 12)],
                                 &[(12, 4), (4, 12)],
                             ])),

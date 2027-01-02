@@ -193,7 +193,7 @@ impl WorkspaceUi {
                                         }),
                                     )
                             })
-                            .tooltip(move |window, cx| super::chrome::hint(title, window, cx))
+                            .tooltip(move |window, cx| crate::presentation::hint(title, window, cx))
                     }),
                 )
                 .into_any_element(),

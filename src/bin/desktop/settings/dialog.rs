@@ -2,8 +2,7 @@ use super::custom_actions::{ActionControl, ChoiceGroup};
 use super::plugins::{BarPreset, PluginEdit};
 use super::*;
 use crate::{
-    plugins::manifest::SettingKind, settings::text_field::TextField,
-    workspace::workspace_ui::line_icon,
+    plugins::manifest::SettingKind, presentation::line_icon, settings::text_field::TextField,
 };
 use anyhow::Context as _;
 use gpui::{Bounds, KeyUpEvent, MouseButton, Pixels, rgba};
@@ -939,9 +938,7 @@ impl Settings {
                     .rounded(px(6.))
                     .when(active, |row| row.bg(rgb(c.selected)))
                     .when_some(item.description(), |row, hint| {
-                        row.tooltip(move |window, cx| {
-                            crate::workspace::workspace_ui::hint(hint, window, cx)
-                        })
+                        row.tooltip(move |window, cx| crate::presentation::hint(hint, window, cx))
                     })
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.choose_preference(index, window, cx)
