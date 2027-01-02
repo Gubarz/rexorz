@@ -1,7 +1,11 @@
 //! Project switcher entries, settings and path entry.
-use super::HostId;
+use super::{
+    HostId, cycle,
+    navigation::{Row, Selection},
+};
 use crate::workspace::projects::{self, Catalog, Setting};
 use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
 
 pub(super) struct Host<'a> {
     pub(super) id: HostId,
@@ -11,9 +15,23 @@ pub(super) struct Host<'a> {
 
 #[derive(Default, PartialEq)]
 pub(in crate::workspace::workspace_ui) struct ProjectList {
-    pub(super) catalog: Option<Catalog>,
-    pub(super) discovered: BTreeMap<String, BTreeSet<String>>,
-    pub(super) busy: bool,
+    catalog: Option<Catalog>,
+    discovered: BTreeMap<String, BTreeSet<String>>,
+    loading: Option<Loading>,
+    pending: Option<Uuid>,
+    pub(super) error: Option<String>,
+    pub(super) chosen: usize,
+}
+
+#[derive(PartialEq)]
+enum Loading {
+    Catalog(Uuid),
+    Scanning(Uuid, usize),
+}
+
+pub(super) enum Discovery {
+    Catalog(anyhow::Result<Catalog>, usize),
+    Children(String, BTreeSet<String>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -28,6 +46,99 @@ pub(super) enum ProjectRow {
 }
 
 impl ProjectList {
+    pub(super) fn start_load(&mut self) -> Uuid {
+        let id = Uuid::new_v4();
+        self.loading = Some(Loading::Catalog(id));
+        self.error = None;
+        id
+    }
+
+    pub(super) fn apply(&mut self, id: Uuid, update: Discovery) -> bool {
+        match (&self.loading, update) {
+            (Some(Loading::Catalog(current)), Discovery::Catalog(result, count))
+                if id == *current =>
+            {
+                self.loading = None;
+                match result {
+                    Ok(catalog) => {
+                        self.catalog = Some(catalog);
+                        self.discovered.clear();
+                        if count != 0 {
+                            self.loading = Some(Loading::Scanning(id, count));
+                        }
+                    }
+                    Err(error) => self.error = Some(format!("{error:#}")),
+                }
+            }
+            (Some(Loading::Scanning(current, remaining)), Discovery::Children(host, children))
+                if id == *current =>
+            {
+                self.discovered.insert(host, children);
+                self.loading = (*remaining > 1).then_some(Loading::Scanning(id, remaining - 1));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn has_roots(&self, host: &str) -> bool {
+        self.catalog
+            .as_ref()
+            .and_then(|c| c.host(host))
+            .is_some_and(|p| !p.roots.is_empty())
+    }
+
+    pub(super) fn filter_changed(&mut self) {
+        self.chosen = 0;
+        self.error = None;
+    }
+
+    pub(super) fn step(&mut self, count: usize, previous: bool) -> usize {
+        self.chosen = cycle(self.chosen, count, previous).unwrap_or_default();
+        self.chosen
+    }
+
+    pub(super) fn reconcile(&mut self, target: &Selection, rows: &[Row]) -> Option<usize> {
+        let index = rows.iter().position(|row| &row.selection == target)?;
+        if self.chosen == index {
+            return None;
+        }
+        self.chosen = index;
+        Some(index)
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn begin(&mut self) -> Option<Uuid> {
+        if self.busy() {
+            return None;
+        }
+        let id = Uuid::new_v4();
+        self.pending = Some(id);
+        self.error = None;
+        Some(id)
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        id: Uuid,
+        result: anyhow::Result<Completion>,
+    ) -> Option<Completion> {
+        if self.pending != Some(id) {
+            return None;
+        }
+        self.pending = None;
+        match result {
+            Ok(completion) => Some(completion),
+            Err(error) => {
+                self.error = Some(format!("{error:#}"));
+                None
+            }
+        }
+    }
+
     pub(super) fn rows<'a>(
         &self,
         hosts: impl Iterator<Item = Host<'a>>,
@@ -93,13 +204,33 @@ pub(in crate::workspace::workspace_ui) struct ProjectDialog {
 #[derive(Clone, PartialEq)]
 pub(super) enum Action {
     Back,
+    Manage,
     EnterPath(HostId, Setting),
+    Run(HostId, Operation),
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum Operation {
+    Open(String),
     Edit {
-        host: HostId,
         setting: Setting,
         dir: String,
         add: bool,
     },
+}
+
+pub(super) enum Completion {
+    Edited,
+    Opened(String),
+}
+
+impl From<ProjectRow> for Action {
+    fn from(row: ProjectRow) -> Self {
+        match row {
+            ProjectRow::Manage => Self::Manage,
+            ProjectRow::Open { host, dir, .. } => Self::Run(host, Operation::Open(dir)),
+        }
+    }
 }
 
 impl ProjectDialog {
@@ -123,19 +254,23 @@ impl ProjectDialog {
         &self,
         hosts: impl Iterator<Item = Host<'a>>,
         query: &str,
-        chosen: usize,
     ) -> Option<Action> {
+        if self.list.busy() {
+            return None;
+        }
         if let Some((host, setting)) = self.path {
-            return Some(Action::Edit {
+            return Some(Action::Run(
                 host,
-                setting,
-                dir: query.to_owned(),
-                add: true,
-            });
+                Operation::Edit {
+                    setting,
+                    dir: query.to_owned(),
+                    add: true,
+                },
+            ));
         }
         self.rows(hosts, query)
             .into_iter()
-            .nth(chosen)
+            .nth(self.list.chosen)
             .map(|(_, action)| action)
     }
 
@@ -164,12 +299,14 @@ impl ProjectDialog {
                         for dir in paths {
                             rows.push((
                                 format!("{label} · {dir} · {}", host.name),
-                                Action::Edit {
-                                    host: host.id,
-                                    setting,
-                                    dir: dir.clone(),
-                                    add: false,
-                                },
+                                Action::Run(
+                                    host.id,
+                                    Operation::Edit {
+                                        setting,
+                                        dir: dir.clone(),
+                                        add: false,
+                                    },
+                                ),
                             ));
                         }
                     }
@@ -184,7 +321,10 @@ impl ProjectDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, Host, HostId, ProjectDialog, ProjectList, ProjectRow, Setting};
+    use super::{
+        Action, Completion, Discovery, Host, HostId, Operation, ProjectDialog, ProjectList,
+        ProjectRow, Setting,
+    };
 
     fn host() -> Host<'static> {
         Host {
@@ -227,25 +367,71 @@ mod tests {
     -> serde_json::Result<()> {
         let mut dialog = ProjectDialog::default();
         let hosts = || [host()].into_iter();
-        assert!(dialog.submit(hosts(), "pin", 0).is_none());
-        assert!(matches!(dialog.submit(hosts(), "", 0), Some(Action::Back)));
+        assert!(dialog.submit(hosts(), "pin").is_none());
+        assert!(matches!(dialog.submit(hosts(), ""), Some(Action::Back)));
         dialog.list = list()?;
         assert!(matches!(
-            dialog.submit(hosts(), "BUILD root", 0),
+            dialog.submit(hosts(), "BUILD root"),
             Some(Action::EnterPath(HostId(8), Setting::Root))
         ));
+        dialog.list.step(2, false);
         assert!(
-            matches!(dialog.submit(hosts(), "BUILD root", 1), Some(Action::Edit{host: HostId(8), setting: Setting::Root, add: false, dir}) if dir == "/work")
+            matches!(dialog.submit(hosts(), "BUILD root"), Some(Action::Run(HostId(8), Operation::Edit{ setting: Setting::Root, add: false, dir})) if dir == "/work")
         );
+        dialog.list.filter_changed();
         assert!(
-            matches!(dialog.submit(hosts(), "repo unpin", 0), Some(Action::Edit{host: HostId(8), setting: Setting::Pin, add: false, dir}) if dir == "/work/zeta repo")
+            matches!(dialog.submit(hosts(), "repo unpin"), Some(Action::Run(HostId(8), Operation::Edit{ setting: Setting::Pin, add: false, dir})) if dir == "/work/zeta repo")
         );
         let path = ProjectDialog::path(host().id, Setting::Pin);
         let input = "/work/$literal and spaces ";
         assert!(path.rows(hosts(), "").is_empty());
         assert!(
-            matches!(path.submit(hosts(), input, 0), Some(Action::Edit {host: HostId(8), setting: Setting::Pin, add: true, dir}) if dir == input)
+            matches!(path.submit(hosts(), input), Some(Action::Run(HostId(8), Operation::Edit { setting: Setting::Pin, add: true, dir})) if dir == input)
         );
         Ok(())
+    }
+
+    #[test]
+    fn stale_catalog_and_directory_replies_cannot_replace_a_new_load() {
+        let mut projects = ProjectList::default();
+        let old = projects.start_load();
+        let current = projects.start_load();
+        assert!(!projects.apply(old, Discovery::Catalog(Err(anyhow::anyhow!("old")), 0)));
+        assert!(projects.error.is_none());
+        assert!(projects.apply(current, Discovery::Catalog(Ok(Default::default()), 1)));
+        let children = |dir: &str| Discovery::Children(host().key.into(), [dir.into()].into());
+        assert!(!projects.apply(old, children("/old")));
+        assert!(projects.apply(current, children("/new")));
+        assert!(!projects.apply(current, children("/late")));
+        assert!(
+            matches!(projects.rows([host()].into_iter(), "new").as_slice(),
+            [ProjectRow::Open { dir, .. }] if dir == "/new")
+        );
+        assert!(projects.loading.is_none());
+    }
+
+    #[test]
+    fn repeated_submissions_and_stale_replies_leave_the_current_operation_alone() {
+        let mut dialog = ProjectDialog::path(host().id, Setting::Root);
+        let first = dialog.list.begin().unwrap();
+        assert!(dialog.list.begin().is_none());
+        assert!(dialog.submit([host()].into_iter(), "/work").is_none());
+        assert!(
+            dialog
+                .list
+                .finish(first, Err(anyhow::anyhow!("retry")))
+                .is_none()
+        );
+        assert_eq!(dialog.list.error.as_deref(), Some("retry"));
+        let second = dialog.list.begin().unwrap();
+        assert!(dialog.list.error.is_none());
+        assert!(dialog.list.finish(first, Ok(Completion::Edited)).is_none());
+        assert!(dialog.list.busy());
+        assert!(matches!(
+            dialog.list.finish(second, Ok(Completion::Edited)),
+            Some(Completion::Edited)
+        ));
+        assert!(!dialog.list.busy());
+        assert!(dialog.list.finish(second, Ok(Completion::Edited)).is_none());
     }
 }

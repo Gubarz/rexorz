@@ -84,8 +84,9 @@ impl WorkspaceUi {
                 .iter()
                 .position(|row| row.current)
             && let Some(picker) = &mut self.picker
+            && let Sheet::SessionMenu { projects, .. } = &mut picker.kind
         {
-            picker.chosen = index;
+            projects.chosen = index;
             picker.scroll.scroll_to_item(index);
         }
     }

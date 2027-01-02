@@ -127,14 +127,14 @@ fn keycap(key: &'static str, c: Chrome) -> gpui::Div {
 impl WorkspaceUi {
     pub(super) fn filter_navigation(picker: &mut Picker, next: Filter) {
         let Sheet::Navigate(Navigator {
-            scope: Scope::Browse { filter, .. },
+            scope: Scope::Browse { filter, projects },
             ..
         }) = &mut picker.kind
         else {
             return;
         };
         *filter = next;
-        picker.chosen = 0;
+        projects.filter_changed();
         picker.scroll.scroll_to_top_of_item(0);
     }
 
@@ -268,10 +268,10 @@ impl WorkspaceUi {
             menu = menu.child(filters);
         }
         if let Some(projects) = picker.kind.projects() {
-            if let Some(notice) = self.projects_notice(projects) {
+            if let Some(notice) = projects.notice(self.project_hosts()) {
                 menu = menu.child(div().px_3().py_1().text_color(rgb(c.muted)).child(notice));
             }
-            if projects.busy {
+            if projects.busy() {
                 menu = menu.child(
                     div()
                         .px_3()
@@ -381,7 +381,11 @@ impl WorkspaceUi {
             .filter(|_| matches!(picker.kind, Sheet::Sessions(_)))
             .map(|keys| keys.session_labels());
         let mut previous = None;
-        let selected = picker.chosen.min(rows.len().saturating_sub(1));
+        let selected = picker
+            .kind
+            .projects()
+            .map_or(picker.chosen, |list| list.chosen)
+            .min(rows.len().saturating_sub(1));
         for (i, row) in rows.into_iter().enumerate() {
             let group = (row.section, row.heading.as_ref().map(|host| host.id));
             let heading = (previous != Some(group)).then(|| {

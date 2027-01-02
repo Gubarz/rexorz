@@ -1,11 +1,11 @@
 //! Workspace integration for project discovery, editing and opening sessions.
 use super::navigation::{Navigator, Scope};
-use super::projects::{Action, Host, ProjectDialog, ProjectList, ProjectRow};
+use super::projects::{Action, Completion, Discovery, Host, Operation, ProjectDialog, ProjectList};
 use super::{
-    Chrome, HostConnection, HostId, Picker, Preferences, Sheet, WorkspaceUi, choice_list,
-    choice_row, run_file_task,
+    Chrome, HostConnection, Picker, Preferences, Sheet, WorkspaceUi, choice_list, choice_row,
+    run_file_task,
 };
-use crate::workspace::projects::{self, Catalog, DISCOVERY_LIMIT, MAX_ROOTS, SCAN_LIMIT, Setting};
+use crate::workspace::projects::{self, Catalog, DISCOVERY_LIMIT, MAX_ROOTS, SCAN_LIMIT};
 use anyhow::{Context as _, Result};
 use gpui::{
     AppContext, Context, Div, ParentElement, StatefulInteractiveElement, Styled, Window, div, rgb,
@@ -55,7 +55,7 @@ impl ProjectHost {
                 .is_some_and(|state| state.server.same_account_server_peer)
     }
 
-    fn children(self, roots: &BTreeSet<String>) -> (String, BTreeSet<String>) {
+    fn children(self, roots: &BTreeSet<String>) -> Discovery {
         let children = if self.local {
             roots
                 .iter()
@@ -67,7 +67,7 @@ impl ProjectHost {
             run_file_task(async { anyhow::Ok(self.remote_children(roots).await) })
                 .unwrap_or_default()
         };
-        (self.key, children)
+        Discovery::Children(self.key, children)
     }
 
     async fn remote_children(&self, roots: &BTreeSet<String>) -> BTreeSet<String> {
@@ -102,6 +102,38 @@ impl ProjectHost {
         }
         children
     }
+
+    fn run(self, operation: Operation, startup: Option<&[String]>) -> Result<Completion> {
+        match operation {
+            Operation::Edit { setting, dir, add } => {
+                if add
+                    && !self.local
+                    && let Some((session, block)) = &self.terminal
+                {
+                    let path = projects::normalize(&dir)?;
+                    run_file_task(projects::validate_remote_directory(
+                        &self.socket,
+                        session,
+                        block,
+                        &path,
+                    ))?;
+                }
+                projects::edit(&self.key, self.local, setting, &dir, add)?;
+                Ok(Completion::Edited)
+            }
+            Operation::Open(dir) => projects::open_session(
+                &self.socket,
+                &self.key,
+                self.local,
+                self.terminal
+                    .as_ref()
+                    .map(|(session, block)| (session.as_str(), block.as_str())),
+                &dir,
+                startup,
+            )
+            .map(Completion::Opened),
+        }
+    }
 }
 
 impl Sheet {
@@ -118,7 +150,7 @@ impl Sheet {
         }
     }
 
-    fn projects_mut(&mut self) -> Option<&mut ProjectList> {
+    pub(super) fn projects_mut(&mut self) -> Option<&mut ProjectList> {
         match self {
             Self::Sessions(projects)
             | Self::SessionMenu { projects, .. }
@@ -133,7 +165,7 @@ impl Sheet {
 }
 
 impl WorkspaceUi {
-    fn project_hosts(&self) -> impl Iterator<Item = &HostConnection> {
+    pub(super) fn project_hosts(&self) -> impl Iterator<Item = &HostConnection> {
         self.host_connections()
             .filter(|host| !host.identity.read_only && host.session.commands.is_some())
     }
@@ -149,19 +181,21 @@ impl WorkspaceUi {
     fn update_projects(
         &mut self,
         id: uuid::Uuid,
-        update: impl FnOnce(&mut ProjectList),
+        update: Discovery,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(picker) = self.picker.as_ref().filter(|picker| picker.id == id) else {
+        let Some(picker) = self.picker.as_ref() else {
+            return false;
+        };
+        let Some(projects) = picker.kind.projects() else {
             return false;
         };
         let selected = if matches!(picker.kind, Sheet::Projects(_)) {
-            // The only settings row before loading is Back, which stays first.
             None
         } else {
             self.navigation_rows(picker, cx)
                 .into_iter()
-                .nth(picker.chosen)
+                .nth(projects.chosen)
                 .map(|row| row.selection)
         };
         let Some(projects) = self
@@ -171,81 +205,64 @@ impl WorkspaceUi {
         else {
             return false;
         };
-        update(projects);
+        if !projects.apply(id, update) {
+            return false;
+        }
         if let Some(selected) = selected
             && let Some(picker) = &self.picker
-            && let Some(index) = self
-                .navigation_rows(picker, cx)
-                .iter()
-                .position(|row| row.selection == selected)
-            && let Some(picker) = &mut self.picker
-            && picker.chosen != index
         {
-            picker.chosen = index;
-            picker.scroll.scroll_to_item(index);
+            let rows = self.navigation_rows(picker, cx);
+            if let Some(picker) = &mut self.picker
+                && let Some(projects) = picker.kind.projects_mut()
+                && let Some(index) = projects.reconcile(&selected, &rows)
+            {
+                picker.scroll.scroll_to_item(index);
+            }
         }
         cx.notify();
         true
     }
 
-    pub(super) fn load_projects(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.picker.as_ref().map(|picker| picker.id) else {
-            return;
-        };
+    pub(super) fn load_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hosts: Vec<_> = self.project_hosts().map(ProjectHost::new).collect();
         if hosts.is_empty() {
             return;
         }
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let discover = !matches!(picker.kind, Sheet::Projects(_));
+        let Some(projects) = picker.kind.projects_mut() else {
+            return;
+        };
+        let id = projects.start_load();
         let load = cx.background_spawn(async { Catalog::load() });
         cx.spawn_in(window, async move |view, cx| {
-            let catalog = match load.await {
-                Ok(catalog) => catalog,
-                Err(error) => {
-                    let _ = view.update_in(cx, |ui, _, cx| {
-                        if let Some(picker) = ui.picker.as_mut().filter(|picker| picker.id == id) {
-                            picker.key_error = Some(format!("{error:#}"));
-                            cx.notify();
-                        }
-                    });
-                    return;
-                }
-            };
+            let catalog = load.await;
             let scans = view
                 .update_in(cx, |ui, _, cx| {
-                    let Some(picker) = ui.picker.as_ref().filter(|picker| picker.id == id) else {
+                    let roots: Vec<_> = hosts
+                        .into_iter()
+                        .filter_map(|host| {
+                            let roots = &catalog.as_ref().ok()?.host(&host.key)?.roots;
+                            (discover && !roots.is_empty()).then(|| (host, roots.clone()))
+                        })
+                        .collect();
+                    if !ui.update_projects(id, Discovery::Catalog(catalog, roots.len()), cx) {
                         return Vec::new();
-                    };
-                    let scans = if !matches!(picker.kind, Sheet::Projects(_)) {
-                        hosts
-                            .into_iter()
-                            .filter_map(|host| {
-                                let roots = &catalog.host(&host.key)?.roots;
-                                if roots.is_empty() {
-                                    return None;
-                                }
-                                let roots = roots.clone();
-                                Some(cx.background_spawn(async move { host.children(&roots) }))
-                            })
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    ui.update_projects(id, |projects| projects.catalog = Some(catalog), cx);
-                    scans
+                    }
+                    roots
+                        .into_iter()
+                        .map(|(host, roots)| {
+                            cx.background_spawn(async move { host.children(&roots) })
+                        })
+                        .collect()
                 })
                 .unwrap_or_default();
             for scan in scans {
-                let (host, children) = scan.await;
+                let update = scan.await;
                 let applied = view
-                    .update_in(cx, |ui, _, cx| {
-                        ui.update_projects(
-                            id,
-                            |projects| {
-                                projects.discovered.insert(host, children);
-                            },
-                            cx,
-                        )
-                    })
+                    .update_in(cx, |ui, _, cx| ui.update_projects(id, update, cx))
                     .unwrap_or(false);
                 if !applied {
                     break;
@@ -255,191 +272,116 @@ impl WorkspaceUi {
         .detach();
     }
 
-    pub(super) fn choose_project_row(
-        &mut self,
-        row: ProjectRow,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match row {
-            ProjectRow::Manage => self.open_sheet(
-                Sheet::Projects(ProjectDialog::default()),
-                String::new(),
-                window,
-                cx,
-            ),
-            ProjectRow::Open { host, dir, .. } => self.open_project(host, dir, window, cx),
-        }
-    }
-
-    pub(super) fn choose_project_setting(
+    pub(super) fn choose_project(
         &mut self,
         action: Action,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match action {
-            Action::Back => self.open_sheet(
-                Sheet::Sessions(ProjectList::default()),
-                String::new(),
-                window,
-                cx,
-            ),
-            Action::EnterPath(host, setting) => self.open_sheet(
-                Sheet::Projects(ProjectDialog::path(host, setting)),
-                String::new(),
-                window,
-                cx,
-            ),
-            Action::Edit {
-                host,
-                setting,
-                dir,
-                add,
-            } => self.edit_project(host, setting, dir, add, window, cx),
-        }
-    }
-
-    fn project_task<T: Send + 'static>(
-        &mut self,
-        host_id: HostId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        task: impl FnOnce(ProjectHost) -> Result<T> + Send + 'static,
-        finish: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) -> Result<()> + 'static,
-    ) {
+        let (host_id, operation) = match action {
+            Action::Back => {
+                return self.open_sheet(
+                    Sheet::Sessions(ProjectList::default()),
+                    String::new(),
+                    window,
+                    cx,
+                );
+            }
+            Action::Manage => {
+                return self.open_sheet(
+                    Sheet::Projects(ProjectDialog::default()),
+                    String::new(),
+                    window,
+                    cx,
+                );
+            }
+            Action::EnterPath(host, setting) => {
+                return self.open_sheet(
+                    Sheet::Projects(ProjectDialog::path(host, setting)),
+                    String::new(),
+                    window,
+                    cx,
+                );
+            }
+            Action::Run(host, operation) => (host, operation),
+        };
         let host = self
             .project_hosts()
             .find(|host| host.identity.id == host_id)
             .map(ProjectHost::new);
-        let Some(picker) = &mut self.picker else {
+        let Some(projects) = self.picker.as_mut().and_then(|p| p.kind.projects_mut()) else {
             return;
         };
-        let Some(projects) = picker.kind.projects_mut().filter(|projects| !projects.busy) else {
-            return;
+        let Some(id) = projects.begin() else { return };
+        let startup = match operation {
+            Operation::Open(_) => cx.global::<Preferences>().startup_command(),
+            Operation::Edit { .. } => None,
         };
-        let Some(host) = host else {
-            picker.key_error = Some("That Rex host disconnected".into());
-            cx.notify();
-            return;
-        };
-        let id = picker.id;
-        projects.busy = true;
-        picker.key_error = None;
         cx.notify();
-        let task = cx.background_spawn(async move { task(host) });
+        let task = cx.background_spawn(async move {
+            host.context("That Rex host disconnected")?
+                .run(operation, startup.as_deref())
+        });
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |ui, window, cx| {
-                let Some(picker) = ui.picker.as_mut().filter(|picker| picker.id == id) else {
-                    return;
-                };
+                let Some(picker) = &mut ui.picker else { return };
+                let picker_id = picker.id;
                 let Some(projects) = picker.kind.projects_mut() else {
                     return;
                 };
-                projects.busy = false;
-                if let Err(error) = result.and_then(|value| finish(ui, value, window, cx))
-                    && let Some(picker) = ui.picker.as_mut().filter(|picker| picker.id == id)
-                {
-                    picker.key_error = Some(format!("{error:#}"));
+                match projects.finish(id, result) {
+                    Some(Completion::Edited) => ui.open_sheet(
+                        Sheet::Projects(ProjectDialog::default()),
+                        String::new(),
+                        window,
+                        cx,
+                    ),
+                    Some(Completion::Opened(session)) => {
+                        let socket = ui
+                            .project_hosts()
+                            .find(|host| host.identity.id == host_id)
+                            .map(|host| host.identity.socket.clone())
+                            .context("That Rex host disconnected");
+                        match socket.and_then(|socket| {
+                            ui.open_host_here(socket, Some(session), false, false, window, cx)
+                        }) {
+                            Ok(()) => ui.close_sheet(window, cx),
+                            Err(error) => {
+                                if let Some(projects) = ui
+                                    .picker
+                                    .as_mut()
+                                    .filter(|p| p.id == picker_id)
+                                    .and_then(|p| p.kind.projects_mut())
+                                {
+                                    projects.error = Some(format!("{error:#}"));
+                                }
+                            }
+                        }
+                    }
+                    None => (),
                 }
                 cx.notify();
             });
         })
         .detach();
     }
+}
 
-    fn edit_project(
-        &mut self,
-        id: HostId,
-        setting: Setting,
-        dir: String,
-        add: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.project_task(
-            id,
-            window,
-            cx,
-            move |host| {
-                if add
-                    && !host.local
-                    && let Some((session, block)) = &host.terminal
-                {
-                    let path = projects::normalize(&dir)?;
-                    run_file_task(projects::validate_remote_directory(
-                        &host.socket,
-                        session,
-                        block,
-                        &path,
-                    ))?;
-                }
-                projects::edit(&host.key, host.local, setting, &dir, add)
-            },
-            |ui, (), window, cx| {
-                ui.open_sheet(
-                    Sheet::Projects(ProjectDialog::default()),
-                    String::new(),
-                    window,
-                    cx,
-                );
-                Ok(())
-            },
-        );
-    }
-
-    fn open_project(
-        &mut self,
-        host_id: HostId,
-        dir: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let startup = cx.global::<Preferences>().startup_command();
-        self.project_task(
-            host_id,
-            window,
-            cx,
-            move |host| {
-                projects::open_session(
-                    &host.socket,
-                    &host.key,
-                    host.local,
-                    host.terminal
-                        .as_ref()
-                        .map(|(session, block)| (session.as_str(), block.as_str())),
-                    &dir,
-                    startup.as_deref(),
-                )
-            },
-            move |ui, session, window, cx| {
-                let socket = ui
-                    .project_hosts()
-                    .find(|host| host.identity.id == host_id)
-                    .context("That Rex host disconnected")?
-                    .identity
-                    .socket
-                    .clone();
-                ui.open_host_here(socket, Some(session), false, false, window, cx)?;
-                ui.close_sheet(window, cx);
-                Ok(())
-            },
-        );
-    }
-
-    pub(super) fn project_content(
+impl ProjectDialog {
+    pub(super) fn content<'a>(
         &self,
-        dialog: &ProjectDialog,
         picker: &Picker,
+        hosts: impl Iterator<Item = Host<'a>>,
+        notice: Option<String>,
         c: Chrome,
-        cx: &mut Context<Self>,
+        cx: &mut Context<WorkspaceUi>,
     ) -> Div {
         let mut menu = div();
-        if let Some(notice) = self.projects_notice(&dialog.list) {
+        if let Some(notice) = notice {
             menu = menu.child(div().px_3().py_2().text_color(rgb(c.muted)).child(notice));
         }
-        if dialog.list.busy {
+        if self.list.busy() {
             menu = menu.child(
                 div()
                     .px_2()
@@ -448,18 +390,18 @@ impl WorkspaceUi {
                     .child("Updating projects…"),
             );
         }
-        if dialog.is_list() {
+        if self.is_list() {
             let mut list = choice_list(&picker.scroll);
-            let settings = dialog.rows(self.project_sources(), picker.field.text());
+            let settings = self.rows(hosts, picker.field.text());
             if settings.is_empty() {
                 list = list.child(div().p_2().text_color(rgb(c.muted)).child("No matches"));
             }
             for (i, (title, action)) in settings.into_iter().enumerate() {
                 list = list.child(
-                    choice_row(i, picker.chosen == i, c)
+                    choice_row(i, self.list.chosen == i, c)
                         .child(div().flex_1().min_w_0().truncate().child(title))
                         .on_click(cx.listener(move |ui, _, window, cx| {
-                            ui.choose_project_setting(action.clone(), window, cx);
+                            ui.choose_project(action.clone(), window, cx);
                         })),
                 );
             }
@@ -467,17 +409,19 @@ impl WorkspaceUi {
         }
         menu
     }
+}
 
-    pub(super) fn projects_notice(&self, projects: &ProjectList) -> Option<String> {
-        let catalog = projects.catalog.as_ref()?;
-        let unavailable: Vec<_> = self
-            .project_hosts()
+impl ProjectList {
+    pub(super) fn notice<'a>(
+        &self,
+        hosts: impl Iterator<Item = &'a HostConnection>,
+    ) -> Option<String> {
+        if let Some(error) = &self.error {
+            return Some(error.clone());
+        }
+        let unavailable: Vec<_> = hosts
             .filter(|host| !ProjectHost::is_local(host))
-            .filter(|host| {
-                catalog
-                    .host(&host.identity.canonical_key)
-                    .is_some_and(|p| !p.roots.is_empty())
-            })
+            .filter(|host| self.has_roots(&host.identity.canonical_key))
             .filter(|host| ProjectHost::new(host).terminal.is_none())
             .map(|host| host.identity.name.as_str())
             .collect();

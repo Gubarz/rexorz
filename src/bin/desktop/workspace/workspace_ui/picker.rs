@@ -433,15 +433,18 @@ impl WorkspaceUi {
                 return;
             }
             Sheet::Projects(ref dialog) => {
-                let action = dialog.submit(self.project_sources(), query, picker.chosen);
+                let action = dialog.submit(self.project_sources(), query);
                 if let Some(action) = action {
-                    self.choose_project_setting(action, window, cx);
+                    self.choose_project(action, window, cx);
                 }
                 return;
             }
             ref kind if palette::is_navigation(kind) => {
                 let rows = self.navigation_rows(picker, cx);
-                let index = picker.chosen.min(rows.len().saturating_sub(1));
+                let index = kind
+                    .projects()
+                    .map_or(picker.chosen, |list| list.chosen)
+                    .min(rows.len().saturating_sub(1));
                 if let Some(row) = rows.into_iter().nth(index) {
                     self.choose_navigation(row.selection, window, cx);
                 }
@@ -889,6 +892,11 @@ impl WorkspaceUi {
         let Some(picker) = self.picker.as_mut().filter(|_| rows != 0) else {
             return;
         };
+        if let Some(projects) = picker.kind.projects_mut() {
+            picker.scroll.scroll_to_item(projects.step(rows, previous));
+            cx.notify();
+            return;
+        }
         picker.chosen = cycle(picker.chosen, rows, previous).unwrap_or_default();
         if let Sheet::Commands(palette) = &picker.kind
             && palette::needs_virtual_list(rows)
@@ -1092,6 +1100,9 @@ impl WorkspaceUi {
         };
         picker.key_error = None;
         picker.chosen = 0;
+        if let Some(projects) = picker.kind.projects_mut() {
+            projects.filter_changed();
+        }
         if let Some(prompt) = &mut self.prompt {
             prompt.filter_changed();
         }
@@ -1295,7 +1306,13 @@ impl WorkspaceUi {
             menu = menu.child(div().px_2().py_1().child(error.clone()));
         }
         if let Sheet::Projects(dialog) = &picker.kind {
-            menu = menu.child(self.project_content(dialog, picker, c, cx));
+            menu = menu.child(dialog.content(
+                picker,
+                self.project_sources(),
+                dialog.list.notice(self.project_hosts()),
+                c,
+                cx,
+            ));
         }
         let button = match &picker.kind {
             Sheet::Host(dialog) => dialog.button(),
