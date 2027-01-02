@@ -1,7 +1,6 @@
 //! Searchable session and command pickers and their native text input.
 use super::*;
 use rex_api::workspace::action::ActionOrigin;
-use rex_client::remote::operations::SessionForward;
 use rex_commands::{Command, terminal::TerminalCommand};
 use rex_config::options::{self, Kind, terminal::FONT_FACES};
 mod block_actions;
@@ -13,10 +12,11 @@ pub(super) use host::{HostDialog, HostList};
 mod interface_setting;
 mod listening_ports;
 mod palette;
+mod ports;
 mod projects;
 mod session_menu;
 mod targets;
-use listening_ports::PortsPicker;
+pub(super) use ports::PortDialog;
 mod setup;
 mod shortcuts;
 use interface_setting::InterfaceSetting;
@@ -41,11 +41,7 @@ pub(super) enum Sheet {
     NavigationHistory(bool),
     Shortcuts(ShortcutDialog),
     Host(HostDialog),
-    ForwardPort,
-    ListeningPorts,
-    ForwardTarget,
-    CloseForwards,
-    SocketForward { remote: bool },
+    Ports(PortDialog),
     Prompt,
     Commands,
     Themes(bool),
@@ -81,7 +77,6 @@ pub(super) struct Picker {
     _navigation_clock: Option<gpui::Task<()>>,
     pub(super) browser: Option<super::file_actions::Browser>,
     pub(super) download: Option<super::file_actions::Download>,
-    ports: Option<PortsPicker>,
     block_actions: block_actions::BlockActions,
     target_rows: Vec<Choice>,
     target_request: Option<gpui::Task<()>>,
@@ -285,107 +280,6 @@ impl WorkspaceUi {
                 });
                 rows
             }
-            Sheet::ListeningPorts => picker
-                .ports
-                .as_ref()
-                .map_or_else(Vec::new, |ports| self.listening_port_choices(ports)),
-            Sheet::CloseForwards => {
-                let mut rows = Vec::new();
-                for (label, owner) in crate::workspace::forwards::ForwardWindows::all(cx) {
-                    let id = owner.entity_id().as_u64();
-                    let registry = owner.read(cx);
-                    rows.extend(registry.iter().map(|f| Choice {
-                        title: format!("{label} · {} → {}", f.url, f.target),
-                        action: String::new(),
-                        args: json!({"owner":id,"url":f.url}),
-                    }));
-                    rows.extend(
-                        registry
-                            .session_forwards
-                            .iter()
-                            .map(|(key, (name, _))| Choice {
-                                title: format!("{label} · {name}"),
-                                action: String::new(),
-                                args: json!({"owner":id,"session_forward":key.to_string()}),
-                            }),
-                    );
-                }
-                rows.sort_by(|a, b| a.title.cmp(&b.title));
-                if rows.len() > 1 {
-                    rows.push(Choice {
-                        title: "Close All Port Forwards".into(),
-                        action: String::new(),
-                        args: json!({"all":true}),
-                    });
-                }
-                rows
-            }
-            Sheet::ForwardPort => {
-                let mut rows = vec![Choice {
-                    title: "Forward a port…".into(),
-                    action: "client.host.forward_port".into(),
-                    args: json!({"new":true}),
-                }];
-                if let Some(state) = &self.connection.session.state {
-                    let windows_server = state
-                        .server
-                        .build
-                        .as_ref()
-                        .is_some_and(|build| build.platform.starts_with("windows"));
-                    if cfg!(unix) && !windows_server && state.server.supports_ssh_agent_forwarding()
-                    {
-                        rows.push(Choice {
-                            title: "Forward SSH agent to this session".into(),
-                            action: String::new(),
-                            args: json!({"agent_forward": true}),
-                        });
-                    }
-                    if (cfg!(unix) || !windows_server) && state.server.supports_socket_forwarding()
-                    {
-                        for (title, remote) in [
-                            ("Listen on this machine (port or socket)…", false),
-                            ("Listen on the server (port or socket)…", true),
-                        ] {
-                            rows.push(Choice {
-                                title: title.into(),
-                                action: String::new(),
-                                args: json!({"socket_forward": remote}),
-                            });
-                        }
-                    }
-                }
-                rows.extend(
-                    self.connection
-                        .port_forwards
-                        .read(cx)
-                        .session_forwards
-                        .iter()
-                        .map(|(id, (label, _))| Choice {
-                            title: format!("Stop forwarding {label}"),
-                            action: String::new(),
-                            args: json!({"stop_session_forward": id.to_string()}),
-                        }),
-                );
-                if self.listening_ports_available(None) {
-                    rows.push(Choice {
-                        title: "Show Listening Ports…".into(),
-                        action: "client.host.listening_ports".into(),
-                        args: Value::Null,
-                    });
-                }
-                rows.extend(
-                    self.connection
-                        .port_forwards
-                        .read(cx)
-                        .iter()
-                        .map(|forward| Choice {
-                            title: format!("Stop forwarding {} to {}", forward.url, forward.target),
-                            action: "client.host.forward_port".into(),
-                            args: json!({"close":forward.url}),
-                        }),
-                );
-                rows
-            }
             Sheet::ReattachPane => picker.detached.clone().unwrap_or_default(),
             Sheet::MovePaneToTab => {
                 let Some(active) = self.tab() else {
@@ -528,7 +422,6 @@ impl WorkspaceUi {
                 | Sheet::NavigateSession
                 | Sheet::Projects
                 | Sheet::ActivityFilter
-                | Sheet::ListeningPorts
         ) {
             let terms: Vec<_> = query.split_whitespace().collect();
             if !terms.is_empty() {
@@ -636,7 +529,6 @@ impl WorkspaceUi {
             ),
             browser: None,
             download: None,
-            ports: None,
             block_actions: Default::default(),
             target_rows: Vec::new(),
             target_request: None,
@@ -722,17 +614,12 @@ impl WorkspaceUi {
             .as_ref()
             .and_then(|s| s.view.as_ref());
         let gone = match p.kind {
-            Sheet::ListeningPorts => p
-                .ports
-                .as_ref()
-                .is_none_or(|ports| !self.sync_listening_ports(ports)),
+            Sheet::Ports(ref dialog) => !dialog.sync(&self.connection, p.target_session.as_deref()),
             Sheet::Browser => p.browser.as_ref().is_some_and(|b| {
                 Some(b.block()) != self.active_id()
                     || Some(b.session()) != session.map(|s| s.session_id.as_str())
             }),
-            Sheet::Targets | Sheet::SocketForward { .. } | Sheet::ForwardPort => {
-                p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
-            }
+            Sheet::Targets => p.target_session.as_deref() != session.map(|s| s.session_id.as_str()),
             Sheet::BrowserAddress | Sheet::BlockOptions | Sheet::ReattachPane => {
                 p.target_id.as_deref() != self.active_id()
                     || p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
@@ -897,27 +784,9 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            Sheet::SocketForward { remote } => {
-                if !new_label.is_empty() {
-                    self.close_sheet(window, cx);
-                    let forward = if remote {
-                        SessionForward::Remote(new_label)
-                    } else {
-                        SessionForward::Local(new_label)
-                    };
-                    self.start_session_forward(forward, cx);
-                }
-                return;
-            }
-            Sheet::ForwardTarget => {
-                if !new_label.is_empty() {
-                    self.close_sheet(window, cx);
-                    self.act(
-                        "client.host.forward_port",
-                        &json!({"target":new_label}),
-                        window,
-                        cx,
-                    );
+            Sheet::Ports(ref dialog) => {
+                if let Some(row) = dialog.submit(picker, &self.connection, cx) {
+                    self.choose_port(row, window, cx);
                 }
                 return;
             }
@@ -1101,53 +970,6 @@ impl WorkspaceUi {
             return;
         }
         let kind = self.picker.as_ref().map(|p| &p.kind);
-        if kind == Some(&Sheet::CloseForwards) {
-            self.close_sheet(window, cx);
-            let all = row.args["all"] == true;
-            for (_, owner) in crate::workspace::forwards::ForwardWindows::all(cx) {
-                if all || Some(owner.entity_id().as_u64()) == row.args["owner"].as_u64() {
-                    owner.update(cx, |registry, cx| {
-                        registry.close_selected(
-                            all,
-                            row.args["url"].as_str(),
-                            row.args["session_forward"]
-                                .as_str()
-                                .and_then(|id| id.parse().ok()),
-                            cx,
-                        )
-                    });
-                }
-            }
-            return;
-        }
-        if kind == Some(&Sheet::ForwardPort) {
-            // These operations expose a local socket to the session. Start them
-            // only from an explicit picker choice on this machine.
-            if row.args["agent_forward"] == true {
-                self.close_sheet(window, cx);
-                self.start_session_forward(SessionForward::SshAgent(None), cx);
-                return;
-            }
-            if let Some(remote) = row.args["socket_forward"].as_bool() {
-                self.open_sheet(Sheet::SocketForward { remote }, String::new(), window, cx);
-                return;
-            }
-            if let Some(id) = row.args["stop_session_forward"]
-                .as_str()
-                .and_then(|id| uuid::Uuid::parse_str(id).ok())
-            {
-                self.close_sheet(window, cx);
-                self.connection.port_forwards.update(cx, |forwards, cx| {
-                    forwards.session_forwards.remove(&id);
-                    cx.notify();
-                });
-                return;
-            }
-        }
-        if kind == Some(&Sheet::ListeningPorts) {
-            self.use_listening_port(&row, false, window, cx);
-            return;
-        }
         if kind == Some(&Sheet::Scratchpads) {
             self.close_sheet(window, cx);
             self.scratchpad_action(&row.args, window, cx);
@@ -1391,7 +1213,27 @@ impl WorkspaceUi {
     }
 
     pub(super) fn move_picker_row(&mut self, previous: bool, cx: &mut Context<Self>) {
+        if let Some(Picker {
+            kind: Sheet::Ports(PortDialog::Listening(ports)),
+            query,
+            scroll,
+            ..
+        }) = &mut self.picker
+        {
+            if let Some(index) =
+                ports.move_listening_port_selection(previous, query, &self.connection)
+            {
+                scroll.scroll_to_item(index);
+                cx.notify();
+            }
+            return;
+        }
         let rows = match &self.picker {
+            Some(Picker {
+                kind: Sheet::Ports(dialog),
+                query,
+                ..
+            }) => dialog.rows(query, &self.connection, cx).len(),
             Some(Picker {
                 kind: Sheet::Shortcuts(dialog),
                 query,
@@ -1582,13 +1424,13 @@ impl WorkspaceUi {
                     pane.update(cx, |p, cx| p.find_next(mods.shift, cx));
                 }
             }
-            "enter" if picker.kind == Sheet::ListeningPorts => {
-                self.use_selected_port(mods.control || mods.platform, window, cx);
+            "enter"
+                if (mods.control || mods.platform)
+                    && matches!(picker.kind, Sheet::Ports(PortDialog::Listening(_))) =>
+            {
+                self.use_selected_port(true, window, cx);
             }
             "enter" => self.submit_sheet(window, cx),
-            "up" | "down" if picker.kind == Sheet::ListeningPorts => {
-                self.move_listening_port_selection(key == "up", cx);
-            }
             "up" | "down" => self.move_picker_row(key == "up", cx),
             "a" if mods.platform || mods.control => {
                 picker.reversed = false;
@@ -1724,16 +1566,12 @@ impl WorkspaceUi {
             cx.notify();
             return;
         }
+        if let Sheet::Ports(PortDialog::Listening(ports)) = &mut picker.kind {
+            ports.reset_listening_port_selection(&picker.query, &self.connection);
+        }
         if committed && picker.kind == Sheet::CopyCharacter && !picker.query.is_empty() {
             let value = picker.query.clone();
             self.copy_query(value, window, cx);
-        }
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.kind == Sheet::ListeningPorts)
-        {
-            self.reset_listening_port_selection(cx);
         }
         cx.notify();
     }
@@ -1776,7 +1614,7 @@ impl WorkspaceUi {
             Sheet::MovePaneToTab => "Move Pane to Tab…",
             Sheet::TransferTab => "Move Tab to Session…",
             Sheet::Host(ref dialog) => dialog.hint(),
-            Sheet::CloseForwards => "Close Port Forward…",
+            Sheet::Ports(ref dialog) => dialog.hint(),
             Sheet::RenamePane => "Rename Pane",
             Sheet::Find => "Find in Terminal…",
             Sheet::CopyCharacter => "Find character…",
@@ -1785,15 +1623,6 @@ impl WorkspaceUi {
             Sheet::ActivityStatus(id) => {
                 options::find_generic(id).map_or("Activity", |spec| spec.title)
             }
-            Sheet::ForwardPort => "Forward Port…",
-            Sheet::SocketForward { remote: false } => {
-                "Local listener:server target (e.g. 8080:/run/app.sock)"
-            }
-            Sheet::SocketForward { remote: true } => {
-                "Server listener:local target (e.g. ~/app.sock:localhost:3000)"
-            }
-            Sheet::ListeningPorts => "Find a listening port…",
-            Sheet::ForwardTarget => "Port or host:port on the server",
             Sheet::Prompt
             | Sheet::ConfirmClose
             | Sheet::Commands
@@ -1874,6 +1703,7 @@ impl WorkspaceUi {
         }
         let button = match &picker.kind {
             Sheet::Host(dialog) => dialog.button(),
+            Sheet::Ports(_) => Some("Forward"),
             Sheet::DownloadProgress => Some("Cancel"),
             Sheet::CopyCharacter | Sheet::CopySearch => Some("Find"),
             Sheet::ProjectPath(..) => Some("Save"),
@@ -1884,6 +1714,10 @@ impl WorkspaceUi {
         if let Sheet::Shortcuts(dialog) = &picker.kind {
             let rows = self.shortcut_rows(dialog, &picker.query);
             menu = menu.child(dialog.content(picker, rows, c, cx));
+        } else if let Sheet::Ports(dialog) = &picker.kind
+            && dialog.is_list()
+        {
+            menu = menu.child(dialog.content(picker, &self.connection, c, cx));
         } else if matches!(
             picker.kind,
             Sheet::Browser
@@ -1892,9 +1726,6 @@ impl WorkspaceUi {
                 | Sheet::Targets
                 | Sheet::Scratchpads
                 | Sheet::ActivityStatus(_)
-                | Sheet::ForwardPort
-                | Sheet::CloseForwards
-                | Sheet::ListeningPorts
                 | Sheet::Themes(_)
                 | Sheet::ReattachPane
                 | Sheet::MovePaneToTab
@@ -1920,35 +1751,19 @@ impl WorkspaceUi {
                         Some(_) => "No matches",
                     }
                 } else {
-                    picker
-                        .ports
-                        .as_ref()
-                        .map_or("No matches", Self::listening_ports_empty)
+                    "No matches"
                 };
                 list = list.child(div().p_2().text_color(rgb(c.muted)).child(empty.to_owned()));
             }
-            let selected = picker
-                .ports
-                .as_ref()
-                .map_or(Some(picker.chosen), |ports| ports.selected_index(&rows));
-            let ports_footer = picker.ports.as_ref().map(|ports| {
-                self.listening_ports_footer(
-                    ports,
-                    selected.and_then(|index| rows.get(index)),
-                    c,
-                    cx,
-                )
-            });
             for (i, row) in rows.into_iter().enumerate() {
                 list = list.child(
-                    choice_row(i, Some(i) == selected, c)
+                    choice_row(i, i == picker.chosen, c)
                         .child(
                             if matches!(
                                 picker.kind,
                                 Sheet::Projects
                                     | Sheet::NavigationHistory(_)
                                     | Sheet::Targets
-                                    | Sheet::ListeningPorts
                                     | Sheet::ReattachPane
                             ) {
                                 div()
@@ -1966,9 +1781,7 @@ impl WorkspaceUi {
                         })),
                 );
             }
-            menu = menu
-                .child(list)
-                .when_some(ports_footer, |menu, footer| menu.child(footer));
+            menu = menu.child(list);
         } else if picker.kind == Sheet::Find {
             let count = self
                 .connection

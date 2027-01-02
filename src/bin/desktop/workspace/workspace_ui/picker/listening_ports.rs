@@ -1,14 +1,24 @@
-use super::*;
-use crate::{workspace::forward_link::ForwardLink, workspace::forwards::ForwardEndpoint};
+//! Live per-pane inventory. A selection follows the listener through report updates.
+use super::{
+    Chrome, HostConnection, HostId, Picker, PortDialog, Sheet, WorkspaceUi, cycle, label,
+    ports::Row,
+};
+use crate::workspace::{forward_link::ForwardLink, forwards::ForwardEndpoint};
+use gpui::{
+    App, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder, px, rgb,
+};
 use rex_api::{
     ports::listening::{self, ListeningPort, Reports, Status},
-    workspace::SessionView,
+    workspace::{SessionView, WorkspaceBlock, WorkspaceWindow},
 };
 use tokio::{sync::watch, task::AbortHandle};
+use uuid::Uuid;
 
 const TERMINAL: &str = "com.superlogical.terminal";
 
-pub(super) struct PortsPicker {
+pub(in crate::workspace::workspace_ui) struct PortsPicker {
+    id: Uuid,
     host: HostId,
     session: String,
     preferred: Option<String>,
@@ -16,7 +26,13 @@ pub(super) struct PortsPicker {
     reports: Reports,
     selected: Selection,
     error: Option<String>,
-    _watch: gpui::Task<()>,
+    _watch: Task<()>,
+}
+
+impl PartialEq for PortsPicker {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
 }
 
 struct Cancel(AbortHandle);
@@ -65,40 +81,46 @@ fn targets(view: &SessionView, preferred: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) struct Listener {
+    block: String,
+    address: String,
+}
+
 enum Selection {
     First,
-    Key(Value),
+    Key(Listener),
     Empty,
 }
 
 impl Selection {
-    fn index(&self, rows: &[Choice]) -> Option<usize> {
+    fn index(&self, rows: &[(String, Row)]) -> Option<usize> {
         match self {
             Self::First => (!rows.is_empty()).then_some(0),
-            Self::Key(key) => rows.iter().position(|row| row.args == *key),
+            Self::Key(key) => rows
+                .iter()
+                .position(|(_, row)| matches!(row, Row::Listener(current) if current == key)),
             Self::Empty => None,
         }
     }
 
-    fn reconcile(&mut self, rows: &[Choice]) {
-        match self.index(rows) {
-            Some(index) => *self = Self::Key(rows[index].args.clone()),
-            None if !matches!(self, Self::First) => *self = Self::Empty,
-            None => (),
+    fn reconcile(&mut self, rows: &[(String, Row)]) {
+        match self {
+            Self::First => {
+                if let Some((_, Row::Listener(key))) = rows.first() {
+                    *self = Self::Key(key.clone());
+                }
+            }
+            Self::Key(_) if self.index(rows).is_none() => *self = Self::Empty,
+            _ => {}
         }
     }
 }
 
-impl PortsPicker {
-    pub(super) fn selected_index(&self, rows: &[Choice]) -> Option<usize> {
-        self.selected.index(rows)
-    }
-}
-
-impl WorkspaceUi {
+impl HostConnection {
     pub(in super::super) fn listening_ports_available(&self, pane: Option<&str>) -> bool {
-        self.connection.session.commands.is_some()
-            && self.connection.session.state.as_ref().is_some_and(|state| {
+        self.session.commands.is_some()
+            && self.session.state.as_ref().is_some_and(|state| {
                 state.server.supports_listening_ports()
                     && state.view.as_ref().is_some_and(|view| {
                         terminal_panes(view)
@@ -107,13 +129,34 @@ impl WorkspaceUi {
             })
     }
 
+    fn listen_open_on(&self, cx: &App) -> Option<OpenOn> {
+        let state = self.session.state.as_ref()?;
+        match &self.port_forwards.read(cx).endpoint {
+            ForwardEndpoint::Local(_) if state.server.same_account_server_peer => {
+                Some(OpenOn::Local)
+            }
+            ForwardEndpoint::Ssh(tunnel)
+                if !self.identity.read_only && tunnel.endpoint().starts_with("ssh://") =>
+            {
+                Some(OpenOn::Ssh)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl WorkspaceUi {
     pub(in super::super) fn show_listening_ports(
         &mut self,
         preferred: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.prompt.is_some() || !self.listening_ports_available(preferred.as_deref()) {
+        if self.prompt.is_some()
+            || !self
+                .connection
+                .listening_ports_available(preferred.as_deref())
+        {
             return;
         }
         let Some(view) = self
@@ -138,11 +181,7 @@ impl WorkspaceUi {
         let (updates, mut snapshots) = watch::channel(Reports::new());
         let socket = self.connection.identity.socket.clone();
         let watched_session = session.clone();
-        self.open_sheet(Sheet::ListeningPorts, String::new(), window, cx);
-        let Some(picker) = &mut self.picker else {
-            return;
-        };
-        let id = picker.id;
+        let id = Uuid::new_v4();
         let worker = runtime.spawn(async move {
             listening::watch(&socket, &watched_session, sources, updates).await
         });
@@ -169,7 +208,8 @@ impl WorkspaceUi {
                 ui.replace_port_reports(id, Reports::new(), Some(error), cx);
             });
         });
-        picker.ports = Some(PortsPicker {
+        let ports = PortsPicker {
+            id,
             host,
             session,
             preferred,
@@ -178,137 +218,38 @@ impl WorkspaceUi {
             selected: Selection::First,
             error: None,
             _watch: task,
-        });
-    }
-
-    fn listening_ports_scope(&self, ports: &PortsPicker) -> Option<&SessionView> {
-        let state = self.connection.session.state.as_ref()?;
-        if self.connection.session.commands.is_none()
-            || self.connection.identity.id != ports.host
-            || !state.server.supports_listening_ports()
-        {
-            return None;
-        }
-        state
-            .view
-            .as_ref()
-            .filter(|view| view.session_id == ports.session)
-    }
-
-    pub(super) fn sync_listening_ports(&self, ports: &PortsPicker) -> bool {
-        let Some(view) = self.listening_ports_scope(ports) else {
-            return false;
         };
-        let next = targets(view, ports.preferred.as_deref());
-        ports.targets.send_if_modified(|current| {
-            if current == &next {
-                return false;
-            }
-            *current = next;
-            true
-        });
-        true
+        self.open_sheet(
+            Sheet::Ports(PortDialog::Listening(Box::new(ports))),
+            String::new(),
+            window,
+            cx,
+        );
     }
 
     fn replace_port_reports(
         &mut self,
-        id: uuid::Uuid,
+        id: Uuid,
         reports: Reports,
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(ports) = self
-            .picker
-            .as_ref()
-            .filter(|picker| picker.id == id)
-            .and_then(|picker| picker.ports.as_ref())
+        let Some(Picker {
+            kind: Sheet::Ports(PortDialog::Listening(ports)),
+            query,
+            ..
+        }) = &mut self.picker
         else {
             return;
         };
-        if self.listening_ports_scope(ports).is_none() {
+        if ports.id != id || ports.listening_ports_scope(&self.connection).is_none() {
             return;
         }
-        if let Some(ports) = self
-            .picker
-            .as_mut()
-            .and_then(|picker| picker.ports.as_mut())
-        {
-            ports.reports = reports;
-            ports.error = error;
-        }
-        let next = self.choices(cx);
-        if let Some(picker) = &mut self.picker
-            && let Some(ports) = &mut picker.ports
-        {
-            ports.selected.reconcile(&next);
-        }
+        ports.reports = reports;
+        ports.error = error;
+        let rows = ports.listening_port_choices(query, &self.connection);
+        ports.selected.reconcile(&rows);
         cx.notify();
-    }
-
-    pub(super) fn listening_port_choices(&self, ports: &PortsPicker) -> Vec<Choice> {
-        let Some(view) = self.listening_ports_scope(ports) else {
-            return Vec::new();
-        };
-        let Some(state) = &self.connection.session.state else {
-            return Vec::new();
-        };
-        let mut rows = Vec::new();
-        let ids = ports.targets.borrow();
-        for id in ids.iter() {
-            let Some((tab, pane)) = terminal_panes(view).find(|(_, pane)| pane.block_id == *id)
-            else {
-                continue;
-            };
-            let Some(report) = ports.reports.get(id) else {
-                continue;
-            };
-            let tab_label = label(&tab.label, "Tab");
-            let pane_label = label(&state.pane_title(pane), "Terminal");
-            for port in &report.ports {
-                let address = port.bind_address();
-                let title = port.process.as_ref().map_or_else(
-                    || format!("{address} · {tab_label} / {pane_label}"),
-                    |process| format!("{address} · {process} · {tab_label} / {pane_label}"),
-                );
-                rows.push(Choice {
-                    title,
-                    action: String::new(),
-                    args: json!({"block":id,"address":address}),
-                });
-            }
-        }
-        rows
-    }
-
-    fn listen_open_on(&self, cx: &gpui::App) -> Option<OpenOn> {
-        let state = self.connection.session.state.as_ref()?;
-        match &self.connection.port_forwards.read(cx).endpoint {
-            ForwardEndpoint::Local(_) if state.server.same_account_server_peer => {
-                Some(OpenOn::Local)
-            }
-            ForwardEndpoint::Ssh(tunnel)
-                if !self.connection.identity.read_only
-                    && tunnel.endpoint().starts_with("ssh://") =>
-            {
-                Some(OpenOn::Ssh)
-            }
-            _ => None,
-        }
-    }
-
-    fn listening_port<'a>(
-        ports: &'a PortsPicker,
-        row: &Choice,
-    ) -> Option<(&'a ListeningPort, String)> {
-        let block = row.args["block"].as_str()?;
-        let address = row.args["address"].as_str()?;
-        let port = ports
-            .reports
-            .get(block)?
-            .ports
-            .iter()
-            .find(|port| port.bind_address() == address)?;
-        Some((port, block.to_owned()))
     }
 
     pub(super) fn use_selected_port(
@@ -317,82 +258,46 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ports) = self
-            .picker
-            .as_ref()
-            .and_then(|picker| picker.ports.as_ref())
-        else {
-            return;
-        };
-        let rows = self.choices(cx);
-        if let Some(row) = ports
-            .selected_index(&rows)
-            .and_then(|index| rows.get(index))
+        if let Some(picker) = &self.picker
+            && let Sheet::Ports(dialog @ PortDialog::Listening(_)) = &picker.kind
+            && let Some(Row::Listener(key)) = dialog.submit(picker, &self.connection, cx)
         {
-            self.use_listening_port(row, open, window, cx);
-        }
-    }
-
-    pub(super) fn move_listening_port_selection(&mut self, up: bool, cx: &mut Context<Self>) {
-        let rows = self.choices(cx);
-        if rows.is_empty() {
-            return;
-        }
-        if let Some(picker) = &mut self.picker
-            && let Some(ports) = &mut picker.ports
-        {
-            let index = ports
-                .selected_index(&rows)
-                .and_then(|index| cycle(index, rows.len(), up))
-                .unwrap_or(if up { rows.len() - 1 } else { 0 });
-            ports.selected = Selection::Key(rows[index].args.clone());
-            picker.scroll.scroll_to_item(index);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn reset_listening_port_selection(&mut self, cx: &gpui::App) {
-        let rows = self.choices(cx);
-        if let Some(ports) = self
-            .picker
-            .as_mut()
-            .and_then(|picker| picker.ports.as_mut())
-        {
-            ports.selected = Selection::First;
-            ports.selected.reconcile(&rows);
+            self.use_listening_port(key, open, window, cx);
         }
     }
 
     pub(super) fn use_listening_port(
         &mut self,
-        row: &Choice,
+        key: Listener,
         open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ports) = self
-            .picker
-            .as_ref()
-            .and_then(|picker| picker.ports.as_ref())
+        let Some(Picker {
+            kind: Sheet::Ports(PortDialog::Listening(ports)),
+            query,
+            ..
+        }) = &self.picker
         else {
             return;
         };
-        if !self
-            .choices(cx)
+        if !ports
+            .listening_port_choices(query, &self.connection)
             .iter()
-            .any(|current| current.args == row.args)
+            .any(|(_, row)| matches!(row, Row::Listener(current) if current == &key))
         {
             return;
         }
-        let Some((port, block)) = Self::listening_port(ports, row) else {
+        let Some(port) = ports.listening_port(&key) else {
             return;
         };
         if !open {
-            cx.write_to_clipboard(ClipboardItem::new_string(port.bind_address()));
+            cx.write_to_clipboard(ClipboardItem::new_string(key.address));
             self.close_sheet(window, cx);
             return;
         }
         let Some((host, url)) = self
+            .connection
             .listen_open_on(cx)
             .zip(port.loopback_url(port.suggests_https()))
         else {
@@ -405,31 +310,150 @@ impl WorkspaceUi {
             OpenOn::Ssh => {
                 if let Some(link) = ForwardLink::parse(&url) {
                     self.connection.port_forwards.update(cx, |forwards, cx| {
-                        forwards.open_link(session, block, link, window, cx)
+                        forwards.open_link(session, key.block, link, window, cx)
                     });
                 }
             }
         }
     }
+}
 
-    pub(super) fn listening_ports_empty(ports: &PortsPicker) -> &str {
-        if let Some(error) = &ports.error {
+impl PortsPicker {
+    pub(super) fn selected_index(&self, rows: &[(String, Row)]) -> Option<usize> {
+        self.selected.index(rows)
+    }
+
+    fn listening_ports_scope<'a>(&self, connection: &'a HostConnection) -> Option<&'a SessionView> {
+        let state = connection.session.state.as_ref()?;
+        if connection.session.commands.is_none()
+            || connection.identity.id != self.host
+            || !state.server.supports_listening_ports()
+        {
+            return None;
+        }
+        state
+            .view
+            .as_ref()
+            .filter(|view| view.session_id == self.session)
+    }
+
+    pub(super) fn sync_listening_ports(&self, connection: &HostConnection) -> bool {
+        let Some(view) = self.listening_ports_scope(connection) else {
+            return false;
+        };
+        let next = targets(view, self.preferred.as_deref());
+        self.targets.send_if_modified(|current| {
+            if current == &next {
+                return false;
+            }
+            *current = next;
+            true
+        });
+        true
+    }
+
+    pub(super) fn listening_port_choices(
+        &self,
+        query: &str,
+        connection: &HostConnection,
+    ) -> Vec<(String, Row)> {
+        let Some(view) = self.listening_ports_scope(connection) else {
+            return Vec::new();
+        };
+        let Some(state) = &connection.session.state else {
+            return Vec::new();
+        };
+        let query = query.to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let mut rows = Vec::new();
+        let ids = self.targets.borrow();
+        for id in ids.iter() {
+            let Some((tab, pane)) = terminal_panes(view).find(|(_, pane)| pane.block_id == *id)
+            else {
+                continue;
+            };
+            let Some(report) = self.reports.get(id) else {
+                continue;
+            };
+            let tab_label = label(&tab.label, "Tab");
+            let pane_label = label(&state.pane_title(pane), "Terminal");
+            for port in &report.ports {
+                let address = port.bind_address();
+                let title = port.process.as_ref().map_or_else(
+                    || format!("{address} · {tab_label} / {pane_label}"),
+                    |process| format!("{address} · {process} · {tab_label} / {pane_label}"),
+                );
+                if !terms.is_empty() {
+                    let search = title.to_lowercase();
+                    if !terms.iter().all(|term| search.contains(term)) {
+                        continue;
+                    }
+                }
+                rows.push((
+                    title,
+                    Row::Listener(Listener {
+                        block: id.clone(),
+                        address,
+                    }),
+                ));
+            }
+        }
+        rows
+    }
+
+    fn listening_port(&self, key: &Listener) -> Option<&ListeningPort> {
+        self.reports
+            .get(&key.block)?
+            .ports
+            .iter()
+            .find(|port| port.bind_address() == key.address)
+    }
+
+    pub(super) fn move_listening_port_selection(
+        &mut self,
+        up: bool,
+        query: &str,
+        connection: &HostConnection,
+    ) -> Option<usize> {
+        let mut rows = self.listening_port_choices(query, connection);
+        if rows.is_empty() {
+            return None;
+        }
+        let index = self
+            .selected_index(&rows)
+            .and_then(|index| cycle(index, rows.len(), up))
+            .unwrap_or(if up { rows.len() - 1 } else { 0 });
+        let (_, Row::Listener(key)) = rows.swap_remove(index) else {
+            return None;
+        };
+        self.selected = Selection::Key(key);
+        Some(index)
+    }
+
+    pub(super) fn reset_listening_port_selection(
+        &mut self,
+        query: &str,
+        connection: &HostConnection,
+    ) {
+        self.selected = Selection::First;
+        self.selected
+            .reconcile(&self.listening_port_choices(query, connection));
+    }
+
+    pub(super) fn listening_ports_empty(&self) -> &str {
+        if let Some(error) = &self.error {
             error
-        } else if ports.targets.borrow().is_empty() {
+        } else if self.targets.borrow().is_empty() {
             "No terminal panes in this session"
-        } else if ports.reports.len() < ports.targets.borrow().len() {
+        } else if self.reports.len() < self.targets.borrow().len() {
             "Reading listening ports…"
-        } else if ports
+        } else if self
             .reports
             .values()
             .all(|report| report.status == Status::Unavailable)
         {
             "This server couldn’t report listening ports"
-        } else if ports
-            .reports
-            .values()
-            .any(|report| !report.ports.is_empty())
-        {
+        } else if self.reports.values().any(|report| !report.ports.is_empty()) {
             "No matching listeners"
         } else {
             "No listening ports found"
@@ -438,21 +462,25 @@ impl WorkspaceUi {
 
     pub(super) fn listening_ports_footer(
         &self,
-        ports: &PortsPicker,
-        selected: Option<&Choice>,
+        connection: &HostConnection,
+        selected: Option<&Row>,
+        id: Uuid,
         color: Chrome,
-        cx: &mut Context<Self>,
+        cx: &mut Context<WorkspaceUi>,
     ) -> gpui::AnyElement {
         let open = selected
-            .and_then(|row| Self::listening_port(ports, row))
-            .filter(|(port, _)| port.loopback_url(false).is_some())
-            .and(self.listen_open_on(cx));
-        let partial = ports
+            .and_then(|row| match row {
+                Row::Listener(key) => self.listening_port(key),
+                _ => None,
+            })
+            .filter(|port| port.loopback_url(false).is_some())
+            .and(connection.listen_open_on(cx));
+        let partial = self
             .reports
             .values()
             .any(|report| report.status != Status::Complete)
             || self
-                .listening_ports_scope(ports)
+                .listening_ports_scope(connection)
                 .is_some_and(|view| terminal_panes(view).nth(listening::MAX_PANES).is_some());
         div()
             .flex()
@@ -470,9 +498,9 @@ impl WorkspaceUi {
                     .text_size(px(12.))
                     .text_color(rgb(color.muted))
                     .child(if partial {
-                        format!("{} · Partial results", self.connection.identity.name)
+                        format!("{} · Partial results", connection.identity.name)
                     } else {
-                        self.connection.identity.name.clone()
+                        connection.identity.name.clone()
                     }),
             )
             .when(selected.is_some(), |footer| {
@@ -485,11 +513,11 @@ impl WorkspaceUi {
                         .px_2()
                         .py_1()
                         .child("Copy address")
-                        .on_click(
-                            cx.listener(|ui, _, window, cx| {
-                                ui.use_selected_port(false, window, cx)
-                            }),
-                        ),
+                        .on_click(cx.listener(move |ui, _, window, cx| {
+                            if ui.picker.as_ref().is_some_and(|p| p.id == id) {
+                                ui.use_selected_port(false, window, cx);
+                            }
+                        })),
                 )
             })
             .when_some(open, |footer, host| {
@@ -503,9 +531,11 @@ impl WorkspaceUi {
                         .px_2()
                         .py_1()
                         .child(host.label())
-                        .on_click(
-                            cx.listener(|ui, _, window, cx| ui.use_selected_port(true, window, cx)),
-                        ),
+                        .on_click(cx.listener(move |ui, _, window, cx| {
+                            if ui.picker.as_ref().is_some_and(|p| p.id == id) {
+                                ui.use_selected_port(true, window, cx);
+                            }
+                        })),
                 )
             })
             .into_any_element()
@@ -514,22 +544,25 @@ impl WorkspaceUi {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Listener, Row, Selection};
+
+    fn row(block: &str, address: &str) -> (String, Row) {
+        let key = Listener {
+            block: block.into(),
+            address: address.into(),
+        };
+        (String::new(), Row::Listener(key))
+    }
 
     #[test]
     fn live_inventory_preserves_listener_identity_across_reordering() {
-        let row = |block, address| Choice {
-            title: String::new(),
-            action: String::new(),
-            args: json!({"block":block,"address":address}),
-        };
-        let first = row("a", "127.0.0.1:3000");
-        let second = row("b", "127.0.0.1:5173");
-        let replacement = row("a", "127.0.0.1:5173");
-        let mut selected = Selection::Key(second.args.clone());
-        assert_eq!(selected.index(&[second.clone(), first.clone()]), Some(0));
-        assert_eq!(selected.index(&[replacement.clone(), first]), None);
-        selected.reconcile(&[replacement]);
-        assert_eq!(selected.index(&[second]), None);
+        let mut selected = Selection::First;
+        selected.reconcile(&[]);
+        let mut rows = [row("a", "127.0.0.1:3000"), row("b", "127.0.0.1:5173")];
+        selected.reconcile(&rows);
+        rows.swap(0, 1);
+        assert_eq!(selected.index(&rows), Some(1));
+        selected.reconcile(&[row("b", "127.0.0.1:3000")]);
+        assert_eq!(selected.index(&rows), None);
     }
 }

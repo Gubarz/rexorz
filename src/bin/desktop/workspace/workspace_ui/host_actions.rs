@@ -2,7 +2,7 @@
 use super::{
     PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi,
     actions::workspace_direction,
-    picker::{HostDialog, HostList},
+    picker::{HostDialog, HostList, PortDialog},
     run_file_task,
 };
 use crate::{
@@ -56,7 +56,7 @@ impl WorkspaceUi {
                     && self.active_id().is_some()
                     && state.is_some_and(|s| s.server.api_revision >= 45)
             }
-            HostCommand::ListeningPorts => self.listening_ports_available(None),
+            HostCommand::ListeningPorts => self.connection.listening_ports_available(None),
             HostCommand::Disconnect { .. } | HostCommand::ChooseDisconnect => self
                 .host_connections()
                 .any(|host| !host.identity.is_local()),
@@ -187,7 +187,7 @@ impl WorkspaceUi {
                 );
             }
             HostCommand::ClosePortForward => {
-                self.open_sheet(Sheet::CloseForwards, String::new(), window, cx)
+                self.open_sheet(Sheet::Ports(PortDialog::Close), String::new(), window, cx)
             }
             HostCommand::ListeningPorts => self.show_listening_ports(None, window, cx),
             HostCommand::Forward(forward) => self.forward_port(forward, window, cx),
@@ -500,14 +500,14 @@ impl WorkspaceUi {
     ) {
         let (target, port) = match forward {
             ForwardCommand::New => {
-                self.open_sheet(Sheet::ForwardTarget, String::new(), window, cx);
+                self.open_sheet(Sheet::Ports(PortDialog::Target), String::new(), window, cx);
                 return;
             }
             ForwardCommand::Picker => {
                 self.connection
                     .port_forwards
                     .update(cx, |forwards, _| forwards.prune());
-                self.open_sheet(Sheet::ForwardPort, String::new(), window, cx);
+                self.open_sheet(Sheet::Ports(PortDialog::Forward), String::new(), window, cx);
                 return;
             }
             ForwardCommand::Close(close) => {
