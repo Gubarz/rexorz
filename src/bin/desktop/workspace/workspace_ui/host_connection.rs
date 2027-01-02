@@ -1,8 +1,7 @@
 use super::{
     ActivityChanged, Picker, Sheet, WorkspaceUi, activity, browser,
-    connection_session::ConnectionSession,
-    floating, script_prompt,
-    terminal_registry::{TerminalRegistry, WarmBudget},
+    connection_session::ConnectionSession, floating, script_prompt,
+    terminal_registry::TerminalRegistry,
 };
 use crate::{
     config::preferences::Preferences,
@@ -164,9 +163,11 @@ impl WorkspaceUi {
     }
 
     pub(super) fn host_connection_mut(&mut self, id: HostId) -> Option<&mut HostConnection> {
-        std::iter::once(&mut self.connection)
-            .chain(self.attached.iter_mut())
-            .find(|host| host.identity.id == id)
+        if self.connection.identity.id == id {
+            Some(&mut self.connection)
+        } else {
+            self.attached.get_mut(id)
+        }
     }
 
     pub(super) fn attached_host(&self, socket: &Path, read_only: bool) -> Option<HostId> {
@@ -260,17 +261,8 @@ impl WorkspaceUi {
         self.context_menu = None;
         self.prompt = None;
         self.clear_browsers(window, cx);
-        for (_, pane) in self.connection.pane_registry.terminals.iter() {
-            pane.update(cx, |pane, cx| {
-                pane.set_workspace_focus(false, window, cx);
-                pane.set_tab_visible(false, cx);
-            });
-        }
-        self.connection.activity.pause_clock();
-        self.attached.activate(&mut self.connection, selection);
-        self.prune_warm_hosts(cx);
-        self.connection.session.keys.reset();
-        self.connection.session.focused = None;
+        self.attached
+            .activate(&mut self.connection, selection, window, cx);
         self.appearance.tab_strip = Default::default();
         crate::config::shortcuts::KeymapSnapshot::remove(cx.entity_id(), cx);
         if let Some(snapshot) = self.connection.session.keys.snapshot() {
@@ -328,38 +320,6 @@ impl WorkspaceUi {
         Ok(())
     }
 
-    pub(super) fn refresh_all_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for host in self.attached.iter_mut() {
-            activity::update_host_activity(host, None, window, cx);
-        }
-        self.update_activity(window, cx);
-    }
-
-    pub(super) fn prune_warm_hosts(&mut self, cx: &mut Context<Self>) {
-        let mut budget = WarmBudget::new(
-            cx.global::<Preferences>()
-                .flag(rex_config::options::hosts::WARM_BACKGROUND_PANES),
-        );
-        for host in self.attached.iter_mut() {
-            let view = host
-                .session
-                .state
-                .as_ref()
-                .and_then(|state| state.view.as_ref());
-            let active = host
-                .session
-                .focus
-                .warm_tab(view)
-                .and_then(|id| view?.windows.iter().find(|tab| tab.window_id == id));
-            host.pane_registry.terminals.keep_warm(
-                host.session.focused.as_deref(),
-                active,
-                &mut budget,
-                cx,
-            );
-        }
-    }
-
     fn route_host_update(
         &mut self,
         id: HostId,
@@ -405,7 +365,7 @@ impl WorkspaceUi {
             self.apply_host_update(update, window, cx);
             return;
         }
-        let Some(host) = self.attached.iter_mut().find(|host| host.identity.id == id) else {
+        let Some(host) = self.attached.get_mut(id) else {
             return;
         };
         if matches!(

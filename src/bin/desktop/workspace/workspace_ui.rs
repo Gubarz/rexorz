@@ -158,8 +158,9 @@ impl WorkspaceUi {
         let mut label = cx.global::<Preferences>().text(CLIENT_LABEL).to_owned();
         let mut undo_seconds = cx.global::<Preferences>().undo_close_seconds();
         cx.observe_global_in::<Preferences>(window, move |ui, window, cx| {
-            ui.refresh_all_activity(window, cx);
-            ui.prune_warm_hosts(cx);
+            ui.attached.refresh_activity(window, cx);
+            ui.update_activity(window, cx);
+            ui.attached.retain_warm_panes(cx);
             let prefs = cx.global::<Preferences>();
             ui.developer_mode = prefs.flag("client.setting.developer.mode.enabled");
             if label != prefs.text(CLIENT_LABEL) {
