@@ -36,7 +36,7 @@ impl WorkspaceUi {
             .get()
             .unwrap_or_else(|| Bounds::new(position, gpui::size(px(0.), px(0.))));
         let offset = px(5.);
-        let (corner, position) = match cx.global::<Preferences>().toolbar_layout {
+        let (corner, position) = match cx.global::<Preferences>().window.toolbar_layout {
             ToolbarLayout::Bottom => (
                 Corner::BottomLeft,
                 point(bounds.origin.x, bounds.origin.y - offset),

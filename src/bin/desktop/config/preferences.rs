@@ -1,9 +1,15 @@
 use crate::config::config_file::{self, Edit};
 use crate::config::fonts;
+use crate::config::theme::system_dark;
 use anyhow::{Context, Result, ensure};
 use gpui::{App, Global, WindowAppearance};
-use rex_client::server_install::releases::Channel;
-use rex_config::options::{self, Kind, MAX_PADDING, find_generic};
+use rex_config::options::{self, Kind, find_generic};
+use rex_config::preferences::{
+    ActivityPreferences, BlinkSpeed, ClientPreferences, CursorShape, HostHistory, KeybindPreset,
+    MinimizedCorner, TerminalPreferences, ToolbarLayout, WindowPreferences,
+};
+use rex_config::release::Channel;
+use rex_config::theme::{Appearance, ThemePreferences};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -15,187 +21,25 @@ use tokio::sync::oneshot;
 
 mod controls;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Appearance {
-    #[default]
-    #[serde(rename = "auto")]
-    System,
-    Light,
-    Dark,
-}
-
-impl Appearance {
-    pub fn is_dark(self, window: WindowAppearance) -> bool {
-        match self {
-            Self::Dark => true,
-            Self::Light => false,
-            Self::System => matches!(
-                window,
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum ToolbarLayout {
-    #[default]
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum MinimizedCorner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    #[default]
-    BottomRight,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum CursorShape {
-    #[default]
-    Block,
-    Bar,
-    Underline,
-}
-
-impl CursorShape {
-    pub fn terminal(self) -> ghostty_vt::terminal::CursorStyle {
-        use ghostty_vt::terminal::CursorStyle;
-        match self {
-            Self::Block => CursorStyle::Block,
-            Self::Bar => CursorStyle::Bar,
-            Self::Underline => CursorStyle::Underline,
-        }
-    }
-    pub fn visual(self) -> ghostty_vt::render::CursorVisualStyle {
-        use ghostty_vt::render::CursorVisualStyle;
-        match self {
-            Self::Block => CursorVisualStyle::Block,
-            Self::Bar => CursorVisualStyle::Bar,
-            Self::Underline => CursorVisualStyle::Underline,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum KeybindPreset {
-    #[default]
-    Default,
-    Tmux,
-    Zellij,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum BlinkSpeed {
-    Off,
-    Slow,
-    #[default]
-    Normal,
-    Fast,
-    Custom,
-}
-
-impl BlinkSpeed {
-    pub fn millis(self, custom: u64) -> Option<u64> {
-        match self {
-            Self::Off => None,
-            Self::Slow => Some(750),
-            Self::Normal => Some(500),
-            Self::Fast => Some(250),
-            Self::Custom => Some(custom),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(crate) struct Preferences {
-    pub appearance: Appearance,
-    pub light_theme: Option<String>,
-    pub dark_theme: Option<String>,
-    pub toolbar_layout: ToolbarLayout,
-    pub minimized_corner: MinimizedCorner,
-    pub padding_x: u16,
-    pub padding_y: u16,
-    pub extended_light_palette: bool,
-    pub extended_dark_palette: bool,
-    pub focus_follows_mouse: bool,
-    pub inactive_pane_buttons: bool,
-    pub sidebar_visible: bool,
-    pub sidebar_width: u16,
-    pub plugin_sidebar_width: u16,
-    pub font_size: f32,
-    pub font_family: Option<String>,
-    pub cursor_shape: CursorShape,
-    pub force_cursor_shape: bool,
-    pub cursor_blink: BlinkSpeed,
-    pub cursor_interval_ms: u64,
-    pub keybind_preset: KeybindPreset,
-    pub server_release_channel: Channel,
-    pub trusted_links: std::collections::BTreeSet<String>,
-    pub remote_hosts: Vec<String>,
-    pub host_order: Vec<String>,
-    pub(crate) options: Map<String, Value>,
+    #[serde(flatten)]
+    pub themes: ThemePreferences,
+    #[serde(flatten)]
+    pub window: WindowPreferences,
+    #[serde(flatten)]
+    pub terminal: TerminalPreferences,
+    #[serde(flatten)]
+    pub client: ClientPreferences,
+    #[serde(flatten)]
+    pub activity: ActivityPreferences,
+    #[serde(flatten)]
+    pub history: HostHistory,
     #[serde(skip)]
     pub(crate) render: std::sync::OnceLock<std::sync::Arc<crate::terminal::grid::RenderConfig>>,
-    pub(crate) recent_paths: std::collections::BTreeMap<String, Vec<String>>,
-    pub activity_by_priority: bool,
-    pub seen_activity: std::collections::BTreeMap<String, String>,
-    pub muted_tabs: std::collections::BTreeSet<String>,
-    activity_channels: std::collections::BTreeMap<String, std::collections::BTreeMap<String, bool>>,
 }
 
 impl Global for Preferences {}
-
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            appearance: Appearance::System,
-            light_theme: None,
-            dark_theme: None,
-            toolbar_layout: ToolbarLayout::Top,
-            minimized_corner: MinimizedCorner::default(),
-            padding_x: 10,
-            padding_y: 6,
-            extended_light_palette: true,
-            extended_dark_palette: true,
-            focus_follows_mouse: false,
-            inactive_pane_buttons: true,
-            sidebar_visible: false,
-            sidebar_width: 172,
-            plugin_sidebar_width: 260,
-            font_size: crate::terminal::grid::DEFAULT_FONT_SIZE,
-            font_family: None,
-            cursor_shape: CursorShape::Block,
-            force_cursor_shape: false,
-            cursor_blink: BlinkSpeed::Normal,
-            cursor_interval_ms: 500,
-            keybind_preset: KeybindPreset::Default,
-            server_release_channel: Channel::default(),
-            trusted_links: Default::default(),
-            remote_hosts: Vec::new(),
-            host_order: Vec::new(),
-            options: Map::new(),
-            render: Default::default(),
-            recent_paths: Default::default(),
-            activity_by_priority: true,
-            seen_activity: Default::default(),
-            muted_tabs: Default::default(),
-            activity_channels: Default::default(),
-        }
-    }
-}
 
 #[derive(Clone)]
 pub(crate) enum Change {
@@ -370,9 +214,9 @@ fn merge_seen(ledger: &mut SeenLedger, entries: impl IntoIterator<Item = (String
 impl Preferences {
     pub(crate) fn install(mut self, cx: &mut App) {
         let initial_sidebar = self.initial_sidebar_visible();
-        let sidebar_change = (self.sidebar_visible != initial_sidebar)
+        let sidebar_change = (self.window.sidebar_visible != initial_sidebar)
             .then_some(Change::SidebarVisible(initial_sidebar));
-        self.sidebar_visible = initial_sidebar;
+        self.window.sidebar_visible = initial_sidebar;
         gpui::Window::set_max_fps(self.integer(options::appearance::MAX_FPS) as u16, cx);
         cx.set_global(self);
         let Ok(writer) = WRITER.get_or_init(|| PreferenceWriter::start(config_path()?)) else {
@@ -416,7 +260,7 @@ impl Preferences {
         match self.text(SIDEBAR_STATE) {
             "alwaysOpen" => true,
             "alwaysClosed" => false,
-            _ => self.sidebar_visible,
+            _ => self.window.sidebar_visible,
         }
     }
 
@@ -425,17 +269,10 @@ impl Preferences {
     }
 
     pub(crate) fn activity_unseen(&self, key: &str, updated_at: &str) -> bool {
-        self.seen_activity
+        self.activity
+            .seen_activity
             .get(key)
             .is_none_or(|seen| newer_activity(updated_at, seen))
-    }
-
-    pub(crate) fn activity_channel(&self, status: &str, channel: &str) -> bool {
-        self.activity_channels
-            .get(status)
-            .and_then(|v| v.get(channel))
-            .copied()
-            .unwrap_or(true)
     }
 
     pub(crate) fn flag(&self, id: &str) -> bool {
@@ -443,14 +280,16 @@ impl Preferences {
         if id == options::desktop::OPEN_AT_LOGIN {
             return super::login::entry().is_ok_and(|path| super::login::enabled(&path));
         }
-        self.options
+        self.client
+            .options
             .get(id)
             .and_then(Value::as_bool)
             .unwrap_or_else(|| matches!(find_generic(id).map(|s| s.kind), Some(Kind::Bool(true))))
     }
 
     pub(crate) fn text(&self, id: &str) -> &str {
-        self.options
+        self.client
+            .options
             .get(id)
             .and_then(Value::as_str)
             .unwrap_or_else(|| match find_generic(id).map(|s| s.kind) {
@@ -469,7 +308,8 @@ impl Preferences {
     }
 
     pub(crate) fn integer(&self, id: &str) -> i64 {
-        self.options
+        self.client
+            .options
             .get(id)
             .and_then(Value::as_i64)
             .unwrap_or_else(|| match find_generic(id).map(|s| s.kind) {
@@ -483,7 +323,8 @@ impl Preferences {
         if id == options::desktop::OPEN_AT_LOGIN {
             return self.flag(id).into();
         }
-        self.options
+        self.client
+            .options
             .get(id)
             .cloned()
             .or_else(|| {
@@ -523,38 +364,10 @@ impl Preferences {
     }
 
     fn decode(object: &Map<String, Value>) -> Result<Self> {
-        use options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
-        let mut prefs: Self = serde_json::from_value(Value::Object(object.clone()))?;
-        if prefs
-            .options
-            .get(UNDO_CLOSE_SECONDS)
-            .and_then(Value::as_i64)
-            == Some(0)
-        {
-            prefs.options.remove(UNDO_CLOSE_SECONDS);
-            prefs
-                .options
-                .entry(UNDO_CLOSE_ENABLED)
-                .or_insert(false.into());
-        }
-        for (id, value) in &prefs.options {
-            if let Some(spec) = find_generic(id) {
-                spec.validate(value)
-                    .with_context(|| format!("invalid preference {id}"))?;
-            }
-        }
-        ensure!(
-            (1..=60_000).contains(&prefs.cursor_interval_ms),
-            "cursor_interval_ms must be between 1 and 60000"
-        );
-        ensure!(
-            (6. ..=96.).contains(&prefs.font_size),
-            "font_size must be between 6 and 96"
-        );
-        ensure!(
-            prefs.padding_x <= MAX_PADDING && prefs.padding_y <= MAX_PADDING,
-            "pane padding must be between 0 and {MAX_PADDING} points"
-        );
+        let mut prefs = Self::deserialize(object)?;
+        prefs.client.migrate_and_validate()?;
+        prefs.terminal.validate()?;
+        prefs.window.validate()?;
         Ok(prefs)
     }
 
@@ -562,26 +375,9 @@ impl Preferences {
         Self::decode(&config_file::read(path)?)
     }
 
-    pub fn extended_palette(&self, dark: bool) -> bool {
-        if dark {
-            self.extended_dark_palette
-        } else {
-            self.extended_light_palette
-        }
-    }
-
-    pub fn theme(&self, dark: bool) -> Option<&str> {
-        if dark {
-            &self.dark_theme
-        } else {
-            &self.light_theme
-        }
-        .as_deref()
-    }
-
     pub(crate) fn app_link_policy(&self, url: &url::Url) -> &str {
         match self.text(options::desktop::LINKS) {
-            "ask" if self.trusted_links.contains(url.as_str()) => "always",
+            "ask" if self.client.trusted_links.contains(url.as_str()) => "always",
             policy => policy,
         }
     }
@@ -615,8 +411,8 @@ impl Preferences {
                 Change::Appearance(mode, _) => Some(*mode),
                 _ => None,
             })
-            .unwrap_or(self.appearance)
-            .is_dark(system);
+            .unwrap_or(self.themes.appearance)
+            .is_dark(system_dark(system));
         // The active palette takes precedence over the inactive one, then explicit settings win.
         changes.sort_by_key(|change| match change {
             Change::Theme { dark, .. } if *dark != active_dark => 0,
@@ -667,8 +463,9 @@ impl Preferences {
             result?;
         }
         merge_seen(
-            &mut next.seen_activity,
-            self.seen_activity
+            &mut next.activity.seen_activity,
+            self.activity
+                .seen_activity
                 .iter()
                 .map(|(id, at)| (id.clone(), at.clone())),
         );
@@ -726,7 +523,7 @@ impl Preferences {
     fn apply(object: &mut Map<String, Value>, change: Change) -> Result<Self> {
         let (key, value) = match change {
             Change::TrustedLink { url, allow } => {
-                let mut links = Self::decode(object)?.trusted_links;
+                let mut links = Self::decode(object)?.client.trusted_links;
                 if allow {
                     links.insert(url);
                 } else {
@@ -735,44 +532,28 @@ impl Preferences {
                 ("trusted_links", serde_json::to_value(links)?)
             }
             Change::RecentPath { host, path } => {
-                let mut recent = Self::decode(object)?.recent_paths;
-                let entries = recent.entry(host).or_default();
-                entries.retain(|previous| previous != &path);
-                entries.insert(0, path);
-                entries.truncate(20);
-                ("recent_paths", serde_json::to_value(recent)?)
+                let mut history = Self::decode(object)?.history;
+                history.record_path(host, path);
+                ("recent_paths", serde_json::to_value(history.recent_paths)?)
             }
             Change::ActivityGrouping(priority) => ("activity_by_priority", priority.into()),
             Change::SeenActivity(entries) => {
-                let mut seen = Self::decode(object)?.seen_activity;
+                let mut seen = Self::decode(object)?.activity.seen_activity;
                 merge_seen(&mut seen, entries);
                 ("seen_activity", serde_json::to_value(seen)?)
             }
             Change::TabMute { ids, muted } => {
-                let mut state = Self::decode(object)?.muted_tabs;
-                for id in ids {
-                    if muted {
-                        state.insert(id);
-                    } else {
-                        state.remove(&id);
-                    }
-                }
-                ("muted_tabs", serde_json::to_value(state)?)
+                let mut activity = Self::decode(object)?.activity;
+                activity.set_muted(ids, muted);
+                ("muted_tabs", serde_json::to_value(activity.muted_tabs)?)
             }
             Change::ActivityChannel(id, channel, enabled) => {
-                ensure!(
-                    options::activity::is_status(id)
-                        && options::activity::CHANNELS
-                            .iter()
-                            .any(|(c, _)| *c == channel),
-                    "unknown activity channel"
-                );
-                let mut changes = Self::decode(object)?.activity_channels;
-                changes
-                    .entry(id.into())
-                    .or_default()
-                    .insert(channel.into(), enabled);
-                ("activity_channels", serde_json::to_value(changes)?)
+                let mut activity = Self::decode(object)?.activity;
+                activity.set_channel(id, channel, enabled)?;
+                (
+                    "activity_channels",
+                    serde_json::to_value(activity.activity_channels)?,
+                )
             }
             Change::Option(id, value) => {
                 let spec = find_generic(id).context("Unknown settings action")?;
@@ -788,21 +569,22 @@ impl Preferences {
                         "Choose an installed face of the current terminal font"
                     );
                 }
-                let mut options = current.options;
+                let mut options = current.client.options;
                 options.insert(id.into(), value);
                 ("options", Value::Object(options))
             }
             Change::Appearance(value, system) => {
                 let current = Self::decode(object)?;
+                let system = system_dark(system);
                 let dark = value.is_dark(system);
-                if current.appearance.is_dark(system) != dark {
+                if current.themes.appearance.is_dark(system) != dark {
                     current.restore_theme_interface(object, dark)?;
                 }
                 ("appearance", serde_json::to_value(value)?)
             }
             Change::SystemAppearance(dark) => {
                 let current = Self::decode(object)?;
-                if current.appearance == Appearance::System {
+                if current.themes.appearance == Appearance::System {
                     current.restore_theme_interface(object, dark)?;
                 }
                 return Self::decode(object);
@@ -860,10 +642,10 @@ impl Preferences {
             Change::FontFamily(family) => {
                 use options::terminal::FONT_FACES;
                 let mut current = Self::decode(object)?;
-                current.font_family = family.clone();
+                current.terminal.font_family = family.clone();
                 if FONT_FACES
                     .iter()
-                    .any(|id| current.options.contains_key(*id))
+                    .any(|id| current.client.options.contains_key(*id))
                 {
                     fonts::ensure_faces();
                     for id in FONT_FACES {
@@ -871,10 +653,10 @@ impl Preferences {
                             .iter()
                             .any(|face| face == current.text(id))
                         {
-                            current.options.remove(id);
+                            current.client.options.remove(id);
                         }
                     }
-                    object.insert("options".into(), Value::Object(current.options));
+                    object.insert("options".into(), Value::Object(current.client.options));
                 }
                 ("font_family", serde_json::to_value(family)?)
             }
@@ -885,12 +667,9 @@ impl Preferences {
             Change::KeybindPreset(v) => ("keybind_preset", serde_json::to_value(v)?),
             Change::HostOrder(ids) => ("host_order", serde_json::to_value(ids)?),
             Change::RememberHost(ref host) | Change::ForgetHost(ref host) => {
-                let mut hosts = Self::decode(object)?.remote_hosts;
-                hosts.retain(|entry| entry != host);
-                if matches!(change, Change::RememberHost(_)) {
-                    hosts.insert(0, host.clone());
-                }
-                ("remote_hosts", serde_json::to_value(hosts)?)
+                let mut history = Self::decode(object)?.history;
+                history.set_remembered(host, matches!(change, Change::RememberHost(_)));
+                ("remote_hosts", serde_json::to_value(history.remote_hosts)?)
             }
         };
         object.insert(key.to_owned(), value);
@@ -898,7 +677,7 @@ impl Preferences {
     }
 
     fn restore_theme_interface(&self, object: &mut Map<String, Value>, dark: bool) -> Result<()> {
-        let theme = crate::config::theme::import::selected(self.theme(dark), dark);
+        let theme = crate::config::theme::import::selected(self.themes.theme(dark), dark);
         Self::apply_theme_interface(object, &theme)
     }
 
@@ -923,9 +702,70 @@ impl Preferences {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        Change, PreferenceWriter, Preferences, Publication, SeenLedger, WriteRequest, config_file,
+        fonts, merge_seen, mpsc, oneshot,
+    };
+    use anyhow::Result;
+    use gpui::WindowAppearance;
+    use rex_config::options::{self, Kind, MAX_PADDING, find_generic};
+    use rex_config::preferences::{KeybindPreset, ToolbarLayout, WindowPreferences};
+    use rex_config::theme::Appearance;
+    use serde_json::Value;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn missing_and_empty_preferences_keep_exact_flat_defaults() -> Result<()> {
+        let expected: Value = serde_json::from_str(
+            r#"{
+            "appearance":"auto", "light_theme":null, "dark_theme":null,
+            "extended_light_palette":true, "extended_dark_palette":true,
+            "toolbar_layout":"top", "minimized_corner":"bottom_right",
+            "padding_x":10, "padding_y":6, "focus_follows_mouse":false,
+            "inactive_pane_buttons":true, "sidebar_visible":false,
+            "sidebar_width":172, "plugin_sidebar_width":260,
+            "font_size":12.0, "font_family":null, "cursor_shape":"block",
+            "force_cursor_shape":false, "cursor_blink":"normal", "cursor_interval_ms":500,
+            "keybind_preset":"default", "server_release_channel":"preview",
+            "trusted_links":[], "options":{}, "host_order":[], "remote_hosts":[], "recent_paths":{},
+            "activity_by_priority":true, "seen_activity":{}, "muted_tabs":[], "activity_channels":{}
+        }"#,
+        )?;
+        let empty = Preferences::decode(&Default::default())?;
+        assert_eq!(serde_json::to_value(Preferences::default())?, expected);
+        assert_eq!(serde_json::to_value(empty)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn editing_a_legacy_document_only_updates_the_affected_keys() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("preferences.json");
+        let mut saved = json!({
+            "light_theme":"custom", "font_family":"Example", "sidebar_width":900,
+            "options":{"future.setting":[1,2]}, "activity_by_priority":false,
+            "host_order":["work"], "future":{"enabled":true}
+        });
+        fs::write(&path, saved.to_string())?;
+        let mut prefs = Preferences::read_at(&path)?;
+        assert_eq!(prefs.window.sidebar_width, 900);
+        assert_eq!(prefs.themes.theme(false), Some("custom"));
+        assert_eq!(prefs.themes.resolved_id(true), "merino-dark");
+        assert!(prefs.themes.extended_palette(true));
+        assert_eq!(prefs.terminal.font_family.as_deref(), Some("Example"));
+        assert!(!prefs.activity.activity_by_priority);
+        prefs.set_at(
+            &path,
+            Change::RecentPath {
+                host: "work".into(),
+                path: "/src".into(),
+            },
+        )?;
+        saved["recent_paths"] = json!({"work":["/src"]});
+        assert_eq!(config_file::read::<Value>(&path)?, saved);
+        Ok(())
+    }
 
     #[test]
     fn undo_close_switch_remembers_the_time_limit_across_restarts() -> Result<()> {
@@ -965,7 +805,7 @@ mod tests {
         prefs.set_at(&path, trust(true))?;
         prefs.set_at(&path, trust(true))?;
         prefs = Preferences::read_at(&path)?;
-        assert_eq!(prefs.trusted_links.len(), 1);
+        assert_eq!(prefs.client.trusted_links.len(), 1);
         assert_eq!(prefs.app_link_policy(&url), "always");
         assert_eq!(
             prefs.app_link_policy(&url::Url::parse("example://project/file?line=2")?),
@@ -1017,9 +857,12 @@ mod tests {
             [true, false, true, true]
         );
         let persisted = Preferences::read_at(&path)?;
-        assert!(!persisted.sidebar_visible);
-        assert_eq!(persisted.font_size, 18.);
-        assert_eq!(persisted.seen_activity["pane"], "2026-11-24T00:00:00Z");
+        assert!(!persisted.window.sidebar_visible);
+        assert_eq!(persisted.terminal.font_size, 18.);
+        assert_eq!(
+            persisted.activity.seen_activity["pane"],
+            "2026-11-24T00:00:00Z"
+        );
         Ok(())
     }
 
@@ -1029,9 +872,9 @@ mod tests {
         let path = dir.path().join("preferences.json");
         fs::write(&path, br#"{"font_size":14,"unknown":true}"#).unwrap();
         let mut prefs = Preferences::read_at(&path).unwrap();
-        assert_eq!((prefs.padding_x, prefs.padding_y), (10, 6));
-        assert!(!prefs.focus_follows_mouse);
-        assert!(prefs.extended_palette(false) && prefs.extended_palette(true));
+        assert_eq!((prefs.window.padding_x, prefs.window.padding_y), (10, 6));
+        assert!(!prefs.window.focus_follows_mouse);
+        assert!(prefs.themes.extended_palette(false) && prefs.themes.extended_palette(true));
         for change in [
             Change::Padding {
                 vertical: false,
@@ -1063,11 +906,11 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), before);
         let prefs = Preferences::read_at(&path).unwrap();
-        assert_eq!((prefs.padding_x, prefs.padding_y), (0, 48));
-        assert!(prefs.focus_follows_mouse);
-        assert!(prefs.extended_palette(false));
-        assert!(!prefs.extended_palette(true));
-        assert_eq!(prefs.font_size, 14.);
+        assert_eq!((prefs.window.padding_x, prefs.window.padding_y), (0, 48));
+        assert!(prefs.window.focus_follows_mouse);
+        assert!(prefs.themes.extended_palette(false));
+        assert!(!prefs.themes.extended_palette(true));
+        assert_eq!(prefs.terminal.font_size, 14.);
         assert_eq!(config_file::read::<Value>(&path).unwrap()["unknown"], true);
     }
 
@@ -1117,10 +960,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("preferences.json");
         let prefs = Preferences::read_at(&path).unwrap();
-        assert_eq!(prefs.appearance, Appearance::System);
-        assert_eq!(prefs.toolbar_layout, ToolbarLayout::Top);
-        assert!(!prefs.sidebar_visible);
-        assert_eq!(prefs.font_size, 12.);
+        assert_eq!(prefs.themes.appearance, Appearance::System);
+        assert_eq!(prefs.window.toolbar_layout, ToolbarLayout::Top);
+        assert!(!prefs.window.sidebar_visible);
+        assert_eq!(prefs.terminal.font_size, 12.);
         assert!(!path.exists());
     }
 
@@ -1129,13 +972,13 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("preferences.json");
         let mut prefs = Preferences::read_at(&path)?;
-        assert!(prefs.host_order.is_empty());
+        assert!(prefs.history.host_order.is_empty());
         let order = vec!["id-b".to_owned(), "id-a".to_owned()];
         prefs.set_at(&path, Change::HostOrder(order.clone()))?;
         prefs.set_at(&path, Change::RememberHost("ssh://recent".into()))?;
         let prefs = Preferences::read_at(&path)?;
-        assert_eq!(prefs.remote_hosts, ["ssh://recent"]);
-        assert_eq!(prefs.host_order, order);
+        assert_eq!(prefs.history.remote_hosts, ["ssh://recent"]);
+        assert_eq!(prefs.history.host_order, order);
         Ok(())
     }
 
@@ -1168,17 +1011,23 @@ mod tests {
             }
         });
         let prefs = Preferences::read_at(&path).unwrap();
-        assert_eq!(prefs.appearance, Appearance::Dark);
-        assert_eq!(prefs.theme(true), Some("merino-dark"));
-        assert_eq!(prefs.theme(false), Some("merino-light"));
-        assert_eq!(prefs.toolbar_layout, ToolbarLayout::Right);
-        assert!(!prefs.sidebar_visible);
-        assert_eq!(prefs.font_size, 16.5);
-        assert_eq!(prefs.remote_hosts.len(), 2);
-        assert!(prefs.remote_hosts.contains(&"first".into()));
-        assert!(prefs.remote_hosts.contains(&"second".into()));
-        assert_eq!(prefs.seen_activity["first-pane"], "2026-11-24T00:00:00Z");
-        assert_eq!(prefs.seen_activity["second-pane"], "2026-11-25T00:00:00Z");
+        assert_eq!(prefs.themes.appearance, Appearance::Dark);
+        assert_eq!(prefs.themes.theme(true), Some("merino-dark"));
+        assert_eq!(prefs.themes.theme(false), Some("merino-light"));
+        assert_eq!(prefs.window.toolbar_layout, ToolbarLayout::Right);
+        assert!(!prefs.window.sidebar_visible);
+        assert_eq!(prefs.terminal.font_size, 16.5);
+        assert_eq!(prefs.history.remote_hosts.len(), 2);
+        assert!(prefs.history.remote_hosts.contains(&"first".into()));
+        assert!(prefs.history.remote_hosts.contains(&"second".into()));
+        assert_eq!(
+            prefs.activity.seen_activity["first-pane"],
+            "2026-11-24T00:00:00Z"
+        );
+        assert_eq!(
+            prefs.activity.seen_activity["second-pane"],
+            "2026-11-25T00:00:00Z"
+        );
         assert_eq!(
             config_file::read::<Value>(&path).unwrap()["future"],
             json!({"tab_ids":[3,2]})
@@ -1198,7 +1047,7 @@ mod tests {
                 Change::Option("unknown.setting", json!(true)),
             ],
         )?;
-        assert_eq!(prefs.font_size, 15.);
+        assert_eq!(prefs.terminal.font_size, 15.);
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(Result::is_err));
         assert_eq!(fs::read(&path)?, original);
@@ -1231,8 +1080,8 @@ mod tests {
             preferences,
             replies,
         } = writer.publications.recv_blocking()?;
-        assert_eq!(preferences.unwrap().font_size, 18.);
-        assert_eq!(Preferences::read_at(&path)?.font_size, 18.);
+        assert_eq!(preferences.unwrap().terminal.font_size, 18.);
+        assert_eq!(Preferences::read_at(&path)?.terminal.font_size, 18.);
         assert_eq!(replies.len(), 1);
         assert!(replies[0].1.is_ok());
 
@@ -1245,7 +1094,7 @@ mod tests {
         writer.requests.send(WriteRequest::Flush(send))?;
         receive.recv_timeout(std::time::Duration::from_secs(3))??;
         let published = writer.publications.try_recv()?;
-        assert_eq!(published.preferences.unwrap().font_size, 20.5);
+        assert_eq!(published.preferences.unwrap().terminal.font_size, 20.5);
         assert!(published.replies.is_empty());
         assert_eq!(fs::read(&path)?, external);
 
@@ -1274,7 +1123,7 @@ mod tests {
             fs::write(&path, bad).unwrap();
             assert!(prefs.set_at(&path, Change::FontSize(14.)).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), bad);
-            assert_eq!(prefs.font_size, 12.);
+            assert_eq!(prefs.terminal.font_size, 12.);
         }
         fs::write(&path, "{}").unwrap();
         for bad in [f32::NAN, 0., 97.] {
@@ -1288,7 +1137,10 @@ mod tests {
         use options::appearance::SIDEBAR_STATE;
         for last_visible in [false, true] {
             let mut prefs = Preferences {
-                sidebar_visible: last_visible,
+                window: WindowPreferences {
+                    sidebar_visible: last_visible,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             assert_eq!(prefs.initial_sidebar_visible(), last_visible);
@@ -1297,11 +1149,14 @@ mod tests {
                 ("alwaysClosed", false),
                 ("lastState", last_visible),
             ] {
-                prefs.options.insert(SIDEBAR_STATE.into(), policy.into());
+                prefs
+                    .client
+                    .options
+                    .insert(SIDEBAR_STATE.into(), policy.into());
                 assert_eq!(prefs.initial_sidebar_visible(), expected);
                 let restored: Preferences =
                     serde_json::from_value(serde_json::to_value(&prefs).unwrap()).unwrap();
-                assert_eq!(restored.sidebar_visible, last_visible);
+                assert_eq!(restored.window.sidebar_visible, last_visible);
                 assert_eq!(restored.initial_sidebar_visible(), expected);
             }
         }
@@ -1313,7 +1168,7 @@ mod tests {
         let path = dir.path().join("preferences.json");
         fs::write(&path, br#"{"font_size":14}"#).unwrap();
         let mut prefs = Preferences::read_at(&path).unwrap();
-        assert_eq!(prefs.keybind_preset, KeybindPreset::Default);
+        assert_eq!(prefs.client.keybind_preset, KeybindPreset::Default);
 
         for (preset, wire) in [
             (KeybindPreset::Tmux, "tmux"),
@@ -1321,12 +1176,15 @@ mod tests {
             (KeybindPreset::Default, "default"),
         ] {
             prefs.set_at(&path, Change::KeybindPreset(preset)).unwrap();
-            assert_eq!(prefs.keybind_preset, preset);
+            assert_eq!(prefs.client.keybind_preset, preset);
             assert_eq!(
                 config_file::read::<Value>(&path).unwrap()["keybind_preset"],
                 wire
             );
-            assert_eq!(Preferences::read_at(&path).unwrap().keybind_preset, preset);
+            assert_eq!(
+                Preferences::read_at(&path).unwrap().client.keybind_preset,
+                preset
+            );
         }
 
         fs::write(&path, r#"{"keybind_preset":"unknown"}"#).unwrap();
@@ -1338,16 +1196,19 @@ mod tests {
         let mut prefs = Preferences::default();
         let earlier = "2026-12-10T12:00:00Z";
         let later = "2026-12-10T12:00:00.5Z";
-        prefs.seen_activity.insert("pane".into(), earlier.into());
+        prefs
+            .activity
+            .seen_activity
+            .insert("pane".into(), earlier.into());
         assert!(prefs.activity_unseen("pane", later));
         merge_seen(
-            &mut prefs.seen_activity,
+            &mut prefs.activity.seen_activity,
             [
                 ("pane".into(), later.into()),
                 ("pane".into(), earlier.into()),
             ],
         );
-        assert_eq!(prefs.seen_activity["pane"], later);
+        assert_eq!(prefs.activity.seen_activity["pane"], later);
         assert!(!prefs.activity_unseen("pane", "2026-12-10T13:00:00.500+01:00"));
     }
 

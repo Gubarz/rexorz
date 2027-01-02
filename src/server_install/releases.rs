@@ -2,6 +2,7 @@ use super::*;
 use anyhow::{Context, Result, bail, ensure};
 use rex_api::server_executable::managed_file;
 use rex_api::server_executable::{private_root, root, selected};
+use rex_config::release::Channel;
 use ring::digest;
 use rustix::fs::{FlockOperation, flock};
 use std::fs;
@@ -21,7 +22,15 @@ const FINGERPRINT: &str = "E28636AC71905C6DDE40C1EDFAA6B80F641307A7";
 const MAX_METADATA: u64 = 256 * 1024;
 const MAX_PACKAGE: u64 = 128 * 1024 * 1024;
 
-pub use super::{Channel, Installation, installation};
+pub use super::{Installation, installation};
+
+const fn suite(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Stable => "stable",
+        Channel::Preview => "preview",
+        Channel::Snapshot => "snapshot",
+    }
+}
 
 #[derive(Clone)]
 pub struct Release {
@@ -143,7 +152,7 @@ impl Archive {
 
     fn catalog(&self, channel: Channel) -> Result<Vec<Release>> {
         let arch = architecture()?;
-        let path = format!("dists/{}", channel.suite());
+        let path = format!("dists/{}", suite(channel));
         let Some(signed) = self.get(&format!("{path}/InRelease"))? else {
             return Ok(Vec::new());
         };
@@ -207,7 +216,7 @@ fn index_digest(release: &str, channel: Channel, index: &str) -> Result<Digest> 
         release.lines().any(|line| line == "Origin: Superlogical")
             && release
                 .lines()
-                .any(|line| line.strip_prefix("Suite: ") == Some(channel.suite())),
+                .any(|line| line.strip_prefix("Suite: ") == Some(suite(channel))),
         "Signed metadata belongs to a different package archive or channel"
     );
     release

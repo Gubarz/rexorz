@@ -208,7 +208,7 @@ pub(crate) fn opacity(prefs: &crate::config::preferences::Preferences, pane: boo
     } else {
         opt::WINDOW_OPACITY
     };
-    let configured = prefs.options.contains_key(id);
+    let configured = prefs.client.options.contains_key(id);
     let glass_window = !pane && prefs.text(opt::STYLE) == "glass";
     if configured || glass_window {
         prefs.integer(id) as u8
@@ -283,25 +283,30 @@ mod tests {
         assert_eq!(opacity(&prefs, false), 92);
         assert_eq!(opacity(&prefs, true), 100);
         prefs
+            .client
             .options
             .insert(opt::STYLE.into(), Value::from("classic"));
         assert_eq!(opacity(&prefs, false), 100);
         for (percent, expected_alpha) in [(0, 0), (50, 128), (100, 255)] {
             prefs
+                .client
                 .options
                 .insert(opt::WINDOW_OPACITY.into(), Value::from(percent));
             prefs
+                .client
                 .options
                 .insert(opt::PANE_OPACITY.into(), Value::from(percent));
             assert_eq!(opacity(&prefs, false), 100);
             assert_eq!(opacity(&prefs, true), 100);
             prefs
+                .client
                 .options
                 .insert(opt::STYLE.into(), Value::from("glass"));
             assert_eq!(opacity(&prefs, false), percent);
             assert_eq!(opacity(&prefs, true), percent);
             assert_eq!(alpha(percent), expected_alpha);
             prefs
+                .client
                 .options
                 .insert(opt::STYLE.into(), Value::from("classic"));
         }

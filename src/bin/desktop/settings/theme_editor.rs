@@ -163,16 +163,24 @@ impl Settings {
             }),
             style: Some(prefs.text(appearance::STYLE).to_owned()),
             blur: Some(prefs.flag(appearance::BLUR)),
-            window_opacity: Some(if prefs.options.contains_key(appearance::WINDOW_OPACITY) {
-                prefs.integer(appearance::WINDOW_OPACITY) as u8
-            } else {
-                crate::config::theme::appearance::opacity(prefs, false)
-            }),
-            pane_opacity: Some(if prefs.options.contains_key(appearance::PANE_OPACITY) {
-                prefs.integer(appearance::PANE_OPACITY) as u8
-            } else {
-                crate::config::theme::appearance::opacity(prefs, true)
-            }),
+            window_opacity: Some(
+                if prefs
+                    .client
+                    .options
+                    .contains_key(appearance::WINDOW_OPACITY)
+                {
+                    prefs.integer(appearance::WINDOW_OPACITY) as u8
+                } else {
+                    crate::config::theme::appearance::opacity(prefs, false)
+                },
+            ),
+            pane_opacity: Some(
+                if prefs.client.options.contains_key(appearance::PANE_OPACITY) {
+                    prefs.integer(appearance::PANE_OPACITY) as u8
+                } else {
+                    crate::config::theme::appearance::opacity(prefs, true)
+                },
+            ),
             colors: source
                 .interface
                 .as_ref()
@@ -1631,7 +1639,7 @@ impl Settings {
                     Self::toggle_extended_grid,
                 )),
         );
-        if !prefs.extended_palette(editor.draft.dark) {
+        if !prefs.themes.extended_palette(editor.draft.dark) {
             extended_card = extended_card.child(
                 div()
                     .text_size(px(12.))

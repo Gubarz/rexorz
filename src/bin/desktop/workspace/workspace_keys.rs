@@ -1,9 +1,6 @@
 //! Resolve the workspace's server-merged Rex shortcuts before terminal input.
 
-use crate::{
-    config::preferences::KeybindPreset,
-    terminal::terminal_pane::input::{event_key_code, nonprinting_key, us_base},
-};
+use crate::terminal::terminal_pane::input::{event_key_code, nonprinting_key, us_base};
 use gpui::{KeyDownEvent, Keystroke, Modifiers};
 use rex_api::workspace::{
     chord::KeyChord,
@@ -12,7 +9,7 @@ use rex_api::workspace::{
     },
 };
 use rex_commands::{Builtin, Command};
-use rex_config::options;
+use rex_config::{options, preferences::KeybindPreset};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},

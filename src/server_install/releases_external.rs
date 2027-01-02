@@ -1,7 +1,8 @@
 use anyhow::{Result, bail};
+use rex_config::release::Channel;
 use std::path::Path;
 
-pub use super::{Channel, Installation, installation};
+pub use super::{Installation, installation};
 
 #[derive(Clone)]
 pub struct Release {

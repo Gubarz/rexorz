@@ -420,7 +420,7 @@ fn activate(request: Request, cx: &mut App) {
             None,
             false,
             crate::WorkspaceLaunch {
-                preset: cx.global::<Preferences>().keybind_preset,
+                preset: cx.global::<Preferences>().client.keybind_preset,
                 autostart,
                 remote: cx
                     .global::<crate::workspace::hosts::RemoteHosts>()

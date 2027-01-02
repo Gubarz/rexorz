@@ -1,6 +1,6 @@
 //! Floating layers use the server's window-coordinate space and stacking order.
 use super::{Chrome, WorkspaceUi, actions::workspace_direction, hint, label, line_icon};
-use crate::config::preferences::{Change, MinimizedCorner, Preferences};
+use crate::config::preferences::{Change, Preferences};
 use gpui::{
     AppContext, Bounds, Context, DispatchPhase, InteractiveElement, IntoElement, MouseButton,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, StatefulInteractiveElement,
@@ -13,6 +13,7 @@ use rex_commands::{
     direction::Direction,
     floating::{Adjustment, FloatCommand},
 };
+use rex_config::preferences::MinimizedCorner;
 use std::time::{Duration, Instant};
 
 #[derive(Clone)]
@@ -1028,7 +1029,7 @@ impl WorkspaceUi {
         if layers.peek().is_none() {
             return panels;
         }
-        let corner = cx.global::<Preferences>().minimized_corner;
+        let corner = cx.global::<Preferences>().window.minimized_corner;
         let mut dock = div()
             .absolute()
             .map(|d| match corner {
@@ -1128,7 +1129,7 @@ impl WorkspaceUi {
                         (true, false) => BottomLeft,
                         (false, false) => BottomRight,
                     };
-                    if cx.global::<Preferences>().minimized_corner != corner {
+                    if cx.global::<Preferences>().window.minimized_corner != corner {
                         ui.save_preference(Change::MinimizedCorner(corner), cx);
                     }
                 })),

@@ -250,7 +250,7 @@ mod tests {
             }))
             .unwrap();
             if case.muted {
-                prefs.muted_tabs.insert(row.target.tab.clone());
+                prefs.activity.muted_tabs.insert(row.target.tab.clone());
             }
             if case.initialized {
                 activity.observe(&[], &tabs, None, &prefs);

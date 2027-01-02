@@ -103,7 +103,11 @@ pub(crate) fn selected_family(prefs: &crate::Preferences) -> &str {
     } else {
         MONOSPACE
     };
-    prefs.font_family.as_deref().unwrap_or(default_family)
+    prefs
+        .terminal
+        .font_family
+        .as_deref()
+        .unwrap_or(default_family)
 }
 
 pub(crate) fn has_missing_styles(prefs: &crate::Preferences) -> bool {

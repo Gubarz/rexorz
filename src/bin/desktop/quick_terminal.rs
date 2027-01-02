@@ -216,7 +216,7 @@ fn open_panel(
         Some(session),
         false,
         WorkspaceLaunch {
-            preset: prefs.keybind_preset,
+            preset: prefs.client.keybind_preset,
             remote: cx.global::<RemoteHosts>().lease(&socket).is_some(),
             pinned_tab: Some(crate::workspace_worker::PinnedTab::QuickTerminal(
                 tab.clone(),

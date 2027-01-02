@@ -150,9 +150,9 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let points = if vertical {
-            prefs.padding_y
+            prefs.window.padding_y
         } else {
-            prefs.padding_x
+            prefs.window.padding_x
         };
         let title = if vertical { "Padding Y" } else { "Padding X" };
         let row = Self::stepper(

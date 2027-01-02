@@ -133,6 +133,7 @@ pub(crate) fn track(
                 hosts::open_saved_host(host, false, false, window, cx);
             } else if cx
                 .global::<Preferences>()
+                .history
                 .remote_hosts
                 .iter()
                 .any(|address| {

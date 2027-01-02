@@ -18,36 +18,6 @@ pub mod releases;
 #[cfg(target_os = "linux")]
 pub mod web_origins;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Channel {
-    Stable,
-    #[default]
-    Preview,
-    Snapshot,
-}
-
-impl Channel {
-    pub const ALL: [Self; 3] = [Self::Stable, Self::Preview, Self::Snapshot];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Stable => "Stable",
-            Self::Preview => "Preview",
-            Self::Snapshot => "Snapshot",
-        }
-    }
-
-    #[cfg(all(feature = "desktop", target_os = "linux"))]
-    pub(super) const fn suite(self) -> &'static str {
-        match self {
-            Self::Stable => "stable",
-            Self::Preview => "preview",
-            Self::Snapshot => "snapshot",
-        }
-    }
-}
-
 #[cfg(feature = "desktop")]
 pub enum Installation {
     Managed { path: PathBuf, version: String },

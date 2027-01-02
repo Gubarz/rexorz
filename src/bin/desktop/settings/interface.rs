@@ -54,7 +54,7 @@ const SECTIONS: &[(&str, &[Row])] = &[
             Row::Option(TOOLBAR),
             Row::Toggle(
                 SHOW_SIDEBAR,
-                |prefs| prefs.sidebar_visible,
+                |prefs| prefs.window.sidebar_visible,
                 Change::SidebarVisible,
             ),
             Row::Option(NAVIGATION_BUTTONS),
@@ -72,12 +72,12 @@ const SECTIONS: &[(&str, &[Row])] = &[
         &[
             Row::Toggle(
                 "Show Buttons on Inactive Panes",
-                |prefs| prefs.inactive_pane_buttons,
+                |prefs| prefs.window.inactive_pane_buttons,
                 Change::InactivePaneButtons,
             ),
             Row::Toggle(
                 "Focus Follows Mouse",
-                |prefs| prefs.focus_follows_mouse,
+                |prefs| prefs.window.focus_follows_mouse,
                 Change::FocusFollowsMouse,
             ),
             Row::Option(AUTOBALANCE),
@@ -198,7 +198,7 @@ impl Row {
                 options::find_generic(id).is_some_and(|spec| prefs.shows_option(spec))
             }
             Self::Toggle(SHOW_SIDEBAR, ..) => matches!(
-                prefs.toolbar_layout,
+                prefs.window.toolbar_layout,
                 ToolbarLayout::Left | ToolbarLayout::Right
             ),
             _ => true,
@@ -302,7 +302,7 @@ impl Settings {
 
     fn toolbar_layout(prefs: &Preferences, c: Colors, cx: &mut Context<Self>) -> Div {
         let cards = TOOLBAR_LAYOUTS.into_iter().map(|(label, layout)| {
-            let selected = prefs.toolbar_layout == layout;
+            let selected = prefs.window.toolbar_layout == layout;
             let card = div()
                 .flex()
                 .flex_col()

@@ -23,6 +23,7 @@ use rex_api::{
         },
     },
 };
+use rex_config::preferences::KeybindPreset;
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
@@ -430,7 +431,7 @@ pub(crate) enum PinnedTab {
 
 #[derive(Default)]
 pub(crate) struct WorkspaceLaunch {
-    pub preset: crate::config::preferences::KeybindPreset,
+    pub preset: KeybindPreset,
     pub autostart: bool,
     pub remote: bool,
     pub pinned_tab: Option<PinnedTab>,
@@ -494,7 +495,7 @@ impl Drop for WorkspaceWorker {
 }
 
 async fn load_keymap(
-    preset: crate::config::preferences::KeybindPreset,
+    preset: KeybindPreset,
     updates: &async_channel::Sender<WorkspaceUpdate>,
 ) -> Result<KeymapRequest, tokio::task::JoinError> {
     let mut keymap = keymap_request(preset);
@@ -559,7 +560,7 @@ async fn maintain(
                             crate::config::preferences::Preferences::load,
                         )
                         .await?
-                        .map_or(launch.preset, |prefs| prefs.keybind_preset);
+                        .map_or(launch.preset, |prefs| prefs.client.keybind_preset);
                         workspace
                             .configure_keys(load_keymap(launch.preset, updates).await?)
                             .await?;

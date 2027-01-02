@@ -423,7 +423,7 @@ impl WorkspaceUi {
             window,
             toolbar_hidden: snapshot.bars.hide_default_toolbar,
             sidebar_visible: self.sidebar_visible,
-            sidebar_right: cx.global::<Preferences>().toolbar_layout == ToolbarLayout::Right,
+            sidebar_right: cx.global::<Preferences>().window.toolbar_layout == ToolbarLayout::Right,
             host: &self.connection.identity.name,
             session_name: &session_name,
             mode_badge,

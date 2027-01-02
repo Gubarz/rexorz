@@ -325,7 +325,7 @@ impl WorkspaceUi {
             }
             named.extend(keys);
         }
-        for address in &cx.global::<Preferences>().remote_hosts {
+        for address in &cx.global::<Preferences>().history.remote_hosts {
             if let Ok(key) = rex_client::remote::hosts::desktop_address(address)
                 && !self
                     .host_connections()

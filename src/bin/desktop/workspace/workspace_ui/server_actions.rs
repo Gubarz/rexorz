@@ -199,6 +199,7 @@ mod tests {
         assert!(remote_control_refusal(&bulk, &prefs).is_some());
         assert!(remote_control_refusal(&requested(REMOTE_CONTROL), &prefs).is_some());
         prefs
+            .client
             .options
             .insert(REMOTE_CONTROL.to_owned(), json!(false));
         assert!(remote_control_refusal(&url, &prefs).is_some());

@@ -239,7 +239,7 @@ impl WorkspaceUi {
                     args: json!({"value":!p.flag(id)}),
                 }];
                 rows.extend(options::activity::CHANNELS.iter().map(|(key, label)| {
-                    let enabled = p.activity_channel(id, key);
+                    let enabled = p.activity.activity_channel(id, key);
                     Choice {
                         title: format!("{label} · {}", if enabled { "On" } else { "Off" }),
                         action: String::new(),
@@ -382,7 +382,7 @@ impl WorkspaceUi {
                         args: json!({"saved_host":host}),
                     });
                 }
-                for host in &cx.global::<Preferences>().remote_hosts {
+                for host in &cx.global::<Preferences>().history.remote_hosts {
                     if rex_client::remote::hosts::desktop_address(host).is_ok_and(|canonical| {
                         (picker.kind == Sheet::ConnectHost
                             && self

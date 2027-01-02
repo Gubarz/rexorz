@@ -27,8 +27,6 @@ use rex_terminal_model::{
     selection::{GridPoint, MouseSelectionUnit},
 };
 
-pub const DEFAULT_FONT_SIZE: f32 = 12.;
-
 #[cfg(windows)]
 pub(crate) fn register_bundled_fonts(cx: &App) -> Result<()> {
     let fonts: [&[u8]; 4] = [
@@ -107,6 +105,7 @@ impl CellMetrics {
 pub fn terminal_font(window: &Window, prefs: &Preferences) -> Font {
     let system = window.text_system();
     let configured = prefs
+        .terminal
         .font_family
         .as_deref()
         .and_then(|family| system.find_installed_font(family));
@@ -1926,6 +1925,7 @@ mod tests {
     use super::*;
     use ghostty_vt::style::RgbColor;
     use ghostty_vt::terminal::{Options, ScrollViewport};
+    use rex_config::preferences::DEFAULT_FONT_SIZE;
     use rex_terminal_model::selection::{copy_selected, select_all};
 
     #[test]

@@ -177,7 +177,7 @@ fn recorded_overrides(cx: &gpui::App) -> Option<Vec<Value>> {
 
 fn snapshot(owner: gpui::EntityId, filter: Option<&str>, cx: &gpui::App) -> Value {
     let prefs = cx.global::<Preferences>();
-    let keymap = KeymapSnapshot::current(owner, prefs.keybind_preset, cx);
+    let keymap = KeymapSnapshot::current(owner, prefs.client.keybind_preset, cx);
     let bindings: Vec<_> = keymap
         .bindings
         .iter()
@@ -196,7 +196,7 @@ fn snapshot(owner: gpui::EntityId, filter: Option<&str>, cx: &gpui::App) -> Valu
             "original_keys":row.original.keys,"keys":row.keys,"modified":row.modified})
         })
         .collect();
-    json!({"preset":prefs.keybind_preset,"actions":actions,"bindings":bindings,
+    json!({"preset":prefs.client.keybind_preset,"actions":actions,"bindings":bindings,
         "copy_mode":copy_mode,"overrides":recorded_overrides(cx)})
 }
 
@@ -227,7 +227,7 @@ impl WorkspaceUi {
             let input: ShortcutChange = serde_json::from_value(args.clone())?;
             let keymap = KeymapSnapshot::current(
                 cx.entity_id(),
-                cx.global::<Preferences>().keybind_preset,
+                cx.global::<Preferences>().client.keybind_preset,
                 cx,
             );
             let edit = shortcut_edit(action, &input, &keymap, cx)?;

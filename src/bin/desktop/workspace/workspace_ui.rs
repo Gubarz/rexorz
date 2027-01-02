@@ -1,7 +1,7 @@
 //! Local workspace chrome, session navigation and pane placement.
 use super::workspace_keys::{Shortcut, ShortcutCandidate};
 use super::workspace_worker::{WorkspaceCommands, WorkspaceUpdate};
-use crate::config::preferences::{Appearance, Change, KeybindPreset, Preferences, ToolbarLayout};
+use crate::config::preferences::{Change, Preferences};
 use crate::terminal::terminal_pane::{
     FilesDropped, PaneEndpoint, TerminalPane, input::utf16_range,
 };
@@ -15,6 +15,10 @@ use rex_api::workspace::{
     WorkspaceState, WorkspaceWindow, action::ActionOrigin,
 };
 use rex_commands::{Command, terminal::TerminalCommand};
+use rex_config::{
+    preferences::{KeybindPreset, ToolbarLayout},
+    theme::Appearance,
+};
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -176,7 +180,7 @@ impl WorkspaceUi {
                     }
                 }
             }
-            let preset = prefs.keybind_preset;
+            let preset = prefs.client.keybind_preset;
             if ui.keybind_preset != preset {
                 ui.keybind_preset = preset;
                 for host in std::iter::once(&mut ui.connection).chain(&mut ui.hosts) {
@@ -186,12 +190,12 @@ impl WorkspaceUi {
             cx.notify()
         })
         .detach();
-        let mut system_dark = Appearance::System.is_dark(window.appearance());
+        let mut system_dark = crate::config::theme::system_dark(window.appearance());
         cx.observe_window_appearance(window, move |_, window, cx| {
-            let dark = Appearance::System.is_dark(window.appearance());
+            let dark = crate::config::theme::system_dark(window.appearance());
             let prefs = cx.global::<Preferences>();
             if std::mem::replace(&mut system_dark, dark) != dark
-                && prefs.appearance == Appearance::System
+                && prefs.themes.appearance == Appearance::System
                 && let Err(error) = prefs.set(Change::SystemAppearance(dark))
             {
                 eprintln!("Could not apply theme appearance: {error:#}");
@@ -244,7 +248,7 @@ impl WorkspaceUi {
             developer_mode: cx
                 .global::<Preferences>()
                 .flag("client.setting.developer.mode.enabled"),
-            keybind_preset: cx.global::<Preferences>().keybind_preset,
+            keybind_preset: cx.global::<Preferences>().client.keybind_preset,
             pinned_tab: None,
             focus,
             tab_hint_timer: None,
@@ -1412,7 +1416,7 @@ impl Render for WorkspaceUi {
         self.appearance
             .track_rects(tab, &visible_blocks, preview.is_some(), active, prefs);
         let c = Chrome::appearance(window, cx);
-        let layout = prefs.toolbar_layout;
+        let layout = prefs.window.toolbar_layout;
         let corner_radius = window_corner_radius(window);
         let panel_bounds = Rc::new(Cell::new(None));
         let measure_panels = panel_bounds.clone();

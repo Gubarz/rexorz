@@ -2,10 +2,7 @@
 mod lua;
 pub(crate) use lua::copy_as_lua;
 
-use crate::{
-    config::preferences::KeybindPreset,
-    workspace::workspace_keys::{self, Chord},
-};
+use crate::workspace::workspace_keys::{self, Chord};
 use anyhow::{Result, ensure};
 use gpui::{App, EntityId, KeyDownEvent};
 use rex_api::workspace::{
@@ -14,6 +11,7 @@ use rex_api::workspace::{
         ActionDecl, ClientKeymap, KeyBinding, KeyRemoval, KeymapLayer, shortcut_args as args,
     },
 };
+use rex_config::preferences::KeybindPreset;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path, sync::Arc};

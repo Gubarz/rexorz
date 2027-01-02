@@ -761,7 +761,7 @@ impl WorkspaceUi {
         let prefs = cx.global::<Preferences>();
         if b.operation == FileOperation::InsertPath
             && prefs.flag(RECENTS)
-            && let Some(recent) = prefs.recent_paths.get(&b.target.host)
+            && let Some(recent) = prefs.history.recent_paths.get(&b.target.host)
         {
             for path in recent {
                 rows.push(row(format!("Recent · {path}"), "choose", path));

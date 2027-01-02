@@ -1,4 +1,5 @@
 //! Controls shared by Settings, the command palette and Rex's action API.
+use crate::{preferences, theme};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -50,19 +51,19 @@ macro_rules! settings {
 }
 
 settings! {
-    PaddingX, "interface.pane_padding.horizontal", "Padding X", Kind::Integer(0, MAX_PADDING as i64, 10);
-    PaddingY, "interface.pane_padding.vertical", "Padding Y", Kind::Integer(0, MAX_PADDING as i64, 6);
+    PaddingX, "interface.pane_padding.horizontal", "Padding X", Kind::Integer(0, MAX_PADDING as i64, preferences::DEFAULT_PADDING_X as i64);
+    PaddingY, "interface.pane_padding.vertical", "Padding Y", Kind::Integer(0, MAX_PADDING as i64, preferences::DEFAULT_PADDING_Y as i64);
     ExtendedLight, "themes.light.extended_palette", "Use Extended Light Theme Palette", Kind::Bool(true);
     ExtendedDark, "themes.dark.extended_palette", "Use Extended Dark Theme Palette", Kind::Bool(true);
     FocusFollowsMouse, "interface.splits_focus.focus_follows_mouse", "Focus Follows Mouse", Kind::Bool(false);
     Appearance, "interface.appearance.scheme", "Color Scheme", Kind::Choice(&["auto", "light", "dark"], "auto");
     ToolbarLayout, "interface.toolbar.layout", "Toolbar Layout", Kind::Choice(&["top", "bottom", "left", "right"], "top");
-    LightTheme, "themes.light.palette", "Light Theme", Kind::Text("merino-light");
-    DarkTheme, "themes.dark.palette", "Dark Theme", Kind::Text("merino-dark");
+    LightTheme, "themes.light.palette", "Light Theme", Kind::Text(theme::default_id(false));
+    DarkTheme, "themes.dark.palette", "Dark Theme", Kind::Text(theme::default_id(true));
     FontFamily, "terminal.typography.font", "Terminal Font", Kind::Text("");
-    FontSize, "terminal.typography.size", "Terminal Font Size", Kind::Number(6., 96., 12.);
+    FontSize, "terminal.typography.size", "Terminal Font Size", Kind::Number(6., 96., preferences::DEFAULT_FONT_SIZE as f64);
     CursorBlink, "terminal.cursor.blink", "Cursor Blink Speed", Kind::Choice(&["off", "slow", "normal", "fast", "custom"], "normal");
-    CursorInterval, "terminal.cursor.interval", "Cursor Blink Interval", Kind::Integer(1, 60_000, 500);
+    CursorInterval, "terminal.cursor.interval", "Cursor Blink Interval", Kind::Integer(1, 60_000, preferences::DEFAULT_CURSOR_INTERVAL_MS as i64);
     CursorShape, "terminal.cursor.style", "Cursor Style", Kind::Choice(&["block", "bar", "underline"], "block");
     ForceCursorShape, "terminal.cursor.force", "Force Cursor Style", Kind::Bool(false);
     MinimizedCorner, "interface.floating_windows.minimized_corner", "Minimized Floating Windows", Kind::Choice(&["top_left", "top_right", "bottom_left", "bottom_right"], "bottom_right");
@@ -70,8 +71,8 @@ settings! {
     KeybindPreset, "shortcuts.keybind_preset", "Keybind Preset", Kind::Choice(&["default", "tmux", "zellij"], "default");
     ServerReleaseChannel, "server.release_channel", "Release Channel", Kind::Choice(&["stable", "preview", "snapshot"], "preview");
     SidebarVisible, "interface.window.sidebar_visible", "Show Sidebar", Kind::Bool(false);
-    SidebarWidth, "interface.window.sidebar_width", "Sidebar Width", Kind::Integer(MIN_SIDEBAR_WIDTH as i64, MAX_SIDEBAR_WIDTH as i64, 172);
-    PluginSidebarWidth, "interface.window.plugin_sidebar_width", "Plugin Sidebar Width", Kind::Integer(MIN_SIDEBAR_WIDTH as i64, MAX_SIDEBAR_WIDTH as i64, 260);
+    SidebarWidth, "interface.window.sidebar_width", "Sidebar Width", Kind::Integer(MIN_SIDEBAR_WIDTH as i64, MAX_SIDEBAR_WIDTH as i64, preferences::DEFAULT_SIDEBAR_WIDTH as i64);
+    PluginSidebarWidth, "interface.window.plugin_sidebar_width", "Plugin Sidebar Width", Kind::Integer(MIN_SIDEBAR_WIDTH as i64, MAX_SIDEBAR_WIDTH as i64, preferences::DEFAULT_PLUGIN_SIDEBAR_WIDTH as i64);
 }
 
 /// The action catalog in registration order.

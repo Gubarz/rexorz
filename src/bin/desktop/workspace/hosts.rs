@@ -504,7 +504,7 @@ pub(crate) fn remove_host(host: SavedHost, window: &mut Window, cx: &mut Context
         let _ = view.update_in(cx, |ui, _, cx| {
             let result = result.and_then(|host| {
                 let prefs = cx.global::<Preferences>();
-                for address in &prefs.remote_hosts {
+                for address in &prefs.history.remote_hosts {
                     if desktop_address(address)
                         .is_ok_and(|address| host.endpoints.contains(&address))
                     {
@@ -521,7 +521,7 @@ pub(crate) fn remove_host(host: SavedHost, window: &mut Window, cx: &mut Context
 }
 
 pub(crate) fn update_saved_hosts(mut saved: Vec<SavedHost>, cx: &mut App) {
-    let order = &cx.global::<Preferences>().host_order;
+    let order = &cx.global::<Preferences>().history.host_order;
     saved.sort_by_key(|host| {
         order
             .iter()

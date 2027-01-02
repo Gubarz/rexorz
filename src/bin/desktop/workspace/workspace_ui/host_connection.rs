@@ -3,7 +3,7 @@ use super::{
     tab_groups,
 };
 use crate::{
-    config::preferences::{KeybindPreset, Preferences},
+    config::preferences::Preferences,
     terminal::terminal_pane::TerminalPane,
     workspace::hosts::{RemoteHost, RemoteHosts},
     workspace::workspace_keys::WorkspaceKeymap,
@@ -17,6 +17,7 @@ use rex_api::{
     workspace::{WorkspaceAction, WorkspaceState, keymap::KeymapLayer},
 };
 use rex_client::remote::hosts::desktop_address;
+use rex_config::preferences::KeybindPreset;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, VecDeque},

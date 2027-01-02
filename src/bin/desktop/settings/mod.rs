@@ -20,15 +20,13 @@ mod skills;
 mod ssh_agent_status;
 pub(crate) mod text_field;
 mod theme_editor;
-use crate::config::fonts;
+use crate::config::{
+    fonts,
+    preferences::{Change, Preferences},
+    theme,
+};
 use crate::settings::text_field::TextField as OptionField;
 use crate::workspace::workspace_ui::WorkspaceUi;
-use crate::{
-    config::preferences::{
-        Appearance, BlinkSpeed, Change, CursorShape, KeybindPreset, Preferences, ToolbarLayout,
-    },
-    config::theme,
-};
 use anyhow::{Context as _, Result};
 use dialog::{Edit, PreferenceDialog};
 use gpui::{
@@ -36,7 +34,11 @@ use gpui::{
     SharedString, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowDecorations,
     WindowOptions, div, prelude::*, px, rgb, size,
 };
-use rex_config::options::{self, MAX_PADDING};
+use rex_config::{
+    options::{self, MAX_PADDING},
+    preferences::{BlinkSpeed, CursorShape, KeybindPreset, ToolbarLayout},
+    theme::Appearance,
+};
 use std::sync::Arc;
 
 const EXTENDED_PALETTE_LABEL: &str = "Use extended theme palette";
@@ -1109,7 +1111,7 @@ impl Settings {
                         .gap(px(7.))
                         .child(preview)
                         .child(label),
-                    prefs.appearance == mode,
+                    prefs.themes.appearance == mode,
                     c,
                     cx,
                     move |view, cx| {
@@ -1203,7 +1205,7 @@ impl Settings {
                             EXTENDED_PALETTE_LABEL,
                             Self::toggle(
                                 EXTENDED_PALETTE_LABEL,
-                                prefs.extended_palette(dark),
+                                prefs.themes.extended_palette(dark),
                                 c,
                                 cx,
                                 move |enabled| Change::ExtendedPalette { dark, enabled },
@@ -1339,7 +1341,7 @@ impl Settings {
     }
 
     fn terminal(&self, prefs: &Preferences, c: Colors, cx: &mut Context<Self>) -> Div {
-        let size = prefs.font_size;
+        let size = prefs.terminal.font_size;
         let font_size_row = self.position_preference_row(
             "Font Size",
             Self::stepper(
@@ -1365,7 +1367,7 @@ impl Settings {
                 "Force cursor style",
                 Self::toggle(
                     "Force cursor style",
-                    prefs.force_cursor_shape,
+                    prefs.terminal.force_cursor_shape,
                     c,
                     cx,
                     Change::ForceCursorShape,
@@ -1373,8 +1375,8 @@ impl Settings {
                 cx,
             ))
             .child(self.preference_row(Edit::BlinkSpeed, prefs, c, cx));
-        if prefs.cursor_blink == BlinkSpeed::Custom {
-            let ms = prefs.cursor_interval_ms;
+        if prefs.terminal.cursor_blink == BlinkSpeed::Custom {
+            let ms = prefs.terminal.cursor_interval_ms;
             let interval = Self::stepper(
                 "Blink Interval",
                 format!("{ms} ms"),
@@ -1400,9 +1402,9 @@ impl Settings {
                     .child(Self::list_group(c).child(choose_font).child(font_size_row)),
             )
             .child(Self::section("Cursor").child(cursor))
-            .when(!prefs.trusted_links.is_empty(), |view| {
+            .when(!prefs.client.trusted_links.is_empty(), |view| {
                 let mut links = Self::list_group(c);
-                for (i, url) in prefs.trusted_links.iter().enumerate() {
+                for (i, url) in prefs.client.trusted_links.iter().enumerate() {
                     let target = url.clone();
                     let remove = list_action_button(format!("forget-link-{i}"), "Remove", c)
                         .on_click(cx.listener(move |settings, _, _, cx| {

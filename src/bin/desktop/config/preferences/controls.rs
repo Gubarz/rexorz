@@ -10,28 +10,28 @@ impl Preferences {
             return self.value(spec.id);
         };
         match field {
-            Field::PaddingX => self.padding_x.into(),
-            Field::PaddingY => self.padding_y.into(),
-            Field::ExtendedLight => self.extended_light_palette.into(),
-            Field::ExtendedDark => self.extended_dark_palette.into(),
-            Field::FocusFollowsMouse => self.focus_follows_mouse.into(),
-            Field::Appearance => json!(self.appearance),
-            Field::ToolbarLayout => json!(self.toolbar_layout),
-            Field::LightTheme => self.theme(false).unwrap_or("merino-light").into(),
-            Field::DarkTheme => self.theme(true).unwrap_or("merino-dark").into(),
-            Field::FontFamily => self.font_family.clone().unwrap_or_default().into(),
-            Field::FontSize => json!(self.font_size),
-            Field::CursorBlink => json!(self.cursor_blink),
-            Field::CursorInterval => self.cursor_interval_ms.into(),
-            Field::CursorShape => json!(self.cursor_shape),
-            Field::ForceCursorShape => self.force_cursor_shape.into(),
-            Field::MinimizedCorner => json!(self.minimized_corner),
-            Field::InactivePaneButtons => self.inactive_pane_buttons.into(),
-            Field::KeybindPreset => json!(self.keybind_preset),
-            Field::ServerReleaseChannel => json!(self.server_release_channel),
-            Field::SidebarVisible => self.sidebar_visible.into(),
-            Field::SidebarWidth => self.sidebar_width.into(),
-            Field::PluginSidebarWidth => self.plugin_sidebar_width.into(),
+            Field::PaddingX => self.window.padding_x.into(),
+            Field::PaddingY => self.window.padding_y.into(),
+            Field::ExtendedLight => self.themes.extended_light_palette.into(),
+            Field::ExtendedDark => self.themes.extended_dark_palette.into(),
+            Field::FocusFollowsMouse => self.window.focus_follows_mouse.into(),
+            Field::Appearance => json!(self.themes.appearance),
+            Field::ToolbarLayout => json!(self.window.toolbar_layout),
+            Field::LightTheme => self.themes.resolved_id(false).into(),
+            Field::DarkTheme => self.themes.resolved_id(true).into(),
+            Field::FontFamily => self.terminal.font_family.clone().unwrap_or_default().into(),
+            Field::FontSize => json!(self.terminal.font_size),
+            Field::CursorBlink => json!(self.terminal.cursor_blink),
+            Field::CursorInterval => self.terminal.cursor_interval_ms.into(),
+            Field::CursorShape => json!(self.terminal.cursor_shape),
+            Field::ForceCursorShape => self.terminal.force_cursor_shape.into(),
+            Field::MinimizedCorner => json!(self.window.minimized_corner),
+            Field::InactivePaneButtons => self.window.inactive_pane_buttons.into(),
+            Field::KeybindPreset => json!(self.client.keybind_preset),
+            Field::ServerReleaseChannel => json!(self.client.server_release_channel),
+            Field::SidebarVisible => self.window.sidebar_visible.into(),
+            Field::SidebarWidth => self.window.sidebar_width.into(),
+            Field::PluginSidebarWidth => self.window.plugin_sidebar_width.into(),
         }
     }
 }
@@ -88,6 +88,7 @@ impl Change {
 mod tests {
     use super::{Change, Preferences, Result, Value, json};
     use rex_config::options::{FIELDS, find};
+    use rex_config::preferences::ToolbarLayout;
 
     #[test]
     fn every_field_round_trips_its_current_value_through_existing_changes() -> Result<()> {
@@ -119,7 +120,7 @@ mod tests {
             .unwrap()
             .clone();
         let prefs = Preferences::decode(&object)?;
-        assert_eq!(prefs.options[id], "unknown legacy data");
+        assert_eq!(prefs.client.options[id], "unknown legacy data");
         assert_eq!(prefs.setting(find(id).unwrap()), 172);
         assert!(Preferences::apply(&mut object, Change::Option(id, json!(321))).is_err());
         Ok(())
@@ -140,7 +141,7 @@ mod tests {
         assert!(Change::from_setting(layout, &json!("sideways"), system).is_err());
         assert!(matches!(
             Change::from_setting(layout, &json!("left"), system)?,
-            Change::ToolbarLayout(super::super::ToolbarLayout::Left)
+            Change::ToolbarLayout(ToolbarLayout::Left)
         ));
         let width = find("client.setting.interface.window.sidebar_width").unwrap();
         assert!(Change::from_setting(width, &json!(127), system).is_err());

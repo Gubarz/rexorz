@@ -72,11 +72,11 @@ impl WorkspaceUi {
         };
         let prefs = cx.global::<Preferences>();
         let (initial, enabled) = match setting {
-            PaddingX => (prefs.padding_x.to_string(), true),
-            PaddingY => (prefs.padding_y.to_string(), true),
-            ExtendedLight => (String::new(), prefs.extended_light_palette),
-            ExtendedDark => (String::new(), prefs.extended_dark_palette),
-            FocusFollowsMouse => (String::new(), prefs.focus_follows_mouse),
+            PaddingX => (prefs.window.padding_x.to_string(), true),
+            PaddingY => (prefs.window.padding_y.to_string(), true),
+            ExtendedLight => (String::new(), prefs.themes.extended_light_palette),
+            ExtendedDark => (String::new(), prefs.themes.extended_dark_palette),
+            FocusFollowsMouse => (String::new(), prefs.window.focus_follows_mouse),
         };
         self.open_sheet(Sheet::InterfaceSetting(setting), initial, window, cx);
         if !enabled

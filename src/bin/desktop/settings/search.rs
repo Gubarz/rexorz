@@ -188,14 +188,14 @@ fn find_settings(
             "resume rules retained dropped flags local overrides",
         );
     }
-    if prefs.cursor_blink == BlinkSpeed::Custom {
+    if prefs.terminal.cursor_blink == BlinkSpeed::Custom {
         add(
             SearchMatch::setting(Page::Terminal, "Blink Interval"),
             "cursor milliseconds",
         );
     }
     if matches!(
-        prefs.toolbar_layout,
+        prefs.window.toolbar_layout,
         ToolbarLayout::Left | ToolbarLayout::Right
     ) {
         add(

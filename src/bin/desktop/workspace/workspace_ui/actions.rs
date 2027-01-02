@@ -941,7 +941,7 @@ impl WorkspaceUi {
             }
             "client.tab_style.toggle" => {
                 let vertical = matches!(
-                    cx.global::<Preferences>().toolbar_layout,
+                    cx.global::<Preferences>().window.toolbar_layout,
                     ToolbarLayout::Left | ToolbarLayout::Right
                 );
                 let layout = if vertical {

@@ -1,6 +1,7 @@
 use crate::config::preferences::Preferences;
-use gpui::{App, Window};
+use gpui::{App, Window, WindowAppearance};
 use rex_api::connection::{TerminalTheme, ThemeScheme};
+use rex_config::theme::{Appearance, default_id};
 use serde::{Deserialize, Serialize};
 pub(crate) mod appearance;
 pub(crate) mod import;
@@ -96,17 +97,24 @@ pub(crate) fn available() -> Vec<std::sync::Arc<Theme>> {
     import::available()
 }
 
+pub(crate) fn system_dark(window: WindowAppearance) -> bool {
+    matches!(
+        window,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
 pub(crate) fn current(window: &Window, cx: &App) -> std::sync::Arc<Theme> {
     let prefs = cx.global::<Preferences>();
     let appearance = if prefs.flag(rex_config::options::appearance::SYSTEM_INACTIVE)
         && !window.is_window_active()
     {
-        crate::config::preferences::Appearance::System
+        Appearance::System
     } else {
-        prefs.appearance
+        prefs.themes.appearance
     };
-    let dark = appearance.is_dark(window.appearance());
-    import::selected(prefs.theme(dark), dark)
+    let dark = appearance.is_dark(system_dark(window.appearance()));
+    import::selected(prefs.themes.theme(dark), dark)
 }
 
 impl Theme {
@@ -135,16 +143,16 @@ impl Theme {
     }
 
     fn fallback(dark: bool) -> Self {
-        let (id, name, background, foreground) = if dark {
-            ("merino-dark", "Merino Dark", 0x202124, 0xe8eaed)
+        let (name, background, foreground) = if dark {
+            ("Merino Dark", 0x202124, 0xe8eaed)
         } else {
-            ("merino-light", "Merino Light", 0xf5f5f5, 0x202124)
+            ("Merino Light", 0xf5f5f5, 0x202124)
         };
         let palette = ghostty_vt::style::Palette::default()
             .0
             .map(|rgb| u32::from_be_bytes([0, rgb.r, rgb.g, rgb.b]));
         Self {
-            id: id.into(),
+            id: default_id(dark).into(),
             name: name.into(),
             dark,
             background,

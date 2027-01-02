@@ -112,7 +112,7 @@ fn override_layer(cx: &App) -> Option<&KeymapLayer> {
 }
 
 pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> Vec<ShortcutAction> {
-    let keymap = KeymapSnapshot::current(owner, prefs.keybind_preset, cx);
+    let keymap = KeymapSnapshot::current(owner, prefs.client.keybind_preset, cx);
     let declarations = bindings::action_declarations(&keymap);
     let mut rows = BTreeMap::new();
     for (id, action) in &declarations {
@@ -240,7 +240,7 @@ impl Record {
         prefs: &Preferences,
         cx: &App,
     ) -> Option<String> {
-        let keymap = KeymapSnapshot::current(owner, prefs.keybind_preset, cx);
+        let keymap = KeymapSnapshot::current(owner, prefs.client.keybind_preset, cx);
         if let Some(original) = &self.action.copy {
             let conflict = bindings::copy_conflicts(original, &self.keys, &keymap, cx)
                 .into_iter()
@@ -449,7 +449,7 @@ impl Settings {
     fn copy_shortcut_config_path(&mut self, cx: &mut Context<Self>) {
         let keymap = KeymapSnapshot::current(
             self.server.target.source,
-            cx.global::<Preferences>().keybind_preset,
+            cx.global::<Preferences>().client.keybind_preset,
             cx,
         );
         self.error = match keymap
@@ -695,7 +695,7 @@ impl Settings {
     ) -> bool {
         let keymap = KeymapSnapshot::current(
             self.server.target.source,
-            cx.global::<Preferences>().keybind_preset,
+            cx.global::<Preferences>().client.keybind_preset,
             cx,
         );
         match bindings::prepare_edit(

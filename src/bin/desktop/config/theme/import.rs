@@ -134,7 +134,7 @@ pub(crate) fn selected(id: Option<&str>, dark: bool) -> Arc<Theme> {
             return theme.clone();
         }
     }
-    let fallback = if dark { "merino-dark" } else { "merino-light" };
+    let fallback = rex_config::theme::default_id(dark);
     bundled.get(fallback).map_or_else(
         || Arc::new(Theme::fallback(dark)),
         |theme| Arc::clone(theme),

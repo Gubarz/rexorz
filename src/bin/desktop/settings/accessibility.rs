@@ -417,7 +417,7 @@ impl Settings {
                                 nodes.extend(TOOLBAR_LAYOUTS.map(|(label, layout)| {
                                     let mut node = Node::new(Role::RadioButton);
                                     node.set_label(label);
-                                    node.set_toggled(if prefs.toolbar_layout == layout {
+                                    node.set_toggled(if prefs.window.toolbar_layout == layout {
                                         Toggled::True
                                     } else {
                                         Toggled::False
@@ -443,7 +443,9 @@ impl Settings {
                         cx,
                     ));
                 }
-                for (label, control) in self.server_version_controls(prefs.server_release_channel) {
+                for (label, control) in
+                    self.server_version_controls(prefs.client.server_release_channel)
+                {
                     let mut button = Node::new(Role::Button);
                     button.set_label(&label);
                     button.add_action(Action::Click);
