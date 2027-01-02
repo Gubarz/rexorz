@@ -28,14 +28,15 @@ mod ports;
 mod project_actions;
 mod projects;
 use projects::{ProjectDialog, ProjectList};
+mod send_key;
 mod session_menu;
+pub(super) use send_key::SendKey;
 mod targets;
 pub(super) use ports::PortDialog;
 pub(super) use targets::TargetDialog;
 mod setup;
 mod shortcuts;
 use shortcuts::ShortcutDialog;
-#[derive(PartialEq)]
 pub(super) enum Sheet {
     Browser(Box<super::file_actions::Browser>),
     BrowserAddress,
@@ -69,15 +70,27 @@ pub(super) enum Sheet {
     RenameSession,
     RenameTab,
     Placement(Placement),
-    ConfirmClose,
+    ConfirmClose(Box<super::layout_actions::CloseConfirmation>),
     RenamePane,
     Find,
     CopyCharacter,
     CopySearch,
-    SendKey,
+    SendKey(SendKey),
 }
 
 impl Sheet {
+    pub(super) fn toggles(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::RenamePane, Self::RenamePane)
+            | (Self::RenameTab, Self::RenameTab)
+            | (Self::RenameSession, Self::RenameSession) => true,
+            (Self::Sessions(a), Self::Sessions(b)) => a == b,
+            (Self::Targets(a), Self::Targets(b)) => a == b,
+            (Self::Commands(a), Self::Commands(b)) => a == b,
+            _ => false,
+        }
+    }
+
     pub(super) fn list_mode(&self) -> Option<&'static str> {
         match self {
             Sheet::Commands(_) => Some("palette"),
@@ -92,7 +105,6 @@ impl Sheet {
 pub(super) struct Picker {
     pub(super) id: uuid::Uuid,
     origin: gpui::WindowId,
-    pub(super) confirmation: Option<super::layout_actions::CloseConfirmation>,
     pub(super) kind: Sheet,
     pub(super) field: field::Field,
     pub(super) chosen: usize,
@@ -100,7 +112,6 @@ pub(super) struct Picker {
     target_session: Option<String>,
     target_id: Option<String>,
     pub(super) key_error: Option<String>,
-    pending_key: Option<gpui::Task<()>>,
 }
 
 fn filtered<T>(query: &str, mut rows: Vec<(String, T)>) -> Vec<(String, T)> {
@@ -204,7 +215,7 @@ impl WorkspaceUi {
             }
             kind => kind,
         };
-        if self.prompt.is_some() && kind != Sheet::Prompt {
+        if self.prompt.is_some() && !matches!(kind, Sheet::Prompt) {
             return;
         }
         self.connection.session.keys.reset();
@@ -212,7 +223,10 @@ impl WorkspaceUi {
             Sheet::Host(dialog) => dialog.initial(),
             _ => initial,
         };
-        let target_session = if matches!(kind, Sheet::Placement(_) | Sheet::Targets(_)) {
+        let target_session = if matches!(
+            kind,
+            Sheet::Placement(_) | Sheet::Targets(_) | Sheet::SendKey(_) | Sheet::ConfirmClose(_)
+        ) {
             None
         } else {
             self.connection
@@ -226,22 +240,19 @@ impl WorkspaceUi {
             Sheet::BrowserAddress
             | Sheet::BlockOptions { .. }
             | Sheet::Find
-            | Sheet::RenamePane
-            | Sheet::SendKey => self.active_id().map(str::to_owned),
+            | Sheet::RenamePane => self.active_id().map(str::to_owned),
             Sheet::RenameTab => self.tab().map(|t| t.window_id.clone()),
             _ => None,
         };
         let picker = self.picker.insert(Picker {
             id: uuid::Uuid::new_v4(),
             origin: window.window_handle().window_id(),
-            confirmation: None,
             target_id,
             target_session,
             field: field::Field::new(initial),
             chosen: 0,
             scroll: ScrollHandle::new(),
             key_error: None,
-            pending_key: None,
             kind,
         });
         if picker.kind.projects().is_some() && !self.connection.identity.read_only {
@@ -264,12 +275,15 @@ impl WorkspaceUi {
             && self
                 .picker
                 .as_ref()
-                .is_some_and(|p| p.kind == Sheet::Prompt)
+                .is_some_and(|p| matches!(p.kind, Sheet::Prompt))
         {
             self.script_prompt_action(script_prompt::Action::Cancel, cx);
             return;
         }
-        if self.picker.as_ref().is_some_and(|p| p.kind == Sheet::Find)
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| matches!(p.kind, Sheet::Find))
             && let Some(pane) = self
                 .picker
                 .as_ref()
@@ -318,7 +332,10 @@ impl WorkspaceUi {
                 self.tab(),
                 self.active_id(),
             ),
-            Sheet::Find | Sheet::SendKey => p.target_id.as_deref() != self.active_id(),
+            Sheet::Find => p.target_id.as_deref() != self.active_id(),
+            Sheet::SendKey(ref dialog) => {
+                dialog.target(self.active_id(), &self.connection).is_none()
+            }
             Sheet::RenameSession => p.target_session.as_ref().is_none_or(|id| {
                 self.connection
                     .session
@@ -548,44 +565,21 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            Sheet::SendKey => {
-                if picker.pending_key.is_some() {
-                    return;
-                }
-                let pane = picker
-                    .target_id
-                    .as_deref()
-                    .filter(|id| Some(*id) == self.active_id())
-                    .and_then(|id| self.connection.pane_registry.terminals.get(id));
-                let Some(pane) = pane else {
+            Sheet::SendKey(ref dialog) => {
+                let Some(pane) = dialog.target(self.active_id(), &self.connection) else {
                     self.close_sheet(window, cx);
                     return;
                 };
-                match pane.update(cx, |pane, cx| pane.send_chord(&new_label, cx)) {
-                    Ok(accepted) => {
-                        let task = cx.spawn_in(window, async move |view, cx| {
-                            let result = accepted.await;
-                            let _ = view.update_in(cx, |ui, window, cx| match result {
-                                Ok(()) => ui.close_sheet(window, cx),
-                                Err(error) => {
-                                    if let Some(p) = &mut ui.picker {
-                                        p.key_error = Some(error.to_string());
-                                        p.pending_key = None;
-                                    }
-                                    cx.notify();
-                                }
-                            });
-                        });
-                        if let Some(picker) = &mut self.picker {
-                            picker.pending_key = Some(task);
-                        }
-                    }
-                    Err(error) => {
-                        if let Some(picker) = &mut self.picker {
-                            picker.key_error = Some(error.to_string());
-                        }
-                        cx.notify();
-                    }
+                if let Some(Picker {
+                    id,
+                    kind: Sheet::SendKey(dialog),
+                    key_error,
+                    ..
+                }) = &mut self.picker
+                    && let Err(error) = dialog.submit(*id, pane, &new_label, window, cx)
+                {
+                    *key_error = Some(error.to_string());
+                    cx.notify();
                 }
                 return;
             }
@@ -940,7 +934,7 @@ impl WorkspaceUi {
         if let Some(picker) = self
             .picker
             .as_mut()
-            .filter(|p| p.kind == Sheet::ConfirmClose)
+            .filter(|p| matches!(p.kind, Sheet::ConfirmClose(_)))
         {
             use crate::settings::confirmation;
             match confirmation::key(&event.keystroke, &mut picker.chosen, 3, Some(0)) {
@@ -954,7 +948,7 @@ impl WorkspaceUi {
         if self
             .picker
             .as_ref()
-            .is_some_and(|p| p.kind == Sheet::Prompt)
+            .is_some_and(|p| matches!(p.kind, Sheet::Prompt))
             && self.script_prompt_key(event, cx)
         {
             cx.stop_propagation();
@@ -963,7 +957,7 @@ impl WorkspaceUi {
         if self
             .picker
             .as_ref()
-            .is_some_and(|p| p.kind == Sheet::Find && !p.field.is_composing())
+            .is_some_and(|p| matches!(p.kind, Sheet::Find) && !p.field.is_composing())
         {
             let shortcut = self.connection.session.keys.resolve(
                 event,
@@ -1061,7 +1055,7 @@ impl WorkspaceUi {
                 Self::filter_navigation(picker, filter.next(mods.shift));
                 cx.notify();
             }
-            "enter" if picker.kind == Sheet::Find => {
+            "enter" if matches!(picker.kind, Sheet::Find) => {
                 if let Some(pane) = self
                     .connection
                     .session
@@ -1105,7 +1099,7 @@ impl WorkspaceUi {
             palette.scroll.reset(0);
         }
         picker.scroll.scroll_to_item(0);
-        if picker.kind == Sheet::Find
+        if matches!(picker.kind, Sheet::Find)
             && let Some(pane) = self
                 .connection
                 .session
@@ -1125,7 +1119,10 @@ impl WorkspaceUi {
         if let Sheet::Ports(PortDialog::Listening(ports)) = &mut picker.kind {
             ports.reset_listening_port_selection(picker.field.text(), &self.connection);
         }
-        if committed && picker.kind == Sheet::CopyCharacter && !picker.field.text().is_empty() {
+        if committed
+            && matches!(picker.kind, Sheet::CopyCharacter)
+            && !picker.field.text().is_empty()
+        {
             let value = picker.field.text().to_owned();
             self.copy_query(value, window, cx);
         }
@@ -1142,7 +1139,7 @@ impl WorkspaceUi {
         let query = gpui::SharedString::from(picker.field.text().to_owned());
         let rows = filtered(&query, source(self, &query, cx));
         let mut list = choice_list(&picker.scroll);
-        if rows.is_empty() && picker.kind != Sheet::Scratchpads {
+        if rows.is_empty() && !matches!(picker.kind, Sheet::Scratchpads) {
             return list.child(div().p_2().text_color(rgb(c.muted)).child("No matches"));
         }
         let id = picker.id;
@@ -1193,7 +1190,7 @@ impl WorkspaceUi {
         };
         match &picker.kind {
             Sheet::Prompt => return self.script_prompt_view(c, cx),
-            Sheet::ConfirmClose => return self.close_confirmation_view(window, cx),
+            Sheet::ConfirmClose(dialog) => return dialog.view(picker.chosen, window, cx),
             kind if matches!(kind, Sheet::Commands(_)) || palette::is_navigation(kind) => {
                 return self.palette_view(picker, c, cx);
             }
@@ -1222,12 +1219,12 @@ impl WorkspaceUi {
             Sheet::Find => "Find in Terminal…",
             Sheet::CopyCharacter => "Find character…",
             Sheet::CopySearch => "Search scrollback…",
-            Sheet::SendKey => "Key to send, e.g. ctrl+l",
+            Sheet::SendKey(_) => "Key to send, e.g. ctrl+l",
             Sheet::ActivityStatus(id) => {
                 options::find_generic(id).map_or("Activity", |spec| spec.title)
             }
             Sheet::Prompt
-            | Sheet::ConfirmClose
+            | Sheet::ConfirmClose(_)
             | Sheet::Commands(_)
             | Sheet::Sessions(_)
             | Sheet::SessionMenu { .. }
@@ -1307,7 +1304,7 @@ impl WorkspaceUi {
             Sheet::CopyCharacter | Sheet::CopySearch => Some("Find"),
             Sheet::Projects(dialog) => (!dialog.is_list()).then_some("Save"),
             Sheet::Option { spec, .. } if spec.field.is_some() => Some("Set"),
-            Sheet::SendKey => Some("Send"),
+            Sheet::SendKey(_) => Some("Send"),
             _ => Some("Rename"),
         };
         if let Some(rows) = file_rows {
@@ -1381,7 +1378,7 @@ impl WorkspaceUi {
             menu = menu.child(
                 self.value_list(picker, c, cx, move |ui, _, cx| ui.history_rows(forward, cx)),
             );
-        } else if picker.kind == Sheet::Scratchpads {
+        } else if matches!(picker.kind, Sheet::Scratchpads) {
             menu = menu
                 .child(self.value_list(picker, c, cx, |ui, query, _| ui.scratchpad_rows(query)));
         } else if let Sheet::Themes(dark) = picker.kind {
@@ -1396,7 +1393,7 @@ impl WorkspaceUi {
             menu = menu.child(self.value_list(picker, c, cx, move |_, _, cx| {
                 option_choices(spec, title, cx.global::<Preferences>())
             }));
-        } else if picker.kind == Sheet::Find {
+        } else if matches!(picker.kind, Sheet::Find) {
             let count = self
                 .connection
                 .session
@@ -1474,7 +1471,20 @@ fn choice_row(i: usize, selected: bool, c: Chrome) -> gpui::Stateful<gpui::Div> 
 
 #[cfg(test)]
 mod selection_tests {
-    use super::{Preferences, activity_rows, filtered, options, row_is_current};
+    use super::{
+        CommandPalette, HostId, Preferences, Sheet, activity_rows, filtered, options,
+        row_is_current,
+    };
+
+    #[test]
+    fn only_matching_actions_toggle_an_open_dialog() {
+        let palette = |id| Sheet::Commands(Box::new(CommandPalette::new(HostId(id))));
+        assert!(palette(1).toggles(&palette(1)));
+        assert!(!palette(1).toggles(&palette(2)));
+        assert!(Sheet::RenameTab.toggles(&Sheet::RenameTab));
+        assert!(!Sheet::RenameTab.toggles(&Sheet::RenamePane));
+        assert!(!Sheet::Prompt.toggles(&Sheet::Prompt));
+    }
 
     #[test]
     fn unfiltered_activity_clicks_refuse_reversed_toggles() {

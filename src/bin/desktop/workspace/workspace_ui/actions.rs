@@ -608,7 +608,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picker.as_ref().is_some_and(|p| p.kind == sheet) {
+        if self.picker.as_ref().is_some_and(|p| p.kind.toggles(&sheet)) {
             self.close_sheet(window, cx);
         } else if self.can_open_action_sheet(caller) {
             self.open_sheet(sheet, text, window, cx);
@@ -657,7 +657,12 @@ impl WorkspaceUi {
             TerminalCommand::CopyMode(action) => self.copy_command(action, caller, window, cx),
             TerminalCommand::Paste => pane.update(cx, |pane, cx| pane.paste_clipboard(window, cx)),
             TerminalCommand::PromptForKey if origin == ActionOrigin::Palette => {
-                self.open_sheet(Sheet::SendKey, String::new(), window, cx);
+                self.open_sheet(
+                    Sheet::SendKey(picker::SendKey::new(pane.entity_id())),
+                    String::new(),
+                    window,
+                    cx,
+                );
             }
             TerminalCommand::PromptForKey | TerminalCommand::MissingKey => {
                 self.reject_send_key("Expected a key chord".into(), caller.take_reply(), cx)

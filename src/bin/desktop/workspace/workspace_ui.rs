@@ -622,7 +622,10 @@ impl WorkspaceUi {
                         || next != header_color
                         || next_progress != progress
                         || (ui.connection.session.focused.as_ref() == Some(&observed_id)
-                            && ui.picker.as_ref().is_some_and(|p| p.kind == Sheet::Find))
+                            && ui
+                                .picker
+                                .as_ref()
+                                .is_some_and(|p| matches!(p.kind, Sheet::Find)))
                     {
                         header_color = next;
                         progress = next_progress;

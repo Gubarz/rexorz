@@ -1,7 +1,7 @@
-use super::picker::{Placement, pane_move_targets};
+use super::picker::{Picker, Placement, pane_move_targets};
 use super::{Caller, HostId, PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi, cycle};
 use crate::config::preferences::{Change, Preferences};
-use gpui::{Context, IntoElement, ParentElement, Window, div};
+use gpui::{Context, IntoElement, ParentElement, Window};
 use rex_api::workspace::{LayoutAction, TabOperation, TabPosition, WorkspaceAction};
 use rex_commands::layout::{LayoutCommand, MoveDirection, TabSource, TransferTarget};
 use serde_json::json;
@@ -14,6 +14,34 @@ pub(super) struct CloseConfirmation {
     prompt: Prompt,
     action: WorkspaceAction,
     origin: CloseOrigin,
+}
+
+impl CloseConfirmation {
+    pub(super) fn view(
+        &self,
+        chosen: usize,
+        window: &Window,
+        cx: &mut Context<WorkspaceUi>,
+    ) -> gpui::AnyElement {
+        use crate::settings::{confirmation::Confirmation, modal_backdrop};
+
+        let panel = Confirmation {
+            question: self.prompt.question,
+            detail: self.prompt.detail.clone().into(),
+            preview: None,
+            buttons: self.prompt.buttons(),
+            chosen,
+            opt_out: self.prompt.opt_out,
+        };
+        modal_backdrop("close-confirmation-backdrop", WorkspaceUi::close_sheet, cx)
+            .child(panel.panel(
+                window,
+                cx,
+                WorkspaceUi::toggle_close_opt_out,
+                WorkspaceUi::answer_bulk_close,
+            ))
+            .into_any_element()
+    }
 }
 
 // Keep the receipt with the original worker even if the user switches hosts.
@@ -126,56 +154,37 @@ impl WorkspaceUi {
                 if !cx.global::<Preferences>().flag(confirmation.prompt.setting) {
                     return self.execute_close(confirmation, cx);
                 }
-                self.open_sheet(Sheet::ConfirmClose, String::new(), window, cx);
-                if let Some(picker) = self
-                    .picker
-                    .as_mut()
-                    .filter(|p| p.kind == Sheet::ConfirmClose)
-                {
-                    picker.confirmation = Some(confirmation);
-                }
+                self.open_sheet(
+                    Sheet::ConfirmClose(Box::new(confirmation)),
+                    String::new(),
+                    window,
+                    cx,
+                );
             }
         }
     }
 
     pub(super) fn toggle_close_opt_out(&mut self, cx: &mut Context<Self>) {
-        if let Some(confirm) = self.picker.as_mut().and_then(|p| p.confirmation.as_mut()) {
+        if let Some(Picker {
+            kind: Sheet::ConfirmClose(confirm),
+            ..
+        }) = &mut self.picker
+        {
             confirm.prompt.opt_out = !confirm.prompt.opt_out;
             cx.notify();
         }
     }
 
     pub(super) fn close_confirmation(&self) -> Option<(&Prompt, usize)> {
-        let picker = self.picker.as_ref()?;
-        Some((&picker.confirmation.as_ref()?.prompt, picker.chosen))
-    }
-
-    pub(super) fn close_confirmation_view(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        use crate::settings::{confirmation::Confirmation, modal_backdrop};
-
-        let Some((confirm, chosen)) = self.close_confirmation() else {
-            return div().into_any_element();
-        };
-        let panel = Confirmation {
-            question: confirm.question,
-            detail: confirm.detail.clone().into(),
-            preview: None,
-            buttons: confirm.buttons(),
+        let Picker {
+            kind: Sheet::ConfirmClose(confirm),
             chosen,
-            opt_out: confirm.opt_out,
+            ..
+        } = self.picker.as_ref()?
+        else {
+            return None;
         };
-        modal_backdrop("close-confirmation-backdrop", Self::close_sheet, cx)
-            .child(panel.panel(
-                window,
-                cx,
-                Self::toggle_close_opt_out,
-                Self::answer_bulk_close,
-            ))
-            .into_any_element()
+        Some((&confirm.prompt, *chosen))
     }
 
     pub(super) fn answer_bulk_close(
@@ -184,15 +193,21 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let confirmation = self.picker.as_mut().and_then(|p| p.confirmation.take());
+        let Some(Picker {
+            kind: Sheet::ConfirmClose(confirmation),
+            ..
+        }) = self
+            .picker
+            .take_if(|p| matches!(p.kind, Sheet::ConfirmClose(_)))
+        else {
+            return;
+        };
         self.close_sheet(window, cx);
-        if let Some(confirmation) = confirmation
-            && approved
-        {
+        if approved {
             if let Some(setting) = confirmation.prompt.disable_on_accept() {
                 self.save_preference(Change::Option(setting, json!(false)), None, cx);
             }
-            self.execute_close(confirmation, cx);
+            self.execute_close(*confirmation, cx);
         }
     }
 

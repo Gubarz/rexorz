@@ -251,7 +251,7 @@ impl WorkspaceUi {
         if self
             .picker
             .as_ref()
-            .is_some_and(|picker| picker.kind == Sheet::Prompt)
+            .is_some_and(|picker| matches!(picker.kind, Sheet::Prompt))
         {
             self.connection.prompts.suspended = self.prompt.take().zip(self.picker.take());
         } else {
