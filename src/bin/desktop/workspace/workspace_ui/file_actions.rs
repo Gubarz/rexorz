@@ -1,14 +1,16 @@
 //! Browse the terminal's filesystem and upload desktop files to its host.
+mod browser;
 mod composer;
-use super::{Caller, HostId, PerformReply, Sheet, WorkspaceUi, picker::Choice};
+use super::{Caller, HostId, PerformReply, Picker, Sheet, WorkspaceUi};
 use crate::config::preferences::{Change, Preferences};
 use crate::workspace::selection;
 use anyhow::{Context as _, Result, ensure};
+use browser::{Listing, Row, Selection};
 use gpui::{AppContext, Context, Window};
 use rex_api::files;
 use rex_commands::files::{FileCommand, FileOperation};
 use rex_config::options::desktop::RECENTS;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     future::Future,
@@ -132,6 +134,12 @@ pub(super) struct Download {
     _refresh: gpui::Task<()>,
 }
 
+impl PartialEq for Download {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
 impl Download {
     pub(super) fn description(&self) -> String {
         let progress = *self.progress.borrow();
@@ -146,60 +154,34 @@ impl Download {
     }
 }
 
-fn completion_suffix<'a>(query: &str, title: &'a str, path: &str) -> Option<&'a str> {
-    if query.is_empty() || Path::new(path).file_name()? != title.trim_end_matches('/') {
-        return None;
-    }
-    title
-        .strip_prefix(query)
-        .filter(|suffix| !suffix.is_empty())
-}
-
-#[test]
-fn path_completion_only_suggests_the_remaining_entry_name() {
-    let name = "test space 界日.txt";
-    let path = "/tmp/test space 界日.txt";
-    assert_eq!(
-        completion_suffix("test space 界", name, path),
-        Some("日.txt")
-    );
-    assert_eq!(
-        completion_suffix("test ", name, path),
-        Some("space 界日.txt")
-    );
-    assert_eq!(
-        completion_suffix("dir", "directory/", "/tmp/directory"),
-        Some("ectory/")
-    );
-    for query in ["", "space", name] {
-        assert_eq!(completion_suffix(query, name, path), None);
-    }
-    assert_eq!(completion_suffix("Ins", "Insert /tmp", "/tmp"), None);
-}
-
 pub(super) struct Browser {
     target: Target,
-    operation: FileOperation,
-    directory: Option<files::Directory>,
-    current: String,
-    generation: u64,
     pending: Completion,
-    loading: bool,
+    pub(super) listing: Listing,
 }
-impl Browser {
-    fn chooser_label(&self) -> &'static str {
-        match self.operation {
-            FileOperation::InsertPath => "Insert",
-            FileOperation::ChangeDirectory => "Go to",
-            FileOperation::Download => "Download",
-        }
-    }
 
-    pub(super) fn path_completion(&self, query: &str, row: &Choice) -> Option<String> {
-        if self.operation != FileOperation::InsertPath || self.loading {
-            return None;
-        }
-        completion_suffix(query, &row.title, row.args.get("path")?.as_str()?).map(str::to_owned)
+impl PartialEq for Browser {
+    fn eq(&self, other: &Self) -> bool {
+        self.target.origin == other.target.origin
+            && self.target.block == other.target.block
+            && self.target.session == other.target.session
+            && self.listing.operation == other.listing.operation
+    }
+}
+
+impl Browser {
+    pub(super) fn rows(&self, query: &str, prefs: &Preferences) -> Vec<Row> {
+        let recent = if prefs.flag(RECENTS) {
+            prefs
+                .history
+                .recent_paths
+                .get(&self.target.host)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        } else {
+            &[]
+        };
+        self.listing.rows(query, recent)
     }
 
     pub(super) fn block(&self) -> &str {
@@ -209,7 +191,7 @@ impl Browser {
         &self.target.session
     }
     pub(super) fn title(&self) -> &str {
-        match self.operation {
+        match self.listing.operation {
             FileOperation::ChangeDirectory => "Go to Directory…",
             FileOperation::InsertPath => "Insert Path…",
             FileOperation::Download => "Choose a file on the terminal’s host",
@@ -309,24 +291,13 @@ impl WorkspaceUi {
                     })
                     .and_then(|(b, _)| self.connection.session.state.as_ref()?.pane_cwd(b))
                     .map(str::to_string);
-                self.open_sheet(Sheet::Browser, String::new(), window, cx);
-                if let Some(p) = self.picker.as_mut().filter(|p| p.kind == Sheet::Browser) {
-                    p.browser = Some(Browser {
-                        target,
-                        operation,
-                        current: String::new(),
-                        directory: None,
-                        generation: 0,
-                        pending,
-                        loading: true,
-                    });
-                    self.load_directory(
-                        cwd.unwrap_or_else(|| ".".into()),
-                        String::new(),
-                        window,
-                        cx,
-                    );
-                }
+                let browser = Browser {
+                    target,
+                    pending,
+                    listing: Listing::new(operation),
+                };
+                self.open_sheet(Sheet::Browser(Box::new(browser)), String::new(), window, cx);
+                self.load_directory(cwd.unwrap_or_else(|| ".".into()), String::new(), window, cx);
             }
             FileCommand::Upload {
                 photos,
@@ -584,14 +555,6 @@ impl WorkspaceUi {
             .into_owned();
         let (cancel, cancelled) = oneshot::channel();
         let (update, progress) = watch::channel(files::DownloadProgress::default());
-        let previous_picker = self.picker.as_ref().map(|picker| picker.id);
-        self.open_sheet(Sheet::DownloadProgress, String::new(), window, cx);
-        let Some(picker) = self.picker.as_mut().filter(|picker| {
-            picker.kind == Sheet::DownloadProgress && Some(picker.id) != previous_picker
-        }) else {
-            return;
-        };
-        self.downloads.start_transfer(id);
         let refresh = cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor()
@@ -602,13 +565,19 @@ impl WorkspaceUi {
                 }
             }
         });
-        picker.download = Some(Download {
+        let download = Download {
             id,
             name,
             progress,
             _cancel: cancel,
             _refresh: refresh,
-        });
+        };
+        self.open_sheet(Sheet::DownloadProgress(download), String::new(), window, cx);
+        if !matches!(&self.picker, Some(Picker { kind: Sheet::DownloadProgress(download), .. }) if download.id == id)
+        {
+            return;
+        }
+        self.downloads.start_transfer(id);
         let saved = destination.display().to_string();
         let task = cx.background_spawn(async move {
             let runtime = crate::platform::runtime::shared()?;
@@ -650,11 +619,13 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let picker = self
-            .picker
-            .as_ref()
-            .and_then(|picker| picker.download.as_ref())
-            .map(|download| download.id);
+        let picker = match &self.picker {
+            Some(Picker {
+                kind: Sheet::DownloadProgress(download),
+                ..
+            }) => Some(download.id),
+            _ => None,
+        };
         let Some(presentation) = self
             .downloads
             .finish(id, self.connection.identity.id, picker)
@@ -681,24 +652,22 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(p) = self.picker.as_mut() else {
+        let Some(Picker {
+            kind: Sheet::Browser(browser),
+            field,
+            chosen,
+            key_error,
+            ..
+        }) = &mut self.picker
+        else {
             return;
         };
-        let Some(b) = p.browser.as_mut() else { return };
-        b.generation += 1;
-        b.current = path.clone();
-        b.loading = true;
-        b.directory = None;
-        p.field.set_text(prefix.clone());
-        p.chosen = 0;
-        p.key_error = None;
-        let (target, generation, files_allowed) = (
-            b.target.clone(),
-            b.generation,
-            b.operation != FileOperation::ChangeDirectory,
-        );
-        let block = target.block.clone();
-        let requested_path = path.clone();
+        let request = browser.listing.begin(&path);
+        field.set_text(prefix.clone());
+        *chosen = 0;
+        *key_error = None;
+        let target = browser.target.clone();
+        let files_allowed = browser.listing.operation != FileOperation::ChangeDirectory;
         let task = cx.background_spawn(async move {
             run_file_task(files::list(
                 &target.socket,
@@ -712,20 +681,14 @@ impl WorkspaceUi {
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |ui, _, cx| {
-                if let Some(p) = ui.picker.as_mut()
-                    && let Some(b) = p.browser.as_mut()
-                    && b.target.block == block
-                    && b.generation == generation
-                    && b.current == requested_path
+                if let Some(Picker {
+                    kind: Sheet::Browser(browser),
+                    key_error,
+                    ..
+                }) = &mut ui.picker
+                    && let Some(outcome) = browser.listing.finish(request, result)
                 {
-                    b.loading = false;
-                    match result {
-                        Ok(d) => {
-                            b.current = d.path.clone();
-                            b.directory = Some(d);
-                        }
-                        Err(e) => p.key_error = Some(format!("{e:#}")),
-                    }
+                    *key_error = outcome.err().map(|e| format!("{e:#}"));
                     cx.notify();
                 }
             });
@@ -734,111 +697,35 @@ impl WorkspaceUi {
         cx.notify();
     }
 
-    pub(super) fn file_rows(&self, cx: &gpui::App) -> Vec<Choice> {
-        let Some(p) = &self.picker else { return vec![] };
-        let Some(b) = &p.browser else { return vec![] };
-        let query = p.field.text();
-        let row = |title: String, action: &str, path: &str| Choice {
-            title,
-            action: action.into(),
-            args: json!({"path":path}),
-        };
-        let mut rows = Vec::new();
-        let prefs = cx.global::<Preferences>();
-        if b.operation == FileOperation::InsertPath
-            && prefs.flag(RECENTS)
-            && let Some(recent) = prefs.history.recent_paths.get(&b.target.host)
-        {
-            for path in recent {
-                rows.push(row(format!("Recent · {path}"), "choose", path));
-            }
-        }
-        if let Some(d) = &b.directory {
-            if b.operation != FileOperation::Download {
-                rows.push(row(
-                    format!("{} {}", b.chooser_label(), d.path),
-                    "choose",
-                    &d.path,
-                ));
-            }
-            if let Some(parent) = Path::new(&d.path).parent().and_then(Path::to_str) {
-                rows.push(row(format!("↑  {parent}"), "browse", parent));
-            }
-            if d.home != d.path {
-                rows.push(row(format!("Home · {}", d.home), "browse", &d.home));
-            }
-            for e in &d.entries {
-                rows.push(row(
-                    if e.directory {
-                        format!("{}/", e.name)
-                    } else {
-                        e.name.clone()
-                    },
-                    if e.directory { "browse" } else { "choose" },
-                    &e.path,
-                ));
-            }
-            if d.truncated && !query.is_empty() {
-                rows.push(row(
-                    format!("Search this folder for {query}"),
-                    "search",
-                    &d.path,
-                ));
-            }
-        }
-        if !b.loading && !query.is_empty() && (query.contains('/') || query == "~") {
-            rows.push(row(format!("Browse {query}"), "browse", query));
-            rows.push(row(
-                format!("{} {query}", b.chooser_label()),
-                "choose",
-                query,
-            ));
-        }
-        rows
-    }
-
     pub(super) fn choose_file_row(
         &mut self,
-        row: &Choice,
+        selection: Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(p) = self.picker.as_mut() else {
-            return;
-        };
-        let Some(b) = p.browser.as_mut() else { return };
-        let Some(raw) = row.args["path"].as_str() else {
-            return;
-        };
-        let path = if !raw.starts_with(['/', '~']) {
-            Path::new(&b.current)
-                .join(raw)
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            raw.to_string()
-        };
-        match row.action.as_str() {
-            "browse" => self.load_directory(path, String::new(), window, cx),
-            "search" => {
-                let query = p.field.text().to_owned();
-                self.load_directory(path, query, window, cx);
+        match selection {
+            Selection::Browse(path) => self.load_directory(path, String::new(), window, cx),
+            Selection::Search { directory, prefix } => {
+                self.load_directory(directory, prefix, window, cx)
             }
-            "choose" => {
-                let Some(browser) = p.browser.take() else {
+            Selection::Choose(path) => {
+                let Some(Picker {
+                    kind: Sheet::Browser(browser),
+                    ..
+                }) = self.picker.take_if(|p| matches!(p.kind, Sheet::Browser(_)))
+                else {
                     return;
                 };
                 self.close_sheet(window, cx);
                 self.use_terminal_path(
                     browser.target,
                     path,
-                    browser.operation,
+                    browser.listing.operation,
                     browser.pending,
                     window,
                     cx,
                 );
             }
-            _ => (),
         }
     }
 }

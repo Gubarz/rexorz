@@ -27,12 +27,12 @@ mod shortcuts;
 use shortcuts::ShortcutDialog;
 #[derive(PartialEq)]
 pub(super) enum Sheet {
-    Browser,
+    Browser(Box<super::file_actions::Browser>),
     BrowserAddress,
     BlockOptions {
         flavor: String,
     },
-    DownloadProgress,
+    DownloadProgress(super::file_actions::Download),
     ActivityFilter,
     ActivityStatus(&'static str),
     Sessions(ProjectList),
@@ -96,8 +96,6 @@ impl Sheet {
 pub(super) struct Picker {
     pub(super) id: uuid::Uuid,
     origin: gpui::WindowId,
-    pub(super) browser: Option<super::file_actions::Browser>,
-    pub(super) download: Option<super::file_actions::Download>,
     target_rows: Vec<Choice>,
     target_request: Option<gpui::Task<()>>,
     detached: Option<Vec<Choice>>,
@@ -309,7 +307,6 @@ impl WorkspaceUi {
                     })
                     .collect()
             }
-            Sheet::Browser => self.file_rows(cx),
             Sheet::Option { spec, title } => {
                 option_choices(spec, title, cx.global::<Preferences>())
             }
@@ -386,8 +383,6 @@ impl WorkspaceUi {
         let picker = self.picker.insert(Picker {
             id: uuid::Uuid::new_v4(),
             origin: window.window_handle().window_id(),
-            browser: None,
-            download: None,
             target_rows: Vec::new(),
             target_request: None,
             detached: None,
@@ -458,10 +453,10 @@ impl WorkspaceUi {
             .and_then(|s| s.view.as_ref());
         let gone = match p.kind {
             Sheet::Ports(ref dialog) => !dialog.sync(&self.connection, p.target_session.as_deref()),
-            Sheet::Browser => p.browser.as_ref().is_some_and(|b| {
+            Sheet::Browser(ref b) => {
                 Some(b.block()) != self.active_id()
                     || Some(b.session()) != session.map(|s| s.session_id.as_str())
-            }),
+            }
             Sheet::Targets => p.target_session.as_deref() != session.map(|s| s.session_id.as_str()),
             Sheet::BrowserAddress | Sheet::BlockOptions { .. } | Sheet::ReattachPane => {
                 p.target_id.as_deref() != self.active_id()
@@ -598,7 +593,17 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            Sheet::DownloadProgress => return,
+            Sheet::Browser(ref browser) => {
+                if let Some(row) = browser
+                    .rows(query, cx.global::<Preferences>())
+                    .into_iter()
+                    .nth(picker.chosen)
+                {
+                    self.choose_file_row(row.selection, window, cx);
+                }
+                return;
+            }
+            Sheet::DownloadProgress(_) => return,
             Sheet::BrowserAddress => {
                 let target = picker
                     .target_id
@@ -745,10 +750,6 @@ impl WorkspaceUi {
         if kind == Some(&Sheet::Scratchpads) {
             self.close_sheet(window, cx);
             self.scratchpad_action(&row.args, &mut Caller::Local, window, cx);
-            return;
-        }
-        if kind == Some(&Sheet::Browser) {
-            self.choose_file_row(&row, window, cx);
             return;
         }
         if let Some(Sheet::ActivityStatus(id)) = kind {
@@ -1007,6 +1008,11 @@ impl WorkspaceUi {
                 field,
                 ..
             }) => dialog.rows(field.text(), &self.connection, cx).len(),
+            Some(Picker {
+                kind: Sheet::Browser(browser),
+                field,
+                ..
+            }) => browser.rows(field.text(), cx.global::<Preferences>()).len(),
             Some(Picker {
                 kind: Sheet::Shortcuts(dialog),
                 field,
@@ -1281,12 +1287,11 @@ impl WorkspaceUi {
             }
             _ => (),
         }
-        let rows = self.choices(cx);
         let name = match picker.kind {
-            Sheet::Browser => picker.browser.as_ref().map_or("Files", |b| b.title()),
+            Sheet::Browser(ref browser) => browser.title(),
             Sheet::BrowserAddress => "Address or search (optional)",
             Sheet::BlockOptions { .. } => "Plugin options (JSON object)",
-            Sheet::DownloadProgress => "Downloading File…",
+            Sheet::DownloadProgress(_) => "Downloading File…",
             Sheet::Option { title, .. } => title,
             Sheet::Themes(_) => "Change Theme…",
             Sheet::Targets => "Session, tab or pane · Label, position or ID",
@@ -1319,10 +1324,17 @@ impl WorkspaceUi {
             | Sheet::Navigate(_)
             | Sheet::ActivityFilter => unreachable!(),
         };
-        let completion = picker.browser.as_ref().and_then(|browser| {
-            browser.path_completion(picker.field.text(), rows.get(picker.chosen)?)
-        });
-        let input = if let Some(download) = &picker.download {
+        let (file_rows, completion) = if let Sheet::Browser(browser) = &picker.kind {
+            let query = picker.field.text();
+            let rows = browser.rows(query, cx.global::<Preferences>());
+            let completion = rows
+                .get(picker.chosen)
+                .and_then(|row| browser.listing.path_completion(query, row));
+            (Some(rows), completion)
+        } else {
+            (None, None)
+        };
+        let input = if let Sheet::DownloadProgress(download) = &picker.kind {
             div()
                 .p(px(12.))
                 .flex()
@@ -1381,14 +1393,35 @@ impl WorkspaceUi {
         let button = match &picker.kind {
             Sheet::Host(dialog) => dialog.button(),
             Sheet::Ports(_) => Some("Forward"),
-            Sheet::DownloadProgress => Some("Cancel"),
+            Sheet::DownloadProgress(_) => Some("Cancel"),
             Sheet::CopyCharacter | Sheet::CopySearch => Some("Find"),
             Sheet::Projects(dialog) => (!dialog.is_list()).then_some("Save"),
             Sheet::Option { spec, .. } if spec.field.is_some() => Some("Set"),
             Sheet::SendKey => Some("Send"),
             _ => Some("Rename"),
         };
-        if let Sheet::Shortcuts(dialog) = &picker.kind {
+        if let Some(rows) = file_rows {
+            let mut list = choice_list(&picker.scroll);
+            if rows.is_empty() {
+                list = list.child(div().p_2().text_color(rgb(c.muted)).child("No matches"));
+            }
+            let id = picker.id;
+            for (i, row) in rows.into_iter().enumerate() {
+                let selection = Cell::new(Some(row.selection));
+                list = list.child(
+                    choice_row(i, i == picker.chosen, c)
+                        .child(div().child(row.title))
+                        .on_click(cx.listener(move |ui, _, window, cx| {
+                            if ui.picker.as_ref().is_some_and(|p| p.id == id)
+                                && let Some(selection) = selection.take()
+                            {
+                                ui.choose_file_row(selection, window, cx);
+                            }
+                        })),
+                );
+            }
+            menu = menu.child(list);
+        } else if let Sheet::Shortcuts(dialog) = &picker.kind {
             let rows = self.shortcut_rows(dialog, picker.field.text());
             menu = menu.child(dialog.content(picker, rows, c, cx));
         } else if let Sheet::Ports(dialog) = &picker.kind
@@ -1397,8 +1430,7 @@ impl WorkspaceUi {
             menu = menu.child(dialog.content(picker, &self.connection, c, cx));
         } else if matches!(
             picker.kind,
-            Sheet::Browser
-                | Sheet::SessionLayouts
+            Sheet::SessionLayouts
                 | Sheet::Targets
                 | Sheet::Scratchpads
                 | Sheet::ActivityStatus(_)
@@ -1409,6 +1441,7 @@ impl WorkspaceUi {
                 | Sheet::NavigationHistory(_)
         ) || matches!(picker.kind, Sheet::Option {spec, ..} if option_has_choices(spec))
         {
+            let rows = self.choices(cx);
             let mut list = choice_list(&picker.scroll);
             if picker.target_request.is_some() {
                 list = list.child(
@@ -1472,7 +1505,7 @@ impl WorkspaceUi {
                     .child(self.action_button("Find Next", "↓", "client.find.next", c, cx)),
             );
         } else if let Some(button) = button {
-            let cancel = picker.kind == Sheet::DownloadProgress
+            let cancel = matches!(&picker.kind, Sheet::DownloadProgress(_))
                 || matches!(&picker.kind, Sheet::Host(dialog) if dialog.locked());
             menu = menu.child(
                 div().flex().justify_end().p_1().child(
