@@ -92,7 +92,7 @@ pub(crate) struct WorkspaceUi {
     pending_targets: Vec<crate::launch_target::Target>,
     connection: HostConnection,
     attached: AttachedHosts,
-    last_badge: usize,
+    activity_list: Entity<activity::ActivityList>,
     accessibility: crate::platform::accessibility::Bridge,
     pub(super) role: WindowRole,
     developer_mode: bool,
@@ -239,7 +239,7 @@ impl WorkspaceUi {
             pending_targets: Vec::new(),
             connection: HostConnection::new(attached.allocate_id(), socket, read_only, cx),
             attached,
-            last_badge: 0,
+            activity_list: Self::new_activity_list(window, cx),
             accessibility: crate::platform::accessibility::Bridge::new(
                 window,
                 cx,

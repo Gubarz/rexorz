@@ -38,7 +38,7 @@ impl Activity {
             .filter_map(|row| {
                 self.blocked_since
                     .get(&(row.target.block.clone(), row.record.id.clone()))
-                    .map(|start| (row, *start))
+                    .map(|start| (row.as_ref(), *start))
             })
             .min_by_key(|(row, start)| {
                 (

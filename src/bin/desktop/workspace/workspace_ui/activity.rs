@@ -7,9 +7,9 @@ use crate::config::preferences::{Change, Preferences};
 use crate::platform::notifications;
 use crate::presentation::{Chrome, hint, line_icon};
 use gpui::{
-    AnyWindowHandle, App, BorrowAppContext, Context, FontWeight, Global, InteractiveElement,
-    IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, WindowHandle,
-    canvas, div, prelude::FluentBuilder, px, rgb,
+    AnyWindowHandle, App, AppContext, BorrowAppContext, Context, Entity, FontWeight, Global,
+    InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled,
+    Window, WindowHandle, canvas, div, prelude::FluentBuilder, px, rgb,
 };
 use rex_api::workspace::{
     DesktopNotification, FocusTarget, ProgramStatus, WorkspaceAction, WorkspaceState,
@@ -23,13 +23,16 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     process::Stdio,
+    rc::Rc,
     time::Duration,
 };
 use time::OffsetDateTime;
 
 mod attention;
 mod delivery;
+mod list;
 use delivery::claim_delivery;
+pub(super) use list::ActivityList;
 
 pub(super) use attention::JUMP_BLOCKED;
 
@@ -159,7 +162,7 @@ pub(super) struct Activity {
     manual_unread: HashSet<String>,
     unread: HashSet<String>,
     records: HashMap<(String, String), ProgramStatus>,
-    latest_rows: Vec<Row>,
+    latest_rows: Vec<Rc<Row>>,
     blocked_since: HashMap<(String, String), OffsetDateTime>,
     clock: Option<gpui::Task<()>>,
     initialized: bool,
@@ -175,16 +178,10 @@ pub(super) struct Filter {
     pane: Option<String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ActivityDestination {
     Window(WindowHandle<WorkspaceUi>, HostId),
     Host(HostId),
-}
-
-struct ConnectedWorkspace {
-    name: String,
-    destination: ActivityDestination,
-    rows: Vec<(Row, Option<u64>)>,
 }
 
 pub(super) fn wait_label(seconds: u64) -> String {
@@ -366,7 +363,7 @@ impl Activity {
 
 impl Activity {
     fn capture(&mut self, rows: &[Row]) -> bool {
-        if self.latest_rows == rows {
+        if self.latest_rows.iter().map(Rc::as_ref).eq(rows) {
             return false;
         }
         let now = OffsetDateTime::now_utc();
@@ -379,7 +376,7 @@ impl Activity {
                 (key, start)
             })
             .collect();
-        self.latest_rows = rows.to_vec();
+        self.latest_rows = rows.iter().cloned().map(Rc::new).collect();
         true
     }
 
@@ -590,54 +587,23 @@ impl WorkspaceUi {
         candidates
     }
 
-    fn connected_workspaces(
-        &self,
-        current: AnyWindowHandle,
-        prefs: &Preferences,
-        now: OffsetDateTime,
-        cx: &App,
-    ) -> Vec<ConnectedWorkspace> {
-        self.connected_host_windows(current.window_id(), cx)
-            .into_iter()
-            .map(|(handle, other)| {
-                let rows = if self.connection.activity.pane.is_none() {
-                    other
-                        .connection
-                        .activity
-                        .latest_rows
-                        .iter()
-                        .filter(|row| self.connection.activity.visible(row, prefs))
-                        .map(|row| (row.clone(), other.connection.activity.waiting(row, now)))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                ConnectedWorkspace {
-                    name: other.connection.identity.name.clone(),
-                    destination: ActivityDestination::Window(handle, other.connection.identity.id),
-                    rows,
-                }
-            })
-            .chain(
-                self.attached
-                    .iter()
-                    .filter(|_| self.connection.activity.status_only)
-                    .map(|host| ConnectedWorkspace {
-                        name: host.identity.name.clone(),
-                        destination: ActivityDestination::Host(host.identity.id),
-                        rows: if self.connection.activity.pane.is_none() {
-                            host.activity
-                                .latest_rows
-                                .iter()
-                                .filter(|row| self.connection.activity.visible(row, prefs))
-                                .map(|row| (row.clone(), host.activity.waiting(row, now)))
-                                .collect()
-                        } else {
-                            Vec::new()
-                        },
-                    }),
-            )
-            .collect()
+    pub(super) fn new_activity_list(
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ActivityList> {
+        let list = cx.new(|_| ActivityList::default());
+        cx.subscribe_in(
+            &list,
+            window,
+            |ui, _, selected: &list::Selected, window, cx| {
+                let destination = (selected.destination
+                    != ActivityDestination::Host(ui.connection.identity.id))
+                .then_some(selected.destination);
+                ui.route_activity_target(destination, selected.row.target.clone(), window, cx);
+            },
+        )
+        .detach();
+        list
     }
 
     pub(super) fn open_other_activity(
@@ -945,37 +911,13 @@ impl WorkspaceUi {
     }
 
     pub(super) fn sync_activity_badge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prefs = cx.global::<Preferences>();
-        let badge = if prefs.flag(opt::BADGE) {
-            self.host_connections()
-                .map(|host| {
-                    host.activity
-                        .latest_rows
-                        .iter()
-                        .filter(|row| {
-                            host.activity.unread.contains(&row.target.tab)
-                                && matches!(row.record.state.as_str(), "blocked" | "error" | "done")
-                                && status_option(&row.record.state).is_some_and(|id| {
-                                    prefs.flag(id) && prefs.activity.activity_channel(id, "badge")
-                                })
-                        })
-                        .map(|row| &row.target.tab)
-                        .collect::<HashSet<_>>()
-                        .len()
-                })
-                .sum()
-        } else {
-            0
-        };
-        if self.last_badge != badge {
-            self.last_badge = badge;
-            window.set_window_title(&if badge == 0 {
-                "Rexorz".into()
-            } else {
-                format!("Rexorz ({badge})")
-            });
-            publish_badge(badge);
-        }
+        self.activity_list.update(cx, |list, cx| {
+            list.sync_badge(
+                self.host_connections().map(|host| &host.activity),
+                cx.global::<Preferences>(),
+                window,
+            );
+        });
     }
 
     pub(super) fn open_activity_target(
@@ -1185,111 +1127,29 @@ impl WorkspaceUi {
             );
         let prefs = cx.global::<Preferences>();
         let now = OffsetDateTime::now_utc();
-        let mut connected = self.connected_workspaces(current, prefs, now, cx);
+        let connected = self.connected_host_windows(current.window_id(), cx);
         if self.connection.activity.status_only {
-            let show_host = !connected.is_empty() && self.connection.activity.pane.is_none();
-            let own = self
-                .connection
-                .activity
-                .latest_rows
-                .iter()
-                .filter(|row| self.connection.activity.visible(row, prefs))
-                .map(|row| {
-                    (
-                        row.clone(),
-                        self.connection.activity.waiting(row, now),
-                        &self.connection.identity.name,
-                        None,
-                    )
-                });
-            let remote = connected.iter_mut().flat_map(|other| {
-                let host = &other.name;
-                let destination = Some(other.destination);
-                other
-                    .rows
-                    .drain(..)
-                    .map(move |(row, waiting)| (row, waiting, host, destination))
+            let peers = connected.into_iter().map(|(handle, peer)| list::Source {
+                name: &peer.connection.identity.name,
+                destination: ActivityDestination::Window(handle, peer.connection.identity.id),
+                activity: &peer.connection.activity,
             });
-            let mut entries: Vec<_> = own.chain(remote).collect();
-            if prefs.activity.activity_by_priority {
-                entries.sort_by_key(|(row, waiting, _, _)| {
-                    (priority(&row.record.state), Reverse(*waiting))
-                });
-            }
-            let mut group = String::new();
-            if entries.is_empty() {
-                list = list.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_color(rgb(c.muted))
-                        .child("No activity"),
-                );
-            }
-            for (i, (row, waiting, host, destination)) in entries.into_iter().enumerate() {
-                let header = if prefs.activity.activity_by_priority {
-                    row.record.state.clone()
-                } else if show_host {
-                    format!("{host} · {}", row.session_name)
-                } else {
-                    row.session_name.clone()
-                };
-                if header != group {
-                    group = header;
-                    list = list.child(
-                        div()
-                            .px_2()
-                            .pt_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(group.clone()),
-                    );
+            fn local(host: &HostConnection) -> list::Source<'_> {
+                list::Source {
+                    name: &host.identity.name,
+                    destination: ActivityDestination::Host(host.identity.id),
+                    activity: &host.activity,
                 }
-                let message = row.summary();
-                let location = prefs.activity.activity_by_priority.then(|| {
-                    if show_host {
-                        format!("{host} · {}", row.session_name)
-                    } else {
-                        row.session_name
-                    }
-                });
-                let tab_name = row.tab_name.filter(|name| name != &row.pane_name);
-                let location = match (tab_name, location) {
-                    (Some(tab), Some(location)) => Some(format!("{tab} · {location}")),
-                    (tab, location) => tab.or(location),
-                };
-                let target = row.target;
-                list = list.child(
-                    div()
-                        .id(("activity-record", i))
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(c.hover)))
-                        .child(div().truncate().child(row.pane_name))
-                        .child(div().text_color(rgb(c.muted)).child(message))
-                        .when_some(location, |row, location| {
-                            row.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(c.muted))
-                                    .truncate()
-                                    .child(location),
-                            )
-                        })
-                        .when_some(waiting, |row, seconds| {
-                            row.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(c.muted))
-                                    .child(wait_label(seconds)),
-                            )
-                        })
-                        .on_click(cx.listener(move |ui, _, w, cx| {
-                            ui.route_activity_target(destination, target.clone(), w, cx);
-                        })),
-                );
             }
+            let rows = list::rows(
+                local(&self.connection),
+                peers.chain(self.attached.iter().map(local)),
+                prefs,
+                now,
+            );
+            self.activity_list
+                .update(cx, |view, _| view.replace(rows, c));
+            list = list.child(self.activity_list.clone());
         } else {
             if !connected.is_empty() {
                 list = list.child(
@@ -1299,11 +1159,14 @@ impl WorkspaceUi {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Connected hosts"),
                 );
-                for (index, peer) in connected.into_iter().enumerate() {
-                    let ActivityDestination::Window(handle, host) = peer.destination else {
-                        continue;
+                for (index, (handle, peer)) in connected.into_iter().enumerate() {
+                    let peer = &peer.connection;
+                    let host = peer.identity.id;
+                    let badge = if self.connection.activity.pane.is_none() {
+                        host_status_pill(&peer.activity, prefs, now, c)
+                    } else {
+                        None
                     };
-                    let badge = host_status_pill(&peer.rows, c);
                     list = list.child(
                         div()
                             .id(("connected-host", index))
@@ -1316,7 +1179,7 @@ impl WorkspaceUi {
                             .justify_between()
                             .gap(px(6.))
                             .hover(move |s| s.bg(rgb(c.hover)))
-                            .child(div().min_w_0().truncate().child(peer.name))
+                            .child(div().min_w_0().truncate().child(peer.identity.name.clone()))
                             .children(badge)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 Self::open_other_activity(handle, host, None, cx)
@@ -1602,11 +1465,19 @@ fn inline_status_pill(record: &ProgramStatus, text: String, c: Chrome) -> gpui::
         .into_any_element()
 }
 
-fn host_status_pill(rows: &[(Row, Option<u64>)], c: Chrome) -> Option<gpui::AnyElement> {
-    let (row, wait) = rows
+fn host_status_pill(
+    activity: &Activity,
+    prefs: &Preferences,
+    now: OffsetDateTime,
+    c: Chrome,
+) -> Option<gpui::AnyElement> {
+    let (row, wait) = activity
+        .latest_rows
         .iter()
+        .filter(|row| Activity::record_visible(row, prefs))
+        .map(|row| (row, activity.waiting(row, now)))
         .min_by_key(|(row, wait)| (priority(&row.record.state), Reverse(*wait)))?;
-    let label = status_label(&row.record, *wait);
+    let label = status_label(&row.record, wait);
     Some(inline_status_pill(&row.record, label, c))
 }
 
