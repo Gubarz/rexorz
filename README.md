@@ -10,6 +10,8 @@ Choose a desktop build from [Releases](https://github.com/Gubarz/rexorz/releases
 
 **Super+Shift+P** opens the command palette (Windows logo key on Windows, Command on Mac). Type `split` and choose **Split Pane Right** to put a second shell beside the first. [First-session walkthrough](https://github.com/Gubarz/rexorz/wiki)
 
+Drag a pane header outside the window to open the running pane in its own tab and window. On Wayland, hold **Shift** before starting the drag if you have multiple Rexorz windows open. Press **Esc** to cancel.
+
 To build from a Linux checkout, install Rust 1.96 or newer, Zig 0.17.x, and the desktop libraries listed in the installation guide, then run
 
 ```sh

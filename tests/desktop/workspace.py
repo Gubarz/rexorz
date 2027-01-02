@@ -884,7 +884,18 @@ def exercise(binary, directory, cleanup, mode=None):
 
         session = json.loads(rex("new", "--json"))["session_id"]
         check_pane_drag(
-            rex, session, view, x, workspace, close_window, paint, painted, until
+            rex,
+            session,
+            view,
+            x,
+            workspace,
+            close_window,
+            paint,
+            painted,
+            until,
+            state,
+            dismiss_window,
+            lambda: visible_windows(pid_atom),
         )
         return
 

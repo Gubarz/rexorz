@@ -11,6 +11,7 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct PaneDragHover {
+    pub(super) origin: Cell<Option<WindowId>>,
     pub(super) window: Cell<Option<WindowId>>,
     pending: RefCell<Option<PendingPaneHover>>,
 }
@@ -60,6 +61,14 @@ impl Global for ActiveTabDrag {}
 // GPUI stores the drop payload at render time, before a drag has started.
 type TabPayload = OnceCell<TabDrag>;
 
+const DETACH_MARGIN: Pixels = px(30.);
+
+fn outside_window(position: Point<Pixels>, viewport: gpui::Size<Pixels>) -> bool {
+    !Bounds::new(Point::default(), viewport)
+        .dilate(DETACH_MARGIN)
+        .contains(&position)
+}
+
 impl TabDrag {
     pub(super) fn local_to(&self, host: HostId, window: &Window) -> bool {
         self.host == host
@@ -94,13 +103,8 @@ impl TabDrag {
             return false;
         }
         let bounds = origin.bounds;
-        let margin = px(30.);
-        let viewport = window.viewport_size();
-        if position.x < -margin
-            || position.x > viewport.width + margin
-            || position.y < -margin
-            || position.y > viewport.height + margin
-        {
+        let margin = DETACH_MARGIN;
+        if outside_window(position, window.viewport_size()) {
             return true;
         }
         if self.vertical {
@@ -267,6 +271,17 @@ impl WorkspaceUi {
                 window.on_mouse_event(
                     move |event: &MouseUpEvent, phase: DispatchPhase, window, cx| {
                         if !phase.capture() || event.button != MouseButton::Left {
+                            return;
+                        }
+                        if let Some(drag) = PaneDrag::active(cx) {
+                            if drag.hover.origin.get() == Some(window.window_handle().window_id())
+                                && outside_window(event.position, window.viewport_size())
+                            {
+                                let drag = drag.clone();
+                                cx.stop_active_drag(window);
+                                cx.stop_propagation();
+                                view.update(cx, |ui, cx| ui.tear_out_pane(drag, cx));
+                            }
                             return;
                         }
                         let Some(drag) = TabDrag::active(cx)

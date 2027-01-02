@@ -12,7 +12,18 @@ from prior_settings import settings_words
 
 
 def check_pane_drag(
-    rex, session, view, display, workspace, close_window, paint, painted, until
+    rex,
+    session,
+    view,
+    display,
+    workspace,
+    close_window,
+    paint,
+    painted,
+    until,
+    state,
+    dismiss_window,
+    windows,
 ):
     def layout():
         return next(
@@ -87,8 +98,11 @@ def check_pane_drag(
     observer, window = workspace("--session", session, "--read-only")
     until("observer rendered the selected pane", lambda: painted(right_color, 465))
     drag(left_header, right_bottom)
+    outside = (998, 250)
+    drag(left_header, outside)
     close_window(observer, window)
-    assert positions() == before and view()["focused_block_id"] == second
+    assert len(state()["windows"]) == 1 and positions() == before
+    assert view()["focused_block_id"] == second
 
     process, window = workspace("--session", session)
     until(
@@ -290,4 +304,66 @@ def check_pane_drag(
         and positions()[first][0] > positions()[destination["block_ids"][0]][0],
     )
     print("PASS native top tab hover opens the destination during a pane drag")
+
+    def tabs():
+        return {
+            tab["window_id"]: {
+                b["block_id"] for layer in tab["layers"] for b in layer["blocks"] or []
+            }
+            for tab in state()["windows"]
+        }
+
+    def children():
+        return {w for w, pid in windows() if pid[0] == process.pid and w != window}
+
+    # The auto-hidden toolbar leaves the headers at the top of the client.
+    marker = (203, 76, 118)
+    paint(first, marker)
+    until("dragged shell is on the right", lambda: painted(marker, 465))
+    # Wait for the header to finish sliding into place after the tab drop.
+    time.sleep(0.35)
+    before = tabs()
+    header = (550, 21)
+    drag(header, outside, cancel=True)
+    time.sleep(0.1)
+    drag(header, (936, 200))
+    time.sleep(0.1)
+    assert tabs() == before and not children()
+    drag(header, outside)
+    (child,) = until("pane opens its own native window", children)
+    remaining = destination["block_ids"][0]
+    before[destination["window_id"]] = {remaining}
+    after = tabs()
+    (created,) = after.keys() - before.keys()
+    assert after == {**before, created: {first}}, after
+    child.configure(x=0, y=0, width=930, height=610, stack_mode=X.Above)
+    child.set_input_focus(X.RevertToParent, X.CurrentTime)
+    display.sync()
+    until("detached pane fills its tab", lambda: painted(marker, 0))
+    click((100, 160), "tornout")
+    until(
+        "detached keyboard reaches the original shell",
+        lambda: "tornout" in output(first),
+    )
+    shell_line(first, '\x15printf \'torn:%s:%s\\n\' "$drag_value" "$$"')
+    until(
+        "shell survived tear-out", lambda: f"torn:left:{pids[first]}" in output(first)
+    )
+
+    # With another window open the drag uses X11's cross-window routing.
+    # Tearing out the remaining pane must reuse its now single-pane tab.
+    window.configure(stack_mode=X.Above)
+    window.set_input_focus(X.RevertToParent, X.CurrentTime)
+    display.sync()
+    until(
+        "sibling stayed in the original window", lambda: painted(destination_marker, 0)
+    )
+    drag((90, 21), outside)
+    until("single pane opens its existing tab", lambda: len(children()) == 2)
+    assert tabs() == after
+    for detached in children():
+        dismiss_window(detached)
+    until("both detached tabs return to the original window", lambda: not children())
+    assert tabs() == after
+    print("PASS pane tear-out preserves the live shell and reuses single-pane tabs")
     close_window(process, window)

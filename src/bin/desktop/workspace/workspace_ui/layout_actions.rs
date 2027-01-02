@@ -66,9 +66,7 @@ fn tab_position(action: &str, args: &Value) -> Option<TabPosition> {
 
 impl WorkspaceUi {
     pub(super) fn can_transfer_tab(&self, session: &str, tab: &str) -> bool {
-        self.pinned_tab
-            .as_deref()
-            .is_none_or(|pinned| pinned == tab)
+        self.shows_tab(session, tab)
             && !self.connection.identity.read_only
             && self.connection.session.commands.is_some()
             && !self.connection.pane_registry.detached.contains_key(tab)
@@ -544,7 +542,7 @@ impl WorkspaceUi {
                         .position(|w| w.window_id == tab.window_id)?;
                     tab_position(action, args)?.resolve(from, count).is_some()
                 }
-                "client.tab.close_others" => count > 1,
+                "client.tab.close_others" => self.local_tabs(view).nth(1).is_some(),
                 "pane.move_to_tab" => {
                     active.is_some() && self.pane_move_targets(&tab.window_id).next().is_some()
                 }
@@ -689,6 +687,27 @@ impl WorkspaceUi {
                     window_id,
                     position,
                 }
+            }
+            "client.tab.close_others"
+                if self.pinned_tab.is_some()
+                    || !self.connection.pane_registry.detached.is_empty() =>
+            {
+                let Some(view) = self
+                    .connection
+                    .session
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.view.as_ref())
+                else {
+                    return true;
+                };
+                let windows = self
+                    .local_tabs(view)
+                    .filter(|t| t.window_id != window_id)
+                    .map(|t| t.window_id.clone())
+                    .collect();
+                self.close_tabs(view.session_id.clone(), windows, window, cx);
+                return true;
             }
             "client.tab.close_others" => LayoutAction::CloseOtherTabs {
                 window_id,

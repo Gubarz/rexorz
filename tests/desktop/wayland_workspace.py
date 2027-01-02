@@ -9,6 +9,7 @@ from Xlib import X, XK
 from Xlib.ext import xtest
 from urllib.parse import urlsplit
 
+from prior_actions import cells
 from setup_actions import check_native_setup_actions
 from workspace import until
 
@@ -288,12 +289,14 @@ def check_wayland_workspace(
     gap = (main_end + detached_start) // 2
     header = (detached_start + 90, detached_bounds["y"] + 65)
 
-    def pointer_drag(end, *, close_origin=None):
+    def pointer_drag(
+        end, *, start=header, via=(gap, midpoint), close_origin=None, cancel=False
+    ):
         for event, detail, (x, y) in [
-            (X.MotionNotify, 0, header),
-            (X.ButtonPress, 1, header),
-            (X.MotionNotify, 0, (header[0] - 20, header[1] + 17)),
-            (X.MotionNotify, 0, (gap, midpoint)),
+            (X.MotionNotify, 0, start),
+            (X.ButtonPress, 1, start),
+            (X.MotionNotify, 0, (start[0] - 20, start[1] + 17)),
+            (X.MotionNotify, 0, via),
             (X.MotionNotify, 0, end),
         ]:
             if event == X.MotionNotify:
@@ -303,6 +306,8 @@ def check_wayland_workspace(
             seat.sync()
             time.sleep(0.08)
         try:
+            if cancel:
+                key("Escape")
             if close_origin is not None:
                 close(close_origin)
         finally:
@@ -310,9 +315,13 @@ def check_wayland_workspace(
             seat.sync()
             time.sleep(0.08)
 
-    pointer_drag((gap, midpoint))
-    assert any(w["window_id"] == source["window_id"] for w in view()["windows"])
     target = (main_bounds["x"] + 25, midpoint)
+    # An accepted offer expires when the pointer leaves the destination.
+    pointer_drag((gap, midpoint), via=target)
+    assert any(
+        w["window_id"] == source["window_id"] and w["focused_block_id"] == moving
+        for w in view()["windows"]
+    )
     pointer_drag(target, close_origin=detached)
     assert any(
         w["window_id"] == source["window_id"] and w["focused_block_id"] == moving
@@ -322,23 +331,113 @@ def check_wayland_workspace(
     pointer_drag(target)
 
     def pane_moved():
-        return any(
-            w["window_id"] != source["window_id"]
-            and w["layers"][0]["layout"]
-            .get("split", {})
-            .get("before", {})
-            .get("block_id")
-            == moving
-            for w in view()["windows"]
-        )
+        for w in view()["windows"]:
+            first = w["layers"][0]["layout"].get("split", {}).get("before", {})
+            if (
+                w["window_id"] != source["window_id"]
+                and first.get("block_id") == moving
+            ):
+                return w["window_id"]
 
-    until("native Wayland drag splits the pane in the original window", pane_moved)
+    grid_tab = until(
+        "native Wayland drag splits the pane in the original window", pane_moved
+    )
     until(
         "the empty detached Wayland window closes",
         lambda: len(windows()) == len(previous),
     )
     print(
         "PASS Wayland pointer drag recovers from origin close and moves the live pane",
+        flush=True,
+    )
+
+    def tear_out(start):
+        focus(original)
+        pointer_drag((gap, midpoint), start=start)
+        child = until(
+            "new native window for the dragged tile",
+            lambda: next((w for w in windows() if w["id"] not in previous), None),
+        )
+        position(child, 550)
+        focus(child)
+        return child
+
+    def main_layout():
+        tab = next(w for w in view()["windows"] if w["window_id"] == grid_tab)
+        return tab["layers"][0]["layout"]
+
+    def pane_header(block_id):
+        # Rex rebalances the column after each split.
+        x, y, _, _ = cells(main_layout())[block_id]
+        return (
+            main_bounds["x"] + 55 + round(x * (main_bounds["width"] - 8)),
+            main_bounds["y"] + 65 + round(y * (main_bounds["height"] - 46)),
+        )
+
+    # Return the same live pane above each tile of a 2x2 grid. On the first
+    # drop a floating header covers the card beneath the blue highlight.
+    torn = tear_out(pane_header(moving))
+    first = main_layout()["block_id"]
+    rex("split", "-s", session, "-b", first, "--split=right", "--", "/bin/sh")
+    second = main_layout()["split"]["after"]["block_id"]
+    for block in (first, second):
+        rex("split", "-s", session, "-b", block, "--split=below", "--", "/bin/sh")
+
+    headers = "client.setting.interface.panes.headers"
+    perform(headers, value="onHover")
+    # Enter the source body before pressing its newly floating header.
+    output_window.warp_pointer(header[0], header[1] + 70)
+    seat.sync()
+    time.sleep(0.2)
+    perform("client.pane_header.reveal")
+    for column in ("after", "before"):
+        for row in ("after", "before"):
+            anchor = main_layout()["split"][column]["split"][row]["block_id"]
+            pointer_drag(pane_header(anchor))
+            until(
+                f"pane returned above {anchor}",
+                lambda: len(windows()) == len(previous),
+            )
+            pair = main_layout()["split"][column]["split"][row]["split"]
+            assert pair["direction"] == "vertical"
+            assert pair["before"]["block_id"] == moving
+            assert pair["after"]["block_id"] == anchor
+            if column == row == "after":
+                perform(headers, value="always")
+            torn = tear_out(pane_header(moving))
+    print(
+        "PASS Wayland pane return to every tile, including a floating header",
+        flush=True,
+    )
+
+    # Split the pane in the detached window.
+    rex("split", "-s", session, "-b", moving, "--split=right", "--", "/bin/sh")
+    # Tear-out must use the source window's session even after the original
+    # window has navigated away.
+    elsewhere = json.loads(rex("new", "Elsewhere", "--json"))["session_id"]
+    perform("session.select", session_id=elsewhere)
+    until("parent switched sessions", lambda: shows_session(elsewhere))
+    focus(torn)
+    start = (detached_start + 55, detached_bounds["y"] + 65)
+    shift = seat.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+    xtest.fake_input(seat, X.KeyPress, shift)
+    seat.sync()
+    try:
+        pointer_drag((gap, midpoint), start=start, cancel=True)
+        assert pane_moved() and len(windows()) == len(previous) + 1
+        pointer_drag((gap, midpoint), start=start)
+    finally:
+        xtest.fake_input(seat, X.KeyRelease, shift)
+        seat.sync()
+    until(
+        "second tear-out from a detached split",
+        lambda: len(windows()) == len(previous) + 2,
+    )
+    assert any(
+        w["layers"][0]["layout"].get("block_id") == moving for w in view()["windows"]
+    )
+    print(
+        "PASS Wayland pane tear-out, Escape and Shift-drag with multiple windows",
         flush=True,
     )
     print(

@@ -1325,6 +1325,25 @@ impl Workspace {
     }
 
     pub async fn apply(&mut self, action: WorkspaceAction) -> Result<()> {
+        self.apply_inner(action, None).await
+    }
+
+    /// Detached windows choose their own tab without changing the session's
+    /// shared focus. Only the creating RPC can identify that tab reliably.
+    pub async fn apply_with_local_tabs(
+        &mut self,
+        action: WorkspaceAction,
+    ) -> Result<Option<String>> {
+        let mut created = None;
+        self.apply_inner(action, Some(&mut created)).await?;
+        Ok(created)
+    }
+
+    async fn apply_inner(
+        &mut self,
+        action: WorkspaceAction,
+        local_tab: Option<&mut Option<String>>,
+    ) -> Result<()> {
         use WorkspaceAction::*;
         let (action, source) = match action {
             WithDirectorySource(action, source) => (*action, Some(source)),
@@ -1604,6 +1623,17 @@ impl Workspace {
         let active = self.state.view.as_ref().is_some_and(|v| v.session_id == id);
         if matches!(method, "block.close" | "session.close_window") {
             self.undoable_close(method, args).await?;
+        } else if method == "session.new_window"
+            && let Some(created) = local_tab
+        {
+            args["focus"] = json!(false);
+            let (_, reply) = self.rpc(method, args).await?;
+            *created = Some(
+                reply["window_id"]
+                    .as_str()
+                    .context("new Rex tab omitted its ID")?
+                    .to_owned(),
+            );
         } else {
             self.rpc(method, args).await?;
         }

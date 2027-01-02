@@ -141,35 +141,7 @@ impl Workspace {
             block,
             placement.as_ref(),
         )?;
-        let transfer_window = if pane_ids(source).count() == 1 {
-            window.to_owned()
-        } else {
-            let (_, created) = self.rpc(
-                "session.new_window",
-                json!({"session_id":session,"focus":false,"layout":{"block":{"flavor":"com.superlogical.fs.fs"}}}),
-            ).await?;
-            let placeholder = created["block_ids"][0]
-                .as_str()
-                .context("Missing temporary block")?;
-            let moved = self
-                .rpc(
-                    "session.move_block",
-                    json!({"session_id":session,"block_id":block,"anchor_block_id":placeholder}),
-                )
-                .await;
-            if moved.is_ok() || moved.as_ref().is_err_and(|e| e.rejection().is_some()) {
-                self.rpc(
-                    "block.close",
-                    json!({"session_id":session,"block_id":placeholder}),
-                )
-                .await?;
-            }
-            moved?;
-            created["window_id"]
-                .as_str()
-                .context("Missing temporary tab")?
-                .to_owned()
-        };
+        let transfer_window = self.isolate_pane(session, source, block).await?;
         let source = self.layout_view(session).await?;
         if !pane_ids(tab(&source, &transfer_window)?).eq([block]) {
             return Err(stale().into());
@@ -187,6 +159,87 @@ impl Workspace {
             .await
             .context("Could not confirm placement in the destination tab")?;
         self.reconcile(true, true).await
+    }
+
+    /// Give a dragged tile its own tab and return the exact tab to detach.
+    pub async fn tear_out_pane(
+        &mut self,
+        session: &str,
+        window: &str,
+        block: &str,
+    ) -> Result<String> {
+        if self
+            .state
+            .view
+            .as_ref()
+            .is_none_or(|v| v.session_id != session)
+        {
+            return Err(stale().into());
+        }
+        let view = self.layout_view(session).await?;
+        let source = tab(&view, window)?;
+        if source.zoomed_block_id.is_some()
+            || !source.layers.iter().any(|layer| {
+                layer.kind == "tiled" && layer.blocks.iter().any(|pane| pane.block_id == block)
+            })
+        {
+            return Err(stale().into());
+        }
+        let id = self.isolate_pane(session, source, block).await?;
+        // Moving the focused block activates its destination. The new client is
+        // pinned to that tab, so leave the original client on its previous tab.
+        if id != window
+            && let Some(active) = view.active_window_id
+        {
+            self.rpc(
+                "session.focus_window",
+                json!({"session_id": session, "window_id": active}),
+            )
+            .await?;
+        }
+        self.reconcile(false, true).await?;
+        let current = self.state.view.as_ref().ok_or_else(stale)?;
+        if current.session_id != session || !pane_ids(tab(current, &id)?).eq([block]) {
+            return Err(stale().into());
+        }
+        Ok(id)
+    }
+
+    async fn isolate_pane(
+        &mut self,
+        session: &str,
+        source: &WorkspaceWindow,
+        block: &str,
+    ) -> Result<String> {
+        if pane_ids(source).count() == 1 {
+            return Ok(source.window_id.clone());
+        }
+        // Rex requires a fresh anchor in a new tab. Avoid starting a spare shell.
+        let (_, created) = self.rpc(
+            "session.new_window",
+            json!({"session_id":session,"focus":false,"layout":{"block":{"flavor":"com.superlogical.fs.fs"}}}),
+        ).await?;
+        let placeholder = created["block_ids"][0]
+            .as_str()
+            .context("Missing temporary block")?;
+        let moved = self
+            .rpc(
+                "session.move_block",
+                json!({"session_id":session,"block_id":block,"anchor_block_id":placeholder}),
+            )
+            .await;
+        if moved.is_ok() || moved.as_ref().is_err_and(|e| e.rejection().is_some()) {
+            self.rpc(
+                "block.close",
+                json!({"session_id":session,"block_id":placeholder}),
+            )
+            .await?;
+        }
+        moved?;
+        Ok(created["window_id"]
+            .as_str()
+            .context("Missing destination tab")?
+            .to_owned())
     }
 }
 

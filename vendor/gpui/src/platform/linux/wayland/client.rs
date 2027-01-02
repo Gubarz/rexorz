@@ -303,8 +303,17 @@ struct LocalDragSource(Option<crate::FileDragPaths>);
 
 struct LocalDragTarget {
     offer: WlDataOffer,
+    serial: u32,
+    move_selected: bool,
     window: WaylandWindowStatePtr,
     position: Point<Pixels>,
+}
+
+impl LocalDragTarget {
+    fn accept(&self, mime: &str, action: DndAction) {
+        self.offer.accept(self.serial, Some(mime.to_owned()));
+        self.offer.set_actions(action, action);
+    }
 }
 
 fn local_drag_motion(position: Point<Pixels>, modifiers: Modifiers) -> PlatformInput {
@@ -2150,18 +2159,20 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                         .as_ref()
                         .is_some_and(|types| types.has_mime_type(&drag.mime))
                 {
-                    offer.accept(serial, Some(drag.mime.clone()));
                     let action = if drag.source.data::<LocalDragSource>().is_some_and(|s| s.0.is_some()) {
                         DndAction::Copy
                     } else {
                         DndAction::Move
                     };
-                    offer.set_actions(action, action);
-                    let previous = drag.target.replace(LocalDragTarget {
+                    let target = LocalDragTarget {
                         offer,
+                        serial,
+                        move_selected: false,
                         window: window.clone(),
                         position,
-                    });
+                    };
+                    target.accept(&drag.mime, action);
+                    let previous = drag.target.replace(target);
                     drop(state);
                     if let Some(previous) = previous {
                         previous.offer.destroy();
@@ -2366,6 +2377,22 @@ impl Dispatch<wl_data_source::WlDataSource, LocalDragSource> for WaylandClientSt
         let client = this.get_client();
         let mut state = client.borrow_mut();
         match event {
+            wl_data_source::Event::Action {
+                dnd_action: WEnum::Value(action),
+            } if source.0.is_none() => {
+                // A late XdndStatus from a window we crossed can clear Mutter's
+                // source action after our own offer negotiated Move. Restore both
+                // the MIME acceptance and action, only for that live offer.
+                if let Some(drag) = &mut state.local_drag
+                    && drag.source == *data_source
+                    && let Some(target) = &mut drag.target
+                {
+                    if target.move_selected && action.is_empty() {
+                        target.accept(&drag.mime, DndAction::Move);
+                    }
+                    target.move_selected = action == DndAction::Move;
+                }
+            }
             wl_data_source::Event::DndDropPerformed => {
                 // External targets can keep reading after pointer release. End the UI drag
                 // now, but keep the source available until the recipient finishes.

@@ -7,8 +7,8 @@ use gpui::{
     App, BorderStyle, DispatchPhase, Div, DragMoveEvent, Global, HitboxBehavior, MouseUpEvent,
     Stateful, WeakEntity, quad, rgba,
 };
-use rex_api::workspace::LayoutAction;
-use std::{cell::Cell, rc::Rc};
+use rex_api::workspace::{LayoutAction, TabOperation};
+use std::rc::Rc;
 
 #[derive(Clone)]
 pub(super) struct PaneDrag {
@@ -169,10 +169,18 @@ impl WorkspaceUi {
         header
             .cursor_grab()
             .on_drag(drag, |drag, offset, window, cx| {
-                drag.hover
-                    .window
-                    .set(Some(window.window_handle().window_id()));
-                window.drag_across_windows();
+                let origin = window.window_handle().window_id();
+                drag.hover.origin.set(Some(origin));
+                drag.hover.window.set(Some(origin));
+                // Wayland reports both an unclaimed native drop and Escape as
+                // cancellation. Shift keeps the grab local for an explicit tear-out.
+                if !window.modifiers().shift
+                    && cx.windows().into_iter().any(|other| {
+                        other.window_id() != origin && other.downcast::<Self>().is_some()
+                    })
+                {
+                    window.drag_across_windows();
+                }
                 let badge = cx.new(|_| Badge {
                     drag: drag.clone(),
                     offset,
@@ -180,6 +188,22 @@ impl WorkspaceUi {
                 cx.set_global(ActivePaneDrag(badge.downgrade()));
                 badge
             })
+    }
+
+    pub(super) fn tear_out_pane(&mut self, drag: PaneDrag, cx: &mut Context<Self>) {
+        // A sibling may be browsing another session. Only the drag origin
+        // is attached to the session in which this gesture started.
+        if self.connection.identity.read_only
+            || self.connection.identity.socket != drag.socket
+            || (self.pinned_tab.is_some() && self.connection.pane_registry.detached_from.is_none())
+        {
+            return;
+        }
+        if let Some(commands) = &self.connection.session.commands
+            && let Err(error) = commands.tear_out_pane(drag.session, drag.window, drag.block)
+        {
+            self.connection_notice(Some(error.to_string()), cx);
+        }
     }
 
     pub(super) fn pane_drop_target(
@@ -204,146 +228,127 @@ impl WorkspaceUi {
             .is_some();
         let destination = tab.window_id.clone();
         let anchor = block.to_owned();
-        let target_bounds = Rc::new(Cell::new(None));
-        let measured = target_bounds.clone();
-        let merge_anchor = anchor.clone();
-        let merge_tab = destination.clone();
         let ui = cx.weak_entity();
-        card.relative()
-            .child(
-                canvas(
-                    move |bounds, window, _| {
-                        measured.set(Some(bounds));
-                        (preview.is_some() || tab_preview)
-                            .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal))
-                    },
-                    move |bounds, hitbox, window, cx| {
-                        let Some(hitbox) = hitbox else { return };
-                        let merging = tab_preview
-                            && TabDrag::active(cx).is_some_and(|drag| {
-                                drag.merging(window)
-                                    && ui.upgrade().is_some_and(|ui| {
-                                        drag.local_to(ui.read(cx).connection.identity.id, window)
-                                    })
-                            });
-                        if let Some(same_tab) = preview.or(merging.then_some(true))
-                            && hitbox.is_hovered(window)
-                            && let Some(zone) = Zone::at(bounds, window.mouse_position(), same_tab)
-                        {
-                            let rect = zone.highlight(bounds).inset(px(2.));
-                            if rect.size.width > px(0.) && rect.size.height > px(0.) {
-                                window.paint_quad(quad(
-                                    rect,
-                                    px(7.),
-                                    rgba((accent << 8) | 0x35),
-                                    px(2.),
-                                    rgb(accent),
-                                    BorderStyle::Solid,
-                                ));
+        card.relative().child(
+            canvas(
+                // A floating header can occlude the card underneath. Use the same
+                // hitbox for the highlight and release, even before the first drag frame.
+                |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                move |bounds, hitbox, window, cx| {
+                    let merging = tab_preview
+                        && TabDrag::active(cx).is_some_and(|drag| {
+                            drag.merging(window)
+                                && ui.upgrade().is_some_and(|ui| {
+                                    drag.local_to(ui.read(cx).connection.identity.id, window)
+                                })
+                        });
+                    if let Some(same_tab) = preview.or(merging.then_some(true))
+                        && hitbox.is_hovered(window)
+                        && let Some(zone) = Zone::at(bounds, window.mouse_position(), same_tab)
+                    {
+                        let rect = zone.highlight(bounds).inset(px(2.));
+                        if rect.size.width > px(0.) && rect.size.height > px(0.) {
+                            window.paint_quad(quad(
+                                rect,
+                                px(7.),
+                                rgba((accent << 8) | 0x35),
+                                px(2.),
+                                rgb(accent),
+                                BorderStyle::Solid,
+                            ));
+                        }
+                    }
+                    window.on_mouse_event(
+                        move |event: &MouseUpEvent, phase: DispatchPhase, window, cx| {
+                            if !phase.capture()
+                                || event.button != MouseButton::Left
+                                || !cx.has_active_drag()
+                                || !hitbox.is_hovered(window)
+                            {
+                                return;
                             }
-                        }
-                        if tab_preview {
-                            window.on_mouse_event(
-                                move |event: &MouseUpEvent, phase: DispatchPhase, window, cx| {
-                                    if !phase.capture()
-                                        || event.button != MouseButton::Left
-                                        || !hitbox.is_hovered(window)
-                                    {
-                                        return;
-                                    }
-                                    let Some(view) = ui.upgrade() else { return };
-                                    let Some(drag) = TabDrag::active(cx)
-                                        .filter(|drag| {
-                                            let ui = view.read(cx);
-                                            drag.local_to(ui.connection.identity.id, window)
-                                                && drag.merging(window)
-                                                && ui
-                                                    .tab_merge_target(&drag.session, &drag.windows)
-                                                    .is_some()
-                                                && ui
-                                                    .tiled_pane_tab(&merge_anchor)
-                                                    .is_some_and(|tab| tab.window_id == merge_tab)
-                                        })
-                                        .cloned()
-                                    else {
-                                        return;
-                                    };
-                                    let direction = match Zone::at(bounds, event.position, true) {
-                                        Some(Zone::Edge(edge)) => edge,
-                                        Some(Zone::Center) => Direction::Right,
-                                        None => return,
-                                    };
-                                    cx.stop_active_drag(window);
-                                    cx.stop_propagation();
-                                    view.update(cx, |ui, cx| {
-                                        ui.send_tabs(
-                                            drag.session,
-                                            drag.windows,
-                                            rex_api::workspace::TabOperation::Merge {
-                                                destination: merge_tab.clone(),
-                                                anchor: merge_anchor.clone(),
-                                                direction,
-                                            },
-                                            cx,
-                                        );
-                                    });
-                                },
-                            );
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
+                            let Some(view) = ui.upgrade() else { return };
+                            let Some(action) = view.read(cx).pane_drop_action(
+                                &destination,
+                                &anchor,
+                                bounds,
+                                event.position,
+                                window,
+                                cx,
+                            ) else {
+                                return;
+                            };
+                            cx.stop_active_drag(window);
+                            cx.stop_propagation();
+                            view.update(cx, |ui, cx| ui.send(WorkspaceAction::Layout(action), cx));
+                        },
+                    );
+                },
             )
-            .on_drop(cx.listener(move |ui, drag: &PaneDrag, window, cx| {
-                if !ui.accepts_pane_drop(drag, &anchor)
-                    || ui
-                        .tiled_pane_tab(&anchor)
-                        .is_none_or(|t| t.window_id != destination)
-                {
-                    return;
+            .absolute()
+            .inset_0(),
+        )
+    }
+
+    fn pane_drop_action(
+        &self,
+        destination: &str,
+        anchor: &str,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<LayoutAction> {
+        if self.tiled_pane_tab(anchor)?.window_id != destination {
+            return None;
+        }
+        if let Some(drag) = PaneDrag::active(cx) {
+            if !self.accepts_pane_drop(drag, anchor) {
+                return None;
+            }
+            let view = self.connection.session.state.as_ref()?.view.as_ref()?;
+            let edge = match Zone::at(bounds, position, drag.window == destination)? {
+                Zone::Center => None,
+                Zone::Edge(edge) => Some(edge),
+            };
+            return Some(if drag.session == view.session_id {
+                LayoutAction::RearrangePane {
+                    session: drag.session.clone(),
+                    window: drag.window.clone(),
+                    target_window: destination.to_owned(),
+                    block: drag.block.clone(),
+                    anchor: anchor.to_owned(),
+                    edge,
                 }
-                let Some(zone) = target_bounds
-                    .get()
-                    .and_then(|b| Zone::at(b, window.mouse_position(), drag.window == destination))
-                else {
-                    return;
-                };
-                let Some(view) = ui
-                    .connection
-                    .session
-                    .state
-                    .as_ref()
-                    .and_then(|state| state.view.as_ref())
-                else {
-                    return;
-                };
-                let edge = match zone {
-                    Zone::Center => None,
-                    Zone::Edge(edge) => Some(edge),
-                };
-                let action = if drag.session == view.session_id {
-                    LayoutAction::RearrangePane {
-                        session: drag.session.clone(),
-                        window: drag.window.clone(),
-                        target_window: destination.clone(),
-                        block: drag.block.clone(),
-                        anchor: anchor.clone(),
-                        edge,
-                    }
-                } else {
-                    let Some(direction) = edge else { return };
-                    LayoutAction::TransferPane {
-                        session: drag.session.clone(),
-                        window_id: drag.window.clone(),
-                        block_id: drag.block.clone(),
-                        to_session: view.session_id.clone(),
-                        to_window: destination.clone(),
-                        placement: Some((anchor.clone(), direction)),
-                    }
-                };
-                ui.send(WorkspaceAction::Layout(action), cx);
-            }))
+            } else {
+                LayoutAction::TransferPane {
+                    session: drag.session.clone(),
+                    window_id: drag.window.clone(),
+                    block_id: drag.block.clone(),
+                    to_session: view.session_id.clone(),
+                    to_window: destination.to_owned(),
+                    placement: Some((anchor.to_owned(), edge?)),
+                }
+            });
+        }
+        let drag = TabDrag::active(cx)?;
+        if !drag.local_to(self.connection.identity.id, window) || !drag.merging(window) {
+            return None;
+        }
+        self.tab_merge_target(&drag.session, &drag.windows)?;
+        let direction = match Zone::at(bounds, position, true)? {
+            Zone::Edge(edge) => edge,
+            Zone::Center => Direction::Right,
+        };
+        Some(LayoutAction::Tabs {
+            session: drag.session.clone(),
+            windows: drag.windows.clone(),
+            operation: TabOperation::Merge {
+                destination: destination.to_owned(),
+                anchor: anchor.to_owned(),
+                direction,
+            },
+        })
     }
 
     fn accepts_pane_drop(&self, drag: &PaneDrag, anchor: &str) -> bool {

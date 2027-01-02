@@ -1490,12 +1490,18 @@ impl X11Client {
                                 event.time,
                             );
                             state.local_drag = None;
+                            let file_drag = state.file_drag.is_some();
                             drag_source::release(self, &mut state, event.time);
                             drop(state);
                             if let Some(exited) = update.exited {
                                 exited.handle_input(PlatformInput::DragExited);
                             }
-                            if let Some((target, position)) = update.target {
+                            // Keep the original grab's release coordinates for local drags
+                            // dropped outside all windows. Xdnd owns external file drops.
+                            let target = update
+                                .target
+                                .or_else(|| (!file_drag).then(|| (window.clone(), position)));
+                            if let Some((target, position)) = target {
                                 target.handle_input(PlatformInput::MouseUp(crate::MouseUpEvent {
                                     button,
                                     position,

@@ -67,6 +67,28 @@ def check_native_setup_actions(
     perform("pane.copy_id", cid=second)
     assert clipboard() == base["focused_block_id"]
     assert active(snapshot())["window_id"] == base["window_id"]
+
+    previous_tabs = {w["window_id"] for w in snapshot()["windows"]}
+    perform("client.tab.new", cid=second)
+    (created,) = (
+        w for w in snapshot()["windows"] if w["window_id"] not in previous_tabs
+    )
+    assert active(snapshot())["window_id"] == base["window_id"]
+    perform("pane.copy_id", cid=second)
+    assert clipboard() == created["focused_block_id"]
+    perform("client.tab.previous", cid=second)
+    perform("pane.copy_id", cid=second)
+    assert clipboard() == base["focused_block_id"]
+    perform("client.tab.next", cid=second)
+    perform("client.tab.close", cid=second)
+    until(
+        "only the new tab closed",
+        lambda: {w["window_id"] for w in snapshot()["windows"]} == previous_tabs,
+    )
+    perform("pane.copy_id", cid=second)
+    assert clipboard() == base["focused_block_id"]
+    print("PASS detached window creates, selects and closes its own tabs", flush=True)
+
     perform("client.window.close", cid=second)
     until("detached window closed", lambda: second not in clients())
     focus()

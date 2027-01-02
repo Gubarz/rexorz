@@ -119,7 +119,7 @@ fn workspace_window(
             preset,
             autostart: false,
             remote: cx.global::<RemoteHosts>().lease(&socket).is_some(),
-            pinned_tab: pinned.clone(),
+            pinned_tab: pinned.clone().map(workspace_worker::PinnedTab::Detached),
             restore_session: None,
         },
     );
