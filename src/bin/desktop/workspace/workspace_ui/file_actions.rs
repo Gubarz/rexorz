@@ -703,8 +703,7 @@ impl WorkspaceUi {
         b.current = path.clone();
         b.loading = true;
         b.directory = None;
-        p.query = prefix.clone();
-        p.selection = p.query.encode_utf16().count()..p.query.encode_utf16().count();
+        p.field.set_text(prefix.clone());
         p.chosen = 0;
         p.key_error = None;
         let (target, generation, files_allowed) = (
@@ -752,6 +751,7 @@ impl WorkspaceUi {
     pub(super) fn file_rows(&self, cx: &gpui::App) -> Vec<Choice> {
         let Some(p) = &self.picker else { return vec![] };
         let Some(b) = &p.browser else { return vec![] };
+        let query = p.field.text();
         let row = |title: String, action: &str, path: &str| Choice {
             title,
             action: action.into(),
@@ -792,20 +792,20 @@ impl WorkspaceUi {
                     &e.path,
                 ));
             }
-            if d.truncated && !p.query.is_empty() {
+            if d.truncated && !query.is_empty() {
                 rows.push(row(
-                    format!("Search this folder for {}", p.query),
+                    format!("Search this folder for {query}"),
                     "search",
                     &d.path,
                 ));
             }
         }
-        if !b.loading && !p.query.is_empty() && (p.query.contains('/') || p.query == "~") {
-            rows.push(row(format!("Browse {}", p.query), "browse", &p.query));
+        if !b.loading && !query.is_empty() && (query.contains('/') || query == "~") {
+            rows.push(row(format!("Browse {query}"), "browse", query));
             rows.push(row(
-                format!("{} {}", b.chooser_label(), p.query),
+                format!("{} {query}", b.chooser_label()),
                 "choose",
-                &p.query,
+                query,
             ));
         }
         rows
@@ -835,7 +835,7 @@ impl WorkspaceUi {
         match row.action.as_str() {
             "browse" => self.load_directory(path, String::new(), window, cx),
             "search" => {
-                let query = p.query.clone();
+                let query = p.field.text().to_owned();
                 self.load_directory(path, query, window, cx);
             }
             "choose" => {

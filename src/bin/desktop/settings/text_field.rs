@@ -835,6 +835,7 @@ pub(crate) struct FieldColors {
     pub(crate) selected: u32,
 }
 
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct FieldLayout {
     bounds: Bounds<Pixels>,
     origin: Point<Pixels>,

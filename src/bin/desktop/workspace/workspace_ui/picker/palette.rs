@@ -277,7 +277,7 @@ impl WorkspaceUi {
                 &[(10, 11), (15, 15)],
             ])))
             .child(self.picker_text_field(hint, None, c, cx))
-            .when(!picker.query.is_empty(), |field| {
+            .when(!picker.field.text().is_empty(), |field| {
                 field.child(
                     div()
                         .id("palette-clear")
@@ -295,9 +295,10 @@ impl WorkspaceUi {
                             crate::workspace::workspace_ui::hint("Clear search", window, cx)
                         })
                         .on_click(cx.listener(|ui, _, window, cx| {
-                            if let Some(p) = &ui.picker {
-                                let len = p.query.encode_utf16().count();
-                                ui.edit(Some(0..len), "", None, window, cx);
+                            if let Some(field) = ui.picker.as_mut().and_then(Picker::editable_field)
+                            {
+                                field.set_text(String::new());
+                                ui.picker_edited(true, window, cx);
                             }
                         })),
                 )
@@ -445,7 +446,7 @@ impl WorkspaceUi {
             .projects()
             .filter(|_| picker.navigation_filter.includes(Section::Projects))
             .map_or_else(Vec::new, |list| {
-                list.rows(self.project_sources(), &picker.query)
+                list.rows(self.project_sources(), picker.field.text())
             });
         Row::merge(&picker.kind, choices, projects)
     }
@@ -466,7 +467,7 @@ impl WorkspaceUi {
             .px(px(8.))
             .pb(px(5.));
         if rows.is_empty() {
-            let message = if !picker.query.is_empty() {
+            let message = if !picker.field.text().is_empty() {
                 "No matches"
             } else if picker.navigation_filter == NavigationFilter::Activity {
                 "No recent activity"

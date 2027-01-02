@@ -211,7 +211,7 @@ impl HostConnection {
                 picker.navigation_filter,
                 palette::NavigationFilter::All | palette::NavigationFilter::Sessions
             )
-            && picker.query.trim().is_empty();
+            && picker.field.text().trim().is_empty();
         let open = if browsing_sessions && destination.is_none() {
             "expand"
         } else {

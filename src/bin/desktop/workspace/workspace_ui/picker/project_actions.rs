@@ -438,7 +438,7 @@ impl WorkspaceUi {
         }
         if dialog.is_list() {
             let mut list = choice_list(&picker.scroll);
-            let settings = dialog.rows(self.project_sources(), &picker.query);
+            let settings = dialog.rows(self.project_sources(), picker.field.text());
             if settings.is_empty() {
                 list = list.child(div().p_2().text_color(rgb(c.muted)).child("No matches"));
             }

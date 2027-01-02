@@ -85,9 +85,7 @@ pub(super) struct Picker {
     block_flavor: Option<String>,
     pub(super) confirmation: Option<super::layout_actions::CloseConfirmation>,
     pub(super) kind: Sheet,
-    pub(super) query: String,
-    pub(super) selection: Range<usize>, // UTF-16 coordinates of the editable text.
-    pub(super) marked: Option<Range<usize>>,
+    pub(super) field: field::Field,
     pub(super) chosen: usize,
     navigation_filter: palette::NavigationFilter,
     session_menu_anchor: Option<session_menu::Anchor>,
@@ -95,10 +93,7 @@ pub(super) struct Picker {
     command_scroll: Option<gpui::ListState>,
     target_session: Option<String>,
     target_id: Option<String>,
-    field_layout: Option<field::FieldLayout>,
     layouts: Vec<rex_api::workspace::SessionLayoutTemplate>,
-    dragging: bool,
-    reversed: bool,
     pub(super) key_error: Option<String>,
     pending_key: Option<gpui::Task<()>>,
 }
@@ -234,7 +229,7 @@ impl WorkspaceUi {
                     args: json!({"session_id":session,"window_id":tab,"to_session_id":other.session_id}),
                 }).collect()
             }
-            Sheet::Scratchpads => self.scratchpad_rows(&picker.query),
+            Sheet::Scratchpads => self.scratchpad_rows(picker.field.text()),
             Sheet::SessionLayouts => picker
                 .layouts
                 .iter()
@@ -405,7 +400,7 @@ impl WorkspaceUi {
                 });
             }
         }
-        let query = picker.query.to_lowercase();
+        let query = picker.field.text().to_lowercase();
         if matches!(
             picker.kind,
             Sheet::Commands
@@ -475,7 +470,6 @@ impl WorkspaceUi {
             Sheet::Host(dialog) => dialog.initial(),
             _ => initial,
         };
-        let all = 0..initial.encode_utf16().count();
         let target_session = self
             .connection
             .session
@@ -528,19 +522,14 @@ impl WorkspaceUi {
             confirmation: None,
             target_id,
             target_session,
-            query: initial,
-            selection: all,
-            marked: None,
+            field: field::Field::new(initial),
             chosen: 0,
             navigation_filter: Default::default(),
             session_menu_anchor: None,
             scroll: ScrollHandle::new(),
             command_scroll: (kind == Sheet::Commands)
                 .then(|| gpui::ListState::new(0, gpui::ListAlignment::Top, px(70.))),
-            field_layout: None,
             layouts,
-            dragging: false,
-            reversed: false,
             key_error: layout_error,
             pending_key: None,
             kind,
@@ -674,11 +663,12 @@ impl WorkspaceUi {
         let Some(picker) = self.picker.as_ref() else {
             return;
         };
-        let new_label = picker.query.trim().to_owned();
+        let query = picker.field.text();
+        let new_label = query.trim().to_owned();
         let action = match picker.kind {
             Sheet::Shortcuts(ref dialog) => {
                 if let Some((_, row)) = self
-                    .shortcut_rows(dialog, &picker.query)
+                    .shortcut_rows(dialog, query)
                     .into_iter()
                     .nth(picker.chosen)
                     && let Some(Picker {
@@ -702,7 +692,7 @@ impl WorkspaceUi {
                 return;
             }
             Sheet::Projects(ref dialog) => {
-                let action = dialog.submit(self.project_sources(), &picker.query, picker.chosen);
+                let action = dialog.submit(self.project_sources(), query, picker.chosen);
                 if let Some(action) = action {
                     self.choose_project_setting(action, window, cx);
                 }
@@ -769,7 +759,7 @@ impl WorkspaceUi {
                 let Some(spec) = options::find_generic(id) else {
                     return;
                 };
-                match spec.parse(&picker.query) {
+                match spec.parse(query) {
                     Ok(value) => {
                         self.close_sheet(window, cx);
                         self.act(id, &json!({"value":value}), window, cx);
@@ -835,14 +825,14 @@ impl WorkspaceUi {
                 return;
             }
             Sheet::CopyCharacter | Sheet::CopySearch => {
-                self.copy_query(picker.query.clone(), window, cx);
+                self.copy_query(query.to_owned(), window, cx);
                 return;
             }
             Sheet::Host(ref dialog) => {
                 let input = if dialog.button().is_some() {
                     host::Input::Submit
                 } else if let Some((_, input)) = dialog
-                    .rows(&picker.query, self.host_connections(), cx)
+                    .rows(query, self.host_connections(), cx)
                     .into_iter()
                     .nth(picker.chosen)
                 {
@@ -1100,7 +1090,7 @@ impl WorkspaceUi {
         use host::Effect;
         let Some(Picker {
             kind: Sheet::Host(dialog),
-            query,
+            field,
             key_error,
             ..
         }) = &mut self.picker
@@ -1108,7 +1098,7 @@ impl WorkspaceUi {
             return;
         };
         *key_error = None;
-        match dialog.apply(input, query, window, cx) {
+        match dialog.apply(input, field.text(), window, cx) {
             Err(error) => {
                 *key_error = Some(format!("{error:#}"));
                 cx.notify();
@@ -1206,13 +1196,13 @@ impl WorkspaceUi {
     pub(super) fn move_picker_row(&mut self, previous: bool, cx: &mut Context<Self>) {
         if let Some(Picker {
             kind: Sheet::Ports(PortDialog::Listening(ports)),
-            query,
+            field,
             scroll,
             ..
         }) = &mut self.picker
         {
             if let Some(index) =
-                ports.move_listening_port_selection(previous, query, &self.connection)
+                ports.move_listening_port_selection(previous, field.text(), &self.connection)
             {
                 scroll.scroll_to_item(index);
                 cx.notify();
@@ -1222,24 +1212,24 @@ impl WorkspaceUi {
         let rows = match &self.picker {
             Some(Picker {
                 kind: Sheet::Ports(dialog),
-                query,
+                field,
                 ..
-            }) => dialog.rows(query, &self.connection, cx).len(),
+            }) => dialog.rows(field.text(), &self.connection, cx).len(),
             Some(Picker {
                 kind: Sheet::Shortcuts(dialog),
-                query,
+                field,
                 ..
-            }) => self.shortcut_rows(dialog, query).len(),
+            }) => self.shortcut_rows(dialog, field.text()).len(),
             Some(Picker {
                 kind: Sheet::Host(dialog),
-                query,
+                field,
                 ..
-            }) => dialog.rows(query, self.host_connections(), cx).len(),
+            }) => dialog.rows(field.text(), self.host_connections(), cx).len(),
             Some(Picker {
                 kind: Sheet::Projects(dialog),
-                query,
+                field,
                 ..
-            }) => dialog.rows(self.project_sources(), query).len(),
+            }) => dialog.rows(self.project_sources(), field.text()).len(),
             Some(picker) if picker.kind.projects().is_some() => {
                 self.palette_rows(picker, self.choices(cx)).len()
             }
@@ -1317,7 +1307,7 @@ impl WorkspaceUi {
         if self
             .picker
             .as_ref()
-            .is_some_and(|p| p.kind == Sheet::Find && p.marked.is_none())
+            .is_some_and(|p| p.kind == Sheet::Find && !p.field.is_composing())
         {
             let shortcut = self.connection.session.keys.resolve(
                 event,
@@ -1347,7 +1337,7 @@ impl WorkspaceUi {
         if let Some(mode) = self
             .picker
             .as_ref()
-            .filter(|p| p.marked.is_none())
+            .filter(|p| !p.field.is_composing())
             .and_then(|p| p.kind.list_mode())
             && let Some(shortcut) = self.connection.session.keys.list_binding(
                 mode,
@@ -1376,7 +1366,7 @@ impl WorkspaceUi {
             && self
                 .picker
                 .as_ref()
-                .is_some_and(|p| p.marked.is_none() && p.kind.list_mode().is_some())
+                .is_some_and(|p| !p.field.is_composing() && p.kind.list_mode().is_some())
         {
             if cx
                 .global::<Preferences>()
@@ -1387,10 +1377,10 @@ impl WorkspaceUi {
                 return;
             }
             if key == "k"
-                && let Some(p) = self.picker.as_ref()
+                && let Some(field) = self.picker.as_mut().and_then(Picker::editable_field)
             {
-                let range = p.selection.start..p.query.encode_utf16().count();
-                self.edit(Some(range), "", None, window, cx);
+                field.delete_to_end();
+                self.picker_edited(true, window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1398,7 +1388,7 @@ impl WorkspaceUi {
         let Some(picker) = &mut self.picker else {
             return;
         };
-        if picker.marked.is_some() && key != "escape" {
+        if picker.field.is_composing() && key != "escape" {
             return;
         }
         match key {
@@ -1431,120 +1421,23 @@ impl WorkspaceUi {
             }
             "enter" => self.submit_sheet(window, cx),
             "up" | "down" => self.move_picker_row(key == "up", cx),
-            "a" if mods.platform || mods.control => {
-                picker.reversed = false;
-                picker.selection = 0..picker.query.encode_utf16().count();
-                cx.notify();
-            }
-            "c" | "x" if mods.platform || mods.control => {
-                if !picker.selection.is_empty() {
-                    let (range, _) = utf16_range(&picker.query, picker.selection.clone());
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        picker.query[range].to_owned(),
-                    ));
-                    if key == "x" {
-                        self.edit(None, "", None, window, cx);
-                    }
-                }
-            }
-            "v" if mods.platform || mods.control => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|v| v.text()) {
-                    self.edit(None, &text, None, window, cx);
-                }
-            }
-            "backspace" | "delete" | "left" | "right" | "home" | "end" => {
-                let len = picker.query.encode_utf16().count();
-                let (range, _) = utf16_range(&picker.query, picker.selection.clone());
-                let previous = picker.query[..range.start]
-                    .chars()
-                    .next_back()
-                    .map_or(0, char::len_utf16);
-                let next = picker.query[range.end..]
-                    .chars()
-                    .next()
-                    .map_or(0, char::len_utf16);
-                let start = picker.selection.start;
-                let end = picker.selection.end;
-                if key == "backspace" || key == "delete" {
-                    let deletion = if start != end {
-                        start..end
-                    } else if key == "backspace" {
-                        start.saturating_sub(previous)..end
-                    } else {
-                        start..(end + next).min(len)
-                    };
-                    self.edit(Some(deletion), "", None, window, cx);
-                } else {
-                    let cursor = match key {
-                        "home" => 0,
-                        "end" => len,
-                        "left" if start != end => start,
-                        "left" => start.saturating_sub(previous),
-                        _ if start != end => end,
-                        _ => (end + next).min(len),
-                    };
-                    let cursor = if mods.shift && (key == "left" || key == "right") {
-                        let i = picker.cursor();
-                        let (r, _) = utf16_range(&picker.query, i..i);
-                        if key == "left" {
-                            i.saturating_sub(
-                                picker.query[..r.start]
-                                    .chars()
-                                    .next_back()
-                                    .map_or(0, char::len_utf16),
-                            )
-                        } else {
-                            i + picker.query[r.start..]
-                                .chars()
-                                .next()
-                                .map_or(0, char::len_utf16)
-                        }
-                    } else {
-                        cursor
-                    };
-                    picker.move_cursor(cursor, mods.shift);
-                    cx.notify();
-                }
-            }
-            // Leave ordinary text to GPUI's text-input path, including compose and IME commits.
-            _ => return,
+            _ => match picker
+                .field
+                .key(&event.keystroke, picker.field_locked(), cx)
+            {
+                field::KeyResult::Unhandled => return,
+                field::KeyResult::Handled => cx.notify(),
+                field::KeyResult::Edited => self.picker_edited(true, window, cx),
+            },
         }
         cx.stop_propagation();
     }
 
-    fn edit(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        marked: Option<Option<Range<usize>>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn picker_edited(&mut self, committed: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
-        if matches!(
-            picker.kind,
-            Sheet::Shortcuts(ShortcutDialog::Recording { .. })
-        ) || matches!(&picker.kind, Sheet::Host(dialog) if dialog.locked())
-        {
-            return;
-        }
-        let replacement = range
-            .or_else(|| picker.marked.clone())
-            .unwrap_or_else(|| picker.selection.clone());
-        let text = text.lines().collect::<Vec<_>>().join(" ");
-        let committed = marked.is_none();
-        let (span, selection) = crate::terminal::terminal_pane::input::replace_utf16(
-            &mut picker.query,
-            replacement,
-            &text,
-            marked.flatten(),
-        );
         picker.key_error = None;
-        picker.marked = (!committed && !span.is_empty()).then_some(span);
-        picker.reversed = false;
-        picker.selection = selection;
         picker.chosen = 0;
         if let Some(scroll) = &picker.command_scroll {
             scroll.reset(0);
@@ -1558,7 +1451,9 @@ impl WorkspaceUi {
                 .as_ref()
                 .and_then(|id| self.connection.pane_registry.terminals.get(id))
         {
-            pane.update(cx, |p, cx| p.find_text(Some(picker.query.clone()), cx));
+            pane.update(cx, |p, cx| {
+                p.find_text(Some(picker.field.text().to_owned()), cx)
+            });
         }
         if picker.kind == Sheet::Targets {
             self.lookup_target(None, window, cx);
@@ -1566,10 +1461,10 @@ impl WorkspaceUi {
             return;
         }
         if let Sheet::Ports(PortDialog::Listening(ports)) = &mut picker.kind {
-            ports.reset_listening_port_selection(&picker.query, &self.connection);
+            ports.reset_listening_port_selection(picker.field.text(), &self.connection);
         }
-        if committed && picker.kind == Sheet::CopyCharacter && !picker.query.is_empty() {
-            let value = picker.query.clone();
+        if committed && picker.kind == Sheet::CopyCharacter && !picker.field.text().is_empty() {
+            let value = picker.field.text().to_owned();
             self.copy_query(value, window, cx);
         }
         cx.notify();
@@ -1630,10 +1525,9 @@ impl WorkspaceUi {
             | Sheet::NavigateSession
             | Sheet::ActivityFilter => unreachable!(),
         };
-        let completion = picker
-            .browser
-            .as_ref()
-            .and_then(|browser| browser.path_completion(&picker.query, rows.get(picker.chosen)?));
+        let completion = picker.browser.as_ref().and_then(|browser| {
+            browser.path_completion(picker.field.text(), rows.get(picker.chosen)?)
+        });
         let input = if let Some(download) = &picker.download {
             div()
                 .p(px(12.))
@@ -1680,7 +1574,7 @@ impl WorkspaceUi {
         if let Sheet::Host(dialog) = &picker.kind {
             menu = menu.child(dialog.content(
                 picker,
-                dialog.rows(&picker.query, self.host_connections(), cx),
+                dialog.rows(picker.field.text(), self.host_connections(), cx),
                 c,
                 cx,
             ));
@@ -1701,7 +1595,7 @@ impl WorkspaceUi {
             _ => Some("Rename"),
         };
         if let Sheet::Shortcuts(dialog) = &picker.kind {
-            let rows = self.shortcut_rows(dialog, &picker.query);
+            let rows = self.shortcut_rows(dialog, picker.field.text());
             menu = menu.child(dialog.content(picker, rows, c, cx));
         } else if let Sheet::Ports(dialog) = &picker.kind
             && dialog.is_list()
@@ -1841,75 +1735,4 @@ fn choice_row(i: usize, selected: bool, c: Chrome) -> gpui::Stateful<gpui::Div> 
         .cursor_pointer()
         .when(selected, |s| s.bg(rgb(c.selected)))
         .hover(move |s| s.bg(rgb(c.hover)))
-}
-
-impl EntityInputHandler for WorkspaceUi {
-    fn text_for_range(
-        &mut self,
-        range: Range<usize>,
-        adjusted: &mut Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<String> {
-        let picker = self.picker.as_ref()?;
-        let (bytes, units) = utf16_range(&picker.query, range);
-        *adjusted = Some(units);
-        Some(picker.query[bytes].into())
-    }
-    fn selected_text_range(
-        &mut self,
-        _: bool,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        self.picker.as_ref().map(|p| UTF16Selection {
-            range: p.selection.clone(),
-            reversed: p.reversed,
-        })
-    }
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.picker.as_ref()?.marked.clone()
-    }
-    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = &mut self.picker {
-            p.marked = None;
-            cx.notify();
-        }
-    }
-    fn replace_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.edit(range, text, None, window, cx);
-    }
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range: Option<Range<usize>>,
-        text: &str,
-        selected: Option<Range<usize>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.edit(range, text, Some(selected), window, cx);
-    }
-    fn bounds_for_range(
-        &mut self,
-        range: Range<usize>,
-        bounds: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        self.picker.as_ref()?.range_bounds(range).or(Some(bounds))
-    }
-    fn character_index_for_point(
-        &mut self,
-        point: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<usize> {
-        self.picker.as_ref()?.hit(point)
-    }
 }

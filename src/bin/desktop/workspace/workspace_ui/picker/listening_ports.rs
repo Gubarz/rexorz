@@ -236,7 +236,7 @@ impl WorkspaceUi {
     ) {
         let Some(Picker {
             kind: Sheet::Ports(PortDialog::Listening(ports)),
-            query,
+            field,
             ..
         }) = &mut self.picker
         else {
@@ -247,7 +247,7 @@ impl WorkspaceUi {
         }
         ports.reports = reports;
         ports.error = error;
-        let rows = ports.listening_port_choices(query, &self.connection);
+        let rows = ports.listening_port_choices(field.text(), &self.connection);
         ports.selected.reconcile(&rows);
         cx.notify();
     }
@@ -275,14 +275,14 @@ impl WorkspaceUi {
     ) {
         let Some(Picker {
             kind: Sheet::Ports(PortDialog::Listening(ports)),
-            query,
+            field,
             ..
         }) = &self.picker
         else {
             return;
         };
         if !ports
-            .listening_port_choices(query, &self.connection)
+            .listening_port_choices(field.text(), &self.connection)
             .iter()
             .any(|(_, row)| matches!(row, Row::Listener(current) if current == &key))
         {

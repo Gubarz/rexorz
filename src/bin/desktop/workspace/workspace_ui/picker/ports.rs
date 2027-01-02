@@ -215,9 +215,9 @@ impl PortDialog {
         cx: &App,
     ) -> Option<Row> {
         if !self.is_list() {
-            return self.input(&picker.query);
+            return self.input(picker.field.text());
         }
-        let rows = self.rows(&picker.query, connection, cx);
+        let rows = self.rows(picker.field.text(), connection, cx);
         let index = match self {
             Self::Listening(ports) => ports.selected_index(&rows)?,
             _ => picker.chosen,
@@ -232,7 +232,7 @@ impl PortDialog {
         c: Chrome,
         cx: &mut Context<WorkspaceUi>,
     ) -> AnyElement {
-        let rows = self.rows(&picker.query, connection, cx);
+        let rows = self.rows(picker.field.text(), connection, cx);
         let mut list = choice_list(&picker.scroll);
         if rows.is_empty() {
             let message = match self {
