@@ -19,7 +19,7 @@ use rex_api::{
     workspace::{
         ActionPane, BlockEvent, DesktopNotification, FocusTarget, Workspace, WorkspaceAction,
         WorkspaceState,
-        action::{ActionReply, ClientInvocation},
+        action::ClientInvocation,
         keymap::KeymapRequest,
         queries::{
             BlockMenu, BlockShortcuts, QueryReceipt, ServerDiagnostics, TargetCompletions,
@@ -101,11 +101,7 @@ enum Command {
     Disown(String, String),
     CustomAction(Box<CustomActionRun>, oneshot::Sender<Result<ActionPane>>),
     CustomActionCaptured(Box<custom_actions::Captured>),
-    ScriptFinished {
-        id: u64,
-        call_id: Option<String>,
-        result: ApiResult<ActionReply>,
-    },
+    ScriptFinished(actions::ScriptReply),
     Open(String, String, DataReply),
     Opened(streams::Opened),
     Replace(String, String, DataReply),
@@ -699,24 +695,6 @@ async fn next_workspace_command(
     Some(command)
 }
 
-struct OrderedScript {
-    id: u64,
-    action: String,
-    deadline: time::Instant,
-}
-
-async fn next_script(
-    scripts: &mut FuturesUnordered<impl Future<Output = Command>>,
-    ordered: Option<&OrderedScript>,
-) -> Result<Option<Command>> {
-    match ordered {
-        Some(script) => time::timeout_at(script.deadline, scripts.next())
-            .await
-            .context("timed out waiting for client.action"),
-        None => Ok(scripts.next().await),
-    }
-}
-
 async fn follow_workspace(
     workspace: &mut Workspace,
     preferred_session: &mut Option<String>,
@@ -825,10 +803,9 @@ async fn follow_workspace(
     let (yield_script, mut yielded) = mpsc::unbounded_channel::<String>();
     let process = async {
         let mut custom = custom_actions::Running::default();
-        let mut scripts = FuturesUnordered::new();
+        let mut scripts = actions::Scripts::new();
         let mut input_replies = FuturesUnordered::new();
         let mut focus_replies = FuturesOrdered::new();
-        let mut ordered_script = None;
         let mut draining = false;
         let mut deferred = None;
         let mut publication = publication::Publication::new(last);
@@ -849,7 +826,7 @@ async fn follow_workspace(
             }
             let mut initialize = false;
             let command = tokio::select! {
-                _ = &mut startup, if !draining && setup.is_some() && ordered_script.is_none() && focus_replies.is_empty() && streams.openings.is_empty() => {
+                _ = &mut startup, if !draining && setup.is_some() && !scripts.is_blocking() && focus_replies.is_empty() && streams.openings.is_empty() => {
                     initialize = true;
                     None
                 }
@@ -857,7 +834,7 @@ async fn follow_workspace(
                     draining = true;
                     continue;
                 }
-                script = next_script(&mut scripts, ordered_script.as_ref()), if !scripts.is_empty() => script?,
+                script = scripts.next(), if !scripts.is_empty() => script?.map(Command::ScriptFinished),
                 Some(opened) = streams.openings.join_next(), if !streams.openings.is_empty() => Some(Command::Opened(opened?)),
                 Some(capture) = custom.captures.join_next(), if !custom.captures.is_empty() => {
                     capture?;
@@ -879,9 +856,7 @@ async fn follow_workspace(
                     continue;
                 }
                 Some(name) = yielded.recv() => {
-                    if ordered_script.as_ref().is_some_and(|script| name.is_empty() || script.action == name) {
-                        ordered_script = None;
-                    }
+                    scripts.prompt(&name);
                     continue;
                 }
                 command = async {
@@ -889,11 +864,11 @@ async fn follow_workspace(
                         return Some(command);
                     }
                     next_workspace_command(&mut actions, &mut deferred, &mut publication.geometry).await
-                }, if (ordered_script.is_none() || draining) && input_replies.len() + focus_replies.len() < MAX_PENDING_INPUTS => {
+                }, if (!scripts.is_blocking() || draining) && input_replies.len() + focus_replies.len() < MAX_PENDING_INPUTS => {
                     let Some(command) = command else { return Ok(()) };
                     Some(command)
                 }
-                change = workspace.wait_for_change(), if !draining && ordered_script.is_none() && focus_replies.is_empty() && (!remote || setup.is_none()) => {
+                change = workspace.wait_for_change(), if !draining && !scripts.is_blocking() && focus_replies.is_empty() && (!remote || setup.is_none()) => {
                     change?;
                     None
                 }
@@ -1033,21 +1008,8 @@ async fn follow_workspace(
                             .await?
                         {
                             actions::Settlement::Refused => continue,
-                            actions::Settlement::Routed {
-                                ordered,
-                                call_id,
-                                reply,
-                            } => {
-                                // Block later commands until Rex finishes or prompts.
-                                let id = ordered.id;
-                                ordered_script = Some(ordered);
-                                scripts.push(async move {
-                                    Command::ScriptFinished {
-                                        id,
-                                        call_id,
-                                        result: reply.await,
-                                    }
-                                });
+                            actions::Settlement::Routed { id, action, reply } => {
+                                scripts.push(id, action, reply);
                                 continue;
                             }
                             actions::Settlement::Reconcile { reload } => {
@@ -1056,22 +1018,12 @@ async fn follow_workspace(
                             }
                         }
                     }
-                    Command::ScriptFinished {
-                        id,
-                        call_id,
-                        result,
-                    } => {
-                        if ordered_script
-                            .as_ref()
-                            .is_some_and(|script| script.id == id)
-                        {
-                            ordered_script = None;
-                        }
-                        let outcome = match result {
+                    Command::ScriptFinished(script) => {
+                        let outcome = match script.result {
                             Ok(reply) => workspace.finish_server_action(reply).await,
                             Err(error) => Err(error),
                         };
-                        report_action(outcome, call_id, &performed, updates).await?;
+                        report_action(outcome, script.call_id, &performed, updates).await?;
                         true
                     }
                     Command::Open(session, block, reply) => {
@@ -1938,44 +1890,6 @@ mod tests {
         split.close().await?;
         commands.release_terminal(&session, &sibling).await?;
         time::timeout(Duration::from_secs(2), commands.closed()).await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn unanswered_action_times_out_only_while_blocking_the_queue() -> Result<()> {
-        let ordered = OrderedScript {
-            id: 1,
-            action: "asking".into(),
-            deadline: time::Instant::now(),
-        };
-        let (respond, reply) = oneshot::channel();
-        let mut scripts = FuturesUnordered::new();
-        scripts.push(async move {
-            super::Command::ScriptFinished {
-                id: 1,
-                call_id: None,
-                result: reply.await.map_err(ApiError::from),
-            }
-        });
-        let expired = time::timeout(
-            Duration::from_secs(1),
-            next_script(&mut scripts, Some(&ordered)),
-        )
-        .await?;
-        assert!(matches!(expired, Err(error) if error.is::<time::error::Elapsed>()));
-
-        let yielded = next_script(&mut scripts, None);
-        tokio::pin!(yielded);
-        assert!(time::timeout(Duration::ZERO, &mut yielded).await.is_err());
-        respond.send(ActionReply::default()).unwrap();
-        assert!(matches!(
-            yielded.await?,
-            Some(super::Command::ScriptFinished {
-                id: 1,
-                result: Ok(_),
-                ..
-            })
-        ));
         Ok(())
     }
 

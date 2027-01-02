@@ -1,15 +1,13 @@
-use super::{
-    OrderedScript, PerformReceipt, PinnedTab, WorkspaceUpdate, publication::Publication,
-    report_action,
-};
-use anyhow::Result;
+use super::{PerformReceipt, PinnedTab, WorkspaceUpdate, publication::Publication, report_action};
+use anyhow::{Context, Result};
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use rex_api::{
     Result as ApiResult,
     connection::{PromptResponder, ScriptHost},
     workspace::{LayoutAction, Workspace, WorkspaceAction, action::ActionReply},
 };
 use std::time::Duration;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout_at};
 
 pub(super) struct Request {
     pub(super) action: WorkspaceAction,
@@ -21,14 +19,78 @@ pub(super) struct Request {
 pub(super) enum Settlement<F> {
     Refused,
     Routed {
-        ordered: OrderedScript,
-        call_id: Option<String>,
+        id: u64,
+        action: String,
         reply: F,
     },
     // Even a server rejection must reconcile. Reload replies follow the snapshot.
     Reconcile {
         reload: Option<(String, Result<(), String>)>,
     },
+}
+
+pub(super) struct ScriptReply {
+    id: u64,
+    pub(super) call_id: Option<String>,
+    pub(super) result: ApiResult<ActionReply>,
+}
+
+struct OrderedScript {
+    id: u64,
+    action: String,
+    deadline: Instant,
+}
+
+/// A prompt lets later commands proceed while its script remains in flight.
+pub(super) struct Scripts<F> {
+    replies: FuturesUnordered<F>,
+    ordered: Option<OrderedScript>,
+}
+
+impl<F: Future<Output = ScriptReply>> Scripts<F> {
+    pub(super) fn new() -> Self {
+        Self {
+            replies: FuturesUnordered::new(),
+            ordered: None,
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.replies.is_empty()
+    }
+
+    pub(super) fn is_blocking(&self) -> bool {
+        self.ordered.is_some()
+    }
+
+    pub(super) fn push(&mut self, id: u64, action: String, reply: F) {
+        self.ordered = Some(OrderedScript {
+            id,
+            action,
+            deadline: Instant::now() + Duration::from_secs(35),
+        });
+        self.replies.push(reply);
+    }
+
+    pub(super) fn prompt(&mut self, name: &str) {
+        let _ = self
+            .ordered
+            .take_if(|script| name.is_empty() || script.action == name);
+    }
+
+    pub(super) async fn next(&mut self) -> Result<Option<ScriptReply>> {
+        let reply = match &self.ordered {
+            Some(script) => timeout_at(script.deadline, self.replies.next())
+                .await
+                .context("timed out waiting for client.action")?,
+            None => self.replies.next().await,
+        };
+        // A yielded script may finish while a later call to the same action blocks.
+        if let Some(reply) = &reply {
+            let _ = self.ordered.take_if(|script| script.id == reply.id);
+        }
+        Ok(reply)
+    }
 }
 
 impl Request {
@@ -40,7 +102,7 @@ impl Request {
         performed: &PromptResponder,
         updates: &async_channel::Sender<WorkspaceUpdate>,
         publication: &mut Publication,
-    ) -> Result<Settlement<impl Future<Output = ApiResult<ActionReply>> + use<>>> {
+    ) -> Result<Settlement<impl Future<Output = ScriptReply> + use<>>> {
         let Self {
             action,
             receipt,
@@ -100,13 +162,15 @@ impl Request {
                 hosts,
             )?;
             return Ok(Settlement::Routed {
-                ordered: OrderedScript {
-                    id,
-                    action,
-                    deadline: Instant::now() + Duration::from_secs(35),
+                id,
+                action,
+                reply: async move {
+                    ScriptReply {
+                        id,
+                        call_id,
+                        result: reply.await,
+                    }
                 },
-                call_id,
-                reply,
             });
         }
         let reload = matches!(action, WorkspaceAction::ReloadConfig);
@@ -136,5 +200,70 @@ impl Request {
             }
         };
         Ok(Settlement::Reconcile { reload })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScriptReply, Scripts};
+    use anyhow::Result;
+    use rex_api::{ApiError, workspace::action::ActionReply};
+    use std::time::Duration;
+    use tokio::{sync::oneshot, time};
+
+    async fn completion(id: u64, reply: oneshot::Receiver<ActionReply>) -> ScriptReply {
+        ScriptReply {
+            id,
+            call_id: Some(id.to_string()),
+            result: reply.await.map_err(ApiError::from),
+        }
+    }
+
+    #[tokio::test]
+    async fn unanswered_action_times_out_only_while_blocking_the_queue() -> Result<()> {
+        let mut scripts = Scripts::new();
+        let (respond, reply) = oneshot::channel();
+        scripts.push(1, "asking".into(), completion(1, reply));
+        scripts.prompt("unrelated");
+        assert!(scripts.is_blocking());
+        scripts.ordered.as_mut().unwrap().deadline = time::Instant::now();
+        let expired = time::timeout(Duration::from_secs(1), scripts.next()).await?;
+        assert!(matches!(expired, Err(error) if error.is::<time::error::Elapsed>()));
+
+        scripts.prompt("");
+        assert!(!scripts.is_blocking());
+        let yielded = scripts.next();
+        tokio::pin!(yielded);
+        assert!(time::timeout(Duration::ZERO, &mut yielded).await.is_err());
+        respond.send(ActionReply::default()).unwrap();
+        assert!(yielded.await?.unwrap().result.is_ok());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn late_reply_cannot_release_or_extend_a_new_call_to_the_same_action() -> Result<()> {
+        let mut scripts = Scripts::new();
+        let (first, reply) = oneshot::channel();
+        scripts.push(1, "asking".into(), completion(1, reply));
+        scripts.prompt("asking");
+        assert!(!scripts.is_blocking());
+        assert!(!scripts.is_empty());
+
+        let (second, reply) = oneshot::channel();
+        scripts.push(2, "asking".into(), completion(2, reply));
+        let deadline = scripts.ordered.as_ref().unwrap().deadline;
+        first.send(ActionReply::default()).unwrap();
+        let late = scripts.next().await?.unwrap();
+        assert_eq!(late.call_id.as_deref(), Some("1"));
+        assert!(scripts.is_blocking());
+        assert_eq!(scripts.ordered.as_ref().unwrap().deadline, deadline);
+
+        drop(second);
+        let failed = scripts.next().await?.unwrap();
+        assert_eq!(failed.call_id.as_deref(), Some("2"));
+        assert!(matches!(failed.result, Err(ApiError::Closed)));
+        assert!(!scripts.is_blocking());
+        assert!(scripts.is_empty());
+        Ok(())
     }
 }
