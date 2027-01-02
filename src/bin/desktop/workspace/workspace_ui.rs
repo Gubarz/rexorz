@@ -38,7 +38,7 @@ mod appearance;
 mod appearance_motion;
 mod browser;
 mod chrome;
-pub(crate) use chrome::hint;
+pub(crate) use chrome::{blend as blend_surface, hint};
 pub(crate) mod connection_notice;
 mod context_menu;
 mod copy_keys;
@@ -825,15 +825,9 @@ impl WorkspaceUi {
                         let observed_id = id.clone();
                         let mut progress = pane.read(cx).progress();
                         let mut presentable = pane.read(cx).displayed_frame().is_some();
-                        let mut background = pane.read(cx).displayed_frame().map(|f| {
-                            (
-                                f.background,
-                                f.alternate_screen,
-                                f.program_edge_colors(
-                                    cx.global::<Preferences>()
-                                        .text(crate::settings::options::appearance::PADDING_COLOR),
-                                ),
-                            )
+                        // The cached terminal view owns row backgrounds, including the padding.
+                        let mut header_color = pane.read(cx).displayed_frame().and_then(|frame| {
+                            frame.program_header_color(cx.global::<Preferences>())
                         });
                         cx.observe_in(&pane, window, move |ui, pane, window, cx| {
                             if ui.connection.identity.id != origin {
@@ -849,16 +843,9 @@ impl WorkspaceUi {
                                 ui.focus_terminal(window, cx);
                                 cx.notify();
                             }
-                            let next =
-                                pane.read(cx).displayed_frame().map(|f| {
-                                    (
-                                        f.background,
-                                        f.alternate_screen,
-                                        f.program_edge_colors(cx.global::<Preferences>().text(
-                                            crate::settings::options::appearance::PADDING_COLOR,
-                                        )),
-                                    )
-                                });
+                            let next = pane.read(cx).displayed_frame().and_then(|frame| {
+                                frame.program_header_color(cx.global::<Preferences>())
+                            });
                             let next_progress = pane.read(cx).progress();
                             let next_presentable = pane.read(cx).displayed_frame().is_some();
                             let cold_tab_ready = ui.tab_presentation.holding()
@@ -868,12 +855,12 @@ impl WorkspaceUi {
                             presentable = next_presentable;
                             if ui.accessibility.active()
                                 || cold_tab_ready
-                                || next != background
+                                || next != header_color
                                 || next_progress != progress
                                 || (ui.connection.session.focused.as_ref() == Some(&observed_id)
                                     && ui.picker.as_ref().is_some_and(|p| p.kind == Sheet::Find))
                             {
-                                background = next;
+                                header_color = next;
                                 progress = next_progress;
                                 cx.notify();
                             }

@@ -158,6 +158,7 @@ pub(crate) struct TerminalPane {
     saved_screen: Option<GridFrame>,
     pub(crate) find_count: usize,
     pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) surface: grid::PaneSurface,
     pub(crate) metrics: CellMetrics,
     pub(crate) selection: Option<(GridPoint, GridPoint)>,
     pub(crate) preedit: String,
@@ -522,6 +523,7 @@ impl TerminalPane {
             commands,
             status: Some("Connecting to Rex…".into()),
             last_size: None,
+            surface: grid::PaneSurface::default(),
             defer_resize: false,
             last_focus: None,
             focus_changed_at: std::time::Instant::now(),
@@ -765,17 +767,18 @@ impl Render for TerminalPane {
         if scrollbar.is_none() {
             self.input.scrollbar_grab = None;
         }
-        div()
+        // The canvas spans the body. Input and the scrollbar retain their inset hit area.
+        let surface = self.surface;
+        let input = div()
             .id("terminal")
             .map(|element| self.file_drag_handlers(element, window, cx))
             .track_focus(&self.focus)
-            .size_full()
-            .relative()
+            .absolute()
+            .left(surface.padding_x)
+            .right_0()
+            .top(surface.top)
+            .bottom(surface.bottom)
             .overflow_hidden()
-            .when(window.window_handle().downcast::<workspace_ui::WorkspaceUi>().is_some(), |el| {
-                // Keep the workspace's right padding available for the scrollbar, even when hidden.
-                el.pr(px(f32::from(cx.global::<Preferences>().padding_x)))
-            })
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_any_mouse_down(cx.listener(Self::on_mouse_down))
@@ -793,10 +796,34 @@ impl Render for TerminalPane {
                 !self.read_only && !self.copy_input && self.frame.is_some(),
                 |el| el.on_drop(cx.listener(Self::drop_files)),
             )
+            .children(scrollbar)
+            .when(!self.uploads.is_empty(), |el| {
+                el.child(self.upload_list(window, cx))
+            })
+            .when_some(self.status.clone(), |el, message| {
+                let c = workspace_ui::Chrome::appearance(window, cx);
+                el.child(
+                    pane_overlay(c)
+                        .absolute()
+                        .occlude()
+                        .when(self.uploads.is_empty(), |notice| notice.top(px(8.)))
+                        .when(!self.uploads.is_empty(), |notice| notice.bottom(px(8.)))
+                        .left(px(8.))
+                        .max_w(gpui::relative(0.94))
+                        .p_2()
+                        .child(workspace_ui::connection_notice::render(
+                            "pane-connection-status",
+                            &message,
+                            c,
+                        )),
+                )
+            });
+
+        div().size_full().relative().overflow_hidden()
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        layout.update(cx, |pane, cx| pane.layout(bounds, window, cx))
+                        layout.update(cx, |pane, cx| pane.layout(surface.viewport(bounds), window, cx))
                     },
                     move |bounds, (), window, cx| {
                         let selection = view.clone();
@@ -816,7 +843,7 @@ impl Render for TerminalPane {
                         );
                         let pane = view.read(cx);
                         let focus = pane.focus.clone();
-                        let handler = ElementInputHandler::new(bounds, view.clone());
+                        let handler = ElementInputHandler::new(pane.bounds, view.clone());
                         window.handle_input(&focus, handler, cx);
                         if let Some(frame) = pane.displayed_frame().cloned() {
                             let font = pane.font.clone();
@@ -863,7 +890,8 @@ impl Render for TerminalPane {
                                 copy_flash,
                                 trail,
                                 moving_cursor,
-                                vertical_offset: pane.grid_bounds().origin.y - bounds.origin.y,
+                                vertical_offset: pane.grid_bounds().origin.y - pane.bounds.origin.y,
+                                surface,
                                 preedit: &preedit,
                                 theme: &theme,
                                 config: &config,
@@ -874,33 +902,14 @@ impl Render for TerminalPane {
                             static PAINTED: std::sync::atomic::AtomicBool =
                                 std::sync::atomic::AtomicBool::new(false);
                             perf_trace::first("t_first_terminal_frame_painted", &PAINTED);
+                        } else {
+                            surface.paint_empty(bounds, window, cx);
                         }
                     },
                 )
                 .size_full(),
             )
-            .children(scrollbar)
-            .when(!self.uploads.is_empty(), |el| {
-                el.child(self.upload_list(window, cx))
-            })
-            .when_some(self.status.clone(), |el, message| {
-                let c = workspace_ui::Chrome::appearance(window, cx);
-                el.child(
-                    pane_overlay(c)
-                        .absolute()
-                        .occlude()
-                        .when(self.uploads.is_empty(), |notice| notice.top(px(8.)))
-                        .when(!self.uploads.is_empty(), |notice| notice.bottom(px(8.)))
-                        .left(px(8.))
-                        .max_w(gpui::relative(0.94))
-                        .p_2()
-                        .child(workspace_ui::connection_notice::render(
-                            "pane-connection-status",
-                            &message,
-                            c,
-                        )),
-                )
-            })
+            .child(input)
     }
 }
 
