@@ -133,7 +133,7 @@ fn row_is_current<T: PartialEq>(
 
 pub(super) fn setting(action: &str) -> Option<&'static str> {
     action.strip_prefix("client.setting.")?;
-    crate::workspace::workspace_keys::action_title(action)
+    crate::action_catalog::action_title(action)
 }
 
 impl Picker {
@@ -772,7 +772,7 @@ impl WorkspaceUi {
             .unwrap_or_default();
         dialog.rows(
             query,
-            crate::workspace::workspace_keys::builtin_actions()
+            crate::action_catalog::builtin_actions()
                 .iter()
                 .chain(self.extra_actions()),
             bindings,

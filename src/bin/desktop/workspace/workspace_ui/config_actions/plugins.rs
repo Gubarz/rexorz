@@ -9,49 +9,6 @@ use gpui::{AppContext, Context};
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub(super) const ACTIONS: &[(&str, &str)] = &[
-    ("client.plugins.list", "Read Plugin Settings"),
-    ("client.plugins.configure", "Configure Plugin"),
-    ("client.plugins.enable", "Enable or Disable Plugin"),
-    ("client.plugins.install", "Install Plugin"),
-    ("client.bars.get", "Read Toolbar and Status Bars"),
-    ("client.bars.set", "Set Toolbar and Status Bars"),
-];
-
-pub(super) fn schema(action: &str) -> Option<Value> {
-    let id = json!({"type":"string","minLength":1});
-    let (properties, required) = match action {
-        "client.plugins.list" => (json!({"id":id}), vec![]),
-        "client.plugins.configure" => (
-            json!({"id":id,"values":{"type":"object","description":"Typed values keyed by the settings returned by client.plugins.list."}}),
-            vec!["id", "values"],
-        ),
-        "client.plugins.enable" => (
-            json!({"id":id,"enabled":{"type":"boolean"}}),
-            vec!["id", "enabled"],
-        ),
-        "client.plugins.install" => (
-            json!({"path":{"type":"string","minLength":1,"description":"Plugin directory on the client machine."},"replace":{"type":"boolean","default":false}}),
-            vec!["path"],
-        ),
-        "client.bars.get" => (json!({}), vec![]),
-        "client.bars.set" => {
-            return Some(json!({
-                "type":"object","additionalProperties":false,
-                "properties":{
-                    "preset":{"type":"string","enum":BarPreset::ALL},
-                    "config":{"type":"object","description":"Bars configuration returned by client.bars.get, including top_bar, bottom_bar and hide_default_toolbar."}
-                },
-                "oneOf":[{"required":["preset"]},{"required":["config"]}]
-            }));
-        }
-        _ => return None,
-    };
-    Some(
-        json!({"type":"object","additionalProperties":false,"properties":properties,"required":required}),
-    )
-}
-
 impl WorkspaceUi {
     pub(super) fn perform_plugin_config(
         action: &'static str,

@@ -5,50 +5,6 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::oneshot;
 
-pub(crate) const ACTIONS: &[(&str, &str)] = &[
-    ("client.settings.get", "Read App Settings"),
-    ("client.settings.set", "Change App Settings"),
-];
-
-pub(crate) fn automation_action(name: &str) -> bool {
-    ACTIONS
-        .iter()
-        .copied()
-        .chain(super::config_actions::catalog())
-        .chain(super::preference_documents::ACTIONS.iter().copied())
-        .chain(
-            crate::config::agent_skills::ACTIONS
-                .iter()
-                .map(|(id, title, _)| (*id, *title)),
-        )
-        .any(|(action, _)| action == name)
-}
-
-pub(crate) fn schema(name: &str) -> Option<Value> {
-    if crate::config::agent_skills::ACTIONS
-        .iter()
-        .any(|(id, _, _)| *id == name)
-    {
-        return Some(json!({"type":"object","additionalProperties":false,"properties":{}}));
-    }
-    Some(match name {
-        "client.settings.get" => json!({
-            "type":"object", "additionalProperties":false,
-            "properties":{
-                "names":{"type":"array","items":{"type":"string"},"description":"Setting action IDs to read. Omit to read all app settings."},
-                "include_choices":{"type":"boolean","default":false,"description":"Include available theme IDs and installed font families."}
-            },
-            "examples":[{"names":["client.setting.interface.window.sidebar_state"]}]
-        }),
-        "client.settings.set" => json!({
-            "type":"object", "additionalProperties":false, "required":["values"],
-            "properties":{"values":{"type":"object","minProperties":1,"description":"Map setting action IDs to typed values. Values are validated before writing. Returns saved settings after persistence."}},
-            "examples":[{"values":{"client.setting.interface.window.sidebar_state":"lastState"}}]
-        }),
-        _ => return None,
-    })
-}
-
 fn requested_setting(name: &str) -> Result<&'static Spec> {
     options::find(name).with_context(|| format!("Unknown app setting: {name}"))
 }

@@ -1565,7 +1565,7 @@ mod tests {
 
     #[test]
     fn every_declared_setting_action_opens_its_own_panel() {
-        let request = crate::workspace::workspace_keys::default_keymap_request();
+        let request = crate::action_catalog::default_keymap_request();
         let settings: Vec<_> = request
             .actions
             .iter()

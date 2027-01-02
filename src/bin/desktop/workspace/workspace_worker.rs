@@ -5,7 +5,7 @@ mod delivery;
 mod publication;
 mod startup;
 mod streams;
-use crate::workspace::workspace_keys::keymap_request;
+use crate::action_catalog::keymap_request;
 use anyhow::{Context, Result};
 pub(crate) use custom_actions::Run as CustomActionRun;
 use futures_util::{

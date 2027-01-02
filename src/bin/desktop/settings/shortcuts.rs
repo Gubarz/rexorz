@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    action_catalog::{action_declarations, action_title, in_shortcut_settings},
     config::shortcuts::{self as bindings, KeymapSnapshot},
     platform::keyboard,
 };
@@ -111,14 +112,10 @@ fn override_layer(cx: &App) -> Option<&KeymapLayer> {
 
 pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> Vec<ShortcutAction> {
     let keymap = KeymapSnapshot::current(owner, prefs.client.keybind_preset, cx);
-    let declarations = bindings::action_declarations(&keymap);
+    let declarations = action_declarations(&keymap);
     let mut rows = BTreeMap::new();
     for (id, action) in &declarations {
-        if !crate::workspace::workspace_ui::settings_actions::automation_action(id)
-            && *id != crate::config::custom_actions::ACTION
-            && (!id.starts_with("pane.copy_mode.") || *id == "pane.copy_mode.enter")
-            && !action.requires_args()
-        {
+        if in_shortcut_settings(action) {
             let title = action.title.as_deref().unwrap_or(id);
             rows.insert(
                 ((*id).to_owned(), "null".into()),
@@ -243,8 +240,7 @@ impl Record {
             let conflict = bindings::copy_conflicts(original, &self.keys, &keymap, cx)
                 .into_iter()
                 .next()?;
-            let title = crate::workspace::workspace_keys::action_title(&conflict.action)
-                .unwrap_or(&conflict.action);
+            let title = action_title(&conflict.action).unwrap_or(&conflict.action);
             return Some(format!(
                 "Already bound to {title} ({}) in Copy Mode — saving will reassign it.",
                 key_label(&conflict.keys)
@@ -271,7 +267,7 @@ impl Record {
                     .and_then(|action| action.title.as_deref())
                     .filter(|title| !title.is_empty())
             })
-            .or_else(|| crate::workspace::workspace_keys::action_title(id))
+            .or_else(|| action_title(id))
             .unwrap_or(id);
         Some(format!(
             "Already bound to {title} — saving will reassign it."

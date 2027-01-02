@@ -3,16 +3,16 @@ use super::{
     Caller, HostId, Picker, Sheet, WorkspaceUi, block_actions::BlockActions, palette::section,
 };
 use crate::{
+    action_catalog::palette_settings,
     config::{custom_actions::Catalog, preferences::Preferences},
     workspace::{
-        workspace_keys::{CommandShortcuts, ShortcutArgs, additional_actions},
-        workspace_ui::{actions::palette_action, settings_actions::automation_action, updates},
+        workspace_keys::{CommandShortcuts, ShortcutArgs},
+        workspace_ui::{actions::palette_action, updates},
     },
 };
 use gpui::{App, Context, ListAlignment, ListState, Window, px};
 use rex_api::workspace::action::ActionOrigin;
 use rex_commands::{Builtin, Command};
-use rex_config::options;
 use serde_json::Value;
 
 pub(in crate::workspace::workspace_ui) struct CommandPalette {
@@ -135,11 +135,10 @@ impl CommandPalette {
 
     fn catalog(cx: &App) -> Vec<CommandRow> {
         let prefs = cx.global::<Preferences>();
-        let visible = |id| options::find_generic(id).is_none_or(|spec| prefs.shows_option(spec));
         let mut rows: Vec<_> = Builtin::ALL
             .iter()
             .copied()
-            .filter(|builtin| builtin.in_palette() && visible(builtin.id()))
+            .filter(|builtin| builtin.in_palette())
             .map(|builtin| {
                 let title = if builtin == Builtin::UpdateAccept {
                     updates::accept_title(cx).unwrap_or_else(|| builtin.title().into())
@@ -150,9 +149,8 @@ impl CommandPalette {
             })
             .collect();
         rows.extend(
-            additional_actions()
-                .filter(|(id, _)| !automation_action(id) && visible(id))
-                .map(|(id, title)| CommandRow::new(title.into(), Selection::Registered(id))),
+            palette_settings(prefs)
+                .map(|spec| CommandRow::new(spec.title.into(), Selection::Registered(spec.id))),
         );
         rows
     }

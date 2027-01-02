@@ -1,4 +1,5 @@
-use super::{overrides, validate_keys, workspace_keys};
+use super::{overrides, validate_keys};
+use crate::action_catalog::COPY_MODE;
 use anyhow::{Context, Result, ensure};
 use gpui::{App, ClipboardItem};
 use rex_api::workspace::keymap::{KeymapLayer, shortcut_args};
@@ -50,7 +51,7 @@ fn export(overrides: &[KeymapLayer]) -> Result<String> {
         validate_keys(keys)?;
         let mut key = keys.join(">");
         if let Some(mode) = mode.filter(|s| !s.is_empty()) {
-            if mode == workspace_keys::COPY_MODE && !copy_mode {
+            if mode == COPY_MODE && !copy_mode {
                 writeln!(text, "rex.mode({}, {{ exclusive = true }})", quote(mode))?;
                 copy_mode = true;
             }

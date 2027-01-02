@@ -2,17 +2,17 @@
 mod lua;
 pub(crate) use lua::copy_as_lua;
 
-use crate::workspace::workspace_keys;
+use crate::action_catalog::{COPY_MODE, action_declarations, keymap_request};
 use anyhow::{Result, ensure};
 use gpui::{App, EntityId};
 use rex_api::workspace::keymap::{
-    ActionDecl, ClientKeymap, KeyBinding, KeyRemoval, KeymapLayer, shortcut_args as args,
+    ClientKeymap, KeyBinding, KeyRemoval, KeymapLayer, shortcut_args as args,
 };
 use rex_config::preferences::KeybindPreset;
 use rex_keys::{KeyChord, equivalent_chord, same_chord};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 #[derive(Default)]
 pub(crate) struct Changed(pub Vec<KeymapLayer>, Vec<CopyOverride>);
@@ -59,20 +59,9 @@ pub(crate) fn overrides(cx: &App) -> Vec<KeymapLayer> {
 }
 
 fn offline_keymap(preset: KeybindPreset, overrides: Vec<KeymapLayer>) -> ClientKeymap {
-    let mut request = workspace_keys::keymap_request(preset);
+    let mut request = keymap_request(preset);
     request.overrides = overrides;
     request.resolve_local()
-}
-
-pub(crate) fn action_declarations(keymap: &ClientKeymap) -> BTreeMap<&str, &ActionDecl> {
-    let mut declarations = BTreeMap::new();
-    for action in workspace_keys::builtin_actions()
-        .iter()
-        .chain(&keymap.actions)
-    {
-        declarations.entry(action.name.as_str()).or_insert(action);
-    }
-    declarations
 }
 
 fn same_slot(a: &KeyBinding, b: &KeyBinding) -> bool {
@@ -153,8 +142,7 @@ pub(crate) struct CopyBinding {
 
 impl CopyBinding {
     fn from_wire(binding: &KeyBinding) -> Option<Self> {
-        (binding.mode.as_deref() == Some(workspace_keys::COPY_MODE) && !binding.keys.is_empty())
-            .then_some(())?;
+        (binding.mode.as_deref() == Some(COPY_MODE) && !binding.keys.is_empty()).then_some(())?;
         Some(Self {
             action: binding.action.clone(),
             args: args(&binding.args).clone(),
@@ -164,7 +152,7 @@ impl CopyBinding {
 
     fn wire(&self, keys: &[String]) -> KeyBinding {
         let mut binding = KeyBinding::new(&self.action, keys);
-        binding.mode = Some(workspace_keys::COPY_MODE.into());
+        binding.mode = Some(COPY_MODE.into());
         binding.args = self.args.clone();
         binding
     }
@@ -739,7 +727,7 @@ mod tests {
         );
         let overrides = wire(&changed);
         let mut expected = KeyBinding::new(action, ["a"]);
-        expected.mode = Some(workspace_keys::COPY_MODE.into());
+        expected.mode = Some(COPY_MODE.into());
         expected.args = left.clone();
         assert!(overrides[0].bindings.contains(&expected));
         expected.keys = vec!["h".into()];
@@ -750,9 +738,7 @@ mod tests {
             keymap
                 .bindings
                 .iter()
-                .filter(|row| {
-                    row.mode.as_deref() == Some(workspace_keys::COPY_MODE) && row.args == left
-                })
+                .filter(|row| row.mode.as_deref() == Some(COPY_MODE) && row.args == left)
                 .map(|row| row.keys.clone())
                 .collect::<Vec<_>>()
         };

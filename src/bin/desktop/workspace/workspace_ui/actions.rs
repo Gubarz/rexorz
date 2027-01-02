@@ -281,7 +281,7 @@ impl WorkspaceUi {
         if action.starts_with("pane.copy_mode.") || action.starts_with("client.update.") {
             return false;
         }
-        if super::settings_actions::automation_action(action) {
+        if crate::action_catalog::automation_action(action) {
             return true;
         }
         if super::plugin_slots::handles(action) {
