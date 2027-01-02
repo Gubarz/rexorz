@@ -233,10 +233,12 @@ impl WorkspaceUi {
                     let session = session.clone();
                     cx.listener(move |ui, _: &gpui::ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        ui.close_tabs_on(
+                        ui.request_close(
                             host_id,
-                            session.clone(),
-                            vec![target.clone()],
+                            layout_actions::Close::Tabs {
+                                session: session.clone(),
+                                windows: vec![target.clone()],
+                            },
                             &mut Caller::Local,
                             window,
                             cx,

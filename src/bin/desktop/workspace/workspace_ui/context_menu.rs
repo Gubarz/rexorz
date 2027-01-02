@@ -1,5 +1,7 @@
 use super::picker::{Placement, pane_move_targets};
-use super::{Caller, HostId, Sheet, WorkspaceUi, activity_hosts::SidebarHostAction};
+use super::{
+    Caller, HostId, Sheet, WorkspaceUi, activity_hosts::SidebarHostAction, layout_actions::Close,
+};
 use crate::workspace::selection;
 use futures_util::future::{Either, select};
 use gpui::{
@@ -633,22 +635,27 @@ impl WorkspaceUi {
                 };
                 self.open_context_rename(sheet, initial, session, id, window, cx);
             }
-            Command::Close => match target {
-                MenuTarget::Host(_) => (),
-                MenuTarget::Session(session) => {
-                    self.close_session(session, true, &mut Caller::Local, window, cx);
-                }
-                MenuTarget::Tab { session, id } => {
-                    let windows = self.tab_group(&session, &id);
-                    self.close_tabs(session, windows, &mut Caller::Local, window, cx);
-                }
-                MenuTarget::Pane { id, .. } => {
-                    let close = WorkspaceAction::CloseBlock(id);
-                    if !self.confirm_bulk_close(&close, false, &mut Caller::Local, window, cx) {
-                        self.send(close, cx);
+            Command::Close => {
+                let target = match target {
+                    MenuTarget::Host(_) => return,
+                    MenuTarget::Session(session) => Close::Session {
+                        session,
+                        from_menu: true,
+                    },
+                    MenuTarget::Tab { session, id } => {
+                        let windows = self.tab_group(&session, &id);
+                        Close::Tabs { session, windows }
                     }
-                }
-            },
+                    MenuTarget::Pane { id, .. } => Close::Pane(id),
+                };
+                self.request_close(
+                    self.connection.identity.id,
+                    target,
+                    &mut Caller::Local,
+                    window,
+                    cx,
+                );
+            }
             Command::Move(down) => {
                 let (Some(state), Some(session)) =
                     (&self.connection.session.state, target.session())

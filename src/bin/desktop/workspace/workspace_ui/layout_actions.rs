@@ -1,59 +1,33 @@
 use super::picker::{Placement, pane_move_targets};
-use super::{Caller, HostId, PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi, cycle, label};
+use super::{Caller, HostId, PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi, cycle};
 use crate::config::preferences::{Change, Preferences};
 use gpui::{Context, IntoElement, ParentElement, Window, div};
-use rex_api::workspace::{
-    LayoutAction, TabOperation, TabPosition, WorkspaceAction, WorkspaceBlock, WorkspaceState,
-};
+use rex_api::workspace::{LayoutAction, TabOperation, TabPosition, WorkspaceAction};
 use rex_commands::layout::{LayoutCommand, MoveDirection, TabSource, TransferTarget};
-use rex_config::options::appearance::{CONFIRM_PANES, CONFIRM_SESSION};
 use serde_json::json;
-use std::collections::HashSet;
+
+mod close;
+pub(super) use close::Close;
+use close::{Decision, Prompt};
 
 pub(super) struct CloseConfirmation {
-    pub(super) question: &'static str,
-    pub(super) button: &'static str,
-    pub(super) detail: String,
+    prompt: Prompt,
+    action: WorkspaceAction,
+    origin: CloseOrigin,
+}
+
+// Keep the receipt with the original worker even if the user switches hosts.
+struct CloseOrigin {
     commands: WorkspaceCommands,
     request: Option<PerformReceipt>,
-    action: WorkspaceAction,
-    pub(super) opt_out: bool,
 }
 
-impl CloseConfirmation {
-    fn setting(&self) -> &'static str {
-        match self.action {
-            WorkspaceAction::Layout(LayoutAction::CloseSession { .. }) => CONFIRM_SESSION,
-            _ => CONFIRM_PANES,
-        }
-    }
-
-    pub(super) fn buttons(&self) -> [&'static str; 2] {
-        ["Cancel", self.button]
-    }
-}
-
-impl Drop for CloseConfirmation {
+impl Drop for CloseOrigin {
     fn drop(&mut self) {
         if let Some(request) = self.request.take() {
             let _ = self
                 .commands
                 .reply_perform(request.call_id, Err(("refused", "Close cancelled")));
-        }
-    }
-}
-
-fn busy_detail(state: &WorkspaceState, block: &WorkspaceBlock) -> Option<String> {
-    match state.pane_status(block) {
-        Some("working") => Some(format!("{} is still working.", state.pane_title(block))),
-        Some("blocked") => Some(format!(
-            "{} is waiting on a response.",
-            state.pane_title(block)
-        )),
-        _ => {
-            let pid = state.foreground_job(block)?;
-            let name = state.pane_program(block).unwrap_or("A process");
-            Some(format!("{name} (PID {pid}) is still running."))
         }
     }
 }
@@ -87,313 +61,93 @@ impl WorkspaceUi {
         !tabs.is_empty() && tabs.iter().all(|tab| self.can_transfer_tab(session, tab))
     }
 
-    pub(super) fn close_session(
+    pub(super) fn request_close(
         &mut self,
-        session: String,
-        always_confirm: bool,
+        host_id: HostId,
+        target: Close,
         caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let empty = self
-            .connection
-            .session
-            .state
-            .as_ref()
-            .and_then(|state| state.session_view(&session))
-            .is_some_and(|view| view.windows.is_empty());
-        let close = WorkspaceAction::Layout(LayoutAction::CloseSession {
-            session,
-            confirmed: empty.then(HashSet::new),
-        });
-        if !self.confirm_bulk_close(&close, always_confirm && !empty, caller, window, cx) {
-            self.send_with_hosts(close, Vec::new(), caller.take_receipt(), cx);
-        }
-    }
-
-    pub(super) fn confirm_bulk_close(
-        &mut self,
-        action: &WorkspaceAction,
-        always_confirm: bool,
-        caller: &mut Caller<'_>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.confirm_close_on(
-            self.connection.identity.id,
-            action,
-            always_confirm,
-            caller,
-            window,
-            cx,
-        )
-    }
-
-    fn confirm_close_on(
-        &mut self,
-        host_id: HostId,
-        action: &WorkspaceAction,
-        always_confirm: bool,
-        caller: &mut Caller<'_>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        use WorkspaceAction::{CloseBlock, CloseLayer, CloseWindow, Layout};
-        let (question, button) = match action {
-            CloseBlock(_) => ("Close this pane?", "Close Pane"),
-            CloseLayer(_) => ("Close this floating layer?", "Close Layer"),
-            CloseWindow(_) => ("Close this tab?", "Close Tab"),
-            Layout(LayoutAction::Tabs {
-                windows,
-                operation: TabOperation::Close(_),
-                ..
-            }) if windows.len() == 1 => ("Close this tab?", "Close Tab"),
-            Layout(LayoutAction::Tabs {
-                operation: TabOperation::Close(_),
-                ..
-            }) => ("Close these tabs?", "Close Tabs"),
-            Layout(LayoutAction::CloseSession { .. }) => ("Close this session?", "Close Session"),
-            Layout(LayoutAction::CloseOtherTabs { .. }) => {
-                ("Close the other tabs?", "Close Other Tabs")
-            }
-            Layout(LayoutAction::CloseOtherPanes { .. }) => {
-                ("Close the other panes?", "Close Other Panes")
-            }
-            _ => return false,
-        };
         let Some(host) = self
             .host_connections()
-            .find(|host| host.identity.id == host_id)
+            .find(|host| host.identity.id == host_id && !host.identity.read_only)
         else {
-            return false;
+            return;
         };
-        let Some(state) = host.session.state.as_ref() else {
-            return false;
+        let current = self.connection.identity.id == host_id;
+        let Some(commands) = host.session.commands.as_ref() else {
+            // Tab groups and floating layers require a live worker even to start a close.
+            if current && !matches!(target, Close::Tabs { .. } | Close::Layer(_)) {
+                self.connection_notice(Some("Rex disconnected".into()), cx);
+            }
+            return;
         };
-        let view = match action {
-            Layout(
-                LayoutAction::CloseSession { session, .. } | LayoutAction::Tabs { session, .. },
-            ) => state.session_view(session),
-            _ => state.view.as_ref(),
-        };
-        let Some(view) = view else { return false };
-        let targets = match action {
-            Layout(layout) => {
-                let Ok(targets) = layout.close_candidates(view) else {
-                    return false;
-                };
-                targets
-            }
-            CloseBlock(_) | CloseWindow(_) | CloseLayer(_) => view
-                .windows
-                .iter()
-                .flat_map(|tab| {
-                    tab.layers
-                        .iter()
-                        .filter(|layer| match action {
-                            CloseLayer(id) => layer.kind != "tiled" && layer.layer_id == *id,
-                            _ => true,
-                        })
-                        .flat_map(|l| &l.blocks)
-                        .map(|block| (tab.window_id.as_str(), block))
-                })
-                .filter(|(tab, block)| match action {
-                    CloseBlock(id) => block.block_id == *id,
-                    CloseWindow(id) => *tab == id,
-                    CloseLayer(_) => true,
-                    _ => false,
-                })
-                .collect(),
-            _ => return false,
-        };
-        let current_host = self.connection.identity.id == host_id;
-        let active = current_host
-            .then(|| self.tab())
-            .flatten()
-            .map(|tab| tab.window_id.as_str());
-        let activity = targets.iter().find_map(|(tab, block)| {
-            let background = active != Some(*tab);
-            if let Some(detail) = busy_detail(state, block) {
-                return Some(detail);
-            }
-            if !background
-                && matches!(
-                    action,
-                    CloseWindow(_)
-                        | CloseBlock(_)
-                        | CloseLayer(_)
-                        | Layout(LayoutAction::Tabs { .. })
-                )
-            {
-                return None;
-            }
-            let message = if host.activity.tab_has_unseen_activity(tab) {
-                "has unread activity in this tab"
-            } else if background
-                && host
-                    .pane_registry
-                    .terminals
-                    .has_unseen_output(&view.session_id, &block.block_id)
-            {
-                "has unseen terminal output"
-            } else {
-                return None;
-            };
-            Some(format!("{} {message}", state.pane_title(block)))
-        });
-        if activity.is_none() && !always_confirm {
-            return false;
-        }
-        let detail = if matches!(action, CloseLayer(_)) {
-            let count = targets.len();
-            let mut message = match count {
-                0 => return false,
-                1 => "This closes one pane and stops its running programs.".to_owned(),
-                _ => format!(
-                    "This closes all {count} panes in the layer and stops their running programs."
-                ),
-            };
-            if let Some(activity) = activity {
-                message.push(' ');
-                message.push_str(&activity);
-            }
-            message
-        } else if always_confirm {
-            let session = label(&view.label, "Session");
-            activity.map_or_else(
-                || format!("This closes every tab and pane in {session}."),
-                |activity| format!("{session} · {activity}"),
-            )
+        let active = if current {
+            self.tab().map(|tab| tab.window_id.as_str())
         } else {
-            activity.unwrap_or_default()
+            None
         };
-        let mut action = action.clone();
-        if let Layout(
-            LayoutAction::Tabs {
-                operation: TabOperation::Close(confirmed),
-                ..
-            }
-            | LayoutAction::CloseOtherTabs { confirmed, .. }
-            | LayoutAction::CloseSession { confirmed, .. }
-            | LayoutAction::CloseOtherPanes { confirmed, .. },
-        ) = &mut action
-        {
-            *confirmed = Some(
-                targets
-                    .into_iter()
-                    .map(|(_, b)| b.block_id.clone())
-                    .collect(),
-            );
-        }
-        let Some(commands) = host.session.commands.clone() else {
-            return false;
-        };
-        let confirmation = CloseConfirmation {
-            question,
-            button,
-            detail,
-            commands,
-            request: current_host.then(|| caller.take_receipt()).flatten(),
-            action,
-            opt_out: false,
-        };
-        self.request_close(confirmation, window, cx);
-        true
-    }
-
-    pub(super) fn close_tabs(
-        &mut self,
-        session: String,
-        windows: Vec<String>,
-        caller: &mut Caller<'_>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_tabs_on(
-            self.connection.identity.id,
-            session,
-            windows,
-            caller,
-            window,
-            cx,
+        let decision = target.decide(
+            host.session.state.as_deref(),
+            active,
+            |tab| host.activity.tab_has_unseen_activity(tab),
+            |session, block| {
+                host.pane_registry
+                    .terminals
+                    .has_unseen_output(session, block)
+            },
         );
-    }
-
-    pub(super) fn close_tabs_on(
-        &mut self,
-        host_id: HostId,
-        session: String,
-        windows: Vec<String>,
-        caller: &mut Caller<'_>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.host_connections().any(|host| {
-            host.identity.id == host_id
-                && host.session.commands.is_some()
-                && !host.identity.read_only
-        }) {
-            return;
-        }
-        let action = WorkspaceAction::Layout(LayoutAction::Tabs {
-            session,
-            windows,
-            operation: TabOperation::Close(None),
-        });
-        if self.confirm_close_on(host_id, &action, false, caller, window, cx) {
-            return;
-        }
-        if host_id == self.connection.identity.id {
-            return self.send_with_hosts(action, Vec::new(), caller.take_receipt(), cx);
-        }
-        if let Some(host) = self.host_connection_mut(host_id) {
-            let clear_selection = matches!(&action,
-                WorkspaceAction::Layout(LayoutAction::Tabs { session, .. }) if host.session.tab_selection.is_session(session)
-            );
-            if host
-                .session
-                .commands
-                .as_ref()
-                .is_none_or(|commands| commands.send(action).is_err())
-            {
-                self.connection.session.notice = Some("Rex disconnected".into());
-            } else if clear_selection {
-                host.session.tab_selection.clear();
+        match decision {
+            Decision::Ignore => (),
+            Decision::Send(action) if current => {
+                self.send_with_hosts(action, Vec::new(), caller.take_receipt(), cx);
             }
-            cx.notify();
-        }
-    }
-
-    fn request_close(
-        &mut self,
-        confirmation: CloseConfirmation,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !cx.global::<Preferences>().flag(confirmation.setting()) {
-            self.execute_close(confirmation, cx);
-            return;
-        }
-        self.open_sheet(Sheet::ConfirmClose, String::new(), window, cx);
-        if let Some(picker) = self
-            .picker
-            .as_mut()
-            .filter(|p| p.kind == Sheet::ConfirmClose)
-        {
-            picker.confirmation = Some(confirmation);
+            Decision::Send(action) => {
+                let clear_selection = matches!(&action,
+                    WorkspaceAction::Layout(LayoutAction::Tabs { session, .. }) if host.session.tab_selection.is_session(session)
+                );
+                if commands.send(action).is_err() {
+                    self.connection.session.notice = Some("Rex disconnected".into());
+                } else if clear_selection && let Some(host) = self.host_connection_mut(host_id) {
+                    host.session.tab_selection.clear();
+                }
+                cx.notify();
+            }
+            Decision::Confirm { action, prompt } => {
+                let confirmation = CloseConfirmation {
+                    action,
+                    prompt,
+                    origin: CloseOrigin {
+                        commands: commands.clone(),
+                        request: if current { caller.take_receipt() } else { None },
+                    },
+                };
+                if !cx.global::<Preferences>().flag(confirmation.prompt.setting) {
+                    return self.execute_close(confirmation, cx);
+                }
+                self.open_sheet(Sheet::ConfirmClose, String::new(), window, cx);
+                if let Some(picker) = self
+                    .picker
+                    .as_mut()
+                    .filter(|p| p.kind == Sheet::ConfirmClose)
+                {
+                    picker.confirmation = Some(confirmation);
+                }
+            }
         }
     }
 
     pub(super) fn toggle_close_opt_out(&mut self, cx: &mut Context<Self>) {
         if let Some(confirm) = self.picker.as_mut().and_then(|p| p.confirmation.as_mut()) {
-            confirm.opt_out = !confirm.opt_out;
+            confirm.prompt.opt_out = !confirm.prompt.opt_out;
             cx.notify();
         }
     }
 
-    pub(super) fn close_confirmation(&self) -> Option<(&CloseConfirmation, usize)> {
+    pub(super) fn close_confirmation(&self) -> Option<(&Prompt, usize)> {
         let picker = self.picker.as_ref()?;
-        Some((picker.confirmation.as_ref()?, picker.chosen))
+        Some((&picker.confirmation.as_ref()?.prompt, picker.chosen))
     }
 
     pub(super) fn close_confirmation_view(
@@ -435,22 +189,20 @@ impl WorkspaceUi {
         if let Some(confirmation) = confirmation
             && approved
         {
-            if confirmation.opt_out {
-                self.save_preference(
-                    Change::Option(confirmation.setting(), json!(false)),
-                    None,
-                    cx,
-                );
+            if let Some(setting) = confirmation.prompt.disable_on_accept() {
+                self.save_preference(Change::Option(setting, json!(false)), None, cx);
             }
             self.execute_close(confirmation, cx);
         }
     }
 
-    fn execute_close(&mut self, mut confirmation: CloseConfirmation, cx: &mut Context<Self>) {
-        let action = confirmation.action.clone();
-        let result = match confirmation.request.take() {
-            Some(receipt) => confirmation.commands.perform_action(receipt, action),
-            None => confirmation.commands.send(action),
+    fn execute_close(&mut self, confirmation: CloseConfirmation, cx: &mut Context<Self>) {
+        let CloseConfirmation {
+            action, mut origin, ..
+        } = confirmation;
+        let result = match origin.request.take() {
+            Some(receipt) => origin.commands.perform_action(receipt, action),
+            None => origin.commands.send(action),
         };
         if result.is_err() {
             self.connection.session.notice = Some("Rex disconnected".into());
@@ -532,6 +284,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let host = self.connection.identity.id;
         let action = match command {
             LayoutCommand::InvalidArguments => return,
             LayoutCommand::Onboarding => WorkspaceAction::Layout(LayoutAction::Onboarding),
@@ -607,25 +360,34 @@ impl WorkspaceUi {
                 );
             }
             LayoutCommand::SessionClose => {
-                if let Some(view) = self
+                let Some(view) = self
                     .connection
                     .session
                     .state
                     .as_ref()
                     .and_then(|s| s.view.as_ref())
-                {
-                    self.close_session(view.session_id.clone(), false, caller, window, cx);
-                }
-                return;
+                else {
+                    return;
+                };
+                let target = Close::Session {
+                    session: view.session_id.clone(),
+                    from_menu: false,
+                };
+                return self.request_close(host, target, caller, window, cx);
             }
             LayoutCommand::TabClose => {
-                if !caller.is_external()
+                let target = if !caller.is_external()
                     && let Some((session, windows)) = self.selected_tab_group()
                 {
-                    return self.close_tabs(session.to_owned(), windows, caller, window, cx);
-                }
-                let Some(tab) = self.tab() else { return };
-                WorkspaceAction::CloseWindow(tab.window_id.clone())
+                    Close::Tabs {
+                        session: session.to_owned(),
+                        windows,
+                    }
+                } else {
+                    let Some(tab) = self.tab() else { return };
+                    Close::Tab(tab.window_id.clone())
+                };
+                return self.request_close(host, target, caller, window, cx);
             }
             LayoutCommand::TabMove(direction) => {
                 if !caller.is_external()
@@ -654,27 +416,23 @@ impl WorkspaceUi {
             }
             LayoutCommand::TabCloseOthers => {
                 let Some(tab) = self.tab() else { return };
-                if !self.role.is_workspace() || !self.connection.pane_registry.detached.is_empty() {
-                    let Some(view) = self
-                        .connection
-                        .session
-                        .state
-                        .as_ref()
-                        .and_then(|s| s.view.as_ref())
-                    else {
-                        return;
-                    };
-                    let windows = self
-                        .local_tabs(view)
-                        .filter(|t| t.window_id != tab.window_id)
-                        .map(|t| t.window_id.clone())
-                        .collect();
-                    return self.close_tabs(view.session_id.clone(), windows, caller, window, cx);
-                }
-                WorkspaceAction::Layout(LayoutAction::CloseOtherTabs {
-                    window_id: tab.window_id.clone(),
-                    confirmed: None,
-                })
+                let Some(view) = self
+                    .connection
+                    .session
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.view.as_ref())
+                else {
+                    return;
+                };
+                let scoped =
+                    !self.role.is_workspace() || !self.connection.pane_registry.detached.is_empty();
+                let target = Close::other_tabs(
+                    &view.session_id,
+                    &tab.window_id,
+                    scoped.then(|| self.local_tabs(view)),
+                );
+                return self.request_close(host, target, caller, window, cx);
             }
             LayoutCommand::PaneBalance => {
                 let Some(tab) = self.tab() else { return };
@@ -710,24 +468,21 @@ impl WorkspaceUi {
                 };
                 let window_id = tab.window_id.clone();
                 let block_id = block.to_owned();
-                WorkspaceAction::Layout(if command == LayoutCommand::PaneCloseOthers {
-                    LayoutAction::CloseOtherPanes {
-                        window_id,
-                        block_id,
-                        confirmed: None,
-                    }
-                } else {
-                    LayoutAction::MovePane {
-                        window_id,
-                        block_id,
-                        destination: None,
-                    }
+                if command == LayoutCommand::PaneCloseOthers {
+                    let target = Close::OtherPanes {
+                        window: window_id,
+                        keep: block_id,
+                    };
+                    return self.request_close(host, target, caller, window, cx);
+                }
+                WorkspaceAction::Layout(LayoutAction::MovePane {
+                    window_id,
+                    block_id,
+                    destination: None,
                 })
             }
         };
-        if !self.confirm_bulk_close(&action, false, caller, window, cx) {
-            self.send_with_hosts(action, Vec::new(), caller.take_receipt(), cx);
-        }
+        self.send_with_hosts(action, Vec::new(), caller.take_receipt(), cx);
     }
 
     fn transfer_tabs_for_action(&self, session: &str, window: &str, external: bool) -> Vec<String> {

@@ -1,4 +1,5 @@
 //! Availability and dispatch for Rex client and server actions.
+use super::layout_actions::Close;
 use super::*;
 use anyhow::{Context as _, Result};
 use rex_api::workspace::{ScratchpadKind, action::ActionOrigin, keymap::ActionDecl};
@@ -561,11 +562,13 @@ impl WorkspaceUi {
                 );
             }
             PaneCommand::Close => {
-                let close = WorkspaceAction::CloseBlock(pane.block_id.clone());
-                if self.confirm_bulk_close(&close, false, caller, window, cx) {
-                    return;
-                }
-                close
+                return self.request_close(
+                    self.connection.identity.id,
+                    Close::Pane(pane.block_id.clone()),
+                    caller,
+                    window,
+                    cx,
+                );
             }
             PaneCommand::Zoom => WorkspaceAction::ZoomBlock(pane.block_id.clone()),
             PaneCommand::Split(request) | PaneCommand::Focus(request) => {
@@ -876,8 +879,20 @@ impl WorkspaceUi {
                 window.remove_window();
                 return;
             }
-            "client.close" if pane_id.is_empty() => WorkspaceAction::CloseWindow(tab_id),
-            "client.close" => WorkspaceAction::CloseBlock(pane_id),
+            "client.close" => {
+                let target = if pane_id.is_empty() {
+                    Close::Tab(tab_id)
+                } else {
+                    Close::Pane(pane_id)
+                };
+                return self.request_close(
+                    self.connection.identity.id,
+                    target,
+                    &mut caller,
+                    window,
+                    cx,
+                );
+            }
             "session.switch"
             | "rexorz.target.goto"
             | "client.palette.toggle"
@@ -1016,13 +1031,6 @@ impl WorkspaceUi {
             },
             _ => return,
         };
-        if matches!(
-            wire,
-            WorkspaceAction::CloseBlock(_) | WorkspaceAction::CloseWindow(_)
-        ) && self.confirm_bulk_close(&wire, false, &mut caller, window, cx)
-        {
-            return;
-        }
         let hosts =
             if matches!(wire, WorkspaceAction::PerformServer { .. }) && !action.contains('.') {
                 self.lua_hosts(window, cx)

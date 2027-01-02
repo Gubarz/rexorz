@@ -1,5 +1,5 @@
 //! Floating layers use the server's window-coordinate space and stacking order.
-use super::{Caller, WorkspaceUi, actions::workspace_direction, label};
+use super::{Caller, WorkspaceUi, actions::workspace_direction, label, layout_actions::Close};
 use crate::config::preferences::{Change, Preferences};
 use crate::presentation::{Chrome, hint, line_icon};
 use crate::workspace::selection;
@@ -548,14 +548,13 @@ impl WorkspaceUi {
                 let Some(layer) = owner(tab, block) else {
                     return;
                 };
-                self.confirm_bulk_close(
-                    &WorkspaceAction::CloseLayer(layer.layer_id.clone()),
-                    true,
+                return self.request_close(
+                    self.connection.identity.id,
+                    Close::Layer(layer.layer_id.clone()),
                     caller,
                     window,
                     cx,
                 );
-                return;
             }
             FloatCommand::New => WorkspaceAction::NewFloating {
                 window_id: tab.window_id.clone(),
