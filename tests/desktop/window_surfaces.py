@@ -47,6 +47,10 @@ def surface_alpha(window, display, edge=None):
             "left": (4, height // 2),
             "right": (width - 5, height // 2),
         }[edge]
+    if edge == "top":
+        # Sample each pane below the border and above the header text.
+        points["left_header"] = (width // 4, 51)
+        points["right_header"] = (3 * width // 4, 51)
     return {
         name: int.from_bytes(
             window.get_image(x, y, 1, 1, X.ZPixmap, 0xFFFFFFFF).data[:4], byte_order
@@ -150,6 +154,28 @@ def check_window_surfaces(perform, window, display, titled_window, dismiss, unti
         ("client.pair_device", "Pair Device"),
     ):
         check_panel(action, title)
+
+    perform(
+        "client.settings.set",
+        values={
+            "client.setting.interface.toolbar.layout": "top",
+            "client.setting.interface.appearance.window_opacity": 100,
+            "client.setting.interface.appearance.pane_opacity": 40,
+            "client.setting.interface.active_panes.fade": "both",
+        },
+    )
+    perform("pane.split.right")
+    # The opaque divider at the center confirms that the split has painted.
+    for glass, alpha in ((False, 255), (True, 102)):
+        perform("client.setting.interface.appearance.glass", value=glass)
+        expect_surface(
+            window,
+            display,
+            until,
+            {"center": 255, "left_header": alpha, "right_header": alpha},
+            f"active and inactive headers retain their opacity with glass={glass}",
+            "top",
+        )
     print(
         "PASS: rounded workspace, Settings and auxiliary windows with live theme changes",
         flush=True,

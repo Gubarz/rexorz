@@ -100,17 +100,18 @@ def check_sidebar_layout(directory, rex, workspace, close_window, display, until
         "windows"
     ][0]
     rename("Comet", neptune, neptune_tab["window_id"])
+    # Comet fits at both widths. Evergreen is ellipsized in the narrow sidebar.
     narrow_rows = until(
         "named tab and both expanded session headings",
         lambda: (
             rows
-            if {"jupiter", "evergreen", "neptune"} <= (rows := positions()[0]).keys()
+            if {"jupiter", "comet", "neptune"} <= (rows := positions()[0]).keys()
             else None
         ),
     )
     narrow_close = until(
         "narrow tab close button",
-        lambda: close_button(narrow, narrow_rows["evergreen"]),
+        lambda: close_button(narrow, narrow_rows["comet"]),
     )
 
     origin = display.screen().root.translate_coords(window, 0, 0)
@@ -132,7 +133,7 @@ def check_sidebar_layout(directory, rex, workspace, close_window, display, until
     width = wide
     wide_rows = positions()[0]
     wide_close = until(
-        "wide tab close button", lambda: close_button(wide, wide_rows["evergreen"])
+        "wide tab close button", lambda: close_button(wide, wide_rows["comet"])
     )
     gap = wide_rows["neptune"] - wide_rows["evergreen"]
     assert wide_close - narrow_close >= wide - narrow - 6 and 0 < gap <= 40, (
@@ -193,16 +194,20 @@ def check_sidebar_layout(directory, rex, workspace, close_window, display, until
     (client,) = json.loads(rex("api", "call", "client.list", '{"kinds":["app"]}'))[
         "clients"
     ]
-    rex(
-        "-C",
-        client["client_id"],
-        "do",
-        "-s",
-        neptune,
-        "client.setting.interface.tab_behavior.go_to_tab_current_session",
-        "--args",
-        '{"value":true}',
-    )
+
+    def current_session_only(enabled):
+        rex(
+            "-C",
+            client["client_id"],
+            "do",
+            "-s",
+            neptune,
+            "client.setting.interface.tab_behavior.go_to_tab_current_session",
+            "--args",
+            json.dumps({"value": enabled}),
+        )
+
+    current_session_only(True)
     key("Super_L", "t")
     until(
         "second Neptune tab is active",
@@ -213,6 +218,7 @@ def check_sidebar_layout(directory, rex, workspace, close_window, display, until
         and "neptuneready" not in positions()[1],
     )
     navigate("local numbering starts in Neptune", "neptuneready", "Super_L", "1")
+    current_session_only(False)
     navigate(
         "Previous Tab still crosses sessions", "sequoia", "Control_L", "Shift_L", "Tab"
     )
@@ -220,7 +226,7 @@ def check_sidebar_layout(directory, rex, workspace, close_window, display, until
 
     header = until("Sessions header is visible", lambda: positions()[0].get("sessions"))
     sidebar_edge = sidebar_start + width
-    settings_click(display, sidebar_edge - 38, header)
+    settings_click(display, wide_close - 26, header)
 
     def filter_open():
         return any(
@@ -241,7 +247,20 @@ def check_sidebar_layout(directory, rex, workspace, close_window, display, until
 
     count = session_count()
     local = until("Local host heading is visible", lambda: positions()[0].get("local"))
-    settings_click(display, sidebar_edge - 12, local)
+    # The Activity toggle and New Session glyphs should center above the tab ×.
+    for label, y in (("Activity", header), ("New Session", local)):
+        icon = ImageGrab.grab(
+            (wide_close - 12, int(y) - 9, wide_close + 13, int(y) + 9),
+            xdisplay=display.get_display_name(),
+        ).convert("L")
+        background = icon.getpixel((0, 0))
+        ink = icon.point(
+            lambda v, bg=background: 255 if abs(v - bg) > 30 else 0
+        ).getbbox()
+        assert (
+            ink and abs((ink[0] + ink[2] - 1) / 2 - 12) <= 1
+        ), f"{label} is off the tab close column: {ink}"
+    settings_click(display, wide_close, local)
     until("host plus adds a session", lambda: session_count() == count + 1)
 
     sessions = json.loads(rex("ls", "--json"))["sessions"]

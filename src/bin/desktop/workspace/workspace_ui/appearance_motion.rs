@@ -523,7 +523,7 @@ pub(super) fn tab_pill_background(measure: TabMeasure, c: Chrome, vertical: bool
                     pill.border_widths.top = px(1.);
                     pill.border_color = gpui::rgba(0xffffff40).into();
                 }
-                window.paint_quad(pill.corner_radii(px(if vertical { 7. } else { 15. })));
+                window.paint_quad(pill.corner_radii(px(chrome::TAB_RADIUS)));
             }
         },
     )

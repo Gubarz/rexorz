@@ -1,4 +1,5 @@
 //! All-session activity from Rex program-status records and terminal notification events.
+use super::chrome::{ACTION_INSET, ACTION_WIDTH};
 use super::{picker::Choice, *};
 use crate::{platform::notifications, settings::options::activity as opt};
 use gpui::{AnyWindowHandle, App, Global, WindowHandle};
@@ -1189,6 +1190,12 @@ impl WorkspaceUi {
         current: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let inset = px(if cx.global::<Preferences>().sidebar_width < 160 {
+            4.
+        } else {
+            8.
+        });
+        let session_padding = inset + px(ACTION_INSET);
         let mut list = div()
             .id("activity-sidebar")
             .relative()
@@ -1199,6 +1206,8 @@ impl WorkspaceUi {
                 cx.global::<Preferences>(),
             )))
             .size_full()
+            .px(inset)
+            .py(px(4.))
             .min_h_0()
             .flex()
             .flex_col()
@@ -1209,6 +1218,7 @@ impl WorkspaceUi {
                 div()
                     .flex()
                     .items_center()
+                    .pr(px(ACTION_INSET))
                     .child(div().flex_1().min_w_0().truncate().child(
                         if self.connection.activity.status_only {
                             "Activity"
@@ -1404,7 +1414,7 @@ impl WorkspaceUi {
                     .flex()
                     .flex_col()
                     .flex_shrink_0()
-                    .gap(px(2.))
+                    .gap(px(4.))
                     .pt(px(4.))
                     .child(self.host_heading(host, c, cx));
                 if let Some(state) = host.session.state.as_ref().filter(|_| !host.collapsed) {
@@ -1439,13 +1449,14 @@ impl WorkspaceUi {
                         section = section.child(
                             div()
                                 .id(gpui::SharedString::from(id.clone()))
-                                .px(px(6.))
+                                .mx(-inset)
+                                .px(session_padding)
                                 .when(status_pill.is_some(), |row| {
-                                    row.pr(px(super::chrome::ACTION_WIDTH + 4.))
+                                    // Align the dot above the tab dot, before the close button.
+                                    row.pr(session_padding + px(ACTION_WIDTH + 4.))
                                 })
                                 .h(px(29.))
                                 .flex_shrink_0()
-                                .rounded(px(6.))
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
@@ -1467,7 +1478,8 @@ impl WorkspaceUi {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .truncate()
+                                        .line_clamp(1)
+                                        .text_ellipsis()
                                         .when(current_session, |name| {
                                             name.font_weight(FontWeight::SEMIBOLD)
                                         })
@@ -1592,22 +1604,15 @@ struct SessionStatus<'a> {
 impl SessionStatus<'_> {
     fn pill(&self, c: Chrome) -> Option<gpui::AnyElement> {
         let (row, wait) = self.best?;
-        let text = match (wait, row.record.state.as_str()) {
-            (Some(secs), _) => wait_label(secs).trim_start_matches("Waiting ").into(),
-            (None, "blocked" | "error") if self.attention > 1 => format!("{} attn", self.attention),
-            (None, "working") if self.working > 1 => format!("{} working", self.working),
-            (None, "blocked") => "Blocked".into(),
-            (None, "error") => "Error".into(),
-            (None, "working") => "Working".into(),
-            (None, "done") => "Done".into(),
-            _ => row.record.state.clone(),
-        };
-        Some(inline_status_pill(
-            status_color(&row.record.state, c),
-            row.record.progress,
-            text,
-            c,
-        ))
+        let mut text = status_label(&row.record, wait);
+        match row.record.state.as_str() {
+            "blocked" | "error" if self.attention > 1 => {
+                text.push_str(&format!(" · {} need attention", self.attention));
+            }
+            "working" if self.working > 1 => text.push_str(&format!(" · {} tasks", self.working)),
+            _ => {}
+        }
+        Some(inline_status_pill(&row.record, text, c))
     }
 }
 
@@ -1621,28 +1626,39 @@ pub(super) fn status_color(state: &str, c: Chrome) -> u32 {
     }
 }
 
-fn inline_status_pill(
-    color: u32,
-    progress: Option<i64>,
-    text: String,
-    c: Chrome,
-) -> gpui::AnyElement {
+pub(super) fn status_label(record: &ProgramStatus, wait: Option<u64>) -> String {
+    let mut text = match record.state.as_str() {
+        "idle" => "Idle",
+        "working" => "Working",
+        "done" => "Done",
+        "blocked" => "Blocked",
+        "error" => "Error",
+        state => state,
+    }
+    .to_owned();
+    if let Some(progress) = record.progress {
+        text.push_str(&format!(" · {progress}%"));
+    }
+    if let Some(seconds) = wait {
+        text.push_str(" · ");
+        text.push_str(&wait_label(seconds));
+    }
+    text
+}
+
+fn inline_status_pill(record: &ProgramStatus, text: String, c: Chrome) -> gpui::AnyElement {
     div()
+        .id("activity-status")
+        .size(px(20.))
+        .flex_shrink_0()
         .flex()
         .items_center()
-        .flex_shrink_0()
-        .gap(px(4.))
-        .px(px(5.))
-        .py(px(1.))
-        .rounded_full()
-        .bg(rgb(c.tab_well))
-        .child(
-            div()
-                .text_size(px(10.))
-                .text_color(rgb(c.muted))
-                .child(text),
-        )
-        .child(activity_dot(color, progress))
+        .justify_center()
+        .child(activity_dot(
+            status_color(&record.state, c),
+            record.progress,
+        ))
+        .tooltip(move |window, cx| hint(text.clone(), window, cx))
         .into_any_element()
 }
 
@@ -1650,22 +1666,40 @@ fn host_status_pill(rows: &[(Row, Option<u64>)], c: Chrome) -> Option<gpui::AnyE
     let (row, wait) = rows
         .iter()
         .min_by_key(|(row, wait)| (priority(&row.record.state), Reverse(*wait)))?;
-    let color = status_color(&row.record.state, c);
-    let label = wait
-        .map(wait_label)
-        .unwrap_or_else(|| row.record.state.clone());
-    Some(inline_status_pill(color, row.record.progress, label, c))
+    let label = status_label(&row.record, *wait);
+    Some(inline_status_pill(&row.record, label, c))
 }
 
 pub(super) const ACTIVITY_DOT_SIZE: f32 = 10.;
 
-fn activity_dot(color: u32, progress: Option<i64>) -> gpui::AnyElement {
+pub(super) fn activity_dot(color: u32, progress: Option<i64>) -> gpui::AnyElement {
     let dot = div()
         .size(px(ACTIVITY_DOT_SIZE))
         .flex_shrink_0()
         .rounded_full();
     let Some(progress) = progress else {
-        return dot.bg(rgb(color)).into_any_element();
+        return dot
+            .bg(gpui::linear_gradient(
+                155.,
+                gpui::linear_color_stop(rgb(blend(color, 0xffffff, 0.18)), 0.),
+                gpui::linear_color_stop(rgb(blend(color, 0x000000, 0.24)), 1.),
+            ))
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .top(px(1.))
+                    .left(px(2.))
+                    .w(px(5.))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(gpui::rgba(0xffffff55), 0.),
+                        gpui::linear_color_stop(gpui::rgba(0xffffff00), 1.),
+                    )),
+            )
+            .into_any_element();
     };
     let progress = progress.clamp(0, 100);
     dot.border_1()

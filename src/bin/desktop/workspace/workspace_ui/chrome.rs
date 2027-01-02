@@ -9,9 +9,11 @@ use std::sync::{Arc, OnceLock};
 
 pub(super) const TOOLBAR_SIZE: f32 = 42.;
 const INACTIVE_CHROME_OPACITY: f32 = 0.72;
-pub(super) const TAB_HEIGHT: f32 = 29.;
+pub(super) const TAB_HEIGHT: f32 = 31.;
+pub(super) const TAB_RADIUS: f32 = 15.;
 pub(super) const ACTION_WIDTH: f32 = 24.;
 pub(super) const ACTION_HEIGHT: f32 = 25.;
+pub(super) const ACTION_INSET: f32 = 6.;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Chrome {
@@ -73,17 +75,22 @@ impl Chrome {
 }
 
 pub(super) fn specular_edge() -> gpui::Div {
+    let shine = |angle| {
+        gpui::linear_gradient(
+            angle,
+            gpui::linear_color_stop(gpui::rgba(0xffffff60), 0.),
+            gpui::linear_color_stop(gpui::rgba(0xffffff00), 1.),
+        )
+    };
     div()
         .absolute()
         .top_0()
         .left_0()
         .right_0()
         .h(px(1.))
-        .bg(gpui::linear_gradient(
-            90.,
-            gpui::linear_color_stop(gpui::rgba(0xffffff60), 0.),
-            gpui::linear_color_stop(gpui::rgba(0xffffff00), 1.),
-        ))
+        .flex()
+        .child(div().w(relative(0.15)).bg(shine(270.)))
+        .child(div().flex_1().bg(shine(90.)))
 }
 
 fn progress_bar(progress: TerminalProgress, c: Chrome, top: bool, inset: Pixels) -> gpui::Div {
@@ -498,7 +505,11 @@ impl WorkspaceUi {
                 .is_some_and(|(displayed, active)| displayed.session_id == active.session_id);
         let can_close = host.session.commands.is_some() && !host.identity.read_only;
         let reserve_status = vertical && prefs.flag(crate::settings::options::activity::TABS);
-        let icons = TabIcons::new(prefs, vertical);
+        let narrow = vertical && prefs.sidebar_width < 160;
+        let mut icons = TabIcons::new(prefs, vertical);
+        if narrow {
+            icons.count = icons.count.min(1);
+        }
         let text_size = if vertical {
             sidebar_text_size(prefs)
         } else {
@@ -526,7 +537,9 @@ impl WorkspaceUi {
             .min_w_0()
             .flex()
             .items_center()
-            .when(vertical, |s| s.flex_col().w_full().flex_shrink_0())
+            .when(vertical, |s| {
+                s.flex_col().w_full().flex_shrink_0().gap(px(4.))
+            })
             .when(vertical && !c.active_window, |s| {
                 s.opacity(INACTIVE_CHROME_OPACITY)
             })
@@ -601,24 +614,22 @@ impl WorkspaceUi {
                         .h(px(TAB_HEIGHT))
                         .flex_shrink_0()
                         .when(!vertical && !fill, |s| {
-                            s.max_w(px(232.)).when(message.is_some(), |s| s.w(px(232.)))
+                            s.max_w(px(264.)).when(message.is_some(), |s| s.w(px(264.)))
                         })
                         .when(fill, |s| s.flex_1().min_w_0())
                         .when(fill && can_close, |s| s.min_w(px(112.)))
-                        .px(px(11.))
-                        .when(can_close || vertical, |s| {
-                            s.pr(px(if vertical { 0. } else { 6. }))
-                        })
+                        .px(px(if narrow { 6. } else { 11. }))
+                        .when(can_close || vertical, |s| s.pr(px(ACTION_INSET)))
                         .gap(px(9.))
                         .flex()
                         .items_center()
-                        .rounded(px(if vertical { 7. } else { 15. }))
+                        .rounded(px(TAB_RADIUS))
                         .when_some(progress, |pill, progress| {
                             pill.relative().overflow_hidden().child(progress_bar(
                                 progress,
                                 c,
                                 false,
-                                px(if vertical { 4. } else { 8. }),
+                                px(8.),
                             ))
                         })
                         .when(vertical, |s| s.w_full())
@@ -658,7 +669,8 @@ impl WorkspaceUi {
                             div()
                                 .min_w_0()
                                 .when(vertical || fill, |s| s.flex_grow())
-                                .truncate()
+                                .line_clamp(1)
+                                .text_ellipsis()
                                 .text_size(px(text_size))
                                 .child(tab_text)
                                 .into_any_element()
@@ -1078,11 +1090,10 @@ impl WorkspaceUi {
             .as_ref()
             .and_then(|s| s.pane_status(block));
         let mut header = div()
-            .h(header_height)
+            .size_full()
             .pl(px(11.))
             .pr(px(6.))
             .gap(px(4.))
-            .flex_shrink_0()
             .flex()
             .items_center()
             .child(program_icon(
@@ -1182,14 +1193,19 @@ impl WorkspaceUi {
             header = header.child(controls);
         }
         let header = header
-            .rounded_t(inner_radius)
-            .bg(gpui::rgba((header_color << 8) | u32::from(header_alpha)))
             .when(fade_surface, |header| header.opacity(surface_opacity))
             .when_some(progress.filter(|_| dock_header), |header, progress| {
                 header
                     .relative()
                     .child(progress_bar(progress, c, false, px(0.)))
             });
+        // The background color is already dimmed. Only fade the header contents.
+        let header = div()
+            .h(header_height)
+            .flex_shrink_0()
+            .rounded_t(inner_radius)
+            .bg(gpui::rgba((header_color << 8) | u32::from(header_alpha)))
+            .child(header);
         let (docked, floating) = if dock_header {
             (Some(header), None)
         } else if show_header {
@@ -1421,7 +1437,9 @@ impl WorkspaceUi {
         }
         let content = content
             .child(body)
-            .when(c.specular, |card| card.child(specular_edge()))
+            .when(c.specular, |card| {
+                card.child(specular_edge().mx(inner_radius))
+            })
             .when(has_footer, |card| {
                 card.child(
                     div()
@@ -1625,7 +1643,7 @@ fn program_name<'a>(
     }
 }
 
-fn program_icon(
+pub(super) fn program_icon(
     block: Option<&WorkspaceBlock>,
     state: Option<&WorkspaceState>,
     light_ink: bool,
@@ -1678,6 +1696,7 @@ pub(super) fn tab_icons(
     let mut stack = div()
         .relative()
         .flex_shrink_0()
+        .when(count > 1, |s| s.mr(px(5.)))
         .h(px(19.))
         .w(px(23. + 5. * (count - 1) as f32));
     for i in (0..count).rev() {

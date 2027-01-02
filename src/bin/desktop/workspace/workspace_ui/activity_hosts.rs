@@ -1,4 +1,4 @@
-use super::chrome::{ACTION_HEIGHT, ACTION_WIDTH, line_icon};
+use super::chrome::{ACTION_HEIGHT, ACTION_INSET, ACTION_WIDTH, line_icon};
 use super::*;
 use crate::workspace::hosts::RemoteHosts;
 use gpui::Div;
@@ -212,6 +212,7 @@ impl WorkspaceUi {
             .items_center()
             .gap(px(3.))
             .pl(px(5.))
+            .pr(px(ACTION_INSET))
             .min_h(px(29.))
             .rounded(px(6.))
             .flex_shrink_0()
@@ -341,6 +342,7 @@ impl WorkspaceUi {
             .flex_col()
             .flex_shrink_0()
             .gap(px(3.))
+            .pr(px(ACTION_INSET))
             .pt_2()
             .child(
                 div()
