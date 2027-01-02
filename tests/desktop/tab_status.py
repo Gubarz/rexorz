@@ -198,9 +198,14 @@ def check_tab_status(rex, session, view, display, until, titled_window, dismiss_
         },
     )["block_ids"][0]
 
-    def report_preview(message):
+    def report_preview(message, record_id=None):
         encoded = base64.b64encode(message.encode()).decode()
-        code = f"\x1b]7501;state=working:app=codex:msg={encoded}:progress=45\x07\n"
+        task = base64.b64encode(b"Review branch").decode()
+        extra = f":id={record_id}" if record_id else ""
+        code = (
+            "\x1b]2;Antigravity CLI · Review branch\x07"
+            f"\x1b]7501;state=working:app=antigravity:title={task}:msg={encoded}:progress=45{extra}\x07\n"
+        )
         rex("send", "-s", session, "-b", pane, code)
         until(
             "program status in the background tab",
@@ -232,20 +237,32 @@ def check_tab_status(rex, session, view, display, until, titled_window, dismiss_
         nonlocal seen
         seen = words(region, psm=11)
         text = "".join(word for word, _, _ in seen)
-        if all(
-            marker in text for marker in ("bash", "orchard", "working", "45%", message)
-        ):
+        if all(marker in text for marker in ("bash", "orchard", message)):
+            assert "working" not in text and "45%" not in text, text
             return seen
         return []
 
     try:
         rows = until(
             "tab preview with program, directory and agent message",
-            lambda: preview_words((x + 4, y + 34, x + 338, y + 204), "harvest"),
+            lambda: preview_words((x + 4, y + 4, x + 338, y + 174), "harvest"),
         )
-        assert "openinwindow" not in "".join(word for word, _, _ in rows)
-        hx, hy = next(
-            (round(tx), round(ty)) for word, tx, ty in rows if word == "activity"
+        text = "".join(word for word, _, _ in rows)
+        assert "activity" not in text and "openinwindow" not in text
+        assert text.count("antigravity") == text.count("reviewbranch") == 1, text
+        hx, hy = next((round(tx), round(ty)) for word, tx, ty in rows if word == "bash")
+        assert 0 < hy - y <= 32, "first pane should start next to the pointer"
+        xtest.fake_input(display, X.MotionNotify, x=x + 317, y=hy)
+        display.sync()
+
+        def status_on_hover(right, center):
+            label = words((right - 149, center - 10, right, center + 11), psm=7)
+            text = "".join(word for word, _, _ in label)
+            return "working" in text and "45%" in text
+
+        until(
+            "hovering the preview dot reveals status and progress",
+            lambda: status_on_hover(x + 309, hy),
         )
         focused = view()["focused_block_id"]
         xtest.fake_input(display, X.MotionNotify, x=hx, y=hy)
@@ -255,7 +272,7 @@ def check_tab_status(rex, session, view, display, until, titled_window, dismiss_
             xtest.fake_input(display, X.MotionNotify, x=hx + 20, y=hy + 85)
             display.sync()
             panel = until(
-                "dragging the header detaches the live preview",
+                "dragging a pane row detaches the live preview",
                 lambda: titled_window("Rexorz Activity"),
             )
         finally:
@@ -285,13 +302,42 @@ def check_tab_status(rex, session, view, display, until, titled_window, dismiss_
         assert not preview_words(
             (455, 62, 789, 230), "sunflower"
         ), "pane header displayed an activity preview"
-        display.screen().root.warp_pointer(70, 180)
+        rex("send", "-s", session, "-b", pane, "\x1b]9;4;1;70\x07\n")
+        sidebar_x = 70
+        display.screen().root.warp_pointer(sidebar_x, 180)
         display.sync()
-        until(
+        sidebar = (74, 184, 408, 354)
+        rows = until(
             "sidebar tab still previews activity",
-            lambda: preview_words((74, 214, 408, 384), "sunflower"),
+            lambda: preview_words(sidebar, "sunflower"),
         )
         print("PASS activity preview appears on tabs and stays off pane headers")
+
+        def has_blue_dot(x, y):
+            box = (x - 5, y - 5, x + 5, y + 5)
+            image = ImageGrab.grab(box, xdisplay=display.get_display_name()).convert(
+                "RGB"
+            )
+            return sum(n for n, (r, _, b) in image.getcolors() if b - r > 80) > 10
+
+        heading = round(next(y for word, _, y in rows if word == "bash"))
+        status_x = sidebar_x + 317
+        progress_x = status_x - 26
+        display.screen().root.warp_pointer(status_x, heading)
+        display.sync()
+        until(
+            "status label clears both dots",
+            lambda: status_on_hover(progress_x - 8, heading),
+        )
+        assert has_blue_dot(progress_x, heading) and has_blue_dot(status_x, heading)
+
+        display.screen().root.warp_pointer(124, heading)
+        display.sync()
+        report_preview("Cherry", "review")
+        rows = until("both records visible", lambda: preview_words(sidebar, "cherry"))
+        for message in ("sunflower", "cherry"):
+            (line,) = (round(y) for word, _, y in rows if word == message)
+            assert has_blue_dot(status_x, line), f"dot separated from {message}"
     except AssertionError:
         print(f"Preview OCR: {seen}")
         ImageGrab.grab((0, 0, 930, 610), xdisplay=display.get_display_name()).save(

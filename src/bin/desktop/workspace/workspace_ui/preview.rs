@@ -1,7 +1,7 @@
 use super::*;
 use crate::auxiliary;
 use gpui::{App, MouseDownEvent, MouseMoveEvent, WeakEntity, WindowBounds, WindowOptions, size};
-use rex_api::workspace::WorkspaceBlock;
+use rex_api::workspace::{ProgramStatus, WorkspaceBlock};
 
 #[derive(Clone)]
 struct Source {
@@ -16,6 +16,7 @@ struct Preview {
     source: Source,
     detached: bool,
     drag: Option<Point<Pixels>>,
+    dragged: bool,
 }
 
 pub(super) fn tooltip(
@@ -47,19 +48,17 @@ impl Preview {
             source,
             detached,
             drag: None,
+            dragged: false,
         }
     }
 
     fn detach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dragging = self.drag.take().is_some();
+        self.drag = None;
+        self.dragged = true;
         let source = self.source.clone();
-        let bounds = if dragging {
-            let origin =
-                window.bounds().origin + window.mouse_position() - gpui::point(px(40.), px(12.));
-            WindowBounds::Windowed(Bounds::new(origin, size(px(410.), px(340.))))
-        } else {
-            WindowBounds::centered(size(px(410.), px(340.)), cx)
-        };
+        let origin =
+            window.bounds().origin + window.mouse_position() - gpui::point(px(40.), px(12.));
+        let bounds = WindowBounds::Windowed(Bounds::new(origin, size(px(410.), px(340.))));
         cx.defer(move |cx| {
             let options = WindowOptions {
                 window_bounds: Some(bounds),
@@ -68,9 +67,7 @@ impl Preview {
             };
             if let Err(error) = cx.open_window(options, move |window, cx| {
                 window.set_window_title("Rexorz Activity");
-                if dragging {
-                    window.start_window_move();
-                }
+                window.start_window_move();
                 cx.new(|cx| {
                     auxiliary::observe_theme(window, cx);
                     Self::new(source, true, cx)
@@ -81,7 +78,7 @@ impl Preview {
         });
     }
 
-    fn panes(&self, c: Chrome, cx: &App) -> Vec<gpui::AnyElement> {
+    fn panes(&self, c: Chrome, cx: &Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
         let Some(ui) = self.source.owner.upgrade() else {
             return Vec::new();
         };
@@ -120,16 +117,62 @@ impl Preview {
             let row = pane_details(state, block, progress, c)
                 .id(gpui::SharedString::from(block.block_id.clone()))
                 .cursor_pointer()
-                .hover(move |style| style.bg(rgb(c.hover)))
-                .on_click(move |_, _, cx| {
+                .on_click(cx.listener(move |preview, event, _, cx| {
+                    if preview.dragged && matches!(event, gpui::ClickEvent::Mouse(_)) {
+                        return;
+                    }
                     if let Some(handle) = window.downcast::<WorkspaceUi>() {
                         WorkspaceUi::open_other_activity(handle, host, Some(target.clone()), cx);
                     }
-                });
-            panes.push(row.into_any_element());
+                }));
+            panes.push(row);
         }
         panes
     }
+}
+
+const DOT_SLOT: f32 = 18.;
+const HEADING_GAP: f32 = 8.;
+
+fn preview_dot(
+    color: u32,
+    progress: Option<i64>,
+    label: String,
+    c: Chrome,
+    after_progress: bool,
+) -> gpui::Div {
+    // The preview is itself a tooltip. Keep the label inside it without moving the row.
+    let label_inset = if after_progress {
+        DOT_SLOT * 2. + HEADING_GAP
+    } else {
+        DOT_SLOT
+    };
+    div()
+        .group("preview-status")
+        .relative()
+        .size(px(DOT_SLOT))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(activity::activity_dot(color, progress))
+        .child(
+            div()
+                .absolute()
+                .right(px(label_inset))
+                .whitespace_nowrap()
+                .text_size(px(12.))
+                .text_color(rgb(c.text))
+                .bg(rgb(c.panel))
+                .border_1()
+                .border_color(rgb(c.line))
+                .rounded(px(4.))
+                .shadow_sm()
+                .px(px(5.))
+                .invisible()
+                .group_hover("preview-status", |style| style.visible())
+                .child(label),
+        )
 }
 
 fn pane_details(
@@ -143,48 +186,93 @@ fn pane_details(
         .pane_program(block)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| if title.is_empty() { "Terminal" } else { &title });
+    let records = state.pane_activity(&block.block_id);
+    let progress = progress.filter(|&n| !matches!(records, [r] if r.progress == Some(n.into())));
+    let status = |record: &ProgramStatus| {
+        preview_dot(
+            activity::status_color(&record.state, c),
+            record.progress,
+            activity::status_label(record, None),
+            c,
+            records.len() == 1 && progress.is_some(),
+        )
+    };
+    let mut heading = div()
+        .flex()
+        .items_center()
+        .gap(px(HEADING_GAP))
+        .child(chrome::program_icon(Some(block), Some(state), c.dark, 16.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(program.to_owned()),
+        )
+        .children(
+            progress.map(|n| preview_dot(c.accent, Some(n.into()), format!("{n}%"), c, false)),
+        );
+    if let [record] = records {
+        heading = heading.child(status(record));
+    }
     let mut row = div()
         .flex()
         .flex_col()
-        .gap_1()
-        .px_3()
-        .py_2()
-        .border_t_1()
-        .border_color(rgb(c.line))
-        .child(
-            div()
-                .flex()
-                .justify_between()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(div().truncate().child(program.to_owned()))
-                .children(progress.map(|n| format!("{n}%"))),
-        );
+        .line_height(px(18.))
+        .gap(px(3.))
+        .px(px(14.))
+        .py(px(10.))
+        .child(heading);
     if !title.is_empty() && title != program {
-        row = row.child(div().text_color(rgb(c.muted)).truncate().child(title));
+        row = row.child(div().line_clamp(2).text_ellipsis().child(title.clone()));
     }
-    if let Some(cwd) = state.pane_cwd_label(block) {
-        row = row.child(div().text_color(rgb(c.muted)).child(cwd));
+    if let Some(cwd) = state
+        .pane_cwd_label(block)
+        .filter(|path| !title.ends_with(path))
+    {
+        row = row.child(div().text_size(px(12.)).text_color(rgb(c.muted)).child(cwd));
     }
-    for record in state.pane_activity(&block.block_id) {
-        let mut parts: Vec<_> = [&record.effective_app, &record.title, &record.state]
+    let already_shown = |value: &str| {
+        value.eq_ignore_ascii_case(program)
+            || value.eq_ignore_ascii_case(&title)
+            || title.split('·').map(str::trim).any(|part| {
+                part.eq_ignore_ascii_case(value)
+                    || part
+                        .strip_suffix(" CLI")
+                        .is_some_and(|app| app.eq_ignore_ascii_case(value))
+            })
+    };
+    for record in records {
+        let task = if record.title.is_empty() {
+            &record.id
+        } else {
+            &record.title
+        };
+        let details = [record.effective_app.as_str(), task.as_str()]
             .into_iter()
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .collect();
-        if !record.id.is_empty() && record.title.is_empty() {
-            parts.insert(0, record.id.clone());
+            .filter(|s| !s.trim().is_empty() && !already_shown(s))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let mut message = (!record.msg.trim().is_empty()).then(|| record.msg.clone());
+        if records.len() > 1 {
+            let line = if details.is_empty() {
+                message.take().unwrap_or_else(|| label(&record.id, program))
+            } else {
+                details
+            };
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().min_w_0().flex_1().child(line))
+                    .child(status(record)),
+            );
+        } else if !details.is_empty() {
+            row = row.child(details);
         }
-        if let Some(progress) = record.progress {
-            parts.push(format!("{progress}%"));
-        }
-        row = row.child(
-            div()
-                .text_color(rgb(activity::status_color(&record.state, c)))
-                .child(parts.join(" · ")),
-        );
-        if !record.msg.is_empty() {
-            row = row.child(record.msg.clone());
-        }
+        row = row.children(message);
     }
     row
 }
@@ -193,6 +281,8 @@ impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Chrome::appearance(window, cx);
         let panes = self.panes(c, cx);
+        let single = !self.detached && panes.len() == 1;
+        let hover = rgb(chrome::blend(c.panel, c.hover, 0.55));
         let list = div()
             .id("preview-panes")
             .min_h_0()
@@ -200,7 +290,11 @@ impl Render for Preview {
             .when(panes.is_empty(), |el| {
                 el.child(div().p_3().child("Pane no longer available"))
             })
-            .children(panes);
+            .children(panes.into_iter().map(|row| {
+                row.when(!single, |row| {
+                    row.rounded(px(6.)).hover(move |style| style.bg(hover))
+                })
+            }));
         if self.detached {
             return auxiliary::frame(window, c.panel, c.text)
                 .pb(px(10.))
@@ -209,13 +303,23 @@ impl Render for Preview {
                 .children(window_resize_handles(window));
         }
         let view = cx.entity();
-        let header = div()
-            .px_3()
-            .py_2()
+        let card = div()
+            .id("activity-preview")
+            .occlude()
             .flex()
-            .items_center()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Activity"))
-            .cursor_move()
+            .flex_col()
+            .bg(rgb(c.panel))
+            .text_color(rgb(c.text))
+            .text_size(px(13.))
+            .w(px(340.))
+            .max_h(px(360.))
+            .rounded(px(10.))
+            .when(single, |card| card.hover(move |style| style.bg(hover)))
+            .when(!single, |card| card.p(px(4.)))
+            .shadow_lg()
+            .border_1()
+            .border_color(rgb(c.line))
+            .child(list)
             .child(
                 canvas(
                     |_, _, _| (),
@@ -239,7 +343,9 @@ impl Render for Preview {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|preview, event: &MouseDownEvent, _, _| {
-                    preview.drag = Some(event.position)
+                    // Keep the previous gesture's outcome through both mouse-up and click.
+                    preview.dragged = false;
+                    preview.drag = Some(event.position);
                 }),
             )
             .on_mouse_up_out(
@@ -250,23 +356,7 @@ impl Render for Preview {
                 MouseButton::Left,
                 cx.listener(|preview, _, _, _| preview.drag = None),
             );
-        let card = div()
-            .occlude()
-            .flex()
-            .flex_col()
-            .bg(rgb(c.panel))
-            .text_color(rgb(c.text))
-            .text_size(px(13.))
-            .w(px(340.))
-            .max_h(px(360.))
-            .pb(px(6.))
-            .rounded_lg()
-            .shadow_lg()
-            .border_1()
-            .border_color(rgb(c.line))
-            .child(header.flex_shrink_0())
-            .child(list);
-        // GPUI anchors at the pointer. Leave adjacent tabs visible and clickable.
-        div().pt(px(chrome::TAB_HEIGHT)).child(card)
+        // Leave room to move across tab labels without entering the preview.
+        div().pt(px(6.)).child(card)
     }
 }
