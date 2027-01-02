@@ -1,6 +1,7 @@
 PREFIX ?= $(HOME)/.local
 DESTDIR ?=
 DUPLICATE_BASE ?= HEAD
+IMPORT_BASE ?= HEAD
 RUST_PACKAGES = -p rexorz -p rex-api -p xim-ctext@0.3.1
 JSCPD = pnpm dlx jscpd@5.4.3
 DUPLICATE_ARGS = src crates/rex-api/src compat tests shell-integration packaging \
@@ -13,7 +14,7 @@ MUTATION_OUTPUT ?= target/mutation
 MUTATION_PACKAGES = --package rexorz
 MUTATION_FLAGS ?=
 
-.PHONY: build dev check-dev install share check lint lint-fast clippy test duplicates duplicate-check security security-static security-deps mutation $(MUTATION_TARGETS) install-hooks
+.PHONY: build dev check-dev install share check guardrails check-imports lint lint-fast clippy test duplicates duplicate-check security security-static security-deps mutation $(MUTATION_TARGETS) install-hooks
 
 build:
 	cargo build --release --locked --features desktop --bins
@@ -34,7 +35,13 @@ test:
 
 lint: lint-fast clippy
 
-lint-fast:
+guardrails: check-imports
+	cargo clippy --locked --workspace --all-features --lib --bins --no-deps
+
+check-imports:
+	bash scripts/check-super-globs "$(IMPORT_BASE)"
+
+lint-fast: check-imports
 	cargo fmt --all --check
 	ruff check --no-cache $(PYTHON_SOURCES)
 	ruff format --no-cache --check $(PYTHON_SOURCES)

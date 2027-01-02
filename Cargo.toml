@@ -101,21 +101,21 @@ uuid = { version = "1", features = ["v4"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }
 
 [workspace.lints.clippy]
-await_holding_lock = "warn"
+await_holding_lock = "deny"
 cloned_instead_of_copied = "warn"
-expect_used = "warn"
+expect_used = "deny"
 dbg_macro = "warn"
 inefficient_to_string = "warn"
 large_futures = "warn"
 needless_collect = "warn"
 needless_pass_by_value = "warn"
-panic = "warn"
+panic = "deny"
 redundant_clone = "warn"
 todo = "warn"
 trivially_copy_pass_by_ref = "warn"
 unnecessary_wraps = "warn"
 unused_async = "warn"
-unwrap_used = "warn"
+unwrap_used = "deny"
 
 [patch.crates-io]
 ghostty-vt = { path = "vendor/ghostty-vt" }
