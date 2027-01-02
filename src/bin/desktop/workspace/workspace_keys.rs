@@ -998,9 +998,11 @@ impl WorkspaceKeymap {
 mod tests {
     use super::*;
     use rex_commands::{
-        Command::Terminal,
+        Command::{Pane, Terminal},
         copy::{CopyAction, CopyCommand, Motion},
+        direction::Direction,
         files::{FileCommand, FileOperation},
+        pane::{PaneCommand, PaneDirection::Fixed},
         terminal::TerminalCommand::{self, CopyMode},
     };
 
@@ -1367,6 +1369,28 @@ mod tests {
     }
 
     #[test]
+    fn readonly_pane_shortcuts() {
+        let mut map = WorkspaceKeymap::default();
+        map.update(&keymap(json!({"bindings":[
+            {"keys":["j"],"action":"pane.focus.down"},
+            {"keys":["j"],"action":"pane.focus_next"},
+            {"keys":["k"],"action":"pane.close"},
+            {"keys":["k"],"action":"pane.copy_id"}
+        ]})));
+        for (input, expected) in [
+            ("j", PaneCommand::Cycle { previous: false }),
+            ("k", PaneCommand::CopyId),
+        ] {
+            assert_eq!(
+                map.resolve(&key(input), false, true, |shortcut| {
+                    matches!(shortcut, ShortcutCandidate::Command(Pane(command)) if !command.requires_writer())
+                }),
+                Some(Shortcut::Command(Pane(expected)))
+            );
+        }
+    }
+
+    #[test]
     fn mac_defaults_match_physical_digits_and_leave_ctrl_c_for_terminal() {
         let mut map = default_map();
         assert_eq!(
@@ -1394,10 +1418,9 @@ mod tests {
         );
         assert_eq!(
             press(&mut map, &key("super-shift-d")),
-            Some(Shortcut::Perform {
-                action: "pane.split.down".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Command(Pane(PaneCommand::Split(Fixed(
+                Direction::Down
+            )))))
         );
     }
 
@@ -1453,10 +1476,7 @@ mod tests {
         map.release(&enter.keystroke);
         assert_eq!(
             press(&mut map, &key("h")),
-            Some(Shortcut::Perform {
-                action: "pane.zoom".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Command(Pane(PaneCommand::Zoom)))
         );
         assert_eq!(press(&mut map, &key("h")), None);
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
@@ -1497,10 +1517,7 @@ mod tests {
         assert_eq!(map.list_binding("palette", &key("a"), false, true), None);
         assert_eq!(
             press(&mut map, &key("j")),
-            Some(Shortcut::Perform {
-                action: "pane.close".into(),
-                args: Value::Null
-            })
+            Some(Shortcut::Command(Pane(PaneCommand::Close)))
         );
     }
 
@@ -1516,10 +1533,7 @@ mod tests {
         assert!(map.hints_forced());
         assert_eq!(
             press(&mut map, &key("x")),
-            Some(Shortcut::Perform {
-                action: "pane.close".into(),
-                args: Value::Null
-            })
+            Some(Shortcut::Command(Pane(PaneCommand::Close)))
         );
         assert!(!map.hints_forced());
     }
@@ -1623,7 +1637,6 @@ mod tests {
         use crate::workspace::workspace_worker::test_server::Server;
         use rex_commands::{
             Command::Float,
-            direction::Direction,
             floating::{Adjustment, FloatCommand},
         };
         let server = Server::start()?;
@@ -1647,10 +1660,9 @@ mod tests {
         map.update(&Some(merge(KeybindPreset::Tmux)?));
         assert_eq!(
             press(&mut map, &key("super-d")),
-            Some(Shortcut::Perform {
-                action: "pane.split.right".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Command(Pane(PaneCommand::Split(Fixed(
+                Direction::Right
+            )))))
         );
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert!(!map.sequence_hints(|_, _| true).is_empty());
@@ -1664,18 +1676,16 @@ mod tests {
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert_eq!(
             press(&mut map, &key("shift-5")),
-            Some(Shortcut::Perform {
-                action: "pane.split.right".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Command(Pane(PaneCommand::Split(Fixed(
+                Direction::Right
+            )))))
         );
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert_eq!(
             press(&mut map, &key("shift-'")),
-            Some(Shortcut::Perform {
-                action: "pane.split.down".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Command(Pane(PaneCommand::Split(Fixed(
+                Direction::Down
+            )))))
         );
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert_eq!(
@@ -1705,10 +1715,9 @@ mod tests {
         );
         assert_eq!(
             press(&mut map, &key("alt-left")),
-            Some(Shortcut::Perform {
-                action: "pane.focus.left".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Command(Pane(PaneCommand::Focus(Fixed(
+                Direction::Left
+            )))))
         );
         // Alt+f creates a floating pane when none exist and toggles them once present.
         let alt_f = key("alt-f");
@@ -1749,10 +1758,9 @@ mod tests {
         assert_eq!(press(&mut map, &key("a")), Some(Shortcut::Consumed));
         assert_eq!(
             press(&mut map, &key("h")),
-            Some(Shortcut::Perform {
-                action: "pane.focus.left".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Command(Pane(PaneCommand::Focus(Fixed(
+                Direction::Left
+            )))))
         );
         assert_eq!(
             map.mode_hint(|_, _| true).map(|(badge, _)| badge),
@@ -1760,10 +1768,9 @@ mod tests {
         );
         assert_eq!(
             press(&mut map, &key("r")),
-            Some(Shortcut::Perform {
-                action: "pane.split.right".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Command(Pane(PaneCommand::Split(Fixed(
+                Direction::Right
+            )))))
         );
         assert!(map.mode_hint(|_, _| true).is_none());
 

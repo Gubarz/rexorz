@@ -6,6 +6,7 @@ pub mod files;
 pub mod floating;
 pub mod host;
 pub mod layout;
+pub mod pane;
 mod schema;
 pub mod terminal;
 
@@ -13,6 +14,7 @@ use files::FileCommand;
 use floating::FloatCommand;
 use host::HostCommand;
 use layout::LayoutCommand;
+use pane::PaneCommand;
 use serde_json::Value;
 use terminal::{InvalidScrollCount, TerminalCommand};
 
@@ -22,6 +24,7 @@ pub enum Command {
     File(FileCommand),
     Float(FloatCommand),
     Layout(LayoutCommand),
+    Pane(PaneCommand),
     Host(HostCommand),
 }
 
@@ -36,6 +39,9 @@ impl Command {
         }
         if let Some(layout) = LayoutCommand::decode(builtin, args) {
             return Ok(Some(Self::Layout(layout)));
+        }
+        if let Some(pane) = PaneCommand::decode(builtin, args) {
+            return Ok(Some(Self::Pane(pane)));
         }
         if let Some(host) = HostCommand::decode(builtin, args) {
             return Ok(Some(Self::Host(host)));

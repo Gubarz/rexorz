@@ -2,7 +2,11 @@
 use super::*;
 use anyhow::{Context as _, Result};
 use rex_api::workspace::{action::ActionOrigin, keymap::ActionDecl};
-use rex_commands::{Builtin, Command, terminal::TerminalCommand};
+use rex_commands::{
+    Builtin, Command,
+    pane::{PaneCommand, PaneDirection},
+    terminal::TerminalCommand,
+};
 use rex_config::options;
 
 pub(super) fn workspace_direction(direction: rex_commands::direction::Direction) -> Direction {
@@ -110,9 +114,29 @@ impl WorkspaceUi {
         self.connection.pane_registry.terminals.get(id)
     }
 
+    fn pane_for(&self, command: PaneCommand) -> Option<&WorkspaceBlock> {
+        if command.requires_writer()
+            && (self.connection.identity.read_only || self.connection.session.commands.is_none())
+        {
+            return None;
+        }
+        let panes = self.connection.session.focus.panes(self.tab());
+        let active = panes.active?;
+        let index = panes
+            .visible
+            .iter()
+            .position(|(b, _)| b.block_id == active)?;
+        let target = match command {
+            PaneCommand::Cycle { previous } => cycle(index, panes.visible.len(), previous)?,
+            _ => index,
+        };
+        Some(panes.visible[target].0)
+    }
+
     pub(super) fn can_command(&self, command: &Command, external: bool) -> bool {
         match command {
             Command::Terminal(command) => self.terminal_for(command).is_some(),
+            Command::Pane(command) => self.pane_for(*command).is_some(),
             Command::File(command) => self.can_file_action(command),
             Command::Float(command) => self.can_float_action(command),
             Command::Layout(command) => self.can_layout_action(command, external),
@@ -272,11 +296,6 @@ impl WorkspaceUi {
             "client.scratchpad.toggle" => editable && tab && self.role.is_workspace(),
             "rexorz.quick_scratchpad.toggle" => editable && tab,
             "client.zoom.in" | "client.zoom.out" | "client.zoom.reset" => true,
-            "pane.copy_id" | "pane.focus_next" | "pane.focus_previous" => pane,
-            "pane.focus" | "pane.focus.left" | "pane.focus.right" | "pane.focus.up"
-            | "pane.focus.down" | "pane.split" | "pane.split.left" | "pane.split.right"
-            | "pane.split.up" | "pane.split.down" | "pane.split.auto" | "pane.zoom"
-            | "pane.close" | "pane.rename" => editable && pane,
             "client.close" => self.connection.identity.read_only || editable || !tab,
             _ => {
                 let creator = active.and_then(|id| self.block_creator(id));
@@ -416,10 +435,11 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         match command {
-            // Terminal dispatch checks availability while looking up the target pane.
+            // Resolve the live target and check its availability together.
             Command::Terminal(command) => {
                 self.perform_terminal(command, origin, &mut caller, window, cx)
             }
+            Command::Pane(command) => self.perform_pane(command, &mut caller, window, cx),
             command if !self.can_command(&command, caller.is_external()) => caller.unavailable(),
             Command::File(command) => self.perform_file_action(command, &mut caller, window, cx),
             Command::Float(command) => self.perform_float_action(command, &mut caller, window, cx),
@@ -427,6 +447,85 @@ impl WorkspaceUi {
                 self.perform_layout_action(command, &mut caller, window, cx)
             }
             Command::Host(command) => self.perform_host_action(command, &mut caller, window, cx),
+        }
+    }
+
+    fn perform_pane(
+        &mut self,
+        command: PaneCommand,
+        caller: &mut Caller<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.pane_for(command) else {
+            return caller.unavailable();
+        };
+        let wire = match command {
+            PaneCommand::Cycle { .. } => {
+                return self.choose_pane(pane.block_id.clone(), caller, window, cx);
+            }
+            PaneCommand::CopyId => {
+                cx.write_to_clipboard(ClipboardItem::new_string(pane.block_id.clone()));
+                return;
+            }
+            PaneCommand::Rename => {
+                return self.toggle_action_sheet(
+                    Sheet::RenamePane,
+                    pane.label.clone(),
+                    caller,
+                    window,
+                    cx,
+                );
+            }
+            PaneCommand::Close => {
+                let close = WorkspaceAction::CloseBlock(pane.block_id.clone());
+                if self.confirm_bulk_close(&close, false, caller, window, cx) {
+                    return;
+                }
+                close
+            }
+            PaneCommand::Zoom => WorkspaceAction::ZoomBlock(pane.block_id.clone()),
+            PaneCommand::Split(request) | PaneCommand::Focus(request) => {
+                let direction = workspace_direction(match request {
+                    PaneDirection::Fixed(direction) => direction,
+                    PaneDirection::Auto => PaneDirection::best_fit(
+                        self.connection
+                            .pane_registry
+                            .terminals
+                            .get(&pane.block_id)
+                            .map(|terminal| {
+                                let size = terminal.read(cx).bounds.size;
+                                (size.width.into(), size.height.into())
+                            }),
+                    ),
+                    // A malformed direction still consumes the original binding.
+                    PaneDirection::Invalid => return,
+                });
+                if matches!(command, PaneCommand::Split(_)) {
+                    WorkspaceAction::Split {
+                        block_id: pane.block_id.clone(),
+                        direction,
+                    }
+                } else {
+                    WorkspaceAction::FocusDirection(direction)
+                }
+            }
+        };
+        self.send_with_hosts(wire, Vec::new(), caller.take_receipt(), cx);
+    }
+
+    fn toggle_action_sheet(
+        &mut self,
+        sheet: Sheet,
+        text: String,
+        caller: &mut Caller<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picker.as_ref().is_some_and(|p| p.kind == sheet) {
+            self.close_sheet(window, cx);
+        } else if self.can_open_action_sheet(caller) {
+            self.open_sheet(sheet, text, window, cx);
         }
     }
 
@@ -586,9 +685,15 @@ impl WorkspaceUi {
             return;
         }
         let tab = self.tab();
-        let panes = self.connection.session.focus.panes(tab);
         let tab_id = tab.map(|t| t.window_id.clone()).unwrap_or_default();
-        let pane_id = panes.active.unwrap_or_default().to_owned();
+        let pane_id = self
+            .connection
+            .session
+            .focus
+            .panes(tab)
+            .active
+            .unwrap_or_default()
+            .to_owned();
         let wire = match action {
             "rexorz.block.detach" => WorkspaceAction::DetachBlock(pane_id),
             "rexorz.block.reattach" => {
@@ -701,8 +806,7 @@ impl WorkspaceUi {
                 return;
             }
             "client.close" if pane_id.is_empty() => WorkspaceAction::CloseWindow(tab_id),
-            "client.close" | "pane.close" => WorkspaceAction::CloseBlock(pane_id),
-            "pane.zoom" => WorkspaceAction::ZoomBlock(pane_id),
+            "client.close" => WorkspaceAction::CloseBlock(pane_id),
             "client.tab.next" | "client.tab.previous" | "client.tab.goto" => {
                 let tabs = self.tab_destinations(caller.is_external(), cx);
                 let target = if action == "client.tab.goto" {
@@ -735,59 +839,11 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            "pane.focus_next" | "pane.focus_previous" => {
-                let index = panes
-                    .visible
-                    .iter()
-                    .position(|(b, _)| b.block_id == pane_id)
-                    .unwrap_or_default();
-                if let Some(i) = cycle(index, panes.visible.len(), action.ends_with("previous")) {
-                    self.choose_pane(panes.visible[i].0.block_id.clone(), &mut caller, window, cx);
-                }
-                return;
-            }
-            id if id.starts_with("pane.split") || id.starts_with("pane.focus") => {
-                let direction = args
-                    .get("direction")
-                    .and_then(Value::as_str)
-                    .or_else(|| id.rsplit('.').next());
-                let direction = match direction {
-                    Some("right" | "horizontal") => Direction::Right,
-                    Some("left") => Direction::Left,
-                    Some("down" | "vertical") => Direction::Down,
-                    Some("up") => Direction::Up,
-                    Some("auto" | "split") => {
-                        if self
-                            .connection
-                            .pane_registry
-                            .terminals
-                            .get(&pane_id)
-                            .is_some_and(|p| {
-                                p.read(cx).bounds.size.width < p.read(cx).bounds.size.height * 1.4
-                            })
-                        {
-                            Direction::Down
-                        } else {
-                            Direction::Right
-                        }
-                    }
-                    _ => return,
-                };
-                if id.starts_with("pane.split") {
-                    WorkspaceAction::Split {
-                        block_id: pane_id,
-                        direction,
-                    }
-                } else {
-                    WorkspaceAction::FocusDirection(direction)
-                }
-            }
             "session.switch"
             | "rexorz.target.goto"
             | "client.palette.toggle"
             | "session.rename"
-            | "client.tab.rename"
-            | "pane.rename" => {
+            | "client.tab.rename" => {
                 let (sheet, text) = match action {
                     "session.switch" => (Sheet::Sessions(Default::default()), String::new()),
                     "rexorz.target.goto" => (Sheet::Targets, String::new()),
@@ -805,15 +861,6 @@ impl WorkspaceUi {
                         Sheet::RenameTab,
                         tab.map(|t| t.label.clone()).unwrap_or_default(),
                     ),
-                    "pane.rename" => (
-                        Sheet::RenamePane,
-                        panes
-                            .visible
-                            .into_iter()
-                            .find(|(b, _)| b.block_id == pane_id)
-                            .map(|(b, _)| b.label.clone())
-                            .unwrap_or_default(),
-                    ),
                     _ => (
                         Sheet::Commands(Box::new(picker::CommandPalette::new(
                             self.connection.identity.id,
@@ -821,12 +868,7 @@ impl WorkspaceUi {
                         String::new(),
                     ),
                 };
-                if self.picker.as_ref().is_some_and(|p| p.kind == sheet) {
-                    self.close_sheet(window, cx);
-                } else if self.can_open_action_sheet(&mut caller) {
-                    self.open_sheet(sheet, text, window, cx);
-                }
-                return;
+                return self.toggle_action_sheet(sheet, text, &mut caller, window, cx);
             }
             action if action == "client.settings" || picker::setting(action).is_some() => {
                 self.open_settings((action != "client.settings").then_some(action), cx);
@@ -887,10 +929,6 @@ impl WorkspaceUi {
                     caller.take_reply(),
                     cx,
                 );
-                return;
-            }
-            "pane.copy_id" => {
-                cx.write_to_clipboard(ClipboardItem::new_string(pane_id));
                 return;
             }
             "client.zoom.in" | "client.zoom.out" | "client.zoom.reset" => {
