@@ -533,7 +533,7 @@ impl WorkspaceUi {
             self.apply_host_update(update, window, cx);
             return;
         }
-        let Some(index) = self.hosts.iter().position(|host| host.identity.id == id) else {
+        let Some(host) = self.hosts.iter_mut().find(|host| host.identity.id == id) else {
             return;
         };
         if matches!(
@@ -542,7 +542,6 @@ impl WorkspaceUi {
         ) {
             self.navigation_history.cancel_host(id);
         }
-        let host = &mut self.hosts[index];
         match update {
             WorkspaceUpdate::Connected { state, commands } => {
                 host.session
@@ -592,9 +591,7 @@ impl WorkspaceUi {
                 return;
             }
             WorkspaceUpdate::Notifications(events) => {
-                std::mem::swap(&mut self.connection, &mut self.hosts[index]);
-                self.notify_terminal_events(events, window, cx);
-                std::mem::swap(&mut self.connection, &mut self.hosts[index]);
+                activity::notify_terminal_events(host, events, window, cx);
                 return;
             }
             WorkspaceUpdate::ConfigReloadFinished { call_id, outcome } => {
@@ -608,9 +605,7 @@ impl WorkspaceUi {
             }
             _ => return,
         }
-        std::mem::swap(&mut self.connection, &mut self.hosts[index]);
-        self.update_host_activity(false, window, cx);
-        std::mem::swap(&mut self.connection, &mut self.hosts[index]);
+        activity::update_host_activity(host, None, window, cx);
         self.sync_activity_badge(window, cx);
         cx.notify();
     }

@@ -347,7 +347,7 @@ impl WorkspaceUi {
                 self.record_navigation();
             }
             WorkspaceUpdate::Notifications(notifications) => {
-                self.notify_terminal_events(notifications, window, cx);
+                activity::notify_terminal_events(&mut self.connection, notifications, window, cx);
             }
             WorkspaceUpdate::BlockEvents(events) => {
                 self.update_browser_events(&events, window, cx);

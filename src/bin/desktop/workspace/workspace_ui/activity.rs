@@ -1,5 +1,6 @@
 //! All-session activity from Rex program-status records and terminal notification events.
 use super::chrome::{ACTION_INSET, ACTION_WIDTH};
+use super::host_connection::HostIdentity;
 use super::tab_order::{Hints, Scope, TabOrder};
 use super::{Chrome, HostConnection, HostId, Sheet, WorkspaceUi, blend, hint, label};
 use crate::config::preferences::{Change, Preferences};
@@ -9,7 +10,9 @@ use gpui::{
     IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, WindowHandle,
     canvas, div, prelude::FluentBuilder, px, rgb,
 };
-use rex_api::workspace::{ProgramStatus, WorkspaceAction, WorkspaceState, WorkspaceWindow};
+use rex_api::workspace::{
+    DesktopNotification, ProgramStatus, WorkspaceAction, WorkspaceState, WorkspaceWindow,
+};
 use rex_config::options::activity as opt;
 use serde_json::Value;
 use std::{
@@ -23,7 +26,7 @@ use time::OffsetDateTime;
 
 mod attention;
 mod delivery;
-use delivery::{WindowFacts, claim_delivery, plan_deliveries};
+use delivery::claim_delivery;
 
 pub(super) use attention::JUMP_BLOCKED;
 
@@ -417,6 +420,138 @@ impl Activity {
     }
 }
 
+pub(super) fn update_host_activity(
+    host: &mut HostConnection,
+    active_tab: Option<String>,
+    window: &Window,
+    cx: &mut App,
+) {
+    let Some(state) = &host.session.state else {
+        return;
+    };
+    let visible = cx
+        .active_window()
+        .and_then(|handle| handle.downcast::<WorkspaceUi>())
+        .and_then(|handle| handle.read(cx).ok())
+        .filter(|ui| ui.connection.identity.socket == host.identity.socket)
+        .and_then(|ui| {
+            Some((
+                ui.connection.identity.socket.as_path(),
+                ui.tab()?.window_id.as_str(),
+            ))
+        });
+    let (changed, delivery) = host.activity.plan_snapshot(
+        state,
+        &host.identity.socket,
+        &host.identity.name,
+        active_tab,
+        visible,
+        cx.global::<Preferences>(),
+    );
+    if changed {
+        cx.update_global::<ActivityChanged, _>(|_, _| ());
+    }
+    if let Some(tab) = delivery.clear_alert {
+        notifications::seen(tab.notification_tab(&host.identity.socket), cx);
+    }
+    if !delivery.seen.is_empty()
+        && let Err(e) = cx.global::<Preferences>().mark_seen(delivery.seen)
+    {
+        host.session.notice = Some(format!("Could not save seen activity: {e}"));
+    }
+    for alert in delivery.alerts {
+        if claim_delivery(alert.key) {
+            notify_activity(
+                &host.identity,
+                alert.title,
+                alert.body,
+                alert.target,
+                notifications::Kind::Activity {
+                    urgent: alert.urgent,
+                },
+                window,
+                cx,
+            );
+        }
+    }
+    for sound in delivery.sounds {
+        if claim_delivery(sound.key) {
+            play_sound(&sound.state, sound.volume);
+        }
+    }
+}
+
+pub(super) fn notify_terminal_events(
+    host: &mut HostConnection,
+    notifications: Vec<DesktopNotification>,
+    window: &Window,
+    cx: &mut App,
+) {
+    let Some(state) = &host.session.state else {
+        return;
+    };
+    let prefs = cx.global::<Preferences>();
+    // Sequence numbers belong to each control connection. Only one connected
+    // window per server delivers OSC alerts, even when the text repeats.
+    let deliver_terminal_alerts = prefs.flag(opt::TERMINAL)
+        && !cx.windows().into_iter().any(|handle| {
+            handle.window_id().as_u64() < window.window_handle().window_id().as_u64()
+                && handle
+                    .downcast::<WorkspaceUi>()
+                    .and_then(|other| other.read(cx).ok())
+                    .is_some_and(|other| {
+                        other.host_connections().any(|connection| {
+                            connection.session.commands.is_some()
+                                && connection.identity.socket == host.identity.socket
+                        })
+                    })
+        });
+    let alerts = host.activity.terminal_alerts(
+        state,
+        notifications,
+        deliver_terminal_alerts,
+        &prefs.activity.muted_tabs,
+    );
+    for (title, body, target) in alerts {
+        notify_activity(
+            &host.identity,
+            title,
+            body,
+            target,
+            notifications::Kind::Terminal,
+            window,
+            cx,
+        );
+    }
+}
+
+fn notify_activity(
+    identity: &HostIdentity,
+    title: String,
+    body: String,
+    target: Target,
+    kind: notifications::Kind,
+    window: &Window,
+    cx: &mut App,
+) {
+    notifications::send(
+        title,
+        body,
+        kind,
+        NotificationTarget {
+            tab: target.notification_tab(&identity.socket),
+            block: target.block,
+            source: window.window_handle(),
+            read_only: identity.read_only,
+            remote: cx
+                .global::<crate::workspace::hosts::RemoteHosts>()
+                .lease(&identity.socket)
+                .is_some(),
+        },
+        cx,
+    );
+}
+
 impl WorkspaceUi {
     pub(super) fn connected_host_windows<'a>(
         &self,
@@ -773,129 +908,42 @@ impl WorkspaceUi {
     }
 
     pub(super) fn update_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.update_host_activity(true, window, cx);
+        let active_tab = self
+            .tab()
+            .filter(|_| window.is_window_active())
+            .map(|tab| tab.window_id.clone());
+        update_host_activity(&mut self.connection, active_tab, window, cx);
+        if self.connection.session.state.is_some() {
+            let activity = &mut self.connection.activity;
+            let waiting = activity.status_only || !activity.blocked_since.is_empty();
+            if waiting && activity.clock.is_none() {
+                activity.clock = Some(cx.spawn(async move |weak, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        if weak
+                            .update(cx, |ui, cx| {
+                                if ui.sidebar || ui.connection.activity.open {
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }));
+            } else if !waiting {
+                activity.clock = None;
+            }
+        }
         self.sync_activity_badge(window, cx);
     }
 
     pub(super) fn refresh_all_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for index in 0..self.hosts.len() {
-            std::mem::swap(&mut self.connection, &mut self.hosts[index]);
-            self.update_host_activity(false, window, cx);
-            std::mem::swap(&mut self.connection, &mut self.hosts[index]);
+        for host in &mut self.hosts {
+            update_host_activity(host, None, window, cx);
         }
         self.update_activity(window, cx);
-    }
-
-    pub(super) fn update_host_activity(
-        &mut self,
-        active: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(state) = &self.connection.session.state else {
-            return;
-        };
-        self.connection.activity.collapsed.retain(|id| {
-            state
-                .sessions
-                .iter()
-                .any(|session| session.session_id == *id)
-        });
-        let prefer_generated = cx
-            .global::<Preferences>()
-            .flag(rex_config::options::terminal::PREFER_GENERATED);
-        let entries = rows(state, prefer_generated);
-        if self.connection.activity.capture(&entries) || !self.connection.activity.initialized {
-            cx.update_global::<ActivityChanged, _>(|_, _| ());
-        }
-        let waiting = active
-            && (self.connection.activity.status_only
-                || !self.connection.activity.blocked_since.is_empty());
-        if waiting && self.connection.activity.clock.is_none() {
-            self.connection.activity.clock = Some(cx.spawn(async move |weak, cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    if weak
-                        .update(cx, |ui, cx| {
-                            if ui.sidebar || ui.connection.activity.open {
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            }));
-        } else if !waiting {
-            self.connection.activity.clock = None;
-        }
-        let tabs: HashSet<_> = state
-            .sessions
-            .iter()
-            .filter_map(|s| state.session_view(&s.session_id))
-            .flat_map(|v| &v.windows)
-            .map(|t| t.window_id.clone())
-            .collect();
-        let active_tab = self
-            .tab()
-            .filter(|_| active && window.is_window_active())
-            .zip(state.view.as_ref())
-            .map(|(tab, view)| Target::tab(view.session_id.clone(), tab.window_id.clone()));
-        let previous_tab = self.connection.activity.last_seen_tab.clone();
-        let prefs = cx.global::<Preferences>();
-        let effects = self.connection.activity.observe(
-            &entries,
-            &tabs,
-            active_tab.as_ref().map(|tab| tab.tab.clone()),
-            prefs,
-        );
-        let visible = cx
-            .active_window()
-            .and_then(|handle| handle.downcast::<Self>())
-            .and_then(|handle| handle.read(cx).ok())
-            .filter(|ui| ui.connection.identity.socket == self.connection.identity.socket)
-            .and_then(|ui| ui.tab())
-            .map(|tab| tab.window_id.as_str());
-        let volume = prefs.integer(opt::VOLUME);
-        let delivery = plan_deliveries(
-            effects,
-            WindowFacts {
-                active: active_tab,
-                previous: previous_tab.as_deref(),
-                visible,
-            },
-            &self.connection.identity.socket,
-            &self.connection.identity.name,
-            volume,
-        );
-        if let Some(tab) = delivery.clear_alert {
-            notifications::seen(tab.notification_tab(&self.connection.identity.socket), cx);
-        }
-        if !delivery.seen.is_empty()
-            && let Err(e) = cx.global::<Preferences>().mark_seen(delivery.seen)
-        {
-            self.connection.session.notice = Some(format!("Could not save seen activity: {e}"));
-        }
-        for alert in delivery.alerts {
-            if claim_delivery(alert.key) {
-                self.notify_activity(
-                    alert.title,
-                    alert.body,
-                    alert.target,
-                    notifications::Kind::Activity {
-                        urgent: alert.urgent,
-                    },
-                    window,
-                    cx,
-                );
-            }
-        }
-        for sound in delivery.sounds {
-            if claim_delivery(sound.key) {
-                play_sound(&sound.state, sound.volume);
-            }
-        }
     }
 
     pub(super) fn sync_activity_badge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -930,101 +978,6 @@ impl WorkspaceUi {
             });
             publish_badge(badge);
         }
-    }
-
-    pub(super) fn notify_terminal_events(
-        &mut self,
-        notifications: Vec<rex_api::workspace::DesktopNotification>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(state) = &self.connection.session.state else {
-            return;
-        };
-        let prefs = cx.global::<Preferences>();
-        let mut alerts = Vec::new();
-        // Sequence numbers belong to each control connection. Only one connected
-        // window per server delivers OSC alerts, even when the text repeats.
-        let deliver_terminal_alerts = prefs.flag(opt::TERMINAL)
-            && !cx.windows().into_iter().any(|handle| {
-                handle.window_id().as_u64() < window.window_handle().window_id().as_u64()
-                    && handle
-                        .downcast::<Self>()
-                        .and_then(|other| other.read(cx).ok())
-                        .is_some_and(|other| {
-                            other.host_connections().any(|host| {
-                                host.session.commands.is_some()
-                                    && host.identity.socket == self.connection.identity.socket
-                            })
-                        })
-            });
-        for event in notifications {
-            if event.seq <= self.connection.activity.last_event {
-                continue;
-            }
-            self.connection.activity.last_event = event.seq;
-            if !deliver_terminal_alerts {
-                continue;
-            }
-            let target = state.session_view(&event.session).and_then(|v| {
-                v.windows.iter().find(|w| {
-                    w.layers
-                        .iter()
-                        .flat_map(|l| &l.blocks)
-                        .any(|b| b.block_id == event.block)
-                })
-            });
-            if let Some(tab) = target
-                && !prefs.activity.muted_tabs.contains(&tab.window_id)
-            {
-                alerts.push((
-                    label(&event.title, "Rexorz"),
-                    event.body,
-                    Target {
-                        session: event.session,
-                        tab: tab.window_id.clone(),
-                        block: event.block,
-                    },
-                ));
-            }
-        }
-        for (title, body, target) in alerts {
-            self.notify_activity(
-                title,
-                body,
-                target,
-                notifications::Kind::Terminal,
-                window,
-                cx,
-            );
-        }
-    }
-
-    fn notify_activity(
-        &self,
-        title: String,
-        body: String,
-        target: Target,
-        kind: notifications::Kind,
-        window: &Window,
-        cx: &mut App,
-    ) {
-        notifications::send(
-            title,
-            body,
-            kind,
-            NotificationTarget {
-                tab: target.notification_tab(&self.connection.identity.socket),
-                block: target.block,
-                source: window.window_handle(),
-                read_only: self.connection.identity.read_only,
-                remote: cx
-                    .global::<crate::workspace::hosts::RemoteHosts>()
-                    .lease(&self.connection.identity.socket)
-                    .is_some(),
-            },
-            cx,
-        );
     }
 
     pub(super) fn open_activity_target(
