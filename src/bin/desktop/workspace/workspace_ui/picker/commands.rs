@@ -201,7 +201,8 @@ impl WorkspaceUi {
             }
         }
         rows.extend(
-            self.plugin_palette_choices(cx)
+            self.plugins
+                .palette_choices(cx.global::<crate::plugins::Plugins>())
                 .into_iter()
                 .map(|(title, name, args)| palette.extension(title, name, args)),
         );

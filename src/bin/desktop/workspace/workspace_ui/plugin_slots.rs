@@ -1,26 +1,21 @@
 use super::{Caller, HostId, Sheet, WorkspaceUi, label, picker, selection};
-use crate::auxiliary::paint_window_surface;
 use crate::config::preferences::Preferences;
 use crate::plugins::{
     Plugins,
     api::{BlockMount, Endpoint, WindowRoutes},
     builtin_bars::{BarAction, BuiltinBarContext, render_slot_bars},
-    manifest::{BarZone, Slot, SubscriptionKind},
-    protocol::{BlockTarget, UiAction},
-    render::{ActionDispatch, render_node},
+    manifest::{Slot, SubscriptionKind},
+    protocol::BlockTarget,
     supervisor::WorkspaceEvents,
 };
-use crate::presentation::{Chrome, hint};
-use gpui::{
-    AnyElement, AnyWindowHandle, App, Context, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px, rgb,
-};
-use rex_api::workspace::WorkspaceBlock;
+use crate::presentation::Chrome;
+use gpui::{AnyElement, App, Context, Window};
 use rex_config::preferences::ToolbarLayout;
 use serde_json::{Value, json};
 use std::{collections::HashMap, rc::Rc};
 
+mod surfaces;
+pub(super) use surfaces::{PluginUiState, bind, pane_slot};
 mod terminal;
 
 // Compact tabs belong to the originating host and window. Sidebar navigation
@@ -37,24 +32,17 @@ fn resolve_bar_tab<'a>(
     local_ids.find(|&local| local == id).map(str::to_owned)
 }
 
-pub(super) struct PluginUiState {
-    pub(super) left_panel: Option<(String, String)>,
-    pub(super) right_panel: Option<(String, String)>,
-    pub(super) right_hidden: bool,
-    right_focus: FocusHandle,
-    pub(super) overlay: Option<(Slot, String, String)>,
-}
-
-impl PluginUiState {
-    pub(super) fn new(cx: &App) -> Self {
-        Self {
-            left_panel: None,
-            right_panel: None,
-            right_hidden: false,
-            right_focus: cx.focus_handle(),
-            overlay: None,
-        }
-    }
+pub(super) fn handles(action: &str) -> bool {
+    matches!(
+        action,
+        "rexorz.plugins.reload"
+            | "rexorz.terminal.paste"
+            | "rexorz.source.open_split"
+            | "rexorz.plugin.open"
+            | "rexorz.plugins.inspector"
+            | "rexorz.settings.plugins"
+            | "rexorz.plugins.right_sidebar.toggle"
+    )
 }
 
 impl WorkspaceUi {
@@ -63,7 +51,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.plugins.overlay.take().is_none() {
+        if !self.plugins.dismiss() {
             return false;
         }
         self.focus_terminal(window, cx);
@@ -71,33 +59,9 @@ impl WorkspaceUi {
         true
     }
 
-    pub(super) fn refresh_plugin_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let snapshot = cx.global::<Plugins>().snapshot();
-        if self
-            .plugins
-            .overlay
-            .as_ref()
-            .is_some_and(|(slot, plugin, surface)| {
-                !snapshot.plugins.iter().any(|entry| {
-                    entry.manifest.enabled
-                        && entry.manifest.id == *plugin
-                        && entry
-                            .manifest
-                            .surface(surface)
-                            .is_some_and(|spec| spec.slot == *slot)
-                })
-            })
-        {
-            self.dismiss_plugin_overlay(window, cx);
-        }
-        if !snapshot.has_slot(Slot::RightSidebar) {
-            self.hide_plugin_dock(window, cx);
-        }
-    }
-
     pub(super) fn hide_plugin_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.appearance.sidebar.cancel_plugin_drag();
-        if self.plugins.right_focus.contains_focused(window, cx) {
+        if self.plugin_sidebar_focus.contains_focused(window, cx) {
             self.focus_terminal(window, cx);
         }
     }
@@ -273,107 +237,6 @@ impl WorkspaceUi {
         }
     }
 
-    fn open_plugin_overlay(
-        &mut self,
-        slot: Slot,
-        plugin: &str,
-        surface: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let snapshot = cx.global::<Plugins>().snapshot();
-        if !snapshot.plugins.iter().any(|entry| {
-            entry.manifest.enabled
-                && entry.manifest.id == plugin
-                && entry
-                    .manifest
-                    .surface(surface)
-                    .is_some_and(|spec| spec.slot == slot)
-        }) {
-            return;
-        }
-        let key = (slot, plugin.to_owned(), surface.to_owned());
-        if self.plugins.overlay.as_ref() == Some(&key) && slot == Slot::Popover {
-            self.dismiss_plugin_overlay(window, cx);
-        } else {
-            self.plugins.overlay = Some(key);
-            cx.global::<Plugins>()
-                .send_ui_event(plugin, surface, None, "open".into(), Value::Null);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn plugin_dispatch(
-        &self,
-        plugin_id: &str,
-        surface_id: &str,
-        cx: &Context<Self>,
-    ) -> ActionDispatch {
-        self.plugin_dispatch_for(plugin_id, surface_id, None, cx)
-    }
-
-    pub(super) fn plugin_dispatch_for(
-        &self,
-        plugin_id: &str,
-        surface_id: &str,
-        target: Option<BlockTarget>,
-        cx: &Context<Self>,
-    ) -> ActionDispatch {
-        let view = cx.entity();
-        let plugin_id = plugin_id.to_owned();
-        let surface_id = surface_id.to_owned();
-        Rc::new(move |action, window, cx| match action {
-            UiAction::RexAction { action, args } => {
-                if cx.global::<Plugins>().allows_action(&plugin_id, &action) {
-                    view.update(cx, |ui, cx| ui.act(&action, &args, window, cx));
-                }
-            }
-            UiAction::OpenPopover { surface } => {
-                view.update(cx, |ui, cx| {
-                    ui.open_plugin_overlay(Slot::Popover, &plugin_id, &surface, window, cx)
-                });
-            }
-            UiAction::OpenHud { surface } => {
-                view.update(cx, |ui, cx| {
-                    ui.open_plugin_overlay(Slot::Hud, &plugin_id, &surface, window, cx)
-                });
-            }
-            UiAction::OpenWindow { surface } => {
-                if Plugins::open_window(&plugin_id, &surface, cx) {
-                    view.update(cx, |ui, cx| {
-                        if ui.plugins.overlay.as_ref().is_some_and(|(slot, p, s)| {
-                            *slot == Slot::Popover && p == &plugin_id && s == &surface_id
-                        }) {
-                            ui.dismiss_plugin_overlay(window, cx);
-                        }
-                    });
-                }
-            }
-            UiAction::CloseSurface { surface } => {
-                view.update(cx, |ui, cx| {
-                    if ui
-                        .plugins
-                        .overlay
-                        .as_ref()
-                        .is_some_and(|(_, p, s)| p == &plugin_id && s == &surface)
-                    {
-                        ui.dismiss_plugin_overlay(window, cx);
-                    }
-                });
-                Plugins::close_window(&plugin_id, &surface, cx);
-            }
-            UiAction::PluginEvent { event, payload } => {
-                cx.global::<Plugins>().send_ui_event(
-                    &plugin_id,
-                    &surface_id,
-                    target.clone(),
-                    event,
-                    payload,
-                );
-            }
-        })
-    }
-
     fn bar_action(
         &mut self,
         origin: HostId,
@@ -508,396 +371,9 @@ impl WorkspaceUi {
             slot,
             &ctx,
             c,
-            &|plugin_id, surface_id| self.plugin_dispatch(plugin_id, surface_id, cx),
+            &|plugin_id, surface_id| bind(slot, plugin_id, surface_id, None, cx),
             &snapshot,
         )
-    }
-
-    pub(super) fn render_left_sidebar_dock(
-        &self,
-        c: Chrome,
-        current: AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let custom = cx.global::<Plugins>().sidebar_surfaces(Slot::LeftSidebar);
-        if custom.is_empty() {
-            return self.activity_sidebar(c, current, cx);
-        }
-        let active_custom = self.plugins.left_panel.as_ref().and_then(|(pid, sid)| {
-            custom
-                .iter()
-                .find(|item| &item.plugin_id == pid && &item.surface_id == sid)
-                .cloned()
-        });
-
-        let mut rail = div()
-            .w(px(30.))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(4.))
-            .py(px(4.))
-            .border_r_1()
-            .border_color(rgb(c.line))
-            .child(
-                div()
-                    .id("sidebar-rail-builtin")
-                    .size(px(24.))
-                    .rounded(px(5.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .when(active_custom.is_none(), |s| s.bg(rgb(c.selected)))
-                    .hover(move |s| s.bg(rgb(c.hover)))
-                    .tooltip(|w, cx| hint("Sessions & Status", w, cx))
-                    .child("S")
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        ui.plugins.left_panel = None;
-                        cx.notify();
-                    })),
-            );
-
-        for (i, item) in custom.iter().enumerate() {
-            let selected = active_custom.as_ref().is_some_and(|active| {
-                active.plugin_id == item.plugin_id && active.surface_id == item.surface_id
-            });
-            let target = (item.plugin_id.clone(), item.surface_id.clone());
-            rail = rail.child(
-                div()
-                    .id(("sidebar-rail-left", i))
-                    .size(px(24.))
-                    .rounded(px(5.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .when(selected, |s| s.bg(rgb(c.selected)))
-                    .hover(move |s| s.bg(rgb(c.hover)))
-                    .child(item.icon.clone())
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.plugins.left_panel = Some(target.clone());
-                        cx.notify();
-                    })),
-            );
-        }
-
-        let body = if let Some(active) = active_custom {
-            let dispatch = self.plugin_dispatch(&active.plugin_id, &active.surface_id, cx);
-            div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .p(px(6.))
-                .gap(px(6.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(active.title),
-                )
-                .child(if let Some(tree) = active.tree {
-                    render_node(
-                        &tree,
-                        c,
-                        &dispatch,
-                        &format!("left-sb-{}:{}", active.plugin_id, active.surface_id),
-                        0,
-                    )
-                } else {
-                    div()
-                        .text_color(rgb(c.muted))
-                        .child(active.last_error.unwrap_or_else(|| "Loading…".into()))
-                        .into_any_element()
-                })
-                .into_any_element()
-        } else {
-            self.activity_sidebar(c, current, cx)
-        };
-
-        div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .min_h_0()
-            .child(rail)
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(body),
-            )
-            .into_any_element()
-    }
-
-    pub(super) fn render_right_sidebar_dock(
-        &self,
-        width: f32,
-        c: Chrome,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        if width <= 0. {
-            return None;
-        }
-        let custom = cx.global::<Plugins>().sidebar_surfaces(Slot::RightSidebar);
-        if custom.is_empty() {
-            return None;
-        }
-        let active = self
-            .plugins
-            .right_panel
-            .as_ref()
-            .and_then(|(pid, sid)| {
-                custom
-                    .iter()
-                    .find(|item| &item.plugin_id == pid && &item.surface_id == sid)
-                    .cloned()
-            })
-            .or_else(|| custom.first().cloned())?;
-
-        let dispatch = self.plugin_dispatch(&active.plugin_id, &active.surface_id, cx);
-        let mut header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(4.))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(active.title),
-            );
-        if custom.len() > 1 {
-            let mut switcher = div().flex().items_center().gap(px(2.));
-            for (i, item) in custom.iter().enumerate() {
-                let target = (item.plugin_id.clone(), item.surface_id.clone());
-                let is_active =
-                    item.plugin_id == active.plugin_id && item.surface_id == active.surface_id;
-                switcher = switcher.child(
-                    div()
-                        .id(("right-sb-switch", i))
-                        .size(px(20.))
-                        .rounded(px(4.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .when(is_active, |el| el.bg(rgb(c.selected)))
-                        .hover(move |el| el.bg(rgb(c.hover)))
-                        .child(item.icon.clone())
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.plugins.right_panel = Some(target.clone());
-                            cx.notify();
-                        })),
-                );
-            }
-            header = header.child(switcher);
-        }
-
-        Some(
-            div()
-                .id("right-plugin-dock")
-                .track_focus(&self.plugins.right_focus)
-                .w(px(width))
-                .flex_shrink_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .relative()
-                .child(
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |bounds, (), window, _| {
-                            paint_window_surface(
-                                bounds,
-                                gpui::rgba((c.panel << 8) | u32::from(c.background_alpha)),
-                                window,
-                            );
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-                .p(px(8.))
-                .gap(px(6.))
-                .child(header)
-                .child(
-                    div()
-                        .id("right-sb-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(if let Some(tree) = active.tree {
-                            render_node(
-                                &tree,
-                                c,
-                                &dispatch,
-                                &format!("right-sb-{}:{}", active.plugin_id, active.surface_id),
-                                0,
-                            )
-                        } else {
-                            div()
-                                .text_color(rgb(c.muted))
-                                .child(active.last_error.unwrap_or_else(|| "Loading…".into()))
-                                .into_any_element()
-                        }),
-                )
-                .into_any_element(),
-        )
-    }
-
-    pub(super) fn render_plugin_overlays(
-        &self,
-        c: Chrome,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let (slot, pid, sid) = self.plugins.overlay.as_ref()?;
-        let snapshot = cx.global::<Plugins>().snapshot();
-        let plugin = snapshot
-            .plugins
-            .iter()
-            .find(|plugin| &plugin.manifest.id == pid)?;
-        let spec = plugin
-            .manifest
-            .surface(sid)
-            .filter(|spec| spec.slot == *slot)?;
-        let is_hud = *slot == Slot::Hud;
-        let viewport = window.viewport_size();
-        let width = spec
-            .width
-            .unwrap_or(if is_hud { 520. } else { 320. })
-            .clamp(180., 900.)
-            .min((f32::from(viewport.width) - 28.).max(0.));
-        let height = (f32::from(viewport.height) - 64.).clamp(0., if is_hud { 560. } else { 460. });
-        let anchor = spec
-            .anchor
-            .as_deref()
-            .and_then(|id| plugin.manifest.surface(id));
-        let anchor_top = anchor.is_some_and(|anchor| anchor.slot == Slot::TopBar);
-        let zone = anchor.map_or(BarZone::Right, |anchor| anchor.zone);
-        let dispatch = self.plugin_dispatch(pid, sid, cx);
-        let body = if let Some(tree) = plugin.surfaces.get(sid) {
-            render_node(tree, c, &dispatch, &format!("overlay-{pid}:{sid}"), 0)
-        } else {
-            div()
-                .text_color(rgb(c.muted))
-                .child(
-                    plugin
-                        .last_error
-                        .clone()
-                        .unwrap_or_else(|| "Waiting for plugin surface…".into()),
-                )
-                .into_any_element()
-        };
-
-        Some(
-            div()
-                .id("plugin-overlay-backdrop")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .when(is_hud, |el| {
-                    el.flex().items_center().justify_center().child(
-                        gpui::canvas(
-                            |_, _, _| (),
-                            |bounds, (), window, _| {
-                                paint_window_surface(bounds, gpui::rgba(0x00000066), window);
-                            },
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|ui, _, window, cx| {
-                        ui.dismiss_plugin_overlay(window, cx);
-                    }),
-                )
-                .child(
-                    div()
-                        .id("plugin-overlay-card")
-                        .when(!is_hud, |el| {
-                            let placed = match zone {
-                                BarZone::Left => el.left(px(14.)),
-                                BarZone::Center => el.left((viewport.width - px(width)) / 2.),
-                                BarZone::Right => el.right(px(14.)),
-                            };
-                            placed
-                                .absolute()
-                                .when(anchor_top, |s| s.top(px(34.)))
-                                .when(!anchor_top, |s| s.bottom(px(34.)))
-                        })
-                        .w(px(width))
-                        .max_h(px(height))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(rgb(c.line))
-                        .bg(rgb(c.panel))
-                        .shadow_lg()
-                        .p(px(10.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(plugin.title(spec).to_owned()),
-                                )
-                                .child(
-                                    div()
-                                        .id("plugin-overlay-close")
-                                        .cursor_pointer()
-                                        .px_1()
-                                        .rounded(px(4.))
-                                        .hover(move |s| s.bg(rgb(c.hover)))
-                                        .child("×")
-                                        .on_click(cx.listener(|ui, _, window, cx| {
-                                            ui.dismiss_plugin_overlay(window, cx);
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("plugin-overlay-body")
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .child(body),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
-    pub(super) fn can_plugin_action(action: &str) -> Option<bool> {
-        matches!(
-            action,
-            "rexorz.plugins.reload"
-                | "rexorz.terminal.paste"
-                | "rexorz.source.open_split"
-                | "rexorz.plugin.open"
-                | "rexorz.plugins.inspector"
-                | "rexorz.settings.plugins"
-                | "rexorz.plugins.right_sidebar.toggle"
-        )
-        .then_some(true)
     }
 
     pub(super) fn perform_plugin_action(
@@ -925,13 +401,11 @@ impl WorkspaceUi {
                 true
             }
             "rexorz.plugins.right_sidebar.toggle" => {
-                if cx
-                    .global::<Plugins>()
-                    .snapshot()
-                    .has_slot(Slot::RightSidebar)
+                if let Some(visible) = self
+                    .plugins
+                    .toggle_right(&cx.global::<Plugins>().snapshot())
                 {
-                    self.plugins.right_hidden = !self.plugins.right_hidden;
-                    if self.plugins.right_hidden {
+                    if !visible {
                         self.hide_plugin_dock(window, cx);
                     }
                     cx.notify();
@@ -952,7 +426,12 @@ impl WorkspaceUi {
                 };
                 match args["slot"].as_str() {
                     Some("hud") => {
-                        self.open_plugin_overlay(Slot::Hud, plugin_id, surface_id, window, cx)
+                        if self
+                            .plugins
+                            .open_hud(plugin_id, surface_id, cx.global::<Plugins>())
+                        {
+                            cx.notify();
+                        }
                     }
                     _ => {
                         Plugins::open_window(plugin_id, surface_id, cx);
@@ -962,92 +441,6 @@ impl WorkspaceUi {
             }
             _ => false,
         }
-    }
-
-    pub(super) fn plugin_palette_choices(&self, cx: &gpui::App) -> Vec<(String, String, Value)> {
-        let mut items = vec![
-            (
-                "Plugins & Bars Settings".into(),
-                "rexorz.settings.plugins".into(),
-                Value::Null,
-            ),
-            (
-                "Plugin Inspector".to_owned(),
-                "rexorz.plugins.inspector".to_owned(),
-                Value::Null,
-            ),
-            (
-                "Reload UI Plugins & Bars".to_owned(),
-                "rexorz.plugins.reload".to_owned(),
-                Value::Null,
-            ),
-        ];
-        if cx
-            .global::<Plugins>()
-            .snapshot()
-            .has_slot(Slot::RightSidebar)
-        {
-            items.push((
-                if self.plugins.right_hidden {
-                    "Show Right Plugin Sidebar"
-                } else {
-                    "Hide Right Plugin Sidebar"
-                }
-                .into(),
-                "rexorz.plugins.right_sidebar.toggle".to_owned(),
-                Value::Null,
-            ));
-        }
-        for (plugin_id, surface_id, title, slot) in cx.global::<Plugins>().palette_surfaces() {
-            let slot_name = match slot {
-                Slot::Hud => "hud",
-                _ => "window",
-            };
-            items.push((
-                format!("Plugin: {title}"),
-                "rexorz.plugin.open".to_owned(),
-                json!({
-                    "plugin": plugin_id,
-                    "surface": surface_id,
-                    "slot": slot_name,
-                }),
-            ));
-        }
-        items
-    }
-
-    pub(super) fn render_pane_plugin_slot(
-        &self,
-        slot: Slot,
-        block: &WorkspaceBlock,
-        selected: bool,
-        c: Chrome,
-        cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
-        let (program, cwd) = self
-            .connection
-            .session
-            .state
-            .as_ref()
-            .map(|s| (s.pane_program(block), s.pane_cwd(block)))
-            .unwrap_or((None, None));
-        let matches = cx.global::<Plugins>().pane_surfaces(
-            slot,
-            program,
-            &block.label,
-            cwd,
-            &block.creator_name,
-            selected,
-        );
-        matches
-            .into_iter()
-            .map(|(pid, sid, tree)| {
-                let dispatch = self.plugin_dispatch(&pid, &sid, cx);
-                let prefix =
-                    SharedString::from(format!("pane-{}-{slot:?}-{pid}:{sid}", block.block_id));
-                render_node(&tree, c, &dispatch, &prefix, 0)
-            })
-            .collect()
     }
 }
 

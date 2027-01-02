@@ -645,7 +645,8 @@ impl WorkspaceUi {
                     .tooltip(move |window, cx| hint(label.clone(), window, cx)),
             );
         }
-        header = header.children(self.render_pane_plugin_slot(
+        header = header.children(super::plugin_slots::pane_slot(
+            self.connection.session.state.as_deref(),
             crate::plugins::manifest::Slot::PaneHeader,
             block,
             selected,
@@ -736,7 +737,8 @@ impl WorkspaceUi {
         } else {
             (None, None)
         };
-        let pane_footers = self.render_pane_plugin_slot(
+        let pane_footers = super::plugin_slots::pane_slot(
+            self.connection.session.state.as_deref(),
             crate::plugins::manifest::Slot::PaneFooter,
             block,
             selected,
@@ -865,8 +867,13 @@ impl WorkspaceUi {
                 .global::<crate::plugins::Plugins>()
                 .block_renderer_for(&block.creator_name, &target)
         {
-            let dispatch =
-                self.plugin_dispatch_for(&surface.plugin_id, &surface.surface_id, Some(target), cx);
+            let dispatch = super::plugin_slots::bind(
+                crate::plugins::manifest::Slot::BlockRenderer,
+                &surface.plugin_id,
+                &surface.surface_id,
+                Some(target),
+                cx,
+            );
             body = body.child(
                 div()
                     .flex_1()
@@ -906,7 +913,8 @@ impl WorkspaceUi {
                 .unwrap_or_else(|| format!("Unsupported block · {}", block.creator_name));
             body = body.child(div().p_2().text_color(rgb(c.muted)).child(message));
         }
-        let pane_overlays = self.render_pane_plugin_slot(
+        let pane_overlays = super::plugin_slots::pane_slot(
+            self.connection.session.state.as_deref(),
             crate::plugins::manifest::Slot::PaneOverlay,
             block,
             selected,

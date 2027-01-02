@@ -113,6 +113,7 @@ pub(crate) struct WorkspaceUi {
     divider: divider::State,
     floating: floating::State,
     plugins: plugin_slots::PluginUiState,
+    plugin_sidebar_focus: FocusHandle,
 }
 
 pub(crate) struct ProgramResumeUpdated;
@@ -217,7 +218,13 @@ impl WorkspaceUi {
         })
         .detach();
         cx.observe_global_in::<crate::plugins::PluginsChanged>(window, |ui, window, cx| {
-            ui.refresh_plugin_ui(window, cx);
+            let snapshot = cx.global::<crate::plugins::Plugins>().snapshot();
+            if ui.plugins.reconcile(&snapshot) {
+                ui.focus_terminal(window, cx);
+            }
+            if !ui.plugins.right_visible(&snapshot) {
+                ui.hide_plugin_dock(window, cx);
+            }
             cx.notify();
         })
         .detach();
@@ -264,7 +271,8 @@ impl WorkspaceUi {
             appearance: Default::default(),
             divider: divider::State::default(),
             floating: floating::State::default(),
-            plugins: plugin_slots::PluginUiState::new(cx),
+            plugins: plugin_slots::PluginUiState::default(),
+            plugin_sidebar_focus: cx.focus_handle(),
         };
         cx.observe_in(&cx.entity(), window, |ui, _, window, cx| {
             ui.publish_plugin_events(window, cx)
@@ -1385,17 +1393,16 @@ impl Render for WorkspaceUi {
             f32::from(window.viewport_size().width),
             toolbar_width,
             quick_panel,
-            || {
-                !self.plugins.right_hidden
-                    && snapshot.has_slot(crate::plugins::manifest::Slot::RightSidebar)
-            },
+            || self.plugins.right_visible(&snapshot),
         );
         if right_width == 0. {
             self.hide_plugin_dock(window, cx);
         }
-        let right_plugin_sidebar = self.render_right_sidebar_dock(right_width, c, cx);
+        let right_plugin_sidebar =
+            self.plugins
+                .right_dock(&snapshot, right_width, &self.plugin_sidebar_focus, c, cx);
         let plugin_sidebar_handle = self.resize_handle(plugin_handle, c, cx);
-        let plugin_overlays = self.render_plugin_overlays(c, window, cx);
+        let plugin_overlays = self.plugins.overlay(&snapshot, c, window, cx);
         let mut workspace = div()
             .id("workspace")
             .track_focus(&self.focus)
@@ -1508,6 +1515,12 @@ impl Render for WorkspaceUi {
                                         .inset_0(),
                                     )
                                     .when(sidebar_width > 0., |s| {
+                                        let body = self
+                                            .plugins
+                                            .left_panel(&snapshot, c, cx)
+                                            .unwrap_or_else(|| {
+                                                self.activity_sidebar(c, window.window_handle(), cx)
+                                            });
                                         s.child(
                                             div()
                                                 .w(px(sidebar_width))
@@ -1518,11 +1531,9 @@ impl Render for WorkspaceUi {
                                                 .overflow_hidden()
                                                 .flex()
                                                 .flex_col()
-                                                .child(self.render_left_sidebar_dock(
-                                                    c,
-                                                    window.window_handle(),
-                                                    cx,
-                                                )),
+                                                .child(
+                                                    self.plugins.left_dock(&snapshot, body, c, cx),
+                                                ),
                                         )
                                     })
                                     .child(panels)

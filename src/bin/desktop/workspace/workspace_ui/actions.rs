@@ -221,8 +221,8 @@ impl WorkspaceUi {
         if action == "rexorz.settings.custom_actions" {
             return true;
         }
-        if let Some(available) = Self::can_plugin_action(action) {
-            return available;
+        if super::plugin_slots::handles(action) {
+            return true;
         }
         if let Some(available) = self.can_activity_action(action, args) {
             return available;
