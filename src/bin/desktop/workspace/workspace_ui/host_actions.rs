@@ -1,6 +1,6 @@
 //! Commands that create, forward to, pair with or restart the selected host.
 use super::{
-    Sheet, WorkspaceCommands, WorkspaceUi,
+    PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi,
     actions::workspace_direction,
     picker::{HostDialog, HostList},
     run_file_task,
@@ -11,16 +11,13 @@ use crate::{
 };
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{AppContext, Context, Window};
-use rex_api::{
-    prompt::PerformRequest,
-    workspace::{LayoutAction, WorkspaceAction},
-};
+use rex_api::workspace::{LayoutAction, WorkspaceAction};
 use rex_client::remote::operations;
 use rex_commands::host::{ForwardCommand, HostCommand, HostTarget, OpenMode};
 use rex_config::hosts::SavedHost;
 use serde_json::{Value, json};
 
-type Pending = Option<(WorkspaceCommands, PerformRequest)>;
+type Pending = Option<(WorkspaceCommands, PerformReceipt)>;
 
 pub(super) fn reply<T>(request: Pending, result: &Result<T>, success: Value) {
     if let Some((commands, request)) = request {

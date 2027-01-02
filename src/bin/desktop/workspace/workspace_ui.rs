@@ -1,6 +1,6 @@
 //! Local workspace chrome, session navigation and pane placement.
 use super::workspace_keys::{Shortcut, ShortcutCandidate};
-use super::workspace_worker::{WorkspaceCommands, WorkspaceUpdate};
+use super::workspace_worker::{PerformReceipt, WorkspaceCommands, WorkspaceUpdate};
 use crate::config::preferences::{Change, Preferences};
 use crate::terminal::terminal_pane::{
     FilesDropped, PaneEndpoint, TerminalPane, input::utf16_range,
@@ -102,8 +102,8 @@ pub(crate) struct WorkspaceUi {
     last_tab_present: Option<Instant>,
     tab_presentation: presentation::TabPresentation,
     last_drag_present: Option<Instant>,
-    // Read-only viewers navigate locally, keeping the owner's active window and focus intact.
-    external_call: Option<rex_api::prompt::PerformRequest>,
+    // Present until an external action hands off responsibility for replying.
+    external_call: Option<PerformReceipt>,
     picker: Option<Picker>,
     downloads: file_actions::PendingDownloads,
     pub(crate) first_launch: bool,

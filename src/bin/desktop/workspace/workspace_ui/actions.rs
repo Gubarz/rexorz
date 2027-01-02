@@ -497,7 +497,7 @@ impl WorkspaceUi {
             return;
         }
         if action == "client.url.open" {
-            self.open_requested_url(args, origin, window, cx);
+            self.open_requested_url(args, super::open_url::UrlSource::Local(origin), window, cx);
             return;
         }
         if let Some(forward) = super::navigation_history::direction(action) {

@@ -5,10 +5,21 @@ use crate::{
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{PromptLevel, Task};
-use rex_api::prompt::PerformRequest;
+use rex_api::connection::PromptResponder;
 use rex_api::workspace::action::ActionOrigin;
 use serde::Deserialize;
 use url::Url;
+
+pub(super) enum UrlSource<'a> {
+    Local(ActionOrigin),
+    External {
+        session: Option<&'a str>,
+        block: Option<&'a str>,
+        same_user: bool,
+        responder: PromptResponder,
+        call_id: String,
+    },
+}
 
 #[derive(Deserialize)]
 struct CallbackForward {
@@ -38,33 +49,18 @@ impl WorkspaceUi {
     pub(super) fn open_requested_url(
         &mut self,
         args: &Value,
-        origin: ActionOrigin,
+        source: UrlSource<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pending = self
-            .connection
-            .session
-            .commands
-            .clone()
-            .zip(self.external_call.take());
-        let request = pending.as_ref().map(|(_, request)| request);
+        let (session, block) = match &source {
+            UrlSource::Local(_) => (None, None),
+            UrlSource::External { session, block, .. } => (*session, *block),
+        };
         // A user-supplied Unix socket can also be an SSH relay. On Linux,
         // verify the server process before treating its files and ports as local.
-        let remote_block = self.open_source(request, false).ok().is_some_and(|source| {
-            self.connection
-                .session
-                .state
-                .as_ref()
-                .and_then(|s| s.session_view(&source.session))
-                .is_some_and(|view| {
-                    view.windows
-                        .iter()
-                        .flat_map(|w| &w.layers)
-                        .flat_map(|l| &l.blocks)
-                        .any(|b| b.block_id == source.block && b.host.is_some())
-                })
-        });
+        let target = self.open_source(session, block);
+        let remote_block = target.as_ref().is_ok_and(|(_, block)| block.host.is_some());
         let verified_local = !remote_block
             && self.connection.identity.is_local()
             && self
@@ -75,22 +71,17 @@ impl WorkspaceUi {
                 .is_some_and(|state| state.server.same_account_server_peer);
         let local = verified_local
             || (!remote_block && self.connection.identity.is_local() && !cfg!(target_os = "linux"));
-        let trusted = if let Some(request) = request {
-            #[cfg(unix)]
-            {
-                verified_local
-                    && super::server_actions::same_user_request(
-                        request,
-                        rustix::process::geteuid().as_raw(),
-                    )
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = request;
-                false
-            }
-        } else {
-            matches!(origin, ActionOrigin::Key | ActionOrigin::Palette)
+        let (trusted, pending) = match source {
+            UrlSource::Local(origin) => (
+                matches!(origin, ActionOrigin::Key | ActionOrigin::Palette),
+                None,
+            ),
+            UrlSource::External {
+                same_user,
+                responder,
+                call_id,
+                ..
+            } => (verified_local && same_user, Some((responder, call_id))),
         };
         let result = (|| -> Result<Task<Result<()>>> {
             let url = parse_url(args)?;
@@ -116,7 +107,15 @@ impl WorkspaceUi {
                 ForwardLink::for_requested_url(&url)
             };
             let source = if url.scheme() == "file" || forward.is_some() {
-                Some(self.open_source(request, local)?)
+                let (session, block) = target?;
+                Some(Source {
+                    socket: self.connection.identity.socket.clone(),
+                    session: session.to_owned(),
+                    block: block.block_id.clone(),
+                    host: self.connection.identity.canonical_key.clone(),
+                    local,
+                    read_only: self.connection.identity.read_only,
+                })
             } else {
                 None
             };
@@ -186,11 +185,18 @@ impl WorkspaceUi {
                 Ok(task) => task.await,
                 Err(error) => Err(error),
             };
-            super::host_actions::reply(pending, &outcome, Value::Null);
-            if let Err(error) = outcome {
+            let error = outcome.err().map(|error| format!("{error:#}"));
+            if let Some((responder, call_id)) = pending {
+                let reply = match error.as_deref() {
+                    Some(message) => Err(("refused", message)),
+                    None => Ok(Value::Null),
+                };
+                let _ = responder.performed(call_id, reply);
+            }
+            if let Some(error) = error {
                 let _ = view.update(cx, |ui, cx| {
                     if let Some(connection) = ui.host_connection_mut(host) {
-                        connection.session.notice = Some(format!("{error:#}"));
+                        connection.session.notice = Some(error);
                         cx.notify();
                     }
                 });
@@ -199,21 +205,23 @@ impl WorkspaceUi {
         .detach();
     }
 
-    fn open_source(&self, request: Option<&PerformRequest>, local: bool) -> Result<Source> {
+    fn open_source(
+        &self,
+        requested_session: Option<&str>,
+        requested_block: Option<&str>,
+    ) -> Result<(&str, &WorkspaceBlock)> {
         let state = self
             .connection
             .session
             .state
             .as_ref()
             .context("Wait for the terminal to connect")?;
-        let requested_session = request.and_then(|request| request.session_id.as_deref());
         let view = match requested_session {
             Some(id) => state.session_view(id),
             None => state.view.as_ref(),
         }
         .context("Open a Rex session to handle this URL")?;
-        let block = request
-            .and_then(|request| request.block_id.as_deref())
+        let block = requested_block
             .or_else(|| {
                 view.windows
                     .iter()
@@ -221,23 +229,14 @@ impl WorkspaceUi {
                     .and_then(|window| window.focused_block_id.as_deref())
             })
             .context("Choose a terminal to handle this URL")?;
-        ensure!(
-            view.windows
-                .iter()
-                .flat_map(|window| &window.layers)
-                .flat_map(|layer| &layer.blocks)
-                .any(|pane| pane.block_id == block
-                    && pane.creator_name == "com.superlogical.terminal"),
-            "The requested terminal is unavailable"
-        );
-        Ok(Source {
-            socket: self.connection.identity.socket.clone(),
-            session: view.session_id.clone(),
-            block: block.to_owned(),
-            host: self.connection.identity.canonical_key.clone(),
-            local,
-            read_only: self.connection.identity.read_only,
-        })
+        let terminal = view
+            .windows
+            .iter()
+            .flat_map(|window| &window.layers)
+            .flat_map(|layer| &layer.blocks)
+            .find(|pane| pane.block_id == block && pane.creator_name == "com.superlogical.terminal")
+            .context("The requested terminal is unavailable")?;
+        Ok((&view.session_id, terminal))
     }
 }
 

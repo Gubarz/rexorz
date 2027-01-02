@@ -45,6 +45,20 @@ pub(crate) const MAX_PENDING_INPUTS: usize = 64;
 
 type QueryReply<T> = oneshot::Sender<ApiResult<QueryReceipt<T>>>;
 
+/// What remains of an authorized external action until the worker accepts it.
+pub(super) struct PerformReceipt {
+    pub(super) call_id: String,
+    pub(super) session_id: Option<String>,
+}
+
+impl PerformReceipt {
+    fn matches_session(&self, active: Option<&str>) -> bool {
+        self.session_id
+            .as_deref()
+            .is_none_or(|id| Some(id) == active)
+    }
+}
+
 enum Command {
     BlockShortcuts {
         session: String,
@@ -66,7 +80,7 @@ enum Command {
     SetUndoCloseSeconds(u64),
     Action(
         WorkspaceAction,
-        Option<Box<PerformRequest>>,
+        Option<PerformReceipt>,
         Vec<ScriptHost>,
         Option<u64>,
     ),
@@ -145,9 +159,12 @@ impl WorkspaceCommands {
     }
 
     fn enqueue(&self, command: Command) -> Result<()> {
-        self.0
-            .send(command)
-            .map_err(|_| anyhow::anyhow!("Rex workspace connection closed"))
+        self.0.send(command).map_err(|error| {
+            if let Command::Action(_, Some(receipt), ..) = error.0 {
+                let _ = self.reply_perform(receipt.call_id, Err(("refused", "Rex disconnected")));
+            }
+            anyhow::anyhow!("Rex workspace connection closed")
+        })
     }
 
     pub fn reply_prompt(&self, call_id: String, answer: PromptAnswer) -> Result<()> {
@@ -156,6 +173,10 @@ impl WorkspaceCommands {
             .as_ref()
             .context("This window cannot answer prompts")?
             .reply(call_id, answer)?)
+    }
+
+    pub(super) fn perform_responder(&self) -> PromptResponder {
+        self.2.clone()
     }
 
     pub fn reply_perform(
@@ -177,13 +198,12 @@ impl WorkspaceCommands {
         self.0.is_closed()
     }
 
-    pub fn perform_action(&self, request: PerformRequest, action: WorkspaceAction) -> Result<()> {
-        self.enqueue(Command::Action(
-            action,
-            Some(Box::new(request)),
-            Vec::new(),
-            None,
-        ))
+    pub(super) fn perform_action(
+        &self,
+        receipt: PerformReceipt,
+        action: WorkspaceAction,
+    ) -> Result<()> {
+        self.enqueue(Command::Action(action, Some(receipt), Vec::new(), None))
     }
     pub fn send(&self, action: WorkspaceAction) -> Result<()> {
         self.send_with_hosts(action, Vec::new())
@@ -193,18 +213,13 @@ impl WorkspaceCommands {
         self.enqueue(Command::Action(action, None, hosts, None))
     }
 
-    pub fn restore_navigation(
+    pub(super) fn restore_navigation(
         &self,
         action: WorkspaceAction,
-        request: Option<PerformRequest>,
+        receipt: Option<PerformReceipt>,
         token: u64,
     ) -> Result<()> {
-        self.enqueue(Command::Action(
-            action,
-            request.map(Box::new),
-            Vec::new(),
-            Some(token),
-        ))
+        self.enqueue(Command::Action(action, receipt, Vec::new(), Some(token)))
     }
 
     pub fn tear_out_pane(&self, session: String, window: String, block: String) -> Result<()> {
@@ -988,35 +1003,37 @@ async fn follow_workspace(
                         workspace.set_undo_close_seconds(seconds);
                         false
                     }
-                    Command::Action(action, request, hosts, navigation) => {
+                    Command::Action(action, receipt, hosts, navigation) => {
                         // A layout edit or Lua action can derive its target from server
                         // focus. The view request follows previously written focus events.
                         if !focus_replies.is_empty() {
                             workspace.refresh_active_view().await?;
                         }
-                        if let Some(request) = &request
-                            && let Some(sid) = request.session_id.as_deref()
-                            && workspace
+                        let call_id = if let Some(receipt) = receipt {
+                            let active = workspace
                                 .state()
                                 .view
                                 .as_ref()
-                                .is_none_or(|view| view.session_id != sid)
-                        {
-                            performed.performed(
-                                request.call_id.clone(),
-                                Err(("refused", "The requested session is no longer active")),
-                            )?;
-                            if let Some(token) = navigation {
-                                let _ = updates
-                                    .send(WorkspaceUpdate::NavigationSettled {
-                                        token,
-                                        restored: false,
-                                    })
-                                    .await;
+                                .map(|v| v.session_id.as_str());
+                            if !receipt.matches_session(active) {
+                                performed.performed(
+                                    receipt.call_id,
+                                    Err(("refused", "The requested session is no longer active")),
+                                )?;
+                                if let Some(token) = navigation {
+                                    let _ = updates
+                                        .send(WorkspaceUpdate::NavigationSettled {
+                                            token,
+                                            restored: false,
+                                        })
+                                        .await;
+                                }
+                                continue;
                             }
-                            continue;
-                        }
-                        let call_id = request.map(|r| r.call_id);
+                            Some(receipt.call_id)
+                        } else {
+                            None
+                        };
                         if read_only
                             && !matches!(
                                 action,
@@ -1086,15 +1103,20 @@ async fn follow_workspace(
                             workspace.apply(action).await
                         };
                         publication.navigation = navigation.map(|token| (token, outcome.is_ok()));
-                        if let (true, Some(id)) = (reload, call_id.as_ref()) {
-                            let outcome = match outcome {
-                                Ok(()) => Ok(()),
-                                Err(error) if error.rejection().is_some() => Err(error.to_string()),
-                                Err(error) => return Err(error.into()),
-                            };
-                            config_reply = Some((id.clone(), outcome));
-                        } else {
-                            report_action(outcome, call_id, &performed, updates).await?;
+                        match (reload, call_id) {
+                            (true, Some(id)) => {
+                                let outcome = match outcome {
+                                    Ok(()) => Ok(()),
+                                    Err(error) if error.rejection().is_some() => {
+                                        Err(error.to_string())
+                                    }
+                                    Err(error) => return Err(error.into()),
+                                };
+                                config_reply = Some((id, outcome));
+                            }
+                            (_, call_id) => {
+                                report_action(outcome, call_id, &performed, updates).await?
+                            }
                         }
                         true
                     }
@@ -1398,6 +1420,62 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink, process::Command};
     use test_server::Server;
+
+    #[test]
+    fn only_explicit_perform_targets_depend_on_the_active_session() {
+        let mut receipt = PerformReceipt {
+            call_id: "call".into(),
+            session_id: Some("original".into()),
+        };
+        assert!(receipt.matches_session(Some("original")));
+        assert!(!receipt.matches_session(Some("other")));
+        assert!(!receipt.matches_session(None));
+        receipt.session_id = None;
+        assert!(receipt.matches_session(Some("other")));
+        assert!(receipt.matches_session(None));
+    }
+
+    #[tokio::test]
+    async fn rejected_command_replies_on_the_originating_connection() -> Result<()> {
+        let server = Server::start()?;
+        server.rex(&["new", "--shell=none", "receipt", "--", "/bin/cat"])?;
+        let (_worker, updates) = WorkspaceWorker::start(
+            server.socket.clone(),
+            None,
+            false,
+            WorkspaceLaunch::default(),
+        )?;
+        let (state, commands) = next_update(&updates, connected).await?;
+        let client = state.client_id.as_ref().context("missing client id")?;
+        let session = &state.view.as_ref().context("missing session")?.session_id;
+        let caller = tokio::task::spawn_blocking({
+            let client = client.clone();
+            let session = session.clone();
+            move || server.rex(&["-C", &client, "do", "-s", &session, "session.refresh"])
+        });
+        let receipt = next_update(&updates, |update| match update {
+            WorkspaceUpdate::Perform(request) => Some(PerformReceipt {
+                call_id: request.call_id,
+                session_id: request.session_id,
+            }),
+            _ => None,
+        })
+        .await?;
+
+        // Lose just the actor queue while the original control socket can still reply.
+        let mut closed = commands.clone();
+        closed.0 = mpsc::unbounded_channel().0;
+        assert!(
+            closed
+                .perform_action(receipt, WorkspaceAction::Refresh)
+                .is_err()
+        );
+        let error = time::timeout(Duration::from_secs(5), caller)
+            .await??
+            .unwrap_err();
+        assert!(error.to_string().contains("Rex disconnected"), "{error:#}");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn connected_client_label_can_be_changed_and_cleared() -> Result<()> {
