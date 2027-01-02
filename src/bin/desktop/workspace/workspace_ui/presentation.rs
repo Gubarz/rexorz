@@ -75,20 +75,8 @@ impl WorkspaceUi {
                         || self
                             .connection
                             .pane_registry
-                            .pane_errors
-                            .contains_key(&block.block_id)
-                        || self
-                            .connection
-                            .pane_registry
                             .terminals
-                            .get(&block.block_id)
-                            .is_some_and(|pane| pane.read(cx).displayed_frame().is_some())
-                        || self
-                            .connection
-                            .pane_registry
-                            .saved_screens
-                            .iter()
-                            .any(|(id, _)| id == &block.block_id)
+                            .presentable(&block.block_id, cx)
                 })
             });
         let now = Instant::now();

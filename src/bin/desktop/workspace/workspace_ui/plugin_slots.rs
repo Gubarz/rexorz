@@ -174,7 +174,7 @@ impl WorkspaceUi {
                 && self.copy_input.is_none()
                 && self.connection.session.commands.is_some()
                 && active_pane
-                    .is_some_and(|id| self.connection.pane_registry.terminals.contains_key(id));
+                    .is_some_and(|id| self.connection.pane_registry.terminals.get(id).is_some());
             json!({
                 "host": self.connection.identity.name,
                 "session_id": session_id,

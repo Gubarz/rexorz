@@ -206,8 +206,8 @@ impl WorkspaceUi {
         self.connection
             .pane_registry
             .terminals
-            .contains_key(block)
-            .then(|| Target {
+            .get(block)
+            .map(|_| Target {
                 origin: self.connection.identity.id,
                 socket: self.connection.identity.socket.clone(),
                 session: state.session_id.clone(),
@@ -231,7 +231,7 @@ impl WorkspaceUi {
     pub(super) fn can_file_action(&self, command: &FileCommand) -> bool {
         let terminal = self
             .active_id()
-            .is_some_and(|b| self.connection.pane_registry.terminals.contains_key(b));
+            .is_some_and(|b| self.connection.pane_registry.terminals.get(b).is_some());
         match command {
             FileCommand::QuickLook => terminal,
             FileCommand::ComposerOpen

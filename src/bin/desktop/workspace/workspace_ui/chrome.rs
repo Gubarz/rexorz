@@ -1053,7 +1053,7 @@ impl WorkspaceUi {
             .min_w_0()
             .overflow_hidden()
             .when(
-                !self.connection.pane_registry.terminals.contains_key(&id),
+                self.connection.pane_registry.terminals.get(&id).is_none(),
                 |body| {
                     body.rounded_t(body_top_radius)
                         .rounded_b(body_bottom_radius)
@@ -1188,9 +1188,9 @@ impl WorkspaceUi {
             let message = self
                 .connection
                 .pane_registry
-                .pane_errors
-                .get(&id)
-                .cloned()
+                .terminals
+                .error(&id)
+                .map(str::to_owned)
                 .unwrap_or_else(|| format!("Unsupported block · {}", block.creator_name));
             body = body.child(div().p_2().text_color(rgb(c.muted)).child(message));
         }

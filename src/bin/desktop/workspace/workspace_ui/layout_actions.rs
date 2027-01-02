@@ -211,7 +211,6 @@ impl WorkspaceUi {
             .then(|| self.tab())
             .flatten()
             .map(|tab| tab.window_id.as_str());
-        let output = host.pane_registry.output_watches.get(&view.session_id);
         let activity = targets.iter().find_map(|(tab, block)| {
             let background = active != Some(*tab);
             if let Some(detail) = busy_detail(state, block) {
@@ -231,9 +230,10 @@ impl WorkspaceUi {
             let message = if host.activity.tab_has_unseen_activity(tab) {
                 "has unread activity in this tab"
             } else if background
-                && output
-                    .and_then(|watches| watches.get(&block.block_id))
-                    .is_some_and(|watch| watch.is_unseen())
+                && host
+                    .pane_registry
+                    .terminals
+                    .has_unseen_output(&view.session_id, &block.block_id)
             {
                 "has unseen terminal output"
             } else {

@@ -79,6 +79,7 @@ mod setup;
 mod tab_groups;
 mod tab_order;
 mod tabs;
+mod terminal_registry;
 mod tunnel;
 #[cfg_attr(not(target_os = "linux"), path = "workspace_ui/updates_portable.rs")]
 pub(crate) mod updates;
@@ -334,7 +335,6 @@ impl WorkspaceUi {
                 self.update_keymap(change.keymap_changed, cx);
                 if change.session_changed {
                     self.clear_drag_geometry();
-                    self.connection.pane_registry.terminals.clear();
                     self.clear_browsers(window, cx);
                 }
                 self.update_activity(window, cx);
@@ -558,74 +558,16 @@ impl WorkspaceUi {
             .filter(|b| b.is_terminal())
             .map(|b| b.block_id.as_str())
             .collect();
-        if let Some(state) = &self.connection.session.state {
-            self.connection
-                .pane_registry
-                .prune_output_watches(state, |block| live.contains(block));
-        }
-        use reconciliation::PaneAction;
-        let plan = reconciliation::plan_panes(
+        let terminals = &mut self.connection.pane_registry.terminals;
+        let mounts = terminals.reconcile(
+            self.connection.session.state.as_deref(),
             &visible,
             &live,
-            self.connection
-                .pane_registry
-                .terminals
-                .iter()
-                .map(|(id, pane)| (id.as_str(), pane.read(cx).visible)),
-            &self.connection.pane_registry.recent_panes,
+            self.connection.session.focused.as_deref(),
+            cx,
         );
-        self.connection
-            .pane_registry
-            .saved_screens
-            .retain(|(id, _)| live.contains(id.as_str()));
-        self.connection
-            .pane_registry
-            .terminals
-            .retain(|id, pane| match plan.action(id) {
-                action @ (PaneAction::KeepVisible | PaneAction::KeepWarm) => {
-                    let visible = action == PaneAction::KeepVisible;
-                    if pane.read(cx).visible != visible {
-                        pane.update(cx, |pane, cx| pane.set_tab_visible(visible, cx));
-                    }
-                    true
-                }
-                PaneAction::Retire => {
-                    if let Some(frame) = pane.read(cx).displayed_frame() {
-                        self.connection
-                            .pane_registry
-                            .saved_screens
-                            .push_front((id.clone(), frame.for_saved_screen()));
-                    }
-                    false
-                }
-                PaneAction::RemoveClosed => false,
-            });
-        let remount_focused = plan.remounts_focus(self.connection.session.focused.as_deref());
-        self.connection.pane_registry.recent_panes = plan.recent;
-        // Keep only a screenful per evicted terminal, without retaining its VT history or socket.
-        // The cell budget also bounds the cost of unusually large desktop windows.
-        self.connection.pane_registry.saved_screens.truncate(32);
-        let mut cells = 0_u64;
-        self.connection
-            .pane_registry
-            .saved_screens
-            .retain(|(_, frame)| {
-                let count = u64::from(frame.rows) * u64::from(frame.cols);
-                if cells + count > 262_144 {
-                    return false;
-                }
-                cells += count;
-                true
-            });
-        self.connection
-            .pane_registry
-            .pane_errors
-            .retain(|id, _| visible.contains(id));
         if let (Some(session), Some(commands)) = (session, &self.connection.session.commands) {
-            for id in plan.mount {
-                if self.connection.pane_registry.pane_errors.contains_key(&id) {
-                    continue;
-                }
+            for id in mounts.ids {
                 let endpoint = PaneEndpoint {
                     socket: self.connection.identity.socket.clone(),
                     block: id.clone(),
@@ -633,131 +575,94 @@ impl WorkspaceUi {
                         || remote_blocks.contains(&id))
                     .then(|| self.connection.port_forwards.clone()),
                 };
-                match TerminalPane::attach(
+                let result = TerminalPane::attach(
                     commands,
                     &session,
                     endpoint,
                     self.connection.identity.read_only,
                     window,
                     cx,
-                ) {
-                    Ok(pane) => {
-                        if let Some(index) = self
-                            .connection
-                            .pane_registry
-                            .saved_screens
-                            .iter()
-                            .position(|(block, _)| block == &id)
-                            && let Some((_, frame)) =
-                                self.connection.pane_registry.saved_screens.remove(index)
+                );
+                let Some(pane) = terminals.record_mount(&session, &id, result, cx) else {
+                    continue;
+                };
+                let drop_target = id.clone();
+                let origin = self.connection.identity.id;
+                cx.subscribe_in(pane, window, move |ui, _, _: &FilesDropped, window, cx| {
+                    if ui.connection.identity.id == origin {
+                        ui.choose_pane(drop_target.clone(), &mut Caller::Local, window, cx);
+                    }
+                })
+                .detach();
+                let upload_target = id.clone();
+                cx.subscribe_in(
+                    pane,
+                    window,
+                    move |ui,
+                          _,
+                          _: &crate::terminal::terminal_pane::ChooseUploadedPath,
+                          window,
+                          cx| {
+                        if ui.connection.identity.id == origin && !ui.connection.identity.read_only
                         {
-                            pane.update(cx, |pane, _| pane.restore_screen(frame));
+                            ui.choose_pane(upload_target.clone(), &mut Caller::Local, window, cx);
+                            if ui.active_id() == Some(&upload_target) {
+                                ui.act("pane.insert_path", &Value::Null, window, cx);
+                            }
                         }
-                        let drop_target = id.clone();
-                        let origin = self.connection.identity.id;
-                        cx.subscribe_in(
-                            &pane,
-                            window,
-                            move |ui, _, _: &FilesDropped, window, cx| {
-                                if ui.connection.identity.id == origin {
-                                    ui.choose_pane(
-                                        drop_target.clone(),
-                                        &mut Caller::Local,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            },
-                        )
-                        .detach();
-                        let upload_target = id.clone();
-                        cx.subscribe_in(
-                            &pane,
-                            window,
-                            move |ui,
-                                  _,
-                                  _: &crate::terminal::terminal_pane::ChooseUploadedPath,
-                                  window,
-                                  cx| {
-                                if ui.connection.identity.id == origin
-                                    && !ui.connection.identity.read_only
-                                {
-                                    ui.choose_pane(
-                                        upload_target.clone(),
-                                        &mut Caller::Local,
-                                        window,
-                                        cx,
-                                    );
-                                    if ui.active_id() == Some(&upload_target) {
-                                        ui.act("pane.insert_path", &Value::Null, window, cx);
-                                    }
-                                }
-                            },
-                        )
-                        .detach();
-                        let observed_id = id.clone();
-                        let mut progress = pane.read(cx).progress();
-                        let mut presentable = pane.read(cx).displayed_frame().is_some();
-                        // The cached terminal view owns row backgrounds, including the padding.
-                        let mut header_color = pane.read(cx).displayed_frame().and_then(|frame| {
-                            frame.program_header_color(cx.global::<Preferences>())
-                        });
-                        cx.observe_in(&pane, window, move |ui, pane, window, cx| {
-                            if ui.connection.identity.id != origin {
-                                return;
-                            }
-                            if ui
-                                .copy_input
-                                .as_ref()
-                                .is_some_and(|m| m.pane_id == observed_id)
-                                && !pane.read(cx).copy_input
-                            {
-                                ui.leave_previous_copy(None, cx);
-                                ui.focus_terminal(window, cx);
-                                cx.notify();
-                            }
-                            let next = pane.read(cx).displayed_frame().and_then(|frame| {
-                                frame.program_header_color(cx.global::<Preferences>())
-                            });
-                            let next_progress = pane.read(cx).progress();
-                            let next_presentable = pane.read(cx).displayed_frame().is_some();
-                            let cold_tab_ready = ui.tab_presentation.holding()
-                                && next_presentable
-                                && !presentable
-                                && pane.read(cx).visible;
-                            presentable = next_presentable;
-                            if ui.accessibility.active()
-                                || cold_tab_ready
-                                || next != header_color
-                                || next_progress != progress
-                                || (ui.connection.session.focused.as_ref() == Some(&observed_id)
-                                    && ui.picker.as_ref().is_some_and(|p| p.kind == Sheet::Find))
-                            {
-                                header_color = next;
-                                progress = next_progress;
-                                cx.notify();
-                            }
-                        })
-                        .detach();
-                        self.connection
-                            .pane_registry
-                            .output_watches
-                            .entry(session.clone())
-                            .or_default()
-                            .insert(id.clone(), pane.read(cx).output_watch.clone());
-                        self.connection.pane_registry.terminals.insert(id, pane);
+                    },
+                )
+                .detach();
+                let observed_id = id;
+                let mut progress = pane.read(cx).progress();
+                let mut presentable = pane.read(cx).displayed_frame().is_some();
+                // The cached terminal view owns row backgrounds, including the padding.
+                let mut header_color = pane
+                    .read(cx)
+                    .displayed_frame()
+                    .and_then(|frame| frame.program_header_color(cx.global::<Preferences>()));
+                cx.observe_in(pane, window, move |ui, pane, window, cx| {
+                    if ui.connection.identity.id != origin {
+                        return;
                     }
-                    Err(error) => {
-                        self.connection
-                            .pane_registry
-                            .pane_errors
-                            .insert(id, format!("{error:#}"));
+                    if ui
+                        .copy_input
+                        .as_ref()
+                        .is_some_and(|m| m.pane_id == observed_id)
+                        && !pane.read(cx).copy_input
+                    {
+                        ui.leave_previous_copy(None, cx);
+                        ui.focus_terminal(window, cx);
+                        cx.notify();
                     }
-                }
+                    let next = pane
+                        .read(cx)
+                        .displayed_frame()
+                        .and_then(|frame| frame.program_header_color(cx.global::<Preferences>()));
+                    let next_progress = pane.read(cx).progress();
+                    let next_presentable = pane.read(cx).displayed_frame().is_some();
+                    let cold_tab_ready = ui.tab_presentation.holding()
+                        && next_presentable
+                        && !presentable
+                        && pane.read(cx).visible;
+                    presentable = next_presentable;
+                    if ui.accessibility.active()
+                        || cold_tab_ready
+                        || next != header_color
+                        || next_progress != progress
+                        || (ui.connection.session.focused.as_ref() == Some(&observed_id)
+                            && ui.picker.as_ref().is_some_and(|p| p.kind == Sheet::Find))
+                    {
+                        header_color = next;
+                        progress = next_progress;
+                        cx.notify();
+                    }
+                })
+                .detach();
             }
         }
         self.leave_previous_copy(focused.as_deref(), cx);
-        if self.connection.session.focused != focused || remount_focused {
+        if self.connection.session.focused != focused || mounts.remount_focused {
             self.connection.session.keys.reset();
             self.connection.session.focused = focused;
             self.focus_terminal(window, cx);
@@ -767,7 +672,7 @@ impl WorkspaceUi {
 
     fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
         let mut has_focus = false;
-        for (id, pane) in &self.connection.pane_registry.terminals {
+        for (id, pane) in self.connection.pane_registry.terminals.iter() {
             let active = self.copy_input.is_none()
                 && self.picker.is_none()
                 && self.connection.session.focused.as_deref() == Some(id);
@@ -909,30 +814,11 @@ impl WorkspaceUi {
                     || ui.tab().is_none_or(|tab| tab.window_id != id)
                     || ui.picker.is_some()
                     || ui.prompt.is_some()
-                    || !ui.connection.pane_registry.pane_errors.is_empty()
-                {
-                    return false;
-                }
-                let Some(focused) = ui
-                    .connection
-                    .session
-                    .focused
-                    .as_ref()
-                    .and_then(|id| ui.connection.pane_registry.terminals.get(id))
-                else {
-                    return false;
-                };
-                let pane = focused.read(cx);
-                if !pane.can_present_focused_input(window)
-                    || ui
-                        .connection
-                        .pane_registry
-                        .terminals
-                        .values()
-                        .any(|entity| {
-                            let pane = entity.read(cx);
-                            pane.visible && pane.frame.is_none()
-                        })
+                    || !ui.connection.pane_registry.terminals.can_present_input(
+                        ui.connection.session.focused.as_deref(),
+                        window,
+                        cx,
+                    )
                 {
                     return false;
                 }
