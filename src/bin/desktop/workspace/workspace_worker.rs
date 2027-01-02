@@ -1,5 +1,6 @@
 mod client_scripts;
 mod custom_actions;
+mod publication;
 mod startup;
 use crate::workspace::workspace_keys::keymap_request;
 use anyhow::{Context, Result};
@@ -797,7 +798,7 @@ async fn follow_workspace(
     let (commands, mut actions) = mpsc::unbounded_channel();
     let actor = commands.downgrade();
     let first_snapshot = Arc::new(tokio::sync::Notify::new());
-    let mut last = Arc::new(workspace.state().clone());
+    let last = Arc::new(workspace.state().clone());
     let remote = launch.remote;
     let initial_tab = launch.pinned_tab.as_ref().map(|pin| match pin {
         PinnedTab::Detached(id) | PinnedTab::QuickTerminal(id) => id.as_str(),
@@ -888,7 +889,7 @@ async fn follow_workspace(
         let mut ordered_script = None;
         let mut draining = false;
         let mut deferred = None;
-        let mut geometry_receipts = Vec::new();
+        let mut publication = publication::Publication::new(last);
         let mut streams = HashMap::<(String, String), VecDeque<DataReply>>::new();
         let mut openings = JoinSet::new();
         loop {
@@ -950,7 +951,7 @@ async fn follow_workspace(
                     if let Some(command) = startup_claim.next_ready() {
                         return Some(command);
                     }
-                    next_workspace_command(&mut actions, &mut deferred, &mut geometry_receipts).await
+                    next_workspace_command(&mut actions, &mut deferred, &mut publication.geometry).await
                 }, if (ordered_script.is_none() || draining) && input_replies.len() + focus_replies.len() < MAX_PENDING_INPUTS => {
                     let Some(command) = command else { return Ok(()) };
                     Some(command)
@@ -961,9 +962,6 @@ async fn follow_workspace(
                 }
             };
             let mut config_reply = None;
-            let mut settled_focus = None;
-            let mut settled_navigation = None;
-            let mut tab_update = None;
             let changed = if let Some(command) = command {
                 let changed = match command {
                     Command::CustomAction(run, reply) => {
@@ -999,7 +997,7 @@ async fn follow_workspace(
                             continue;
                         }
                         match workspace.tear_out_pane(&session, &window, &block).await {
-                            Ok(id) => tab_update = Some(WorkspaceUpdate::PaneTornOut(id)),
+                            Ok(id) => publication.tab = Some(WorkspaceUpdate::PaneTornOut(id)),
                             Err(error) => {
                                 report_action(Err(error), None, &performed, updates).await?
                             }
@@ -1031,7 +1029,7 @@ async fn follow_workspace(
                         request,
                     } => {
                         if read_only {
-                            settled_focus = Some(request);
+                            publication.focus = Some(request);
                             true
                         } else {
                             let sent = workspace.begin_focus(&session, &target);
@@ -1051,7 +1049,7 @@ async fn follow_workspace(
                             continue;
                         }
                         workspace.refresh_active_view().await?;
-                        settled_focus = Some(request);
+                        publication.focus = Some(request);
                         true
                     }
                     Command::Disown(session, block) => {
@@ -1172,12 +1170,12 @@ async fn follow_workspace(
                                 .apply_with_local_tabs(action)
                                 .await
                                 .map(|created| {
-                                    tab_update = created.map(WorkspaceUpdate::LocalTabCreated);
+                                    publication.tab = created.map(WorkspaceUpdate::LocalTabCreated);
                                 })
                         } else {
                             workspace.apply(action).await
                         };
-                        settled_navigation = navigation.map(|token| (token, outcome.is_ok()));
+                        publication.navigation = navigation.map(|token| (token, outcome.is_ok()));
                         if let (true, Some(id)) = (reload, call_id.as_ref()) {
                             let outcome = match outcome {
                                 Ok(()) => Ok(()),
@@ -1439,53 +1437,16 @@ async fn follow_workspace(
                 workspace.refresh().await?;
             }
             custom.reconcile(workspace);
-            let state = workspace.state();
-            let state_changed = state != last.as_ref();
-            if state_changed {
-                *preferred_session = state.view.as_ref().map(|view| view.session_id.clone());
-                last = Arc::new(state.clone());
-            }
-            // Even a refused drag needs the authoritative geometry before its receipt.
-            if !draining && (state_changed || !geometry_receipts.is_empty()) {
-                let _ = updates.send(WorkspaceUpdate::Snapshot(last.clone())).await;
-            }
-            // The tab must be present in the UI's snapshot before it can be pinned.
-            if let Some(update) = tab_update {
-                let _ = updates.send(update).await;
-            }
-            let notifications = workspace.take_notifications();
-            if !draining && !notifications.is_empty() {
-                let _ = updates
-                    .send(WorkspaceUpdate::Notifications(notifications))
-                    .await;
-            }
-            let block_events = workspace.take_block_events();
-            if !draining && !block_events.is_empty() {
-                let _ = updates
-                    .send(WorkspaceUpdate::BlockEvents(block_events))
-                    .await;
-            }
-            for request in geometry_receipts.drain(..) {
-                if !draining {
-                    let _ = updates
-                        .send(WorkspaceUpdate::GeometrySettled { request })
-                        .await;
-                }
-            }
-            if let Some(request) = settled_focus
-                && !draining
-            {
-                let _ = updates
-                    .send(WorkspaceUpdate::FocusSettled { request })
-                    .await;
-            }
-            if let Some((token, restored)) = settled_navigation
-                && !draining
-            {
-                let _ = updates
-                    .send(WorkspaceUpdate::NavigationSettled { token, restored })
-                    .await;
-            }
+            publication
+                .publish(
+                    workspace.take_notifications(),
+                    workspace.take_block_events(),
+                    workspace.state(),
+                    preferred_session,
+                    draining,
+                    updates,
+                )
+                .await;
             // The GPUI receiver processes the snapshot before this reply. A caller
             // can use a newly configured shortcut as soon as `rex do` returns.
             if let Some((call_id, outcome)) = config_reply {
