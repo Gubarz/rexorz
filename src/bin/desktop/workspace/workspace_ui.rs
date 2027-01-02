@@ -1,5 +1,5 @@
 //! Local workspace chrome, session navigation and pane placement.
-use super::workspace_keys::Shortcut;
+use super::workspace_keys::{Shortcut, ShortcutCandidate};
 use super::workspace_worker::{WorkspaceCommands, WorkspaceUpdate};
 use crate::config::preferences::{Appearance, Change, KeybindPreset, Preferences, ToolbarLayout};
 use crate::terminal::terminal_pane::{
@@ -14,6 +14,7 @@ use rex_api::workspace::{
     Direction, FocusTarget, LayoutNode, SessionView, WorkspaceAction, WorkspaceBlock,
     WorkspaceState, WorkspaceWindow, action::ActionOrigin,
 };
+use rex_commands::terminal::TerminalCommand;
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -1269,14 +1270,17 @@ impl WorkspaceUi {
                 .filter(|_| !self.connection.identity.read_only)
                 .and_then(|id| self.block_creator(id)),
             forward_copy,
-            |action, args| {
-                matches!(
-                    action,
-                    "client.mode.enter"
-                        | "client.mode.exit"
-                        | "client.mode.exit_all"
-                        | "client.key_hints.show"
-                ) || self.can(action, args)
+            |candidate| match candidate {
+                ShortcutCandidate::Terminal(command) => self.can_terminal(command),
+                ShortcutCandidate::Binding(binding) => {
+                    matches!(
+                        binding.action.as_str(),
+                        "client.mode.enter"
+                            | "client.mode.exit"
+                            | "client.mode.exit_all"
+                            | "client.key_hints.show"
+                    ) || self.can(&binding.action, &binding.args)
+                }
             },
         );
         if let Some(delay) = keys.hint_delay() {
@@ -1292,6 +1296,9 @@ impl WorkspaceUi {
             cx.notify();
         }
         match shortcut {
+            Some(Shortcut::Terminal(command)) => {
+                self.perform_terminal(command, ActionOrigin::Key, window, cx)
+            }
             Some(Shortcut::Perform { action, args }) => {
                 self.perform(&action, &args, ActionOrigin::Key, window, cx)
             }
@@ -1349,9 +1356,8 @@ impl WorkspaceUi {
                     }) =>
             {
                 if !event.is_held {
-                    self.perform(
-                        "pane.send_key",
-                        &serde_json::json!({"key": "/"}),
+                    self.perform_terminal(
+                        TerminalCommand::SendKey("/".into()),
                         ActionOrigin::Key,
                         window,
                         cx,

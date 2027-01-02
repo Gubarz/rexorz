@@ -1,7 +1,7 @@
 //! Prompts and action requests raised by Rex.
 use crate::Result;
 use crate::error::Context;
-use serde::Deserialize;
+use serde::{Deserialize, de::Error};
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,9 +95,33 @@ impl PromptRequest {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Principal {
+    UnixPeer { uid: u64 },
+    Other,
+}
+
+#[derive(Clone, Debug)]
 pub struct Requester {
-    pub principal: Value,
+    pub principal: Principal,
+}
+
+impl<'de> Deserialize<'de> for Requester {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let requester = serde_json::Map::deserialize(d)?;
+        let principal = requester
+            .get("principal")
+            .ok_or_else(|| D::Error::missing_field("principal"))?;
+        let principal = match (
+            principal["kind"].as_str(),
+            principal["transport"].as_str(),
+            principal["uid"].as_u64(),
+        ) {
+            (Some("peer"), Some("unix"), Some(uid)) => Principal::UnixPeer { uid },
+            _ => Principal::Other,
+        };
+        Ok(Self { principal })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -111,4 +135,43 @@ pub struct PerformRequest {
     pub origin: String,
     pub session_id: Option<String>,
     pub block_id: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PerformRequest, Principal};
+    use serde_json::{from_value, json};
+
+    #[test]
+    fn only_named_unix_peer_credentials_identify_the_requester() -> serde_json::Result<()> {
+        let decode = |requester| {
+            from_value::<PerformRequest>(json!({
+                "requester":requester, "call_id":"call", "action":"pane.split", "origin":"key"
+            }))
+        };
+        let peer = json!({"kind":"peer", "transport":"unix", "uid":1000});
+        let request = decode(json!({"principal":peer, "label":"untrusted"}))?;
+        assert_eq!(
+            request.requester.principal,
+            Principal::UnixPeer { uid: 1000 }
+        );
+        for principal in [
+            json!(null),
+            json!({}),
+            json!(["peer", "unix", 1000]),
+            json!({"kind":"other","transport":"unix","uid":1000}),
+            json!({"kind":"peer","transport":"tcp","uid":1000}),
+            json!({"kind":"peer","transport":"unix","uid":"1000"}),
+            json!({"kind":"peer","transport":"unix","uid":-1}),
+            json!({"kind":"peer","transport":"unix","uid":1000.0}),
+            json!({"kind":"peer","transport":"unix","secret":"private"}),
+        ] {
+            let request = decode(json!({"principal":principal}))?;
+            assert_eq!(request.requester.principal, Principal::Other);
+            assert!(!format!("{:?}", request.requester).contains("private"));
+        }
+        assert!(decode(json!([peer])).is_err());
+        assert!(decode(json!({})).is_err());
+        Ok(())
+    }
 }

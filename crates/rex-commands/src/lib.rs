@@ -1,6 +1,8 @@
 //! Built-in workspace commands, in Rex registration order.
 
+pub mod copy;
 mod schema;
+pub mod terminal;
 
 macro_rules! builtins {
     ($($variant:ident => $id:literal, $title:literal, [$($key:expr),*];)+) => {

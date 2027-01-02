@@ -3,6 +3,7 @@ use super::*;
 use crate::workspace::hosts::open_ssh_workspace;
 use anyhow::{Context as _, Result};
 use rex_api::workspace::{action::ActionOrigin, keymap::ActionDecl};
+use rex_commands::{Builtin, terminal::TerminalCommand};
 
 pub(super) fn browser_split(block_id: String, address: &str) -> anyhow::Result<WorkspaceAction> {
     let address = address.trim();
@@ -70,7 +71,50 @@ impl WorkspaceUi {
         keymap.config.as_ref()?.path.as_deref()
     }
 
+    fn terminal_for(&self, command: &TerminalCommand) -> Option<&Entity<TerminalPane>> {
+        let editable =
+            self.connection.session.commands.is_some() && !self.connection.identity.read_only;
+        let allowed = match command {
+            TerminalCommand::ScrollLines(_)
+            | TerminalCommand::ScrollPages(_)
+            | TerminalCommand::ScrollEdge { .. }
+            | TerminalCommand::JumpPrompt { .. } => self.copy_input.is_none(),
+            TerminalCommand::PromptForKey
+            | TerminalCommand::MissingKey
+            | TerminalCommand::SendKey(_) => editable && self.copy_input.is_none(),
+            TerminalCommand::Paste => editable,
+            TerminalCommand::CopyMode(action) => self.can_copy(action),
+            TerminalCommand::FindOpen
+            | TerminalCommand::FindNext { .. }
+            | TerminalCommand::Font(_)
+            | TerminalCommand::SelectAll
+            | TerminalCommand::Copy => true,
+        };
+        if !allowed {
+            return None;
+        }
+        let id = match (command, &self.copy_input) {
+            (TerminalCommand::CopyMode(_), Some(input)) => &input.pane_id,
+            _ => self.active_id()?,
+        };
+        self.connection.pane_registry.terminals.get(id)
+    }
+
+    pub(super) fn can_terminal(&self, command: &TerminalCommand) -> bool {
+        self.terminal_for(command).is_some()
+    }
+
     pub(super) fn can(&self, action: &str, args: &Value) -> bool {
+        if let Some(builtin) = Builtin::from_id(action) {
+            match TerminalCommand::decode(builtin, args) {
+                Ok(Some(command)) => return self.can_terminal(&command),
+                Err(_) => return false,
+                Ok(None) => {}
+            }
+        } else if action.starts_with("pane.copy_mode.") {
+            // Unknown copy-mode names are reserved, even if a plugin declares one.
+            return false;
+        }
         if crate::config::preferences::controls::find(action).is_some()
             || super::settings_actions::automation_action(action)
         {
@@ -112,11 +156,6 @@ impl WorkspaceUi {
         let tab = self.tab().is_some();
         let active = self.active_id();
         let pane = active.is_some();
-        let terminal =
-            active.is_some_and(|id| self.connection.pane_registry.terminals.contains_key(id));
-        if let Some(id) = action.strip_prefix("pane.copy_mode.") {
-            return self.can_copy(id, args);
-        }
         if rex_api::history::HistoryAction::from_id(action).is_some() {
             return editable && tab;
         }
@@ -136,26 +175,6 @@ impl WorkspaceUi {
             id if id.starts_with("client.update.") => {
                 crate::workspace::workspace_keys::declares_client_action(id)
             }
-            "pane.select_all"
-            | "pane.copy"
-            | "client.find.open"
-            | "client.find.next"
-            | "client.find.previous" => terminal,
-            "client.scroll.page_up"
-            | "client.scroll.page_down"
-            | "client.scroll.top"
-            | "client.scroll.bottom" => terminal && self.copy_input.is_none(),
-            "client.scroll.lines" => {
-                terminal && self.copy_input.is_none() && args["count"].as_i64().is_some()
-            }
-            "client.scroll.pages" => {
-                terminal && self.copy_input.is_none() && args["count"].as_f64().is_some()
-            }
-            "pane.paste" => editable && terminal,
-            "client.prompt.previous" | "client.prompt.next" => {
-                terminal && self.copy_input.is_none()
-            }
-            "pane.send_key" => editable && terminal && self.copy_input.is_none(),
             "client.url.open" => editable,
             "client.browser.open" | "rexorz.block.detach" | "rexorz.block.reattach" => {
                 editable && pane
@@ -230,7 +249,6 @@ impl WorkspaceUi {
             "client.scratchpad.toggle" => editable && tab && self.pinned_tab.is_none(),
             "rexorz.quick_scratchpad.toggle" => editable && tab,
             "client.zoom.in" | "client.zoom.out" | "client.zoom.reset" => true,
-            "client.font.increase" | "client.font.decrease" | "client.font.reset" => terminal,
             "pane.copy_id" | "pane.focus_next" | "pane.focus_previous" => pane,
             "pane.focus" | "pane.focus.left" | "pane.focus.right" | "pane.focus.up"
             | "pane.focus.down" | "pane.split" | "pane.split.left" | "pane.split.right"
@@ -350,6 +368,86 @@ impl WorkspaceUi {
         self.perform(action, args, ActionOrigin::Palette, window, cx);
     }
 
+    fn reject_send_key(&mut self, message: String, cx: &mut Context<Self>) {
+        if let (Some(request), Some(commands)) =
+            (self.external_call.take(), &self.connection.session.commands)
+        {
+            let _ = commands.reply_perform(request.call_id, Err(("bad_request", &message)));
+        }
+        self.connection_notice(Some(message), cx);
+    }
+
+    pub(super) fn perform_terminal(
+        &mut self,
+        command: TerminalCommand,
+        origin: ActionOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.terminal_for(&command) else {
+            return;
+        };
+        match command {
+            TerminalCommand::ScrollLines(0) => {}
+            TerminalCommand::ScrollLines(rows) => {
+                pane.update(cx, |pane, cx| pane.scroll_rows(rows, cx))
+            }
+            TerminalCommand::ScrollPages(pages) => {
+                pane.update(cx, |pane, cx| pane.scroll_pages(pages, cx))
+            }
+            TerminalCommand::ScrollEdge { bottom } => pane.update(cx, |pane, cx| {
+                pane.enqueue(crate::terminal::worker::Command::ScrollEdge { bottom }, cx)
+            }),
+            TerminalCommand::FindOpen => self.open_sheet(Sheet::Find, String::new(), window, cx),
+            TerminalCommand::FindNext { previous } => {
+                pane.update(cx, |pane, cx| pane.find_next(previous, cx))
+            }
+            TerminalCommand::JumpPrompt { previous } => {
+                pane.update(cx, |pane, cx| pane.jump_prompt(previous, cx))
+            }
+            TerminalCommand::Font(delta) => {
+                pane.update(cx, |pane, cx| pane.adjust_font_size(delta, cx))
+            }
+            TerminalCommand::SelectAll => pane.update(cx, TerminalPane::select_all),
+            TerminalCommand::Copy => pane.update(cx, TerminalPane::copy_selection),
+            TerminalCommand::CopyMode(action) => self.copy_command(action, window, cx),
+            TerminalCommand::Paste => pane.update(cx, |pane, cx| pane.paste_clipboard(window, cx)),
+            TerminalCommand::PromptForKey if origin == ActionOrigin::Palette => {
+                self.open_sheet(Sheet::SendKey, String::new(), window, cx);
+            }
+            TerminalCommand::PromptForKey | TerminalCommand::MissingKey => {
+                self.reject_send_key("Expected a key chord".into(), cx)
+            }
+            TerminalCommand::SendKey(key) => {
+                let accepted = match pane.update(cx, |pane, cx| pane.send_chord(&key, cx)) {
+                    Ok(accepted) => accepted,
+                    Err(error) => return self.reject_send_key(error.to_string(), cx),
+                };
+                // The external caller needs Rex's input acknowledgement before success.
+                if let Some((request, commands)) = self
+                    .external_call
+                    .take()
+                    .zip(self.connection.session.commands.clone())
+                {
+                    cx.background_spawn(async move {
+                        match accepted.await {
+                            Ok(()) => {
+                                let _ = commands.reply_perform(request.call_id, Ok(Value::Null));
+                            }
+                            Err(error) => {
+                                let _ = commands.reply_perform(
+                                    request.call_id,
+                                    Err(("refused", &error.to_string())),
+                                );
+                            }
+                        }
+                    })
+                    .detach();
+                }
+            }
+        }
+    }
+
     pub(super) fn perform(
         &mut self,
         action: &str,
@@ -358,6 +456,13 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(builtin) = Builtin::from_id(action) {
+            match TerminalCommand::decode(builtin, args) {
+                Ok(Some(command)) => return self.perform_terminal(command, origin, window, cx),
+                Err(_) => return,
+                Ok(None) => {}
+            }
+        }
         if !self.can(action, args) {
             return;
         }
@@ -425,16 +530,6 @@ impl WorkspaceUi {
         }
         let tab_id = self.tab().map(|t| t.window_id.clone()).unwrap_or_default();
         let pane_id = self.active_id().unwrap_or_default().to_owned();
-        if let Some(action) = action.strip_prefix("pane.copy_mode.") {
-            self.copy_command(action, args, window, cx);
-            return;
-        }
-        if action == "pane.select_all" {
-            if let Some(pane) = self.connection.pane_registry.terminals.get(&pane_id) {
-                pane.update(cx, |pane, cx| pane.select_all(cx));
-            }
-            return;
-        }
         let wire = match action {
             "rexorz.block.detach" => WorkspaceAction::DetachBlock(pane_id),
             "rexorz.block.reattach" => {
@@ -494,65 +589,6 @@ impl WorkspaceUi {
             }
             "client.scratchpad.toggle" => {
                 self.scratchpad_action(args, window, cx);
-                return;
-            }
-            "client.prompt.previous" | "client.prompt.next" => {
-                if let Some(pane) = self.connection.pane_registry.terminals.get(&pane_id) {
-                    pane.update(cx, |pane, cx| {
-                        pane.jump_prompt(action.ends_with(".previous"), cx)
-                    });
-                }
-                return;
-            }
-            "pane.send_key" => {
-                if origin == ActionOrigin::Palette && args.is_null() {
-                    self.open_sheet(Sheet::SendKey, String::new(), window, cx);
-                    return;
-                }
-                let caller = self
-                    .external_call
-                    .take()
-                    .zip(self.connection.session.commands.clone());
-                let result = args["key"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("Expected a key chord"))
-                    .and_then(|key| {
-                        self.connection
-                            .pane_registry
-                            .terminals
-                            .get(&pane_id)
-                            .ok_or_else(|| anyhow::anyhow!("No terminal selected"))?
-                            .update(cx, |pane, cx| pane.send_chord(key, cx))
-                    });
-                match result {
-                    Ok(accepted) => {
-                        if let Some((request, commands)) = caller {
-                            cx.background_spawn(async move {
-                                match accepted.await {
-                                    Ok(()) => {
-                                        let _ = commands
-                                            .reply_perform(request.call_id, Ok(Value::Null));
-                                    }
-                                    Err(error) => {
-                                        let _ = commands.reply_perform(
-                                            request.call_id,
-                                            Err(("refused", &error.to_string())),
-                                        );
-                                    }
-                                }
-                            })
-                            .detach();
-                        }
-                    }
-                    Err(error) => {
-                        let message = error.to_string();
-                        if let Some((request, commands)) = caller {
-                            let _ = commands
-                                .reply_perform(request.call_id, Err(("bad_request", &message)));
-                        }
-                        self.connection_notice(Some(message), cx);
-                    }
-                }
                 return;
             }
             "client.shortcuts.copy_as_lua" => {
@@ -870,76 +906,8 @@ impl WorkspaceUi {
                 self.save_preference(Change::Appearance(appearance, window.appearance()), cx);
                 return;
             }
-            "client.find.open" => {
-                self.open_sheet(Sheet::Find, String::new(), window, cx);
-                return;
-            }
-            "client.find.next" | "client.find.previous" => {
-                if let Some(pane) = self.connection.pane_registry.terminals.get(&pane_id) {
-                    pane.update(cx, |pane, cx| {
-                        pane.find_next(action.ends_with("previous"), cx)
-                    });
-                }
-                return;
-            }
-            "client.scroll.page_up"
-            | "client.scroll.page_down"
-            | "client.scroll.top"
-            | "client.scroll.bottom"
-            | "client.scroll.lines"
-            | "client.scroll.pages" => {
-                if let Some(pane) = self.connection.pane_registry.terminals.get(&pane_id) {
-                    pane.update(cx, |pane, cx| match action {
-                        "client.scroll.page_up" => pane.scroll_pages(-1.0, cx),
-                        "client.scroll.page_down" => pane.scroll_pages(1.0, cx),
-                        "client.scroll.top" | "client.scroll.bottom" => pane.enqueue(
-                            crate::terminal::worker::Command::ScrollEdge {
-                                bottom: action == "client.scroll.bottom",
-                            },
-                            cx,
-                        ),
-                        "client.scroll.lines" => {
-                            if let Some(count) = args["count"].as_i64().filter(|count| *count != 0)
-                            {
-                                let rows =
-                                    count.clamp(-(isize::MAX as i64), isize::MAX as i64) as isize;
-                                pane.scroll_rows(rows, cx);
-                            }
-                        }
-                        _ => {
-                            if let Some(count) = args["count"].as_f64() {
-                                pane.scroll_pages(count, cx);
-                            }
-                        }
-                    });
-                }
-                return;
-            }
-            "pane.copy" | "pane.paste" => {
-                if let Some(pane) = self.connection.pane_registry.terminals.get(&pane_id) {
-                    pane.update(cx, |pane, cx| {
-                        if action == "pane.copy" {
-                            pane.copy_selection(cx)
-                        } else {
-                            pane.paste_clipboard(window, cx)
-                        }
-                    });
-                }
-                return;
-            }
             "pane.copy_id" => {
                 cx.write_to_clipboard(ClipboardItem::new_string(pane_id));
-                return;
-            }
-            "client.font.increase" | "client.font.decrease" | "client.font.reset" => {
-                let delta = match action {
-                    "client.font.increase" => 1,
-                    "client.font.decrease" => -1,
-                    _ => 0,
-                };
-                if let Some(pane) = self.connection.pane_registry.terminals.get(&pane_id) {
-                    pane.update(cx, |pane, cx| pane.adjust_font_size(delta, cx));
-                }
                 return;
             }
             "client.zoom.in" | "client.zoom.out" | "client.zoom.reset" => {

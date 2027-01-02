@@ -3,9 +3,9 @@ mod common;
 use anyhow::{Context, Result, ensure};
 use common::Server;
 use rex_api::workspace::{
-    Direction, Workspace, WorkspaceAction, WorkspaceState,
+    Direction, LayoutAction, Workspace, WorkspaceAction, WorkspaceState,
     action::ActionOrigin,
-    keymap::{ActionDecl, KeymapRequest},
+    keymap::{ActionDecl, KeyBinding, KeymapLayer, KeymapRequest},
 };
 use serde_json::Value;
 use std::time::Duration;
@@ -361,6 +361,47 @@ async fn reload_uses_the_selected_servers_config_and_keeps_last_good_bindings() 
     );
     workspace.close().await?;
     anyhow::Ok(())
+}
+
+#[tokio::test]
+async fn resetting_recorded_shortcuts_restores_the_default_binding() -> Result<()> {
+    let server = Server::start()?;
+    let mut workspace = Workspace::open(&server.socket, None).await?;
+    let action = "client.tab.new";
+    let original = KeyBinding::new(action, ["ctrl+f7"]);
+    workspace
+        .configure_keys(KeymapRequest {
+            actions: vec![ActionDecl::client(action, "New Tab")],
+            defaults: vec![KeymapLayer {
+                name: "default".into(),
+                bindings: vec![original.clone()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await?;
+
+    let reset = KeymapLayer {
+        name: "recorded-shortcuts".into(),
+        ..Default::default()
+    };
+    let edited = KeymapLayer {
+        bindings: vec![KeyBinding::new(action, ["ctrl+f8"])],
+        removals: vec![original.into()],
+        ..reset.clone()
+    };
+    for (layer, expected) in [(edited, "ctrl+f8"), (reset, "ctrl+f7")] {
+        let change = LayoutAction::ApplyShortcuts(vec![layer]);
+        workspace.apply(WorkspaceAction::Layout(change)).await?;
+        let map = workspace.state().keymap.as_deref().context("keymap")?;
+        ensure!(map.config.is_some(), "expected a server-resolved keymap");
+        let mut matches = map.bindings.iter().filter(|b| b.action == action);
+        let binding = matches.next().context("missing tab binding")?;
+        assert_eq!(binding.keys, [expected]);
+        assert!(matches.next().is_none(), "stale tab binding");
+    }
+    workspace.close().await?;
+    Ok(())
 }
 
 async fn wait_until(

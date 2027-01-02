@@ -11,7 +11,7 @@ use rex_api::workspace::{
         ActionDecl, ClientKeymap, KeyBinding, KeyMode, KeymapLayer, KeymapRequest, shortcut_args,
     },
 };
-use rex_commands::Builtin;
+use rex_commands::{Builtin, terminal::TerminalCommand};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -633,10 +633,41 @@ struct ActiveMode {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Shortcut {
+    Terminal(TerminalCommand),
     Perform { action: String, args: Value },
     Forward { prefix: Vec<String> },
     ForwardCopy,
     Consumed,
+}
+
+/// Borrow the keymap until an eligible command actually needs to be dispatched.
+pub(crate) enum ShortcutCandidate<'a> {
+    Terminal(TerminalCommand),
+    Binding(&'a KeyBinding),
+}
+
+impl<'a> ShortcutCandidate<'a> {
+    fn from_binding(binding: &'a KeyBinding) -> Option<(Option<Builtin>, Self)> {
+        let builtin = Builtin::from_id(&binding.action);
+        let terminal = builtin.map_or(Ok(None), |command| {
+            TerminalCommand::decode(command, &binding.args)
+        });
+        let shortcut = match terminal.ok()? {
+            Some(command) => Self::Terminal(command),
+            None => Self::Binding(binding),
+        };
+        Some((builtin, shortcut))
+    }
+
+    fn into_shortcut(self) -> Shortcut {
+        match self {
+            Self::Terminal(command) => Shortcut::Terminal(command),
+            Self::Binding(binding) => Shortcut::Perform {
+                action: binding.action.clone(),
+                args: binding.args.clone(),
+            },
+        }
+    }
 }
 
 // The merged keymap owns action metadata and original spellings. The
@@ -877,24 +908,28 @@ impl WorkspaceKeymap {
         self.prefix.push(stroke);
         let found = keymap.bindings().find(|(binding, chords)| {
             binding.mode.as_deref() == Some(mode)
-                && binding.keys.len() >= self.prefix.len()
+                && chords.len() >= self.prefix.len()
                 && self
                     .prefix
                     .iter()
                     .zip(chords.iter())
-                    .all(|(stroke, key)| stroke.matches(key))
+                    .all(|(s, k)| s.matches(k))
         });
         if found.is_some_and(|(_, chords)| chords.len() > self.prefix.len()) {
             return Some(Shortcut::Consumed);
         }
         let incomplete = self.prefix.len() > 1;
         self.prefix.clear();
-        found
-            .map(|(binding, _)| Shortcut::Perform {
-                action: binding.action.clone(),
-                args: binding.args.clone(),
-            })
-            .or_else(|| incomplete.then_some(Shortcut::Consumed))
+        // The first list match owns the key even if its arguments are invalid.
+        match found {
+            Some((binding, _)) => Some(
+                ShortcutCandidate::from_binding(binding)
+                    .map_or(Shortcut::Consumed, |(_, candidate)| {
+                        candidate.into_shortcut()
+                    }),
+            ),
+            None => incomplete.then_some(Shortcut::Consumed),
+        }
     }
 
     pub(crate) fn hint_delay(&self) -> Option<std::time::Duration> {
@@ -922,7 +957,7 @@ impl WorkspaceKeymap {
         event: &KeyDownEvent,
         shift: bool,
         us: bool,
-        available: impl Fn(&str, &Value) -> bool,
+        available: impl Fn(&ShortcutCandidate<'_>) -> bool,
     ) -> Option<Shortcut> {
         self.resolve_with_copy(event, shift, us, None, || false, available)
     }
@@ -934,7 +969,7 @@ impl WorkspaceKeymap {
         us: bool,
         creator: Option<&str>,
         forward_copy: impl FnOnce() -> bool,
-        available: impl Fn(&str, &Value) -> bool,
+        available: impl Fn(&ShortcutCandidate<'_>) -> bool,
     ) -> Option<Shortcut> {
         let keymap = self.keymap.as_ref()?;
         let id = press_id(&event.keystroke);
@@ -956,23 +991,24 @@ impl WorkspaceKeymap {
         let mut choice = None;
         for depth in (0..=self.active.len()).rev() {
             let mode = depth.checked_sub(1).map(|i| self.active[i].name.as_str());
-            choice = keymap.bindings().find(|(b, chords)| {
-                if b.mode.as_deref() != mode {
-                    return false;
+            choice = keymap.bindings().find_map(|(binding, chords)| {
+                if binding.mode.as_deref() != mode {
+                    return None;
                 }
-                if let Some(owner) = b.block_type.as_deref() {
-                    return Some(owner) == creator
+                let matches = if let Some(owner) = binding.block_type.as_deref() {
+                    Some(owner) == creator
                         && self.prefix.len() == 1
-                        && self.prefix[0].matches_block_key(chords, &b.keys, &event.keystroke)
-                        && available(&b.action, &b.args);
+                        && self.prefix[0].matches_block_key(chords, &binding.keys, &event.keystroke)
+                } else {
+                    chords.len() >= self.prefix.len()
+                        && self.prefix.iter().zip(chords).all(|(s, k)| s.matches(k))
+                };
+                if !matches {
+                    return None;
                 }
-                b.keys.len() >= self.prefix.len()
-                    && self
-                        .prefix
-                        .iter()
-                        .zip(chords.iter())
-                        .all(|(s, k)| s.matches(k))
-                    && (b.action == Builtin::KeyForward.id() || available(&b.action, &b.args))
+                let (command, candidate) = ShortcutCandidate::from_binding(binding)?;
+                let forward = binding.block_type.is_none() && command == Some(Builtin::KeyForward);
+                (forward || available(&candidate)).then_some((binding, command, candidate))
             });
             if choice.is_some() {
                 break;
@@ -1010,7 +1046,7 @@ impl WorkspaceKeymap {
                 }
             }
         }
-        let Some((binding, _)) = choice else {
+        let Some((binding, command, candidate)) = choice else {
             let incomplete = self.prefix.len() > 1;
             self.prefix.clear();
             if incomplete {
@@ -1028,7 +1064,6 @@ impl WorkspaceKeymap {
             self.held.insert(id);
             return Some(Shortcut::Consumed);
         }
-        let command = Builtin::from_id(&binding.action);
         if command == Some(Builtin::KeyHintsShow) && self.prefix.len() > 1 {
             self.prefix.pop();
             self.force_hints = true;
@@ -1089,10 +1124,7 @@ impl WorkspaceKeymap {
                 self.active.clear();
                 Shortcut::Consumed
             }
-            _ => Shortcut::Perform {
-                action: binding.action.clone(),
-                args: binding.args.clone(),
-            },
+            _ => candidate.into_shortcut(),
         };
         Some(result)
     }
@@ -1109,6 +1141,10 @@ fn press_id(stroke: &Keystroke) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rex_commands::{
+        copy::{CopyAction, CopyCommand, Motion},
+        terminal::TerminalCommand::CopyMode,
+    };
 
     fn default_map() -> WorkspaceKeymap {
         let defaults = default_keymap_request().resolve_local();
@@ -1175,7 +1211,7 @@ mod tests {
             let mut event = key(input);
             event.keystroke.key_char = text.map(str::to_owned);
             let result =
-                map.resolve_with_copy(&event, false, true, Some("demo"), || false, |_, _| true);
+                map.resolve_with_copy(&event, false, true, Some("demo"), || false, |_| true);
             assert_eq!(
                 matches!(result, Some(Shortcut::Forward { .. })),
                 matches,
@@ -1212,20 +1248,31 @@ mod tests {
     #[test]
     fn read_only_block_does_not_hide_client_find() {
         let mut map = WorkspaceKeymap::default();
-        map.update(&keymap(json!({"bindings":[
-            {"keys":["ctrl+f"],"block_type":"demo","action":"demo.filter"},
+        let snapshot = keymap(json!({"bindings":[
+            {"keys":["ctrl+f"],"block_type":"demo","action":"demo.filter","args":{"scope":"all"}},
             {"keys":["ctrl+f"],"action":"client.find.open"}
-        ]})));
+        ]}));
+        map.update(&snapshot);
+        let rejected = &snapshot.as_ref().unwrap().bindings[0];
         let shortcut = map.resolve_with_copy(
             &key("ctrl-f"),
             false,
             true,
             Some("demo"),
             || false,
-            |action, _| action == "client.find.open",
+            |candidate| match candidate {
+                ShortcutCandidate::Binding(binding) => {
+                    assert!(std::ptr::eq(*binding, rejected));
+                    false
+                }
+                ShortcutCandidate::Terminal(command) => {
+                    matches!(command, TerminalCommand::FindOpen)
+                }
+            },
         );
-        assert!(
-            matches!(shortcut, Some(Shortcut::Perform{action,..}) if action == "client.find.open")
+        assert_eq!(
+            shortcut,
+            Some(Shortcut::Terminal(TerminalCommand::FindOpen))
         );
     }
 
@@ -1260,7 +1307,7 @@ mod tests {
         let mut resolve = |mut event: KeyDownEvent, text: Option<&str>, creator| {
             event.keystroke.key_char = text.map(str::to_owned);
             let result =
-                map.resolve_with_copy(&event, false, true, Some(creator), || false, |_, _| true);
+                map.resolve_with_copy(&event, false, true, Some(creator), || false, |_| true);
             map.release(&event.keystroke);
             result
         };
@@ -1277,13 +1324,14 @@ mod tests {
         assert!(
             matches!(resolve(key("g"), Some("g"), "demo"), Some(Shortcut::Perform {action, ..}) if action == "session.switch")
         );
-        assert!(
-            matches!(resolve(key("ctrl-f"), None, "other"), Some(Shortcut::Perform {action, ..}) if action == "client.find.open")
+        assert_eq!(
+            resolve(key("ctrl-f"), None, "other"),
+            Some(Shortcut::Terminal(TerminalCommand::FindOpen))
         );
     }
 
     fn press(map: &mut WorkspaceKeymap, event: &KeyDownEvent) -> Option<Shortcut> {
-        let result = map.resolve(event, event.keystroke.modifiers.shift, true, |_, _| true);
+        let result = map.resolve(event, event.keystroke.modifiers.shift, true, |_| true);
         map.release(&event.keystroke);
         result
     }
@@ -1322,33 +1370,79 @@ mod tests {
     #[test]
     fn send_key_and_prompt_defaults_resolve_to_mac_actions() {
         let mut map = default_map();
-        for (chord, action, args) in [
-            ("super-backspace", "pane.send_key", json!({"key":"ctrl+u"})),
-            ("super-left", "pane.send_key", json!({"key":"ctrl+a"})),
-            ("super-right", "pane.send_key", json!({"key":"ctrl+e"})),
-            ("alt-left", "pane.send_key", json!({"key":"alt+b"})),
-            ("alt-right", "pane.send_key", json!({"key":"alt+f"})),
-            ("super-up", "client.prompt.previous", Value::Null),
-            ("super-down", "client.prompt.next", Value::Null),
+        for (chord, command) in [
+            ("super-backspace", TerminalCommand::SendKey("ctrl+u".into())),
+            ("super-left", TerminalCommand::SendKey("ctrl+a".into())),
+            ("super-right", TerminalCommand::SendKey("ctrl+e".into())),
+            ("alt-left", TerminalCommand::SendKey("alt+b".into())),
+            ("alt-right", TerminalCommand::SendKey("alt+f".into())),
+            ("super-up", TerminalCommand::JumpPrompt { previous: true }),
+            (
+                "super-down",
+                TerminalCommand::JumpPrompt { previous: false },
+            ),
         ] {
             assert_eq!(
                 press(&mut map, &key(chord)),
-                Some(Shortcut::Perform {
-                    action: action.to_owned(),
-                    args
-                }),
+                Some(Shortcut::Terminal(command)),
                 "{chord}"
             );
         }
         map.update(&keymap(json!({"bindings":[
-            {"keys":["ctrl+l"],"action":"pane.send_key","args":{"key":"ctrl+l"}}
+            {"keys":["ctrl+l"],"action":"pane.send_key","args":{"key":"ctrl+l"}},
+            {"keys":["ctrl+m"],"action":"pane.send_key","args":{"key":false}},
+            {"keys":["ctrl+n"],"action":"pane.send_key"}
         ]})));
         assert_eq!(
             press(&mut map, &key("ctrl-l")),
-            Some(Shortcut::Perform {
-                action: "pane.send_key".into(),
-                args: json!({"key":"ctrl+l"})
-            })
+            Some(Shortcut::Terminal(TerminalCommand::SendKey(
+                "ctrl+l".into()
+            )))
+        );
+        assert_eq!(
+            press(&mut map, &key("ctrl-m")),
+            Some(Shortcut::Terminal(TerminalCommand::MissingKey))
+        );
+        assert_eq!(
+            press(&mut map, &key("ctrl-n")),
+            Some(Shortcut::Terminal(TerminalCommand::PromptForKey))
+        );
+    }
+
+    #[test]
+    fn invalid_scroll_counts_do_not_shadow_valid_bindings() {
+        let mut map = WorkspaceKeymap::default();
+        map.update(&keymap(json!({"bindings":[
+            {"keys":["j"],"action":"client.scroll.lines","args":{"count":0.5}},
+            {"keys":["j"],"action":"client.scroll.pages","args":{"count":0.5}}
+        ]})));
+        let mut event = key("j");
+        event.is_held = true;
+        assert_eq!(
+            press(&mut map, &event),
+            Some(Shortcut::Terminal(TerminalCommand::ScrollPages(0.5)))
+        );
+    }
+
+    #[test]
+    fn invalid_list_bindings_consume_the_key_before_other_bindings_or_text_input() {
+        let mut map = WorkspaceKeymap::default();
+        map.update(&keymap(json!({"bindings":[
+            {"mode":"palette","keys":["j"],"action":"client.scroll.pages","args":{"count":"bad"}},
+            {"mode":"palette","keys":["j"],"action":"client.scroll.lines","args":{"count":2}},
+            {"mode":"palette","keys":["k"],"action":"client.scroll.lines","args":{"count":0.5}},
+            {"mode":"palette","keys":["l"],"action":"client.scroll.lines","args":{"count":2}}
+        ]})));
+        for input in ["j", "k"] {
+            assert_eq!(
+                map.list_binding("palette", &key(input), false, true),
+                Some(Shortcut::Consumed),
+                "{input}"
+            );
+        }
+        assert_eq!(
+            map.list_binding("palette", &key("l"), false, true),
+            Some(Shortcut::Terminal(TerminalCommand::ScrollLines(2)))
         );
     }
 
@@ -1399,22 +1493,19 @@ mod tests {
         );
         let copy = key("ctrl-c");
         assert_eq!(
-            map.resolve(&copy, false, true, |id, _| id != "pane.copy"),
+            map.resolve(&copy, false, true, |shortcut| !matches!(
+                shortcut,
+                ShortcutCandidate::Terminal(TerminalCommand::Copy)
+            )),
             None
         );
         assert_eq!(
             press(&mut map, &copy),
-            Some(Shortcut::Perform {
-                action: "pane.copy".into(),
-                args: Value::Null
-            })
+            Some(Shortcut::Terminal(TerminalCommand::Copy))
         );
         assert_eq!(
             press(&mut map, &key("ctrl-v")),
-            Some(Shortcut::Perform {
-                action: "pane.paste".into(),
-                args: Value::Null
-            })
+            Some(Shortcut::Terminal(TerminalCommand::Paste))
         );
         assert_eq!(
             press(&mut map, &key("super-shift-d")),
@@ -1437,25 +1528,19 @@ mod tests {
         for source in ["ctrl-shift-t", "ctrl-c"] {
             let event = key(source);
             assert_eq!(
-                map.resolve_with_copy(&event, false, true, None, || true, |_, _| true),
+                map.resolve_with_copy(&event, false, true, None, || true, |_| true),
                 Some(Shortcut::ForwardCopy)
             );
             map.release(&event.keystroke);
             assert_eq!(
                 press(&mut map, &event),
-                Some(Shortcut::Perform {
-                    action: "pane.copy".into(),
-                    args: Value::Null
-                })
+                Some(Shortcut::Terminal(TerminalCommand::Copy))
             );
         }
         assert_eq!(press(&mut map, &key("ctrl-g")), Some(Shortcut::Consumed));
         assert_eq!(
-            map.resolve_with_copy(&key("c"), false, true, None, || true, |_, _| true),
-            Some(Shortcut::Perform {
-                action: "pane.copy".into(),
-                args: Value::Null
-            })
+            map.resolve_with_copy(&key("c"), false, true, None, || true, |_| true),
+            Some(Shortcut::Terminal(TerminalCommand::Copy))
         );
     }
 
@@ -1475,7 +1560,9 @@ mod tests {
         assert!(map.update(&data));
         let enter = key("super-d");
         assert_eq!(
-            map.resolve(&enter, false, true, |a, _| a != "unavailable"),
+            map.resolve(&enter, false, true, |shortcut| {
+                !matches!(shortcut, ShortcutCandidate::Binding(binding) if binding.action == "unavailable")
+            }),
             Some(Shortcut::Consumed)
         );
         map.release(&enter.keystroke);
@@ -1576,35 +1663,79 @@ mod tests {
 
     #[test]
     fn copy_mode_keys_are_scoped_to_the_active_pane_and_zero_can_start_a_line() {
+        let run = |command| {
+            Some(Shortcut::Terminal(CopyMode(CopyAction::Run {
+                command,
+                count: None,
+            })))
+        };
         let mut map = default_map();
         assert_eq!(press(&mut map, &key("h")), None);
-        map.set_copy_mode(true);
         assert_eq!(
-            press(&mut map, &key("h")),
-            Some(Shortcut::Perform {
-                action: "pane.copy_mode.move".into(),
-                args: json!({"motion":"left"})
-            })
+            press(&mut map, &key("super-shift-c")),
+            run(CopyCommand::Enter)
         );
+        map.set_copy_mode(true);
+        let mut left = key("h");
+        for held in [false, true] {
+            left.is_held = held;
+            assert_eq!(
+                press(&mut map, &left),
+                run(CopyCommand::Move {
+                    motion: Motion::Left,
+                    extend: false,
+                })
+            );
+        }
         assert_eq!(press(&mut map, &key("x")), Some(Shortcut::Consumed));
-        let zero = key("0");
+        let mut zero = key("0");
         assert_eq!(
-            map.resolve(&zero, false, true, |a, _| a != "pane.copy_mode.count"),
-            Some(Shortcut::Perform {
-                action: "pane.copy_mode.move".into(),
-                args: json!({"motion":"line_start"})
+            map.resolve(&zero, false, true, |shortcut| {
+                !matches!(
+                    shortcut,
+                    ShortcutCandidate::Terminal(CopyMode(CopyAction::Count(Some(0))))
+                )
+            }),
+            run(CopyCommand::Move {
+                motion: Motion::LineStart,
+                extend: false,
             })
         );
         map.release(&zero.keystroke);
         assert_eq!(
             press(&mut map, &zero),
-            Some(Shortcut::Perform {
-                action: "pane.copy_mode.count".into(),
-                args: json!({"digit":0})
-            })
+            Some(Shortcut::Terminal(CopyMode(CopyAction::Count(Some(0)))))
         );
+        zero.is_held = true;
+        assert_eq!(press(&mut map, &zero), Some(Shortcut::Consumed));
+        assert_eq!(press(&mut map, &key("escape")), run(CopyCommand::Exit));
         map.set_copy_mode(false);
         assert_eq!(press(&mut map, &key("h")), None);
+    }
+
+    #[test]
+    fn invalid_copy_digit_can_fall_through_without_becoming_zero() {
+        let mut map = WorkspaceKeymap::default();
+        map.update(&keymap(json!({"bindings":[
+            {"mode":COPY_MODE, "keys":["q"], "action":Builtin::PaneCopyModeCount.id(), "args":{"digit":10}},
+            {"mode":COPY_MODE, "keys":["q"], "action":Builtin::PaneCopyModeExit.id()}
+        ]})));
+        map.set_copy_mode(true);
+        let quit = key("q");
+        let invalid = Shortcut::Terminal(CopyMode(CopyAction::Count(None)));
+        assert_eq!(press(&mut map, &quit), Some(invalid));
+        assert_eq!(
+            map.resolve(&quit, false, true, |shortcut| {
+                !matches!(
+                    shortcut,
+                    ShortcutCandidate::Terminal(CopyMode(CopyAction::Count(None)))
+                )
+            }),
+            Some(Shortcut::Terminal(CopyMode(CopyAction::Run {
+                command: CopyCommand::Exit,
+                count: None,
+            })))
+        );
     }
 
     #[test]
@@ -1664,10 +1795,9 @@ mod tests {
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert_eq!(
             press(&mut map, &key("ctrl-b")),
-            Some(Shortcut::Perform {
-                action: "pane.send_key".into(),
-                args: json!({"key": "ctrl+b"}),
-            })
+            Some(Shortcut::Terminal(TerminalCommand::SendKey(
+                "ctrl+b".into()
+            )))
         );
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert_eq!(
@@ -1698,8 +1828,9 @@ mod tests {
         // Alt+f creates a floating pane when none exist and toggles them once present.
         let alt_f = key("alt-f");
         assert_eq!(
-            map.resolve(&alt_f, false, true, |a, _| a
-                != "pane.minimize_all_floating"),
+            map.resolve(&alt_f, false, true, |shortcut| {
+                !matches!(shortcut, ShortcutCandidate::Binding(binding) if binding.action == "pane.minimize_all_floating")
+            }),
             Some(Shortcut::Perform {
                 action: "pane.new_floating".into(),
                 args: Value::Null,
@@ -1717,8 +1848,11 @@ mod tests {
         // Restricted availability (e.g. Find bar) does not trigger Zellij mode entry.
         let ctrl_p = key("ctrl-p");
         assert_eq!(
-            map.resolve(&ctrl_p, false, true, |a, _| {
-                matches!(a, "client.find.next" | "client.find.previous")
+            map.resolve(&ctrl_p, false, true, |shortcut| {
+                matches!(
+                    shortcut,
+                    ShortcutCandidate::Terminal(TerminalCommand::FindNext { .. })
+                )
             }),
             None
         );
@@ -1765,7 +1899,7 @@ mod tests {
         assert_eq!(press(&mut map, &key("ctrl-n")), Some(Shortcut::Consumed));
         let mut held_l = key("l");
         assert_eq!(
-            map.resolve(&held_l, false, true, |_, _| true),
+            map.resolve(&held_l, false, true, |_| true),
             Some(Shortcut::Perform {
                 action: "pane.resize".into(),
                 args: json!({"direction": "right", "amount": 5}),
@@ -1773,7 +1907,7 @@ mod tests {
         );
         held_l.is_held = true;
         assert_eq!(
-            map.resolve(&held_l, false, true, |_, _| true),
+            map.resolve(&held_l, false, true, |_| true),
             Some(Shortcut::Perform {
                 action: "pane.resize".into(),
                 args: json!({"direction": "right", "amount": 5}),

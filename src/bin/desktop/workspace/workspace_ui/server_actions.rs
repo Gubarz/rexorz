@@ -1,5 +1,5 @@
 use super::*;
-use rex_api::prompt::PerformRequest;
+use rex_api::prompt::{PerformRequest, Principal};
 use rex_api::workspace::action::ActionOrigin;
 
 impl WorkspaceUi {
@@ -166,10 +166,7 @@ fn external_permission(
 }
 
 pub(super) fn same_user_request(request: &PerformRequest, effective_uid: u32) -> bool {
-    let principal = &request.requester.principal;
-    principal["kind"] == "peer"
-        && principal["transport"] == "unix"
-        && principal["uid"].as_u64() == Some(effective_uid.into())
+    matches!(request.requester.principal, Principal::UnixPeer { uid } if uid == u64::from(effective_uid))
 }
 
 #[cfg(test)]
@@ -186,7 +183,7 @@ mod tests {
             session_id: Some("s".into()),
             block_id: Some("b".into()),
             requester: Requester {
-                principal: json!({"kind":"peer","transport":"unix","uid":1000}),
+                principal: Principal::UnixPeer { uid: 1000 },
             },
         }
     }
@@ -237,7 +234,7 @@ mod tests {
                 json!({"kind":"peer","transport":"tcp","uid":1000}),
                 json!({"kind":"peer","transport":"unix"}),
             ] {
-                request.requester.principal = principal;
+                request.requester = serde_json::from_value(json!({"principal":principal})).unwrap();
                 request.origin = "key".into();
                 assert_eq!(
                     external_permission(&request, Some("s"), Some("b"), true, 1000)

@@ -1,7 +1,10 @@
 //! Keep modal copy input on this workspace and never send its keystrokes to the PTY.
-use super::*;
+use super::{Sheet, WorkspaceUi};
 use crate::terminal::worker::Command;
 use anyhow::{Result, anyhow, ensure};
+use gpui::{Context, Entity, Window};
+use rex_commands::copy::{CopyAction, CopyCommand, CopyPrompt};
+use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
@@ -9,118 +12,119 @@ pub(super) struct CopyInput {
     pub(super) pane_id: String,
     pub(super) count: u32,
     instance: Arc<()>,
-    prompt: Option<(String, Value, u32)>,
+    prompt: Option<(CopyPrompt, u32)>,
+}
+
+impl CopyInput {
+    fn accepts_digit(&self, digit: Option<u8>) -> bool {
+        matches!(digit, Some(1..=9)) || (self.count > 0 && digit == Some(0))
+    }
+
+    fn take_count(&mut self, explicit: Option<u32>) -> u32 {
+        let prefix = std::mem::take(&mut self.count);
+        explicit.unwrap_or(prefix).max(1)
+    }
 }
 
 impl WorkspaceUi {
-    pub(super) fn can_copy(&self, action: &str, args: &Value) -> bool {
-        if action == "enter" {
-            return self.copy_input.is_none()
-                && self
-                    .active_id()
-                    .is_some_and(|id| self.connection.pane_registry.terminals.contains_key(id));
+    pub(super) fn can_copy(&self, action: &CopyAction) -> bool {
+        if let CopyAction::Run {
+            command: CopyCommand::Enter,
+            ..
+        } = action
+        {
+            return self.copy_input.is_none();
         }
         let Some(input) = &self.copy_input else {
             return false;
         };
         match action {
-            "count" => {
-                matches!(args["digit"].as_u64(), Some(1..=9))
-                    || (input.count > 0 && args["digit"] == 0)
-            }
-            "exit" | "select" | "swap_ends" | "move" | "yank" | "copy_to_line_end" | "search"
-            | "search_again" | "find" | "find_again" => true,
-            "open_link" | "preview_link" => {
+            CopyAction::Count(digit) => input.accepts_digit(*digit),
+            CopyAction::Run { .. } | CopyAction::Prompt { .. } => true,
+            CopyAction::OpenLink | CopyAction::PreviewLink => {
                 self.picker.is_none() && self.active_id() == Some(input.pane_id.as_str())
             }
-            _ => false,
         }
     }
 
     pub(super) fn copy_command(
         &mut self,
-        action: &str,
-        args: &Value,
+        action: CopyAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(action, "open_link" | "preview_link") {
-            self.copy_cursor_link(action == "preview_link", window, cx);
-            return;
+        match (action, self.copy_input.as_mut()) {
+            (CopyAction::OpenLink, _) => self.copy_cursor_link(false, window, cx),
+            (CopyAction::PreviewLink, _) => self.copy_cursor_link(true, window, cx),
+            (CopyAction::Run { command, count }, _) => self.run_copy(command, count, window, cx),
+            (CopyAction::Count(Some(digit)), Some(input)) => {
+                input.count = (input.count * 10 + u32::from(digit)).min(9999);
+                cx.notify();
+            }
+            (CopyAction::Prompt { prompt, count }, Some(input)) => {
+                let sheet = match prompt {
+                    CopyPrompt::Find { .. } => Sheet::CopyCharacter,
+                    CopyPrompt::Search { .. } => Sheet::CopySearch,
+                };
+                input.prompt = Some((prompt, input.take_count(count)));
+                self.open_sheet(sheet, String::new(), window, cx);
+            }
+            (_, None) | (CopyAction::Count(None), _) => (),
         }
-        let Some(id) = self.active_id().map(str::to_owned) else {
+    }
+
+    fn run_copy(
+        &mut self,
+        command: CopyCommand,
+        count: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let enter = matches!(command, CopyCommand::Enter);
+        let target = if enter {
+            self.active_id()
+        } else {
+            self.copy_input.as_ref().map(|input| input.pane_id.as_str())
+        };
+        let Some(id) = target else { return };
+        let Some(pane) = self.connection.pane_registry.terminals.get(id) else {
             return;
         };
-        let Some(pane) = self.connection.pane_registry.terminals.get(&id).cloned() else {
-            return;
-        };
-        if action == "enter" {
+        let exit = matches!(
+            command,
+            CopyCommand::Exit | CopyCommand::Yank | CopyCommand::CopyToLineEnd
+        );
+        let count = if enter {
             self.copy_input = Some(CopyInput {
-                pane_id: id,
+                pane_id: id.to_owned(),
                 count: 0,
                 instance: Arc::new(()),
                 prompt: None,
             });
-            pane.update(cx, |p, cx| {
+            1
+        } else if let Some(input) = &mut self.copy_input {
+            input.take_count(count)
+        } else {
+            return;
+        };
+        pane.update(cx, |p, cx| {
+            if enter {
                 p.copy_input = true;
                 p.clear_all_selection(cx);
                 p.selection = None;
-                p.enqueue(
-                    Command::Copy {
-                        action: action.into(),
-                        args: Value::Null,
-                        count: 1,
-                    },
-                    cx,
-                );
-            });
-            self.focus_terminal(window, cx);
-        } else if let Some(input) = self.copy_input.as_mut() {
-            if action == "count" {
-                input.count = (input.count * 10
-                    + args["digit"].as_u64().unwrap_or_default().min(9) as u32)
-                    .min(9999);
-            } else {
-                let count = args["count"]
-                    .as_u64()
-                    .map_or(input.count, |n| n.min(9999) as u32)
-                    .max(1);
-                input.count = 0;
-                if matches!(action, "find" | "search") && args.get("text").is_none() {
-                    input.prompt = Some((action.into(), args.clone(), count));
-                    self.open_sheet(
-                        if action == "find" {
-                            Sheet::CopyCharacter
-                        } else {
-                            Sheet::CopySearch
-                        },
-                        String::new(),
-                        window,
-                        cx,
-                    );
-                } else {
-                    pane.update(cx, |p, cx| {
-                        p.enqueue(
-                            Command::Copy {
-                                action: action.into(),
-                                args: args.clone(),
-                                count,
-                            },
-                            cx,
-                        )
-                    });
-                    if matches!(action, "exit" | "yank" | "copy_to_line_end") {
-                        self.copy_input = None;
-                        pane.update(cx, |p, _| p.copy_input = false);
-                        self.focus_terminal(window, cx);
-                    }
-                }
             }
+            p.enqueue(Command::Copy { command, count }, cx);
+            if exit {
+                p.copy_input = false;
+            }
+        });
+        if exit {
+            self.copy_input = None;
         }
-        self.connection
-            .session
-            .keys
-            .set_copy_mode(self.copy_input.is_some());
+        if enter || exit {
+            self.focus_terminal(window, cx);
+            self.connection.session.keys.set_copy_mode(enter);
+        }
         cx.notify();
     }
 
@@ -236,10 +240,8 @@ impl WorkspaceUi {
             .as_mut()
             .and_then(|input| input.prompt.take());
         self.close_sheet(window, cx);
-        if let Some((action, mut args, count)) = request {
-            args["text"] = Value::String(text);
-            args["count"] = count.into();
-            self.copy_command(&action, &args, window, cx);
+        if let Some((prompt, count)) = request {
+            self.run_copy(prompt.finish(text), Some(count), window, cx);
         }
     }
 
@@ -252,8 +254,7 @@ impl WorkspaceUi {
                     p.copy_input = false;
                     p.enqueue(
                         Command::Copy {
-                            action: "exit".into(),
-                            args: Value::Null,
+                            command: CopyCommand::Exit,
                             count: 1,
                         },
                         cx,
@@ -270,5 +271,42 @@ impl WorkspaceUi {
                 self.picker = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CopyInput;
+    use std::sync::Arc;
+
+    fn with_prefix(count: u32) -> CopyInput {
+        CopyInput {
+            pane_id: "pane".into(),
+            count,
+            instance: Arc::new(()),
+            prompt: None,
+        }
+    }
+
+    #[test]
+    fn zero_only_extends_an_existing_prefix() {
+        for count in [0, 42] {
+            let input = with_prefix(count);
+            assert_eq!(input.accepts_digit(Some(0)), count > 0);
+            assert!(input.accepts_digit(Some(1)));
+            assert!(input.accepts_digit(Some(9)));
+            assert!(!input.accepts_digit(None));
+            assert!(!input.accepts_digit(Some(10)));
+        }
+    }
+
+    #[test]
+    fn explicit_and_implicit_counts_both_consume_the_prefix() {
+        let mut input = with_prefix(42);
+        assert_eq!(input.take_count(Some(3)), 3);
+        assert_eq!(input.take_count(None), 1);
+        input.count = 42;
+        assert_eq!(input.take_count(None), 42);
+        assert_eq!(input.take_count(None), 1);
     }
 }

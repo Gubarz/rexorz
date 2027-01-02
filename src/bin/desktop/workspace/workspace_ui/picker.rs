@@ -5,6 +5,7 @@ use rex_client::remote::{
     hosts::{SavedHost, saved_hosts},
     operations::SessionForward,
 };
+use rex_commands::terminal::TerminalCommand;
 mod block_actions;
 mod detached;
 mod field;
@@ -1707,10 +1708,15 @@ impl WorkspaceUi {
                 event,
                 window.modifiers().shift,
                 cx.keyboard_layout().name() == "English (US)",
-                |action, _| matches!(action, "client.find.next" | "client.find.previous"),
+                |shortcut| {
+                    matches!(
+                        shortcut,
+                        ShortcutCandidate::Terminal(TerminalCommand::FindNext { .. })
+                    )
+                },
             );
-            if let Some(Shortcut::Perform { action, args }) = shortcut {
-                self.perform(&action, &args, ActionOrigin::Key, window, cx);
+            if let Some(Shortcut::Terminal(command)) = shortcut {
+                self.perform_terminal(command, ActionOrigin::Key, window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1733,8 +1739,14 @@ impl WorkspaceUi {
                 cx.keyboard_layout().name() == "English (US)",
             )
         {
-            if let Shortcut::Perform { action, args } = shortcut {
-                self.perform(&action, &args, ActionOrigin::Key, window, cx);
+            match shortcut {
+                Shortcut::Terminal(command) => {
+                    self.perform_terminal(command, ActionOrigin::Key, window, cx)
+                }
+                Shortcut::Perform { action, args } => {
+                    self.perform(&action, &args, ActionOrigin::Key, window, cx)
+                }
+                Shortcut::Forward { .. } | Shortcut::ForwardCopy | Shortcut::Consumed => (),
             }
             cx.stop_propagation();
             return;
