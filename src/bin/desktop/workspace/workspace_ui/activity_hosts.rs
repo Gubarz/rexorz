@@ -475,7 +475,12 @@ fn saved_host_actions(
             host_button("saved-host-edit", pencil, "Edit Host", c).on_click(cx.listener(
                 move |ui, _, window, cx| {
                     cx.stop_propagation();
-                    ui.edit_saved_host(edit.clone(), window, cx);
+                    ui.open_sheet(
+                        Sheet::Host(picker::HostDialog::edit(edit.clone())),
+                        String::new(),
+                        window,
+                        cx,
+                    );
                 },
             )),
         );

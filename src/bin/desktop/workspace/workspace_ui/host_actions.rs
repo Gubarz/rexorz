@@ -1,5 +1,10 @@
 //! Commands that create, forward to, pair with or restart the selected host.
-use super::{Sheet, WorkspaceCommands, WorkspaceUi, actions::workspace_direction, run_file_task};
+use super::{
+    Sheet, WorkspaceCommands, WorkspaceUi,
+    actions::workspace_direction,
+    picker::{HostDialog, HostList},
+    run_file_task,
+};
 use crate::{
     config::preferences::{Change, Preferences},
     workspace::hosts::{self, RemoteHosts, connect_workspace_endpoint, ssh_agent, try_endpoints},
@@ -82,20 +87,39 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         match command {
-            HostCommand::Add => self.open_sheet(Sheet::SshHost, String::new(), window, cx),
-            HostCommand::Discover => {
-                self.open_sheet(Sheet::DiscoverHost, String::new(), window, cx)
-            }
-            HostCommand::Edit => self.open_sheet(Sheet::EditHost, String::new(), window, cx),
-            HostCommand::Move { down } => {
-                self.open_sheet(Sheet::MoveHost(down), String::new(), window, cx)
-            }
+            HostCommand::Add => self.open_sheet(
+                Sheet::Host(HostDialog::address(false)),
+                String::new(),
+                window,
+                cx,
+            ),
+            HostCommand::Discover => self.open_sheet(
+                Sheet::Host(HostDialog::address(true)),
+                String::new(),
+                window,
+                cx,
+            ),
+            HostCommand::Edit => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::Edit)),
+                String::new(),
+                window,
+                cx,
+            ),
+            HostCommand::Move { down } => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::Move(down))),
+                String::new(),
+                window,
+                cx,
+            ),
             HostCommand::Remove(Some(address)) => {
                 self.save_preference(Change::ForgetHost(address), cx)
             }
-            HostCommand::Remove(None) => {
-                self.open_sheet(Sheet::RemoveHost, String::new(), window, cx)
-            }
+            HostCommand::Remove(None) => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::Remove)),
+                String::new(),
+                window,
+                cx,
+            ),
             HostCommand::Open {
                 mode,
                 target,
@@ -107,9 +131,12 @@ impl WorkspaceUi {
                 window,
                 cx,
             ),
-            HostCommand::ChooseDisconnect => {
-                self.open_sheet(Sheet::DisconnectHost, String::new(), window, cx)
-            }
+            HostCommand::ChooseDisconnect => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::Disconnect)),
+                String::new(),
+                window,
+                cx,
+            ),
             HostCommand::Disconnect { host_id, host } => {
                 let address = host.as_deref();
                 let key = address
@@ -131,15 +158,21 @@ impl WorkspaceUi {
                     self.connection_notice(Some(error.to_string()), cx);
                 }
             }
-            HostCommand::ChooseSessionHost => {
-                self.open_sheet(Sheet::NewSessionHost, String::new(), window, cx)
-            }
+            HostCommand::ChooseSessionHost => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::NewSession)),
+                String::new(),
+                window,
+                cx,
+            ),
             HostCommand::NewSession { target, layout } => {
                 self.new_host_session(target, layout, window, cx)
             }
-            HostCommand::Split { host: None, .. } => {
-                self.open_sheet(Sheet::SplitHost, String::new(), window, cx)
-            }
+            HostCommand::Split { host: None, .. } => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::Split)),
+                String::new(),
+                window,
+                cx,
+            ),
             HostCommand::Split {
                 host: Some(host),
                 direction,
@@ -184,11 +217,7 @@ impl WorkspaceUi {
         let new_window = mode == OpenMode::NewWindow;
         match target {
             None => {
-                let sheet = match mode {
-                    OpenMode::Connect => Sheet::ConnectHost,
-                    OpenMode::NewWindow => Sheet::HostsNewWindow,
-                    OpenMode::Switch => Sheet::Hosts,
-                };
+                let sheet = Sheet::Host(HostDialog::list(HostList::Open(mode)));
                 self.open_sheet(sheet, String::new(), window, cx);
             }
             Some(HostTarget::Local) => {
