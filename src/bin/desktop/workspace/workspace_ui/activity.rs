@@ -1,11 +1,23 @@
 //! All-session activity from Rex program-status records and terminal notification events.
 use super::chrome::{ACTION_INSET, ACTION_WIDTH};
-use super::{picker::Choice, *};
+use super::{Chrome, HostConnection, HostId, Sheet, WorkspaceUi, blend, hint, label};
+use crate::config::preferences::{Change, Preferences};
 use crate::platform::notifications;
-use gpui::{AnyWindowHandle, App, Global, WindowHandle};
-use rex_api::workspace::ProgramStatus;
+use gpui::{
+    AnyWindowHandle, App, BorrowAppContext, Context, FontWeight, Global, InteractiveElement,
+    IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, WindowHandle,
+    canvas, div, prelude::FluentBuilder, px, rgb,
+};
+use rex_api::workspace::{ProgramStatus, WorkspaceAction, WorkspaceState, WorkspaceWindow};
 use rex_config::options::activity as opt;
-use std::{cmp::Reverse, process::Stdio};
+use serde_json::Value;
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    process::Stdio,
+    time::Duration,
+};
 use time::OffsetDateTime;
 
 mod attention;
@@ -1059,67 +1071,6 @@ impl WorkspaceUi {
                 .is_some_and(|v| v.session_id == target.session)
         {
             self.open_activity_target(target, window, cx);
-        }
-    }
-
-    pub(super) fn activity_tab_rows(&self, cx: &App) -> Vec<Choice> {
-        let mut result = Vec::new();
-        let Some(state) = &self.connection.session.state else {
-            return result;
-        };
-        let prefer_generated = cx
-            .global::<Preferences>()
-            .flag(rex_config::options::terminal::PREFER_GENERATED);
-        for (i, session) in state.sessions.iter().enumerate() {
-            let Some(view) = state.session_view(&session.session_id) else {
-                continue;
-            };
-            let session_name = label(&session.label, &format!("Session {}", i + 1));
-            for (j, tab) in view.windows.iter().enumerate() {
-                let title = label(
-                    &self
-                        .connection
-                        .tab_display_title(state, tab, prefer_generated),
-                    &format!("Tab {}", j + 1),
-                );
-                let mut details = vec![session_name.clone()];
-                for block in tab.layers.iter().flat_map(|layer| &layer.blocks) {
-                    let pane = state.pane_title(block);
-                    if !pane.is_empty() && pane != title && !details.contains(&pane) {
-                        details.push(pane);
-                    }
-                }
-                let detail = details.join(" · ");
-                result.push(Choice {
-                    title: format!("{title} · {detail}"),
-                    action: String::new(),
-                    args: json!({
-                        "session": session.session_id,
-                        "tab": tab.window_id,
-                        "display": {"title":title, "detail":detail},
-                    }),
-                });
-            }
-        }
-        result
-    }
-
-    pub(super) fn pick_activity_tab(
-        &mut self,
-        args: &Value,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let (Some(session), Some(tab)) = (args["session"].as_str(), args["tab"].as_str()) {
-            self.open_activity_target(
-                Target {
-                    session: session.into(),
-                    tab: tab.into(),
-                    block: String::new(),
-                },
-                window,
-                cx,
-            );
         }
     }
 

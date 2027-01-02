@@ -445,6 +445,18 @@ enum ShortcutLabel<'a> {
 pub(crate) struct CommandShortcuts<'a>(HashMap<(&'a str, &'a Value), ShortcutLabel<'a>>);
 
 impl CommandShortcuts<'_> {
+    pub(crate) fn session_labels(&self) -> HashMap<&str, String> {
+        self.0
+            .keys()
+            .filter_map(|&(action, args)| {
+                if action != Builtin::SessionSelect.id() || args.as_object()?.len() != 1 {
+                    return None;
+                }
+                Some((args["session_id"].as_str()?, self.label(action, args)?))
+            })
+            .collect()
+    }
+
     pub(crate) fn label(&self, action: &str, args: &Value) -> Option<String> {
         Some(match self.0.get(&(action, shortcut_args(args)))? {
             ShortcutLabel::Block(key) => KeyChord::block_label(key),
@@ -999,9 +1011,14 @@ mod tests {
             {"keys":["ctrl+b","[KeyC]"],"action":"session.switch","args":{}},
             {"keys":["super+[Digit3]"],"action":"client.tab.goto","args":{"index":3}},
             {"keys":["cmd+,"],"action":"client.settings"},
+            {"keys":["ctrl+1"],"action":"session.select","args":{"session_id":"one"}},
+            {"keys":["ctrl+2"],"action":"session.select","args":{"session_id":"two","extra":true}},
             {"keys":["f"],"action":"pane.copy_mode.find","mode":"copy_mode"}
         ]})));
         let shortcuts = map.command_shortcuts();
+        let sessions = shortcuts.session_labels();
+        assert_eq!(sessions.get("one").map(String::as_str), Some("Ctrl+1"));
+        assert!(!sessions.contains_key("two"));
         for (action, args, expected) in [
             ("client.tab.new", Value::Null, Some("Ctrl+F10")),
             ("session.switch", Value::Null, Some("Ctrl+B, C")),

@@ -1,9 +1,17 @@
-use super::*;
+use super::navigation::{Heading, Row, Section, Selection};
+use super::{Chrome, Preferences, ProjectList, Sheet, ToolbarLayout, WorkspaceUi, label};
 use crate::workspace::workspace_ui::activity_hosts::SidebarHostAction;
+use gpui::{
+    Bounds, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
+};
 use gpui::{Corner, Div, anchored, point};
+use rex_commands::Builtin;
+use serde_json::Value;
+use std::rc::Rc;
 
-#[derive(Clone, Copy)]
-pub(super) struct Anchor {
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::workspace::workspace_ui) struct Anchor {
     corner: Corner,
     position: Point<Pixels>,
     viewport: gpui::Size<Pixels>,
@@ -54,169 +62,151 @@ impl WorkspaceUi {
                 point(bounds.origin.x, bounds.bottom() + offset),
             ),
         };
+        let anchor = Anchor {
+            corner,
+            position,
+            viewport,
+        };
         self.open_sheet(
-            Sheet::SessionMenu(Default::default()),
+            Sheet::SessionMenu {
+                projects: ProjectList::default(),
+                anchor,
+            },
             String::new(),
             window,
             cx,
         );
-        let selected = self
-            .choices(cx)
-            .iter()
-            .position(|choice| choice.args["current"] == true);
-        if let Some(picker) = &mut self.picker
-            && matches!(picker.kind, Sheet::SessionMenu(_))
+        if let Some(picker) = &self.picker
+            && matches!(picker.kind, Sheet::SessionMenu { .. })
+            && let Some(index) = self
+                .navigation_rows(picker, cx)
+                .iter()
+                .position(|row| row.current)
+            && let Some(picker) = &mut self.picker
         {
-            picker.session_menu_anchor = Some(Anchor {
-                corner,
-                position,
-                viewport,
-            });
-            if let Some(index) = selected {
-                picker.chosen = index;
-                picker.scroll.scroll_to_item(index);
-            }
+            picker.chosen = index;
+            picker.scroll.scroll_to_item(index);
         }
     }
 
-    pub(super) fn session_menu_rows(&self) -> Vec<Choice> {
-        let mut hosts: Vec<_> = self.host_connections().collect();
+    pub(super) fn session_rows(&self, menu: bool, rows: &mut Vec<Row>) {
+        let mut hosts = if menu {
+            self.host_connections().collect::<Vec<_>>()
+        } else {
+            vec![&self.connection]
+        };
         hosts.sort_unstable_by_key(|host| host.identity.id.0);
-        let mut rows = Vec::new();
         for host in hosts {
-            let name = if host.identity.is_local() {
-                "This computer"
-            } else {
-                host.identity.name.as_str()
-            };
-            let can_create = self.can_use_sidebar_host_action(host, SidebarHostAction::NewSession);
-            let header = json!({"id":host.identity.id.0,"name":name,"local":host.identity.is_local(),"can_create":can_create});
+            let heading = menu.then(|| {
+                Rc::new(Heading {
+                    id: host.identity.id,
+                    name: if host.identity.is_local() {
+                        "This computer".into()
+                    } else {
+                        host.identity.name.clone()
+                    },
+                    local: host.identity.is_local(),
+                    can_create: self
+                        .can_use_sidebar_host_action(host, SidebarHostAction::NewSession),
+                })
+            });
             let sessions = host
                 .session
                 .state
                 .as_ref()
                 .map_or(&[][..], |state| state.sessions.as_slice());
             for (i, session) in sessions.iter().enumerate() {
-                let active = self.connection.identity.id == host.identity.id
+                let title = label(&session.label, &format!("Session {}", i + 1));
+                let mut row = Row::new(
+                    Section::Sessions,
+                    title,
+                    Selection::Session {
+                        host: menu.then_some(host.identity.id),
+                        id: session.session_id.clone(),
+                    },
+                );
+                row.current = self.connection.identity.id == host.identity.id
                     && host
                         .session
                         .state
                         .as_ref()
                         .and_then(|state| state.view.as_ref())
                         .is_some_and(|view| view.session_id == session.session_id);
-                let title = label(&session.label, &format!("Session {}", i + 1));
-                rows.push(Choice {
-                    title: format!("{title} · {name}"),
-                    action: "session.select".into(),
-                    args: json!({"session_id":session.session_id,"menu_host":header,"current":active,"display":{"title":title}}),
-                });
+                row.heading = heading.clone();
+                rows.push(row);
             }
-            if sessions.is_empty() && can_create {
-                let title = "New Session";
-                rows.push(Choice {
-                    title: format!("{title} · {name}"),
-                    action: "session.new".into(),
-                    args: json!({"menu_host":header,"display":{"title":title}}),
-                });
+            if sessions.is_empty() && heading.as_ref().is_some_and(|host| host.can_create) {
+                let mut row = Row::new(
+                    Section::Sessions,
+                    Builtin::SessionNew.title().into(),
+                    Selection::NewOnHost(host.identity.id),
+                );
+                row.heading = heading;
+                rows.push(row);
             }
         }
-        for (title, action) in [
-            ("New Session", "session.new"),
-            ("Switch Host…", "client.host.switch"),
-            ("Add Remote Host…", "client.host.add"),
-        ] {
-            if self.can(action, &Value::Null) {
-                rows.push(Choice {
-                    title: title.into(),
-                    action: action.into(),
-                    args: Value::Null,
-                });
-            }
-        }
-        rows
-    }
-
-    pub(super) fn choose_session_menu_row(
-        &mut self,
-        row: &Choice,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(id) = row.args["menu_host"]["id"].as_u64().map(HostId) else {
-            return;
-        };
-        if row.action == "session.new" {
-            if row.args["menu_host"]["can_create"] == true {
-                self.close_sheet(window, cx);
-                self.use_sidebar_host_action(id, SidebarHostAction::NewSession, window, cx);
-            }
-        } else if let Some(session) = row.args["session_id"].as_str() {
-            self.close_sheet(window, cx);
-            self.select_attached_host(id, window, cx);
-            if self.connection.identity.id == id {
-                self.send(WorkspaceAction::SelectSession(session.into()), cx);
+        for builtin in [Builtin::SessionNew, Builtin::HostSwitch, Builtin::HostAdd] {
+            if (!menu && builtin != Builtin::SessionNew) || self.can(builtin.id(), &Value::Null) {
+                let title = if builtin == Builtin::HostSwitch {
+                    "Switch Host…"
+                } else {
+                    builtin.title()
+                };
+                rows.push(Row::new(
+                    Section::Commands,
+                    title.into(),
+                    Selection::Builtin(builtin),
+                ));
             }
         }
     }
 
     pub(super) fn session_menu_heading(
         &self,
-        host: &Value,
+        host: &Heading,
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> Div {
         use crate::workspace::workspace_ui::chrome::line_icon;
 
-        let icon = crate::workspace::workspace_ui::activity_hosts::host_icon(host["local"] == true);
+        let icon = crate::workspace::workspace_ui::activity_hosts::host_icon(host.local);
         div()
             .flex()
             .items_center()
             .gap(px(8.))
             .flex_1()
             .child(icon)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(host["name"].as_str().unwrap_or_default().to_owned()),
-            )
-            .when_some(
-                host["id"]
-                    .as_u64()
-                    .map(HostId)
-                    .filter(|_| host["can_create"] == true),
-                |row, id| {
-                    row.child(
-                        div()
-                            .id(("session-menu-new", id.0))
-                            .h(px(22.))
-                            .w(px(25.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .hover(move |button| button.bg(rgb(c.hover)).text_color(rgb(c.text)))
-                            .tooltip(|window, cx| {
-                                crate::workspace::workspace_ui::hint(
-                                    "New Session on this host",
-                                    window,
-                                    cx,
-                                )
-                            })
-                            .child(line_icon(&[&[(3, 8), (13, 8)], &[(8, 3), (8, 13)]]))
-                            .on_click(cx.listener(move |ui, _, window, cx| {
-                                ui.close_sheet(window, cx);
-                                ui.use_sidebar_host_action(
-                                    id,
-                                    SidebarHostAction::NewSession,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                },
-            )
+            .child(div().flex_1().min_w_0().truncate().child(host.name.clone()))
+            .when_some(host.can_create.then_some(host.id), |row, id| {
+                row.child(
+                    div()
+                        .id(("session-menu-new", id.0))
+                        .h(px(22.))
+                        .w(px(25.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(move |button| button.bg(rgb(c.hover)).text_color(rgb(c.text)))
+                        .tooltip(|window, cx| {
+                            crate::workspace::workspace_ui::hint(
+                                "New Session on this host",
+                                window,
+                                cx,
+                            )
+                        })
+                        .child(line_icon(&[&[(3, 8), (13, 8)], &[(8, 3), (8, 13)]]))
+                        .on_click(cx.listener(move |ui, _, window, cx| {
+                            ui.close_sheet(window, cx);
+                            ui.use_sidebar_host_action(
+                                id,
+                                SidebarHostAction::NewSession,
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+            })
     }
 }
