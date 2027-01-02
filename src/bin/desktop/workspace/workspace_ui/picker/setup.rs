@@ -42,7 +42,12 @@ impl WorkspaceUi {
         prefs.flag(DEVELOPER) && prefs.flag(QUICK_SWITCHER)
     }
     pub(crate) fn open_navigator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_sheet(Sheet::Navigate, String::new(), window, cx);
+        self.open_sheet(
+            Sheet::Navigate(Default::default()),
+            String::new(),
+            window,
+            cx,
+        );
     }
     pub(super) fn navigation_rows(&self, picker: &Picker, cx: &gpui::App) -> Vec<Choice> {
         let unified = Self::new_quick_switcher(cx);
@@ -50,7 +55,7 @@ impl WorkspaceUi {
         let mut rows = Vec::new();
         self.connection
             .append_navigation_rows(&mut rows, picker, unified, now, None);
-        if picker.kind == Sheet::Navigate && !self.connection.identity.read_only {
+        if matches!(picker.kind, Sheet::Navigate(_)) && !self.connection.identity.read_only {
             for host in &self.hosts {
                 if !host.identity.read_only && host.session.commands.is_some() {
                     host.append_navigation_rows(
@@ -201,7 +206,7 @@ impl HostConnection {
             return;
         };
         let browsing_sessions = !unified
-            && picker.kind == Sheet::Navigate
+            && matches!(picker.kind, Sheet::Navigate(_))
             && matches!(
                 picker.navigation_filter,
                 palette::NavigationFilter::All | palette::NavigationFilter::Sessions

@@ -553,7 +553,7 @@ impl WorkspaceUi {
                 );
             }
             LayoutCommand::PaneGoTo => {
-                return self.open_sheet(Sheet::Navigate, String::new(), window, cx);
+                return self.open_navigator(window, cx);
             }
             LayoutCommand::TabMoveToNewWindow => return self.detach_tab(window, cx),
             LayoutCommand::SessionUndoClose => WorkspaceAction::UndoClose,

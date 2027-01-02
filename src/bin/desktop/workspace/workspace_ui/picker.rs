@@ -13,7 +13,9 @@ mod interface_setting;
 mod listening_ports;
 mod palette;
 mod ports;
+mod project_actions;
 mod projects;
+use projects::{ProjectDialog, ProjectList};
 mod session_menu;
 mod targets;
 pub(super) use ports::PortDialog;
@@ -29,14 +31,13 @@ pub(super) enum Sheet {
     DownloadProgress,
     ActivityFilter,
     ActivityStatus(&'static str),
-    Sessions,
+    Sessions(ProjectList),
     Targets,
-    SessionMenu,
-    Projects,
-    ProjectPath(HostId, crate::workspace::projects::Setting),
+    SessionMenu(ProjectList),
+    Projects(ProjectDialog),
     SessionLayouts,
     Scratchpads,
-    Navigate,
+    Navigate(ProjectList),
     NavigateSession,
     NavigationHistory(bool),
     Shortcuts(ShortcutDialog),
@@ -64,7 +65,7 @@ impl Sheet {
     pub(super) fn list_mode(&self) -> Option<&'static str> {
         match self {
             Sheet::Commands => Some("palette"),
-            Sheet::Sessions | Sheet::Navigate | Sheet::SessionMenu => Some("switcher"),
+            Sheet::Sessions(_) | Sheet::Navigate(_) | Sheet::SessionMenu(_) => Some("switcher"),
             Sheet::ActivityFilter => Some("activity"),
             _ => None,
         }
@@ -81,7 +82,6 @@ pub(super) struct Picker {
     target_rows: Vec<Choice>,
     target_request: Option<gpui::Task<()>>,
     detached: Option<Vec<Choice>>,
-    projects: projects::ProjectPicker,
     block_flavor: Option<String>,
     pub(super) confirmation: Option<super::layout_actions::CloseConfirmation>,
     pub(super) kind: Sheet,
@@ -218,8 +218,7 @@ impl WorkspaceUi {
                 rows
             }
             Sheet::ActivityFilter => self.activity_tab_rows(cx),
-            Sheet::Navigate | Sheet::NavigateSession => self.navigation_rows(picker, cx),
-            Sheet::Projects => self.project_settings_rows(picker),
+            Sheet::Navigate(_) | Sheet::NavigateSession => self.navigation_rows(picker, cx),
             Sheet::NavigationHistory(forward) => self.history_rows(forward, cx),
             Sheet::TransferTab => {
                 let (Some(state), Some(session), Some(tab)) = (
@@ -245,9 +244,9 @@ impl WorkspaceUi {
                     args: json!({"layout":template.id}),
                 })
                 .collect(),
-            Sheet::SessionMenu => self.session_menu_rows(),
+            Sheet::SessionMenu(_) => self.session_menu_rows(),
             Sheet::Targets => return picker.target_rows.clone(),
-            Sheet::Sessions => {
+            Sheet::Sessions(_) => {
                 let mut rows: Vec<_> = self
                     .connection
                     .session
@@ -355,12 +354,6 @@ impl WorkspaceUi {
                 .collect(),
             _ => vec![],
         };
-        if matches!(
-            picker.kind,
-            Sheet::Sessions | Sheet::SessionMenu | Sheet::Navigate
-        ) {
-            self.append_projects(picker, &mut items);
-        }
         if picker.kind == Sheet::Commands && self.custom_action_available() {
             items.extend(
                 cx.global::<crate::config::custom_actions::Catalog>()
@@ -416,11 +409,10 @@ impl WorkspaceUi {
         if matches!(
             picker.kind,
             Sheet::Commands
-                | Sheet::Sessions
-                | Sheet::SessionMenu
-                | Sheet::Navigate
+                | Sheet::Sessions(_)
+                | Sheet::SessionMenu(_)
+                | Sheet::Navigate(_)
                 | Sheet::NavigateSession
-                | Sheet::Projects
                 | Sheet::ActivityFilter
         ) {
             let terms: Vec<_> = query.split_whitespace().collect();
@@ -462,10 +454,9 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kind = if kind == Sheet::Sessions && Self::new_quick_switcher(cx) {
-            Sheet::Navigate
-        } else {
-            kind
+        let kind = match kind {
+            Sheet::Sessions(list) if Self::new_quick_switcher(cx) => Sheet::Navigate(list),
+            kind => kind,
         };
         if self.prompt.is_some() && kind != Sheet::Prompt {
             if let (Some(request), Some(commands)) = (
@@ -515,7 +506,7 @@ impl WorkspaceUi {
         let picker = self.picker.insert(Picker {
             id: uuid::Uuid::new_v4(),
             origin: window.window_handle().window_id(),
-            _navigation_clock: matches!(kind, Sheet::Navigate | Sheet::NavigateSession).then(
+            _navigation_clock: matches!(kind, Sheet::Navigate(_) | Sheet::NavigateSession).then(
                 || {
                     cx.spawn(async move |view, cx| {
                         loop {
@@ -533,7 +524,6 @@ impl WorkspaceUi {
             target_rows: Vec::new(),
             target_request: None,
             detached: None,
-            projects: Default::default(),
             block_flavor: None,
             confirmation: None,
             target_id,
@@ -555,11 +545,7 @@ impl WorkspaceUi {
             pending_key: None,
             kind,
         });
-        if matches!(
-            picker.kind,
-            Sheet::Sessions | Sheet::SessionMenu | Sheet::Navigate | Sheet::Projects
-        ) && !self.connection.identity.read_only
-        {
+        if picker.kind.projects().is_some() && !self.connection.identity.read_only {
             self.load_projects(window, cx);
         } else if picker.kind == Sheet::Commands {
             self.sync_block_actions(cx);
@@ -715,8 +701,21 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            Sheet::ProjectPath(host, setting) => {
-                self.edit_project(host, setting, picker.query.clone(), true, window, cx);
+            Sheet::Projects(ref dialog) => {
+                let action = dialog.submit(self.project_sources(), &picker.query, picker.chosen);
+                if let Some(action) = action {
+                    self.choose_project_setting(action, window, cx);
+                }
+                return;
+            }
+            Sheet::Sessions(_) | Sheet::SessionMenu(_) | Sheet::Navigate(_) => {
+                let rows = self.palette_rows(picker, self.choices(cx));
+                let index = picker.chosen.min(rows.len().saturating_sub(1));
+                match rows.into_iter().nth(index) {
+                    Some(palette::Row::Choice(row)) => self.choose_row(row, window, cx),
+                    Some(palette::Row::Project(row)) => self.choose_project_row(row, window, cx),
+                    None => (),
+                }
                 return;
             }
             Sheet::BlockOptions => {
@@ -958,18 +957,10 @@ impl WorkspaceUi {
             self.lookup_target(Some(row.action), window, cx);
             return;
         }
-        if kind == Some(&Sheet::SessionMenu) && row.args["menu_host"].is_object() {
+        if matches!(kind, Some(Sheet::SessionMenu(_))) && row.args["menu_host"].is_object() {
             self.choose_session_menu_row(&row, window, cx);
             return;
         }
-        if matches!(
-            kind,
-            Some(Sheet::Sessions | Sheet::SessionMenu | Sheet::Navigate | Sheet::Projects)
-        ) && self.choose_project_row(&row, window, cx)
-        {
-            return;
-        }
-        let kind = self.picker.as_ref().map(|p| &p.kind);
         if kind == Some(&Sheet::Scratchpads) {
             self.close_sheet(window, cx);
             self.scratchpad_action(&row.args, window, cx);
@@ -1009,7 +1000,7 @@ impl WorkspaceUi {
             }
             return;
         }
-        if matches!(kind, Some(Sheet::Navigate | Sheet::NavigateSession)) {
+        if matches!(kind, Some(Sheet::Navigate(_) | Sheet::NavigateSession)) {
             self.choose_setup_row(&row, window, cx);
             return;
         }
@@ -1244,6 +1235,14 @@ impl WorkspaceUi {
                 query,
                 ..
             }) => dialog.rows(query, self.host_connections(), cx).len(),
+            Some(Picker {
+                kind: Sheet::Projects(dialog),
+                query,
+                ..
+            }) => dialog.rows(self.project_sources(), query).len(),
+            Some(picker) if picker.kind.projects().is_some() => {
+                self.palette_rows(picker, self.choices(cx)).len()
+            }
             _ => self.choices(cx).len(),
         };
         let Some(picker) = self.picker.as_mut().filter(|_| rows != 0) else {
@@ -1405,7 +1404,7 @@ impl WorkspaceUi {
         match key {
             "escape" => self.close_sheet(window, cx),
             "tab"
-                if picker.kind == Sheet::Navigate
+                if matches!(picker.kind, Sheet::Navigate(_))
                     && !mods.alt
                     && !mods.control
                     && !mods.platform =>
@@ -1601,8 +1600,7 @@ impl WorkspaceUi {
             Sheet::Themes(_) => "Change Theme…",
             Sheet::InterfaceSetting(setting) => setting.title(),
             Sheet::Targets => "Session, tab or pane · Label, position or ID",
-            Sheet::Projects => "Manage Projects",
-            Sheet::ProjectPath(_, setting) => setting.prompt(),
+            Sheet::Projects(ref dialog) => dialog.hint(),
             Sheet::SessionLayouts => "New Session with Layout…",
             Sheet::Scratchpads => "Find a scratchpad or type a new name…",
             Sheet::NavigationHistory(false) => "Navigate Back",
@@ -1626,9 +1624,9 @@ impl WorkspaceUi {
             Sheet::Prompt
             | Sheet::ConfirmClose
             | Sheet::Commands
-            | Sheet::Sessions
-            | Sheet::SessionMenu
-            | Sheet::Navigate
+            | Sheet::Sessions(_)
+            | Sheet::SessionMenu(_)
+            | Sheet::Navigate(_)
             | Sheet::NavigateSession
             | Sheet::ActivityFilter => unreachable!(),
         };
@@ -1689,24 +1687,15 @@ impl WorkspaceUi {
         } else if let Some(error) = &picker.key_error {
             menu = menu.child(div().px_2().py_1().child(error.clone()));
         }
-        if let Some(notice) = self.projects_notice(picker) {
-            menu = menu.child(div().px_3().py_2().text_color(rgb(c.muted)).child(notice));
-        }
-        if Self::projects_busy(picker) {
-            menu = menu.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_color(rgb(c.muted))
-                    .child("Updating projects…"),
-            );
+        if let Sheet::Projects(dialog) = &picker.kind {
+            menu = menu.child(self.project_content(dialog, picker, c, cx));
         }
         let button = match &picker.kind {
             Sheet::Host(dialog) => dialog.button(),
             Sheet::Ports(_) => Some("Forward"),
             Sheet::DownloadProgress => Some("Cancel"),
             Sheet::CopyCharacter | Sheet::CopySearch => Some("Find"),
-            Sheet::ProjectPath(..) => Some("Save"),
+            Sheet::Projects(dialog) => (!dialog.is_list()).then_some("Save"),
             Sheet::InterfaceSetting(_) => Some("Set"),
             Sheet::SendKey => Some("Send"),
             _ => Some("Rename"),
@@ -1721,7 +1710,6 @@ impl WorkspaceUi {
         } else if matches!(
             picker.kind,
             Sheet::Browser
-                | Sheet::Projects
                 | Sheet::SessionLayouts
                 | Sheet::Targets
                 | Sheet::Scratchpads
@@ -1761,10 +1749,7 @@ impl WorkspaceUi {
                         .child(
                             if matches!(
                                 picker.kind,
-                                Sheet::Projects
-                                    | Sheet::NavigationHistory(_)
-                                    | Sheet::Targets
-                                    | Sheet::ReattachPane
+                                Sheet::NavigationHistory(_) | Sheet::Targets | Sheet::ReattachPane
                             ) {
                                 div()
                                     .flex_1()

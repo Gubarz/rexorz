@@ -740,7 +740,7 @@ impl WorkspaceUi {
             | "client.tab.rename"
             | "pane.rename" => {
                 let (sheet, text) = match action {
-                    "session.switch" => (Sheet::Sessions, String::new()),
+                    "session.switch" => (Sheet::Sessions(Default::default()), String::new()),
                     "rexorz.target.goto" => (Sheet::Targets, String::new()),
                     "session.rename" => (
                         Sheet::RenameSession,
