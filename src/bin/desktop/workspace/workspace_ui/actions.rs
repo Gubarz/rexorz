@@ -2,6 +2,7 @@
 use super::*;
 use crate::workspace::hosts::open_ssh_workspace;
 use anyhow::{Context as _, Result};
+use rex_api::workspace::keymap::ActionDecl;
 
 pub(super) fn browser_split(block_id: String, address: &str) -> anyhow::Result<WorkspaceAction> {
     let address = address.trim();
@@ -26,21 +27,21 @@ pub(super) fn browser_split(block_id: String, address: &str) -> anyhow::Result<W
     ))
 }
 
-fn applies_to_creator(action: &Value, creator: Option<&str>) -> bool {
-    match action["kind"].as_str() {
+fn applies_to_creator(action: &ActionDecl, creator: Option<&str>) -> bool {
+    match action.kind.as_deref() {
         Some("lua") => true,
         // client.action resolves the creator at the final dot, even for a
         // registered raw method whose local name contains another dot.
-        Some("block" | "method") => action["name"]
-            .as_str()
-            .and_then(|name| name.rsplit_once('.'))
+        Some("block" | "method") => action
+            .name
+            .rsplit_once('.')
             .is_some_and(|(owner, _)| Some(owner) == creator),
         _ => false,
     }
 }
 
-pub(super) fn palette_action(action: &Value, creator: Option<&str>) -> bool {
-    action["no_palette"] != true && applies_to_creator(action, creator)
+pub(super) fn palette_action(action: &ActionDecl, creator: Option<&str>) -> bool {
+    !action.no_palette && applies_to_creator(action, creator)
 }
 
 impl WorkspaceUi {
@@ -53,14 +54,20 @@ impl WorkspaceUi {
             .map(|block| block.creator_name.as_str())
     }
 
-    pub(super) fn extra_actions(&self) -> impl Iterator<Item = &Value> {
+    pub(super) fn extra_actions(&self) -> impl Iterator<Item = &ActionDecl> {
         self.connection
             .session
             .state
-            .iter()
-            .filter_map(|s| s.keymap["actions"].as_array())
-            .flatten()
-            .filter(|a| matches!(a["kind"].as_str(), Some("lua" | "block" | "method")))
+            .as_ref()
+            .and_then(|state| state.keymap.as_ref())
+            .into_iter()
+            .flat_map(|keymap| &keymap.actions)
+            .filter(|a| matches!(a.kind.as_deref(), Some("lua" | "block" | "method")))
+    }
+
+    fn client_config_path(&self) -> Option<&str> {
+        let keymap = self.connection.session.state.as_ref()?.keymap.as_ref()?;
+        keymap.config.as_ref()?.path.as_deref()
     }
 
     pub(super) fn can(&self, action: &str, args: &Value) -> bool {
@@ -175,13 +182,7 @@ impl WorkspaceUi {
                         .is_some_and(|state| state.block_flavors.contains(super::browser::FLAVOR))
             }
             "client.shortcuts.copy_as_lua" => true,
-            "client.config.copy_path" => self
-                .connection
-                .session
-                .state
-                .as_ref()
-                .and_then(|s| s.keymap["config"]["path"].as_str())
-                .is_some(),
+            "client.config.copy_path" => self.client_config_path().is_some(),
             "client.config.reload" => editable,
             "client.diagnostics" | "client.version.copy" | "client.debug.copy" => true,
             "client.notice.dismiss" => self.connection.session.notice.is_some(),
@@ -241,7 +242,7 @@ impl WorkspaceUi {
                 editable
                     && self
                         .extra_actions()
-                        .any(|a| a["name"] == action && applies_to_creator(a, creator))
+                        .any(|a| a.name == action && applies_to_creator(a, creator))
             }
         }
     }
@@ -560,13 +561,7 @@ impl WorkspaceUi {
                 return;
             }
             "client.config.copy_path" => {
-                if let Some(path) = self
-                    .connection
-                    .session
-                    .state
-                    .as_ref()
-                    .and_then(|s| s.keymap["config"]["path"].as_str())
-                {
+                if let Some(path) = self.client_config_path() {
                     cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
                 }
                 return;
@@ -1160,45 +1155,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn palette_respects_block_scope_and_leaves_key_only_actions_bindable() {
+    fn palette_respects_block_scope_and_leaves_key_only_actions_bindable() -> serde_json::Result<()>
+    {
         let browser = Some("com.superlogical.fs");
-        let movement =
-            json!({"kind":"block","name":"com.superlogical.fs.select_next","no_palette":true});
+        let [movement, filter, clear, ask]: [ActionDecl; 4] = serde_json::from_value(json!([
+            {"kind":"block","name":"com.superlogical.fs.select_next","no_palette":true},
+            {"kind":"block","name":"com.superlogical.fs.filter","args":{"required":["text"]}},
+            {"kind":"block","name":"com.superlogical.terminal.clear"},
+            {"kind":"lua","name":"ask"}
+        ]))?;
         assert!(applies_to_creator(&movement, browser));
         assert!(!palette_action(&movement, browser));
-        let filter = json!({"kind":"block","name":"com.superlogical.fs.filter","args":{"required":["text"]}});
         assert!(palette_action(&filter, browser));
         assert!(!palette_action(&filter, None));
-        assert!(!palette_action(
-            &json!({"kind":"block","name":"com.superlogical.terminal.clear"}),
-            browser
-        ));
-        assert!(palette_action(&json!({"kind":"lua","name":"ask"}), None));
+        assert!(!palette_action(&clear, browser));
+        assert!(palette_action(&ask, None));
+        Ok(())
     }
 
     #[test]
-    fn fixed_actions_and_raw_method_bindings_require_their_own_creator() {
+    fn fixed_actions_and_raw_method_bindings_require_their_own_creator() -> serde_json::Result<()> {
         let creator = "org.example.proof";
-        let declared = json!({"name":"org.example.proof.reset","kind":"block","title":"Reset"});
-        let raw = json!({"name":"org.example.proof.update","kind":"block","args":{
-            "type":"object","properties":{"text":{"type":"string"}},"required":["text"]
-        }});
-        let method = json!({"name":"org.example.proof.read","kind":"method"});
+        let [declared, raw, method, lua, nested]: [ActionDecl; 5] =
+            serde_json::from_value(json!([
+                {"name":"org.example.proof.reset","kind":"block","title":"Reset"},
+                {"name":"org.example.proof.update","kind":"block","args":{
+                    "type":"object","properties":{"text":{"type":"string"}},"required":["text"]
+                }},
+                {"name":"org.example.proof.read","kind":"method"},
+                {"name":"project_info","title":"Project Info","kind":"lua"},
+                {"name":"org.example.proof.nested.read","kind":"block"}
+            ]))?;
         for action in [&declared, &raw, &method] {
             assert!(applies_to_creator(action, Some(creator)));
             for other in [None, Some("org.example"), Some("org.example.proof.note")] {
                 assert!(!applies_to_creator(action, other));
             }
         }
-        let lua = json!({"name":"project_info","title":"Project Info","kind":"lua"});
         assert!(applies_to_creator(&lua, None));
         assert!(applies_to_creator(&lua, Some(creator)));
 
-        let nested = json!({"name":"org.example.proof.nested.read","kind":"block"});
         assert!(!applies_to_creator(&nested, Some(creator)));
         assert!(applies_to_creator(
             &nested,
             Some("org.example.proof.nested")
         ));
+        Ok(())
     }
 }

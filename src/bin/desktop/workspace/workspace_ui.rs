@@ -655,7 +655,11 @@ impl WorkspaceUi {
             .or_else(|| blocks.first().map(|(b, _)| b.block_id.as_str()))
     }
 
-    fn update_keymap(&mut self, keymap: &Value, cx: &mut Context<Self>) {
+    fn update_keymap(
+        &mut self,
+        keymap: &Option<std::sync::Arc<rex_api::workspace::keymap::ClientKeymap>>,
+        cx: &mut Context<Self>,
+    ) {
         if self.connection.session.keys.update(keymap)
             && let Some(snapshot) = self.connection.session.keys.snapshot()
         {

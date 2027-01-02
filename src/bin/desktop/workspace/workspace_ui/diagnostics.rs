@@ -542,7 +542,12 @@ mod tests {
     #[test]
     fn report_uses_selected_server_and_limits_shared_data() {
         let mut state = WorkspaceState::default();
-        state.keymap = json!({"bindings":["private keyboard configuration"]});
+        let keymap: rex_api::workspace::keymap::ClientKeymap = serde_json::from_value(json!({
+            "bindings": [{"action": "private.keyboard.configuration", "keys": ["ctrl+g"]}]
+        }))
+        .unwrap();
+        assert_eq!(keymap.bindings.len(), 1);
+        state.keymap = Some(keymap.into());
         state.server.build = Some(
             serde_json::from_value::<ServerBuild>(json!({
                 "rex_version":"remote-test-version", "platform":"linux_arm64", "commit":"acbd123",

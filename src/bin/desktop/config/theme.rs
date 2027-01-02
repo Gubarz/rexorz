@@ -33,7 +33,7 @@ pub(crate) struct Theme {
     pub interface: Option<appearance::Interface>,
 }
 
-pub(crate) const SET_COLOR: &str = "client.theme.set_color";
+pub(crate) const SET_COLOR: &str = rex_commands::Builtin::ThemeSetColor.id();
 
 #[derive(Deserialize)]
 pub(crate) struct ColorEdit {

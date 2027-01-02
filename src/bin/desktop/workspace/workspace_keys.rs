@@ -5,307 +5,48 @@ use crate::{
     terminal::terminal_pane::input::{event_key_code, nonprinting_key, us_base},
 };
 use gpui::{KeyDownEvent, Keystroke, Modifiers};
-use serde::Deserialize;
+use rex_api::workspace::{
+    chord::KeyChord,
+    keymap::{
+        ActionDecl, ClientKeymap, KeyBinding, KeyMode, KeymapLayer, KeymapRequest, shortcut_args,
+    },
+};
+use rex_commands::Builtin;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
-mod commands;
-mod presets;
-type ActionEntry = (&'static str, &'static str, &'static [&'static str]);
 
-fn catalog() -> impl Iterator<Item = ActionEntry> {
-    ACTIONS
-        .iter()
-        .chain(commands::COMMANDS)
-        .copied()
-        .chain(crate::settings::options::all().map(|s| (s.id, s.title, &[][..])))
-        .chain(
-            crate::config::preferences::controls::all().map(|s| (s.spec.id, s.spec.title, &[][..])),
-        )
+mod presets;
+
+fn additional_actions() -> impl Iterator<Item = (&'static str, &'static str)> {
+    crate::settings::options::all()
+        .map(|s| (s.id, s.title))
+        .chain(crate::config::preferences::controls::all().map(|s| (s.spec.id, s.spec.title)))
         .chain(
             crate::workspace::workspace_ui::settings_actions::ACTIONS
                 .iter()
-                .copied()
-                .chain(crate::workspace::workspace_ui::config_actions::catalog())
-                .chain(
-                    crate::config::agent_skills::ACTIONS
-                        .iter()
-                        .map(|(id, title, _)| (*id, *title)),
-                )
-                .chain(
-                    crate::workspace::workspace_ui::preference_documents::ACTIONS
-                        .iter()
-                        .copied(),
-                )
-                .map(|(name, title)| (name, title, &[][..])),
+                .copied(),
+        )
+        .chain(crate::workspace::workspace_ui::config_actions::catalog())
+        .chain(
+            crate::config::agent_skills::ACTIONS
+                .iter()
+                .map(|(id, title, _)| (*id, *title)),
+        )
+        .chain(
+            crate::workspace::workspace_ui::preference_documents::ACTIONS
+                .iter()
+                .copied(),
         )
 }
 
-// Later defaults win when two actions share a key. In particular, closing a pane
-// takes precedence over the contextual tab/window close when a pane can close.
-const ACTIONS: &[(&str, &str, &[&str])] = &[
-    ("client.window.new", "New Window", &["cmd+n"]),
-    (
-        "rexorz.quick_scratchpad.toggle",
-        "Toggle Quick Scratchpad",
-        &["ctrl+shift+[Backquote]"],
-    ),
-    ("client.window.close", "Close Window", &["shift+cmd+w"]),
-    (
-        "client.window.fullscreen.toggle",
-        "Toggle Full Screen",
-        &["ctrl+cmd+f"],
-    ),
-    ("client.close", "Close", &["cmd+w"]),
-    ("client.settings", "Settings…", &["cmd+,"]),
-    ("client.diagnostics", "Rexorz Diagnostics", &["shift+cmd+,"]),
-    ("client.version.copy", "Copy Version Info", &[]),
-    ("client.debug.copy", "Copy Debug Info", &[]),
-    ("client.notice.dismiss", "Dismiss Notice", &["shift+cmd+."]),
-    ("client.shortcuts.copy_as_lua", "Copy Shortcuts as Lua", &[]),
-    ("client.config.copy_path", "Copy Config File Path", &[]),
-    ("client.config.reload", "Reload Config", &[]),
-    (
-        "client.palette.toggle",
-        "Command Palette…",
-        &["shift+cmd+p"],
-    ),
-    ("session.new", "New Session", &["shift+cmd+n"]),
-    ("session.switch", "Change Session…", &["cmd+k"]),
-    ("session.select", "Go to Session", &[]),
-    ("rexorz.target.goto", "Go to Rex Target…", &[]),
-    ("session.next", "Next Session", &[]),
-    ("session.previous", "Previous Session", &[]),
-    ("session.back", "Go Back One Session", &[]),
-    ("session.recent", "Go to Recent Session", &[]),
-    ("session.rename", "Rename Session", &[]),
-    ("session.refresh", "Refresh Sessions", &["cmd+r"]),
-    ("client.host.switch", "Switch Host", &[]),
-    ("client.host.add", "Add Remote Host…", &[]),
-    ("client.host.edit", "Edit Host…", &[]),
-    ("client.host.move_up", "Move Host Up", &[]),
-    ("client.host.move_down", "Move Host Down", &[]),
-    ("client.host.remove", "Remove Host…", &[]),
-    ("client.tab.new", "New Tab", &["cmd+t"]),
-    ("client.tab.close", "Close Tab", &["alt+cmd+w"]),
-    ("client.tab.rename", "Rename Tab", &[]),
-    ("client.tab.move", "Move Tab", &[]),
-    (
-        "client.tab.move.backward",
-        "Move Tab Backward",
-        &["ctrl+shift+pageup"],
-    ),
-    (
-        "client.tab.move.forward",
-        "Move Tab Forward",
-        &["ctrl+shift+pagedown"],
-    ),
-    ("client.tab.close_others", "Close Other Tabs", &[]),
-    (
-        "client.tab.next",
-        "Show Next Tab",
-        &["ctrl+tab", "shift+cmd+]"],
-    ),
-    (
-        "client.tab.previous",
-        "Show Previous Tab",
-        &["ctrl+shift+tab", "shift+cmd+["],
-    ),
-    ("client.tab.goto", "Go to Tab", &[]),
-    ("client.tab.back", "Go Back One Tab", &[]),
-    (
-        "client.tab.back.in_session",
-        "Go Back One Tab in Session",
-        &[],
-    ),
-    ("client.tab.recent", "Go to Recent Tab", &[]),
-    (
-        "client.tab.recent.in_session",
-        "Go to Recent Tab in Session",
-        &["cmd+'"],
-    ),
-    ("pane.focus_back", "Go Back One Pane", &[]),
-    ("pane.focus_back.in_tab", "Go Back One Pane in Tab", &[]),
-    (
-        "pane.focus_back.in_session",
-        "Go Back One Pane in Session",
-        &[],
-    ),
-    ("pane.focus_recent", "Go to Recent Pane", &[]),
-    (
-        "pane.focus_recent.in_tab",
-        "Go to Recent Pane in Tab",
-        &["cmd+;"],
-    ),
-    ("pane.split", "Split Pane", &[]),
-    ("pane.split.left", "Split Pane Left", &["shift+cmd+left"]),
-    (
-        "pane.split.right",
-        "Split Pane Right",
-        &["cmd+d", "shift+cmd+right"],
-    ),
-    ("pane.split.up", "Split Pane Up", &["shift+cmd+up"]),
-    (
-        "pane.split.down",
-        "Split Pane Down",
-        &["shift+cmd+d", "shift+cmd+down"],
-    ),
-    ("pane.split.auto", "Split Pane Best Fit", &["cmd+enter"]),
-    ("pane.focus", "Focus Pane", &[]),
-    ("pane.focus.left", "Focus Pane Left", &["alt+cmd+left"]),
-    ("pane.focus.right", "Focus Pane Right", &["alt+cmd+right"]),
-    ("pane.focus.up", "Focus Pane Up", &["alt+cmd+up"]),
-    ("pane.focus.down", "Focus Pane Down", &["alt+cmd+down"]),
-    ("pane.focus_next", "Focus Next Pane", &["cmd+]"]),
-    ("pane.focus_previous", "Focus Previous Pane", &["cmd+["]),
-    ("pane.zoom", "Zoom Pane", &["shift+cmd+enter"]),
-    ("pane.float", "Float Pane", &["alt+cmd+enter"]),
-    ("pane.new_floating", "New Floating Pane", &[]),
-    ("rexorz.layer.lower", "Send Floating Layer to Back", &[]),
-    ("rexorz.layer.close", "Close Floating Layer…", &[]),
-    (
-        "pane.minimize_floating",
-        "Minimize Floating Window",
-        &["alt+cmd+m"],
-    ),
-    (
-        "pane.minimize_all_floating",
-        "Minimize Floating Windows",
-        &["alt+shift+cmd+enter"],
-    ),
-    ("pane.move", "Move Pane", &[]),
-    ("pane.move.left", "Move Pane Left", &["alt+shift+cmd+left"]),
-    (
-        "pane.move.right",
-        "Move Pane Right",
-        &["alt+shift+cmd+right"],
-    ),
-    ("pane.move.up", "Move Pane Up", &["alt+shift+cmd+up"]),
-    ("pane.move.down", "Move Pane Down", &["alt+shift+cmd+down"]),
-    ("pane.resize", "Resize Pane", &[]),
-    ("pane.close", "Close Pane", &["cmd+w"]),
-    ("pane.close_others", "Close Other Panes", &[]),
-    ("pane.balance", "Balance Splits", &[]),
-    ("pane.move_to_new_tab", "Move Pane to New Tab", &[]),
-    ("pane.move_to_tab", "Move Pane to Tab…", &[]),
-    ("pane.send_key", "Send Key", &[]),
-    (
-        "client.prompt.previous",
-        "Jump to Previous Prompt",
-        &["cmd+up"],
-    ),
-    ("client.prompt.next", "Jump to Next Prompt", &["cmd+down"]),
-    ("pane.rename", "Rename Pane", &[]),
-    (
-        "pane.copy",
-        "Copy from Pane",
-        &["cmd+c", "ctrl+c", "ctrl+shift+c"],
-    ),
-    ("pane.copy_id", "Copy Block ID", &[]),
-    ("pane.select_all", "Select All in Pane", &[]),
-    ("pane.copy_mode.enter", "Enter Copy Mode", &["shift+cmd+c"]),
-    ("pane.copy_mode.exit", "Exit Copy Mode", &[]),
-    ("pane.copy_mode.move", "Move Copy Mode Cursor", &[]),
-    ("pane.copy_mode.select", "Select in Copy Mode", &[]),
-    (
-        "pane.copy_mode.swap_ends",
-        "Swap Copy Mode Selection Ends",
-        &[],
-    ),
-    ("pane.copy_mode.yank", "Yank Copy Mode Selection", &[]),
-    (
-        "pane.copy_mode.copy_to_line_end",
-        "Yank to End of Line in Copy Mode",
-        &[],
-    ),
-    ("pane.copy_mode.search", "Search in Copy Mode", &[]),
-    (
-        "pane.copy_mode.search_again",
-        "Repeat Copy Mode Search",
-        &[],
-    ),
-    ("pane.copy_mode.find", "Find Character in Copy Mode", &[]),
-    (
-        "pane.copy_mode.find_again",
-        "Repeat Copy Mode Character Find",
-        &[],
-    ),
-    ("pane.copy_mode.count", "Type Copy Mode Count", &[]),
-    (
-        "pane.copy_mode.open_link",
-        "Open Link at Copy Mode Cursor",
-        &[],
-    ),
-    (
-        "pane.copy_mode.preview_link",
-        "Preview Link at Copy Mode Cursor",
-        &[],
-    ),
-    (
-        "pane.paste",
-        "Paste into Pane",
-        &["cmd+v", "ctrl+v", "ctrl+shift+v"],
-    ),
-    ("client.find.open", "Find…", &["cmd+f"]),
-    ("client.find.next", "Find Next", &["cmd+g"]),
-    ("client.find.previous", "Find Previous", &["shift+cmd+g"]),
-    ("client.scroll.page_up", "Scroll Page Up", &[]),
-    ("client.scroll.page_down", "Scroll Page Down", &[]),
-    (
-        "client.scroll.top",
-        "Scroll to Top",
-        &[if cfg!(target_os = "macos") {
-            "cmd+home"
-        } else {
-            "ctrl+shift+home"
-        }],
-    ),
-    (
-        "client.scroll.bottom",
-        "Scroll to Bottom",
-        &[if cfg!(target_os = "macos") {
-            "cmd+end"
-        } else {
-            "ctrl+shift+end"
-        }],
-    ),
-    ("client.scroll.lines", "Scroll by Lines", &[]),
-    ("client.scroll.pages", "Scroll by Pages", &[]),
-    ("client.sidebar.toggle", "Toggle Sidebar", &["cmd+/"]),
-    (
-        "client.tab_style.toggle",
-        "Toggle Toolbar Layout",
-        &["shift+cmd+s"],
-    ),
-    (
-        "client.font.increase",
-        "Increase Font Size",
-        &["shift+cmd+=", "cmd+="],
-    ),
-    ("client.font.decrease", "Decrease Font Size", &["cmd+-"]),
-    ("client.font.reset", "Reset Font Size", &["cmd+[Digit0]"]),
-    ("client.zoom.in", "Zoom In", &[]),
-    ("client.zoom.out", "Zoom Out", &[]),
-    ("client.zoom.reset", "Reset Zoom", &[]),
-    ("client.theme.change", "Change Theme…", &[]),
-    (
-        "client.appearance.switch_mode",
-        "Switch Appearance Mode",
-        &[],
-    ),
-    ("client.mode.enter", "Enter Mode", &[]),
-    ("client.mode.exit", "Exit Mode", &[]),
-    ("client.mode.exit_all", "Exit All Modes", &[]),
-    ("client.key.forward", "Send Key to Server", &[]),
-];
-
 pub(crate) fn action_title(name: &str) -> Option<&'static str> {
-    catalog()
-        .find(|(id, _, _)| *id == name)
-        .map(|(_, title, _)| title)
+    Builtin::from_id(name)
+        .map(Builtin::title)
+        .or_else(|| additional_actions().find_map(|(id, title)| (id == name).then_some(title)))
 }
 
 pub(crate) fn declares_client_action(name: &str) -> bool {
@@ -316,50 +57,32 @@ pub(crate) fn declares_client_action(name: &str) -> bool {
 /// binding have separate entry points. All other titles come from the same
 /// catalog Rex advertises, including settings and commands with their own picker.
 pub(crate) fn palette_commands() -> impl Iterator<Item = (&'static str, &'static str)> {
-    catalog().filter_map(|(id, title, _)| {
-        let binding_only = matches!(
-            id,
-            "session.select"
-                | crate::config::custom_actions::ACTION
-                | "client.url.open"
-                | crate::config::theme::SET_COLOR
-                | "client.tab.goto"
-                | "client.tab.move"
-                | "pane.split"
-                | "pane.focus"
-                | "pane.move"
-                | "pane.resize"
-                | "client.key.forward"
-                | "client.key_hints.show"
-                | "client.list.next"
-                | "client.list.previous"
-                | "client.palette.toggle"
-        ) || crate::workspace::workspace_ui::settings_actions::automation_action(
-            id,
-        ) || id.starts_with("client.mode.")
-            || (id.starts_with("pane.copy_mode.") && id != "pane.copy_mode.enter");
-        (!binding_only).then_some((id, title))
-    })
+    Builtin::ALL
+        .iter()
+        .filter(|command| command.in_palette())
+        .map(|command| (command.id(), command.title()))
+        .chain(additional_actions().filter(|(id, _)| {
+            !crate::workspace::workspace_ui::settings_actions::automation_action(id)
+        }))
 }
 
-pub(crate) fn default_keymap_request() -> Value {
+#[cfg(test)]
+pub(crate) fn default_keymap_request() -> KeymapRequest {
     keymap_request(KeybindPreset::Default)
 }
 
-pub(crate) fn keymap_defaults(preset: KeybindPreset) -> Value {
+pub(crate) fn keymap_defaults(preset: KeybindPreset) -> Vec<KeymapLayer> {
     let mut bindings = Vec::new();
-    for (name, _, shortcuts) in catalog() {
-        for key in shortcuts {
-            bindings.push(json!({"keys": [key], "action": name}));
+    for &command in Builtin::ALL {
+        for &key in command.defaults() {
+            bindings.push(KeyBinding::new(command.id(), [key]));
         }
     }
     for digit in 1..=9 {
         let index = if digit == 9 { -1 } else { digit };
-        bindings.push(json!({
-            "keys": [format!("cmd+[Digit{digit}]")],
-            "action": "client.tab.goto",
-            "args": {"index": index},
-        }));
+        let mut binding = KeyBinding::new(Builtin::TabGoto.id(), [format!("cmd+[Digit{digit}]")]);
+        binding.args = json!({"index": index});
+        bindings.push(binding);
     }
     for (shortcut, key) in [
         ("cmd+backspace", "ctrl+u"),
@@ -368,189 +91,86 @@ pub(crate) fn keymap_defaults(preset: KeybindPreset) -> Value {
         ("alt+left", "alt+b"),
         ("alt+right", "alt+f"),
     ] {
-        bindings.push(json!({"keys":[shortcut],"action":"pane.send_key","args":{"key":key}}));
+        let mut binding = KeyBinding::new(Builtin::PaneSendKey.id(), [shortcut]);
+        binding.args = json!({"key": key});
+        bindings.push(binding);
     }
     bindings.extend(copy_bindings());
-    let mut layers = vec![json!({
-        "name": "default",
-        "bindings": bindings,
-        "modes": [{"name": COPY_MODE, "exclusive": true}, {"name":"switcher"}, {"name":"palette"}, {"name":"activity"}],
-    })];
+    let modes = [COPY_MODE, "switcher", "palette", "activity"]
+        .into_iter()
+        .map(|name| KeyMode {
+            name: name.into(),
+            exclusive: name == COPY_MODE,
+            ..Default::default()
+        })
+        .collect();
+    let mut layers = vec![KeymapLayer {
+        name: "default".into(),
+        bindings,
+        modes,
+        ..Default::default()
+    }];
     layers.extend(presets::extra_layers(preset));
-    Value::Array(layers)
+    layers
 }
 
-pub(crate) fn keymap_request(preset: KeybindPreset) -> Value {
+pub(crate) fn keymap_request(preset: KeybindPreset) -> KeymapRequest {
+    KeymapRequest {
+        actions: builtin_actions().to_vec(),
+        defaults: keymap_defaults(preset),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn builtin_actions() -> &'static [ActionDecl] {
+    static BUILTIN: OnceLock<Vec<ActionDecl>> = OnceLock::new();
+    BUILTIN.get_or_init(build_actions)
+}
+
+fn build_actions() -> Vec<ActionDecl> {
     let mut actions = Vec::new();
-    for (name, title, _) in catalog() {
-        let mut action = json!({"name": name, "kind": "client", "title": title});
-        let schema = match name {
-            crate::config::custom_actions::ACTION => Some((
-                json!({
-                    "id":{"type":"string"}, "title":{"type":"string"}, "label":{"type":["string","null"]},
-                    "placement":{"type":"object"}, "command":{"type":"array","items":{"type":"string"}},
-                    "shell":{"type":"string"}, "cwd":{}, "capture":{"type":"string"}, "template":{"type":["string","null"]},
-                    "target":{}, "paste_mode":{"type":"string"}, "submit":{"type":"boolean"},
-                    "trim_trailing_newline":{"type":"boolean"}, "on_nonzero_exit":{"type":"string"}
-                }),
-                vec!["id"],
-            )),
-            "rexorz.block.split" => Some((
-                json!({"flavor":{"type":"string"},"options":{"type":"object"}}),
-                vec!["flavor"],
-            )),
-            "client.tab.new.shell" => {
-                Some((json!({"shell":{"type":"string","minLength":1}}), vec![]))
-            }
-            "client.url.open" => Some((
-                json!({
-                    "url": {"type": "string", "minLength": 1},
-                    "forward": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["host", "port"],
-                        "properties": {
-                            "host": {"type": "string", "minLength": 1},
-                            "port": {"type": "integer", "minimum": 1, "maximum": 65535}
-                        }
-                    }
-                }),
-                vec!["url"],
-            )),
-            "pane.send_key" => Some((json!({"key":{"type":"string","minLength":1}}), vec!["key"])),
-            "client.scratchpad.toggle" => {
-                Some((json!({"name":{"type":"string","minLength":1}}), vec![]))
-            }
-            crate::config::theme::SET_COLOR => {
-                action["description"] = json!(
-                    "Edit one terminal or application color in the active theme. Bundled themes are copied. The current appearance mode is preserved. To create a complete named theme, use client.theme.import."
+    for &command in Builtin::ALL {
+        let mut action = ActionDecl::client(command.id(), command.title());
+        if let Some(schema) = command
+            .schema()
+            .or_else(|| crate::workspace::workspace_ui::updates::update_schema(command))
+        {
+            action.args = schema;
+        }
+        match command {
+            Builtin::ThemeSetColor => {
+                action.description = Some(
+                    "Edit one terminal or application color in the active theme. Bundled themes are copied. The current appearance mode is preserved. To create a complete named theme, use client.theme.import.".into(),
                 );
-                Some((
-                    json!({
-                        "slot": {
-                            "type": ["string", "integer"],
-                            "description": "foreground, background, cursor, cursor_text, selection_foreground, selection_background, a palette index (0–255), or application_background, application_panel, application_field, application_text, application_muted, application_line, application_selected, application_hover, application_accent.",
-                            "minimum": 0, "maximum": 255
-                        },
-                        "color": {"type":"string","description":"RGB hex color, for example #FF69B4.","pattern":"^#?[0-9a-fA-F]{6}$"}
-                    }),
-                    vec!["slot", "color"],
-                ))
             }
-            "pane.go_to_directory" | "pane.insert_path" | "pane.download" => {
-                Some((json!({"path":{"type":"string","minLength":1}}), vec![]))
+            Builtin::ThemeImport => {
+                action.description = Some(
+                    "Create and apply a complete named Rexorz theme in one call. The saved theme includes terminal colors, application colors, focus ring, glass and background opacity. Use args.examples for a complete appearance. The result confirms saved colors, appearance and settings.".into(),
+                );
+                action.args = theme_import_schema();
             }
-            "pane.insert_file" | "pane.insert_photo" => Some((
-                json!({"paths":{"type":"array","minItems":1,"items":{"type":"string"}}}),
-                vec![],
-            )),
-            "session.new" | "session.new.with_layout" => {
-                Some((json!({"layout":{"type":"string","minLength":1}}), vec![]))
-            }
-            "session.layout.save_current" => Some((
-                json!({"name":{"type":"string","minLength":1},"include_cwd":{"type":"boolean"}}),
-                vec![],
-            )),
-            "session.new.on_host" => Some((
-                json!({"host":{"type":"string"},"local":{"type":"boolean"},"layout":{"type":"string","minLength":1}}),
-                vec![],
-            )),
-            "client.host.switch" | "client.host.connect" | "client.host.open_in_new_window" => {
-                Some((
-                    json!({"host":{"type":"string"},"local":{"type":"boolean"},"read_only":{"type":"boolean"}}),
-                    vec![],
-                ))
-            }
-            "pane.split.on_host" => Some((
-                json!({"host":{"type":"string"},"direction":{"type":"string","enum":["left","right","up","down"]}}),
-                vec![],
-            )),
-            "client.host.disconnect" => Some((json!({"host":{"type":"string"}}), vec![])),
-            "client.host.forward_port" => Some((
-                json!({"target":{"type":"string"},"local_port":{"type":"integer","minimum":0,"maximum":65535},"close":{"type":"string"}}),
-                vec![],
-            )),
-            "client.tab.move" => Some((
-                json!({"direction":{"type":"string","enum":["backward","forward"]}}),
-                vec!["direction"],
-            )),
-            "client.tab.move_to_session" => Some((
-                json!({"session_id":{"type":"string"},"window_id":{"type":"string"},"to_session_id":{"type":"string"}}),
-                vec![],
-            )),
-            "client.tab.goto" => Some((json!({"index":{"type":"integer"}}), vec!["index"])),
-            "pane.move" => Some((
-                json!({"direction":{"type":"string","enum":["left","right","up","down"]},"wrap":{"type":"boolean"}}),
-                vec!["direction"],
-            )),
-            "pane.resize" => Some((
-                json!({"direction":{"type":"string","enum":["left","right","up","down"]},"amount":{"type":"number"}}),
-                vec!["direction"],
-            )),
-            "session.select" => Some((json!({"session_id":{"type":"string"}}), vec!["session_id"])),
-            "pane.focus" | "pane.split" => Some((
-                json!({"direction":{"type":"string","enum":["left","right","up","down"]}}),
-                vec!["direction"],
-            )),
-            "client.mode.enter" => Some((
-                json!({"name":{"type":"string"},"once":{"type":"boolean"},"replace":{"type":"boolean"}}),
-                vec!["name"],
-            )),
-            "client.scroll.lines" => Some((
-                json!({"count":{"type":"integer","description":"Rows to scroll. Negative counts scroll toward older output."}}),
-                vec!["count"],
-            )),
-            "client.scroll.pages" => Some((
-                json!({"count":{"type":"number","description":"Pages to scroll. Fractions are allowed and negative counts scroll toward older output."}}),
-                vec!["count"],
-            )),
-            "pane.copy_mode.move" => Some((
-                json!({"motion":{"type":"string"},"count":{"type":"integer","minimum":1},"extend":{"type":"boolean"}}),
-                vec!["motion"],
-            )),
-            "pane.copy_mode.select" => Some((
-                json!({"mode":{"type":"string","enum":["char","line","block"]}}),
-                vec!["mode"],
-            )),
-            "pane.copy_mode.search" | "pane.copy_mode.find" => Some((
-                json!({"direction":{"type":"string","enum":["forward","backward"]},"till":{"type":"boolean"}}),
-                vec!["direction"],
-            )),
-            "pane.copy_mode.search_again" | "pane.copy_mode.find_again" => Some((
-                json!({"direction":{"type":"string","enum":["same","opposite"]}}),
-                vec![],
-            )),
-            "pane.copy_mode.count" => Some((
-                json!({"digit":{"type":"integer","minimum":0,"maximum":9}}),
-                vec!["digit"],
-            )),
-            _ => None,
-        };
-        if let Some((properties, required)) = schema {
-            action["args"] = json!({"type":"object","properties":properties,"required":required});
-        } else if name == "client.theme.import" {
-            action["description"] = json!(
-                "Create and apply a complete named Rexorz theme in one call. The saved theme includes terminal colors, application colors, focus ring, glass and background opacity. Use args.examples for a complete appearance. The result confirms saved colors, appearance and settings."
-            );
-            action["args"] = theme_import_schema();
-        } else if let Some(spec) = crate::settings::options::find(name).or_else(|| {
+            _ => {}
+        }
+        actions.push(action);
+    }
+    for (name, title) in additional_actions() {
+        let mut action = ActionDecl::client(name, title);
+        if let Some(spec) = crate::settings::options::find(name).or_else(|| {
             crate::config::preferences::controls::find(name).map(|setting| &setting.spec)
         }) {
-            action["args"] = spec.schema();
-            action["description"] = json!(spec.action_description());
+            action.args = spec.schema();
+            action.description = Some(spec.action_description().into());
         } else if let Some(schema) = crate::workspace::workspace_ui::settings_actions::schema(name)
             .or_else(|| crate::workspace::workspace_ui::config_actions::config_action_schema(name))
             .or_else(|| {
                 crate::workspace::workspace_ui::preference_documents::document_action_schema(name)
             })
         {
-            action["args"] = schema;
-        } else if let Some(schema) = crate::workspace::workspace_ui::updates::update_schema(name) {
-            action["args"] = schema;
+            action.args = schema;
         }
         actions.push(action);
     }
-    json!({"actions": actions, "defaults": keymap_defaults(preset)})
+    actions
 }
 
 fn theme_import_schema() -> Value {
@@ -714,28 +334,22 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
     );
     documented.extend(crate::workspace::workspace_ui::config_actions::catalog().map(|(id, _)| id));
     let request = default_keymap_request();
-    let actions = request["actions"].as_array().unwrap();
-    let advertised: HashSet<_> = actions
-        .iter()
-        .map(|a| a["name"].as_str().unwrap())
-        .collect();
+    let advertised: HashSet<_> = request.actions.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(
-        actions.len(),
+        request.actions.len(),
         advertised.len(),
         "duplicate action registration"
     );
     assert_eq!(advertised, documented);
 }
 
-fn copy_bindings() -> Vec<Value> {
+fn copy_bindings() -> Vec<KeyBinding> {
     let mut result = Vec::new();
-    let mut bind = |keys: &[&str], action: &str, args: Value| {
+    let mut bind = |keys: &[&str], action: Builtin, args: Value| {
         for key in keys {
-            let mut binding =
-                json!({"mode":COPY_MODE,"keys":[key],"action":format!("pane.copy_mode.{action}")});
-            if !args.is_null() {
-                binding["args"] = args.clone();
-            }
+            let mut binding = KeyBinding::new(action.id(), [*key]);
+            binding.mode = Some(COPY_MODE.into());
+            binding.args = args.clone();
             result.push(binding);
         }
     };
@@ -766,7 +380,7 @@ fn copy_bindings() -> Vec<Value> {
         ("paragraph_backward", &["shift+["]),
         ("paragraph_forward", &["shift+]"]),
     ] {
-        bind(keys, "move", json!({"motion":motion}));
+        bind(keys, Builtin::PaneCopyModeMove, json!({"motion":motion}));
     }
     for (key, motion) in [
         ("shift+left", "left"),
@@ -780,18 +394,22 @@ fn copy_bindings() -> Vec<Value> {
         ("ctrl+shift+home", "history_top"),
         ("ctrl+shift+end", "history_bottom"),
     ] {
-        bind(&[key], "move", json!({"motion":motion,"extend":true}));
+        bind(
+            &[key],
+            Builtin::PaneCopyModeMove,
+            json!({"motion":motion,"extend":true}),
+        );
     }
     for (key, mode) in [("v", "char"), ("shift+v", "line"), ("ctrl+v", "block")] {
-        bind(&[key], "select", json!({"mode":mode}));
+        bind(&[key], Builtin::PaneCopyModeSelect, json!({"mode":mode}));
     }
     for (key, action, direction) in [
-        ("/", "search", "forward"),
-        ("shift+/", "search", "backward"),
-        ("n", "search_again", "same"),
-        ("shift+n", "search_again", "opposite"),
-        (";", "find_again", "same"),
-        (",", "find_again", "opposite"),
+        ("/", Builtin::PaneCopyModeSearch, "forward"),
+        ("shift+/", Builtin::PaneCopyModeSearch, "backward"),
+        ("n", Builtin::PaneCopyModeSearchAgain, "same"),
+        ("shift+n", Builtin::PaneCopyModeSearchAgain, "opposite"),
+        (";", Builtin::PaneCopyModeFindAgain, "same"),
+        (",", Builtin::PaneCopyModeFindAgain, "opposite"),
     ] {
         bind(&[key], action, json!({"direction":direction}));
     }
@@ -801,20 +419,28 @@ fn copy_bindings() -> Vec<Value> {
         ("t", "forward", true),
         ("shift+t", "backward", true),
     ] {
-        bind(&[key], "find", json!({"direction":dir,"till":till}));
+        bind(
+            &[key],
+            Builtin::PaneCopyModeFind,
+            json!({"direction":dir,"till":till}),
+        );
     }
     for (action, keys) in [
-        ("exit", &["esc", "q"][..]),
-        ("swap_ends", &["o"]),
-        ("yank", &["y", "enter"]),
-        ("copy_to_line_end", &["shift+d"]),
-        ("open_link", &["ctrl+o"]),
-        ("preview_link", &["ctrl+p"]),
+        (Builtin::PaneCopyModeExit, &["esc", "q"][..]),
+        (Builtin::PaneCopyModeSwapEnds, &["o"]),
+        (Builtin::PaneCopyModeYank, &["y", "enter"]),
+        (Builtin::PaneCopyModeCopyToLineEnd, &["shift+d"]),
+        (Builtin::PaneCopyModeOpenLink, &["ctrl+o"]),
+        (Builtin::PaneCopyModePreviewLink, &["ctrl+p"]),
     ] {
         bind(keys, action, Value::Null);
     }
     for digit in 0..=9 {
-        bind(&[&digit.to_string()], "count", json!({"digit":digit}));
+        bind(
+            &[&digit.to_string()],
+            Builtin::PaneCopyModeCount,
+            json!({"digit":digit}),
+        );
     }
     result
 }
@@ -826,21 +452,17 @@ pub(crate) struct Chord {
 }
 
 impl Chord {
-    pub(crate) fn parse(mut key: &str) -> Self {
-        let mut modifiers = Modifiers::default();
-        while let Some((modifier, rest)) = key.split_once('+') {
-            match modifier.to_ascii_lowercase().as_str() {
-                "cmd" | "command" | "super" | "meta" | "win" => modifiers.platform = true,
-                "ctrl" | "control" => modifiers.control = true,
-                "alt" | "option" | "opt" => modifiers.alt = true,
-                "shift" => modifiers.shift = true,
-                _ => break,
-            }
-            key = rest;
-        }
+    pub(crate) fn parse(key: &str) -> Self {
+        let chord = KeyChord::parse(key);
         Self {
-            modifiers,
-            key: key.to_lowercase(),
+            modifiers: Modifiers {
+                platform: chord.platform,
+                control: chord.control,
+                alt: chord.alt,
+                shift: chord.shift,
+                ..Default::default()
+            },
+            key: chord.key,
         }
     }
 }
@@ -941,33 +563,20 @@ impl Stroke {
         };
         logical == self.logical || (logical == self.physical && nonprinting_key(logical))
     }
-}
 
-#[derive(Debug)]
-struct Binding {
-    keys: Vec<Chord>,
-    spelling: Vec<String>,
-    action: String,
-    args: Value,
-    mode: Option<String>,
-    source: Option<String>,
-    block_type: Option<String>,
-}
-
-impl Binding {
-    fn matches_block_key(&self, stroke: &Stroke, event: &Keystroke) -> bool {
-        let [chord] = self.keys.as_slice() else {
+    fn matches_block_key(&self, chords: &[Chord], spelling: &[String], event: &Keystroke) -> bool {
+        let ([chord], [key]) = (chords, spelling) else {
             return false;
         };
         // Block bindings use the character as typed, including case and punctuation.
         // Named and physical keys still use the ordinary modifier rules.
         if chord.key.chars().count() != 1 {
-            return stroke.matches(chord);
+            return self.matches(chord);
         }
-        let Some(ch) = self.spelling[0].chars().next_back() else {
+        let Some(ch) = key.chars().next_back() else {
             return false;
         };
-        let mods = stroke.modifiers;
+        let mods = self.modifiers;
         let mut expected = chord.modifiers;
         if let Some(text) = event.key_char.as_deref().filter(|s| !s.is_empty()) {
             // The typed character includes implicit Shift. Explicit Shift is still required.
@@ -982,7 +591,7 @@ impl Binding {
         // Ctrl may yield a control byte and Alt may compose an unrelated glyph.
         let base = us_base(ch);
         expected.shift |= ch.is_uppercase() || base != ch;
-        mods == expected && (stroke.logical == chord.key || stroke.logical.chars().eq([base]))
+        mods == expected && (self.logical == chord.key || self.logical.chars().eq([base]))
     }
 }
 
@@ -992,14 +601,6 @@ enum ShortcutLabel<'a> {
 }
 
 pub(crate) struct CommandShortcuts<'a>(HashMap<(&'a str, &'a Value), ShortcutLabel<'a>>);
-
-pub(super) fn shortcut_args(args: &Value) -> &Value {
-    if args.as_object().is_some_and(serde_json::Map::is_empty) {
-        &Value::Null
-    } else {
-        args
-    }
-}
 
 impl CommandShortcuts<'_> {
     pub(crate) fn label(&self, action: &str, args: &Value) -> Option<String> {
@@ -1024,26 +625,6 @@ impl CommandShortcuts<'_> {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct WireBinding {
-    keys: Vec<String>,
-    action: String,
-    #[serde(default)]
-    args: Value,
-    mode: Option<String>,
-    #[serde(default)]
-    source: Option<String>,
-    block_type: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-struct KeyMode {
-    name: String,
-    #[serde(default)]
-    exclusive: bool,
-    blocked: Option<Vec<Vec<String>>>,
-}
-
 struct ActiveMode {
     name: String,
     once: bool,
@@ -1058,13 +639,34 @@ pub(crate) enum Shortcut {
     Consumed,
 }
 
+// The merged keymap owns action metadata and original spellings. The
+// desktop caches parsed chords in that order and a fast repeat lookup.
+struct CompiledKeymap {
+    source: Arc<ClientKeymap>,
+    chords: Vec<Vec<Chord>>,
+    repeating_actions: HashSet<String>,
+}
+
+impl CompiledKeymap {
+    fn has_zellij_mode(&self, mode: &str) -> bool {
+        self.bindings().any(|(b, _)| {
+            b.mode.as_deref() == Some(mode) && b.source.as_deref() == Some(presets::ZELLIJ_LAYER)
+        })
+    }
+
+    fn bindings(&self) -> impl Iterator<Item = (&KeyBinding, &[Chord])> {
+        self.source
+            .bindings
+            .iter()
+            .zip(self.chords.iter().map(Vec::as_slice))
+            .filter(|(_, chords)| !chords.is_empty())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct WorkspaceKeymap {
-    source: Option<Arc<Value>>,
-    bindings: Vec<Binding>,
-    modes: Vec<KeyMode>,
+    keymap: Option<CompiledKeymap>,
     active: Vec<ActiveMode>,
-    repeating_actions: HashSet<String>,
     prefix: Vec<Stroke>,
     hint_due: Option<std::time::Instant>,
     force_hints: bool,
@@ -1074,28 +676,24 @@ pub(crate) struct WorkspaceKeymap {
 impl WorkspaceKeymap {
     pub(crate) fn command_shortcuts(&self) -> CommandShortcuts<'_> {
         let mut shortcuts = HashMap::new();
-        for binding in self
-            .bindings
-            .iter()
-            .filter(|binding| binding.mode.is_none() && binding.block_type.is_none())
-        {
-            shortcuts
-                .entry((binding.action.as_str(), shortcut_args(&binding.args)))
-                .or_insert(ShortcutLabel::Chords(&binding.keys));
+        let Some(keymap) = &self.keymap else {
+            return CommandShortcuts(shortcuts);
+        };
+        for (binding, chords) in keymap.bindings() {
+            if binding.mode.is_none() && binding.block_type.is_none() {
+                shortcuts
+                    .entry((binding.action.as_str(), shortcut_args(&binding.args)))
+                    .or_insert(ShortcutLabel::Chords(chords));
+            }
         }
         // client.keymap includes this client's effective block keys, including defaults
         // that are absent from the ordered list of explicit bindings.
-        if let Some(source) = &self.source {
-            for action in source["actions"].as_array().into_iter().flatten() {
-                let Some(name) = action["name"].as_str() else {
-                    continue;
-                };
-                for binding in action["keys"].as_array().into_iter().flatten() {
-                    if let Some(key) = binding["key"].as_str().filter(|s| !s.is_empty()) {
-                        shortcuts
-                            .entry((name, shortcut_args(&binding["args"])))
-                            .or_insert(ShortcutLabel::Block(key));
-                    }
+        for action in &keymap.source.actions {
+            for binding in &action.keys {
+                if !binding.key.is_empty() {
+                    shortcuts
+                        .entry((action.name.as_str(), shortcut_args(&binding.args)))
+                        .or_insert(ShortcutLabel::Block(&binding.key));
                 }
             }
         }
@@ -1104,10 +702,13 @@ impl WorkspaceKeymap {
 
     pub(crate) fn tab_shortcuts(&self, held: Modifiers) -> HashMap<i64, String> {
         let mut labels = HashMap::new();
-        for binding in &self.bindings {
-            if let [chord] = binding.keys.as_slice()
+        let Some(keymap) = &self.keymap else {
+            return labels;
+        };
+        for (binding, chords) in keymap.bindings() {
+            if let [chord] = chords
                 && binding.mode.is_none()
-                && binding.action == "client.tab.goto"
+                && binding.action == Builtin::TabGoto.id()
                 && chord.modifiers == held
                 && let Some(index) = binding.args["index"].as_i64()
             {
@@ -1119,18 +720,13 @@ impl WorkspaceKeymap {
         labels
     }
 
-    fn has_zellij_mode(&self, mode: &str) -> bool {
-        self.bindings.iter().any(|b| {
-            b.mode.as_deref() == Some(mode) && b.source.as_deref() == Some(presets::ZELLIJ_LAYER)
-        })
-    }
-
     pub(crate) fn mode_hint(
         &self,
         available: impl Fn(&str, &Value) -> bool,
     ) -> Option<(String, Vec<String>)> {
         let mode = self.active.last().filter(|m| !m.follows_copy)?;
-        let from_zellij = self.has_zellij_mode(&mode.name);
+        let keymap = self.keymap.as_ref()?;
+        let from_zellij = keymap.has_zellij_mode(&mode.name);
         if let Some((badge, hints)) = presets::mode_banner(&mode.name, from_zellij) {
             return Some((
                 badge.to_owned(),
@@ -1138,20 +734,21 @@ impl WorkspaceKeymap {
             ));
         }
         let mut keys = std::collections::BTreeMap::new();
-        for binding in &self.bindings {
+        for (binding, _) in keymap.bindings() {
             if binding.mode.as_deref() == Some(mode.name.as_str())
-                && !binding.spelling.is_empty()
                 && (matches!(
-                    binding.action.as_str(),
-                    "client.key.forward"
-                        | "client.mode.enter"
-                        | "client.mode.exit"
-                        | "client.mode.exit_all"
+                    Builtin::from_id(&binding.action),
+                    Some(
+                        Builtin::KeyForward
+                            | Builtin::ModeEnter
+                            | Builtin::ModeExit
+                            | Builtin::ModeExitAll
+                    )
                 ) || available(&binding.action, &binding.args))
             {
-                let key = &binding.spelling[0];
+                let key = &binding.keys[0];
                 keys.entry(key).or_insert_with(|| {
-                    if binding.spelling.len() > 1 {
+                    if binding.keys.len() > 1 {
                         format!("{key} …")
                     } else {
                         format!(
@@ -1169,20 +766,23 @@ impl WorkspaceKeymap {
         if self.prefix.is_empty() {
             return Vec::new();
         }
+        let Some(keymap) = &self.keymap else {
+            return Vec::new();
+        };
         let mut next = std::collections::BTreeMap::new();
         for depth in (0..=self.active.len()).rev() {
             let mode = depth.checked_sub(1).map(|i| self.active[i].name.as_str());
-            for binding in &self.bindings {
+            for (binding, chords) in keymap.bindings() {
                 if binding.mode.as_deref() == mode
                     && binding.keys.len() > self.prefix.len()
                     && self
                         .prefix
                         .iter()
-                        .zip(&binding.keys)
+                        .zip(chords)
                         .all(|(stroke, key)| stroke.matches(key))
                     && available(&binding.action, &binding.args)
                 {
-                    let key = &binding.spelling[self.prefix.len()];
+                    let key = &binding.keys[self.prefix.len()];
                     next.entry(key).or_insert_with(|| {
                         if binding.keys.len() > self.prefix.len() + 1 {
                             format!("{key} …")
@@ -1217,45 +817,39 @@ impl WorkspaceKeymap {
             self.active.retain(|mode| !mode.follows_copy);
         }
     }
-    pub(crate) fn update(&mut self, response: &Value) -> bool {
-        if self.source.as_deref() == Some(response) {
+    pub(crate) fn update(&mut self, response: &Option<Arc<ClientKeymap>>) -> bool {
+        if match (self.snapshot(), response) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new) || old == new,
+            (None, None) => true,
+            _ => false,
+        } {
             return false;
         }
-        self.source = Some(Arc::new(response.clone()));
-        self.bindings = response["bindings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|item| serde_json::from_value::<WireBinding>(item.clone()).ok())
-            .filter(|item| !item.keys.is_empty())
-            .map(|item| Binding {
-                keys: item.keys.iter().map(|key| Chord::parse(key)).collect(),
-                spelling: item.keys,
-                action: item.action,
-                args: item.args,
-                mode: item.mode,
-                source: item.source,
-                block_type: item.block_type,
-            })
-            .collect();
-        self.modes = serde_json::from_value(response["modes"].clone()).unwrap_or_default();
-        self.repeating_actions = response["actions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|action| action["repeats"].as_bool() == Some(true))
-            .filter_map(|action| action["name"].as_str().map(str::to_owned))
-            .collect();
-        self.active
-            .retain(|active| self.modes.iter().any(|mode| mode.name == active.name));
+        self.keymap = response.as_ref().map(|source| CompiledKeymap {
+            source: Arc::clone(source),
+            chords: source
+                .bindings
+                .iter()
+                .map(|binding| binding.keys.iter().map(|key| Chord::parse(key)).collect())
+                .collect(),
+            repeating_actions: source
+                .actions
+                .iter()
+                .filter(|a| a.repeats)
+                .map(|a| a.name.clone())
+                .collect(),
+        });
+        self.active.retain(|active| {
+            response
+                .as_ref()
+                .is_some_and(|map| map.modes.iter().any(|mode| mode.name == active.name))
+        });
         self.reset();
         true
     }
 
-    pub(crate) fn snapshot(&self) -> Option<&Arc<Value>> {
-        self.source
-            .as_ref()
-            .filter(|value| value["bindings"].is_array())
+    pub(crate) fn snapshot(&self) -> Option<&Arc<ClientKeymap>> {
+        self.keymap.as_ref().map(|map| &map.source)
     }
 
     pub(crate) fn reset(&mut self) {
@@ -1274,28 +868,29 @@ impl WorkspaceKeymap {
         shift: bool,
         us: bool,
     ) -> Option<Shortcut> {
+        let keymap = self.keymap.as_ref()?;
         let stroke = Stroke::new(&event.keystroke, shift, us);
         if stroke.logical == "esc" && !self.prefix.is_empty() {
             self.reset();
             return Some(Shortcut::Consumed);
         }
         self.prefix.push(stroke);
-        let found = self.bindings.iter().find(|binding| {
+        let found = keymap.bindings().find(|(binding, chords)| {
             binding.mode.as_deref() == Some(mode)
                 && binding.keys.len() >= self.prefix.len()
                 && self
                     .prefix
                     .iter()
-                    .zip(&binding.keys)
+                    .zip(chords.iter())
                     .all(|(stroke, key)| stroke.matches(key))
         });
-        if found.is_some_and(|binding| binding.keys.len() > self.prefix.len()) {
+        if found.is_some_and(|(_, chords)| chords.len() > self.prefix.len()) {
             return Some(Shortcut::Consumed);
         }
         let incomplete = self.prefix.len() > 1;
         self.prefix.clear();
         found
-            .map(|binding| Shortcut::Perform {
+            .map(|(binding, _)| Shortcut::Perform {
                 action: binding.action.clone(),
                 args: binding.args.clone(),
             })
@@ -1341,6 +936,7 @@ impl WorkspaceKeymap {
         forward_copy: impl FnOnce() -> bool,
         available: impl Fn(&str, &Value) -> bool,
     ) -> Option<Shortcut> {
+        let keymap = self.keymap.as_ref()?;
         let id = press_id(&event.keystroke);
         let repeating =
             event.is_held || (self.held.contains(&id) && crate::compositor_name() == "X11");
@@ -1360,30 +956,34 @@ impl WorkspaceKeymap {
         let mut choice = None;
         for depth in (0..=self.active.len()).rev() {
             let mode = depth.checked_sub(1).map(|i| self.active[i].name.as_str());
-            choice = self.bindings.iter().find(|b| {
+            choice = keymap.bindings().find(|(b, chords)| {
                 if b.mode.as_deref() != mode {
                     return false;
                 }
                 if let Some(owner) = b.block_type.as_deref() {
                     return Some(owner) == creator
                         && self.prefix.len() == 1
-                        && b.matches_block_key(&self.prefix[0], &event.keystroke)
+                        && self.prefix[0].matches_block_key(chords, &b.keys, &event.keystroke)
                         && available(&b.action, &b.args);
                 }
                 b.keys.len() >= self.prefix.len()
-                    && self.prefix.iter().zip(&b.keys).all(|(s, k)| s.matches(k))
-                    && (b.action == "client.key.forward" || available(&b.action, &b.args))
+                    && self
+                        .prefix
+                        .iter()
+                        .zip(chords.iter())
+                        .all(|(s, k)| s.matches(k))
+                    && (b.action == Builtin::KeyForward.id() || available(&b.action, &b.args))
             });
             if choice.is_some() {
                 break;
             }
             if let Some(mode) = mode {
-                let from_zellij = self.has_zellij_mode(mode);
+                let from_zellij = keymap.has_zellij_mode(mode);
                 if presets::is_passthrough_mode(mode, from_zellij) {
                     self.prefix.clear();
                     return None;
                 }
-                let declaration = self.modes.iter().find(|m| m.name == mode);
+                let declaration = keymap.source.modes.iter().find(|m| m.name == mode);
                 if escape && mode != COPY_MODE {
                     self.active.pop();
                     self.prefix.clear();
@@ -1410,7 +1010,7 @@ impl WorkspaceKeymap {
                 }
             }
         }
-        let Some(binding) = choice else {
+        let Some((binding, _)) = choice else {
             let incomplete = self.prefix.len() > 1;
             self.prefix.clear();
             if incomplete {
@@ -1428,7 +1028,8 @@ impl WorkspaceKeymap {
             self.held.insert(id);
             return Some(Shortcut::Consumed);
         }
-        if binding.action == "client.key_hints.show" && self.prefix.len() > 1 {
+        let command = Builtin::from_id(&binding.action);
+        if command == Some(Builtin::KeyHintsShow) && self.prefix.len() > 1 {
             self.prefix.pop();
             self.force_hints = true;
             self.held.insert(id);
@@ -1436,7 +1037,7 @@ impl WorkspaceKeymap {
         }
         self.prefix.clear();
         self.held.insert(id);
-        if binding.action == "pane.copy"
+        if command == Some(Builtin::PaneCopy)
             && binding.mode.is_none()
             && binding.keys.len() == 1
             && forward_copy()
@@ -1444,17 +1045,8 @@ impl WorkspaceKeymap {
             return Some(Shortcut::ForwardCopy);
         }
         if repeating
-            && !matches!(
-                binding.action.as_str(),
-                "client.key.forward"
-                    | "pane.copy_mode.move"
-                    | "pane.resize"
-                    | "client.scroll.page_up"
-                    | "client.scroll.page_down"
-                    | "client.scroll.lines"
-                    | "client.scroll.pages"
-            )
-            && !self.repeating_actions.contains(&binding.action)
+            && !command.is_some_and(Builtin::repeats)
+            && !keymap.repeating_actions.contains(&binding.action)
         {
             return Some(Shortcut::Consumed);
         }
@@ -1465,18 +1057,18 @@ impl WorkspaceKeymap {
                 self.active.retain(|m| m.follows_copy);
             } else if let Some(i) = self.active.iter().rposition(|m| m.name == *name)
                 && self.active[i].once
-                && !(binding.action == "client.mode.exit" && i + 1 == self.active.len())
+                && !(command == Some(Builtin::ModeExit) && i + 1 == self.active.len())
             {
                 self.active.remove(i);
             }
         }
-        let result = match binding.action.as_str() {
-            "client.key.forward" => Shortcut::Forward {
-                prefix: binding.spelling[..binding.spelling.len() - 1].to_vec(),
+        let result = match command {
+            Some(Builtin::KeyForward) => Shortcut::Forward {
+                prefix: binding.keys[..binding.keys.len() - 1].to_vec(),
             },
-            "client.mode.enter" => {
+            Some(Builtin::ModeEnter) => {
                 if let Some(name) = binding.args["name"].as_str()
-                    && self.modes.iter().any(|m| m.name == name)
+                    && keymap.source.modes.iter().any(|m| m.name == name)
                 {
                     if binding.args["replace"].as_bool() == Some(true) {
                         self.active.retain(|m| m.follows_copy);
@@ -1489,11 +1081,11 @@ impl WorkspaceKeymap {
                 }
                 Shortcut::Consumed
             }
-            "client.mode.exit" => {
+            Some(Builtin::ModeExit) => {
                 self.active.pop();
                 Shortcut::Consumed
             }
-            "client.mode.exit_all" => {
+            Some(Builtin::ModeExitAll) => {
                 self.active.clear();
                 Shortcut::Consumed
             }
@@ -1518,17 +1110,28 @@ fn press_id(stroke: &Keystroke) -> String {
 mod tests {
     use super::*;
 
+    fn default_map() -> WorkspaceKeymap {
+        let defaults = default_keymap_request().resolve_local();
+        let mut map = WorkspaceKeymap::default();
+        map.update(&Some(Arc::new(defaults)));
+        map
+    }
+
+    fn keymap(value: Value) -> Option<Arc<ClientKeymap>> {
+        serde_json::from_value(value).unwrap()
+    }
+
     #[test]
     fn command_shortcuts_follow_merged_order_and_match_action_arguments() {
         let mut map = WorkspaceKeymap::default();
-        map.update(&json!({"bindings": [
+        map.update(&keymap(json!({"bindings": [
             {"keys":["ctrl+f10"],"action":"client.tab.new","source":"recorded-shortcuts"},
             {"keys":["cmd+t"],"action":"client.tab.new","source":"default"},
             {"keys":["ctrl+b","[KeyC]"],"action":"session.switch","args":{}},
             {"keys":["super+[Digit3]"],"action":"client.tab.goto","args":{"index":3}},
             {"keys":["cmd+,"],"action":"client.settings"},
             {"keys":["f"],"action":"pane.copy_mode.find","mode":"copy_mode"}
-        ]}));
+        ]})));
         let shortcuts = map.command_shortcuts();
         for (action, args, expected) in [
             ("client.tab.new", Value::Null, Some("Ctrl+F10")),
@@ -1566,9 +1169,9 @@ mod tests {
             ("G", "g", Some("g"), false),
         ] {
             let mut map = WorkspaceKeymap::default();
-            map.update(
-                &json!({"bindings":[{"keys":[wire],"action":"demo.go","block_type":"demo"}]}),
-            );
+            map.update(&keymap(
+                json!({"bindings":[{"keys":[wire],"action":"demo.go","block_type":"demo"}]}),
+            ));
             let mut event = key(input);
             event.keystroke.key_char = text.map(str::to_owned);
             let result =
@@ -1594,7 +1197,9 @@ mod tests {
             ("ctrl+shift+tab", "Ctrl+Shift+Tab"),
         ] {
             let mut map = WorkspaceKeymap::default();
-            map.update(&json!({"actions":[{"name":"action","keys":[{"key":key}]}]}));
+            map.update(&keymap(
+                json!({"actions":[{"name":"action","keys":[{"key":key}]}]}),
+            ));
             assert_eq!(
                 map.command_shortcuts()
                     .label("action", &json!({}))
@@ -1607,10 +1212,10 @@ mod tests {
     #[test]
     fn read_only_block_does_not_hide_client_find() {
         let mut map = WorkspaceKeymap::default();
-        map.update(&json!({"bindings":[
+        map.update(&keymap(json!({"bindings":[
             {"keys":["ctrl+f"],"block_type":"demo","action":"demo.filter"},
             {"keys":["ctrl+f"],"action":"client.find.open"}
-        ]}));
+        ]})));
         let shortcut = map.resolve_with_copy(
             &key("ctrl-f"),
             false,
@@ -1627,7 +1232,7 @@ mod tests {
     #[test]
     fn block_keys_preserve_case_and_only_shadow_later_bindings_in_their_block() {
         let mut map = WorkspaceKeymap::default();
-        map.update(&json!({
+        map.update(&keymap(json!({
             "bindings":[
                 {"keys":["G"],"block_type":"demo","action":"demo.go"},
                 {"keys":["?"],"block_type":"demo","action":"demo.help"},
@@ -1640,7 +1245,7 @@ mod tests {
                 {"name":"demo.help","keys":[{"key":"?"}]},
                 {"name":"demo.view","keys":[{"key":"h","args":{"view":"hex"}}]}
             ]
-        }));
+        })));
         let labels = map.command_shortcuts();
         assert_eq!(labels.label("demo.go", &Value::Null).as_deref(), Some("G"));
         assert_eq!(
@@ -1687,13 +1292,12 @@ mod tests {
     fn rex_merges_each_mac_terminal_shortcut_without_a_shadowing_binding() -> anyhow::Result<()> {
         use crate::workspace::workspace_worker::test_server::Server;
         let server = Server::start()?;
-        let merged: Value = serde_json::from_str(&server.rex(&[
+        let merged: ClientKeymap = serde_json::from_str(&server.rex(&[
             "api",
             "call",
             "client.keymap",
-            &default_keymap_request().to_string(),
+            &serde_json::to_string(&default_keymap_request())?,
         ])?)?;
-        let bindings = merged["bindings"].as_array().expect("merged bindings");
         for (trigger, chord) in [
             ("alt+left", "alt+b"),
             ("alt+right", "alt+f"),
@@ -1701,14 +1305,15 @@ mod tests {
             ("cmd+right", "ctrl+e"),
             ("cmd+backspace", "ctrl+u"),
         ] {
-            let mut matches = bindings
+            let mut matches = merged
+                .bindings
                 .iter()
-                .filter(|binding| binding["mode"].is_null() && binding["keys"] == json!([trigger]));
+                .filter(|binding| binding.mode.is_none() && binding.keys == [trigger]);
             let entry = matches
                 .next()
                 .unwrap_or_else(|| panic!("missing {trigger}"));
-            assert_eq!(entry["action"], "pane.send_key", "{trigger}");
-            assert_eq!(entry["args"]["key"], chord, "{trigger}");
+            assert_eq!(entry.action, "pane.send_key", "{trigger}");
+            assert_eq!(entry.args["key"], chord, "{trigger}");
             assert!(matches.next().is_none(), "conflicting {trigger} binding");
         }
         Ok(())
@@ -1716,10 +1321,7 @@ mod tests {
 
     #[test]
     fn send_key_and_prompt_defaults_resolve_to_mac_actions() {
-        let request = default_keymap_request();
-        let bindings = request["defaults"][0]["bindings"].as_array().unwrap();
-        let mut map = WorkspaceKeymap::default();
-        map.update(&json!({"bindings": bindings.iter().rev().collect::<Vec<_>>()}));
+        let mut map = default_map();
         for (chord, action, args) in [
             ("super-backspace", "pane.send_key", json!({"key":"ctrl+u"})),
             ("super-left", "pane.send_key", json!({"key":"ctrl+a"})),
@@ -1738,9 +1340,9 @@ mod tests {
                 "{chord}"
             );
         }
-        map.update(&json!({"bindings":[
+        map.update(&keymap(json!({"bindings":[
             {"keys":["ctrl+l"],"action":"pane.send_key","args":{"key":"ctrl+l"}}
-        ]}));
+        ]})));
         assert_eq!(
             press(&mut map, &key("ctrl-l")),
             Some(Shortcut::Perform {
@@ -1787,17 +1389,7 @@ mod tests {
 
     #[test]
     fn mac_defaults_match_physical_digits_and_leave_ctrl_c_for_terminal() {
-        let request = default_keymap_request();
-        let mut map = WorkspaceKeymap::default();
-        // The real server returns them highest-priority first.
-        let bindings: Vec<_> = request["defaults"][0]["bindings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .rev()
-            .cloned()
-            .collect();
-        map.update(&json!({"bindings": bindings}));
+        let mut map = default_map();
         assert_eq!(
             press(&mut map, &key("super-3")),
             Some(Shortcut::Perform {
@@ -1836,12 +1428,12 @@ mod tests {
     #[test]
     fn remapped_copy_wins_before_forwarding_without_a_selection() {
         let mut map = WorkspaceKeymap::default();
-        map.update(&json!({"bindings":[
+        map.update(&keymap(json!({"bindings":[
             {"keys":["ctrl+shift+t"],"action":"pane.copy"},
             {"keys":["ctrl+shift+t"],"action":"client.tab.new"},
             {"keys":["ctrl+c"],"action":"pane.copy"},
             {"keys":["ctrl+g","c"],"action":"pane.copy"}
-        ]}));
+        ]})));
         for source in ["ctrl-shift-t", "ctrl-c"] {
             let event = key(source);
             assert_eq!(
@@ -1879,7 +1471,8 @@ mod tests {
             ],
             "modes":[{"name":"resize","exclusive":true}],
         });
-        map.update(&data);
+        let data = keymap(data);
+        assert!(map.update(&data));
         let enter = key("super-d");
         assert_eq!(
             map.resolve(&enter, false, true, |a, _| a != "unavailable"),
@@ -1895,7 +1488,11 @@ mod tests {
         );
         assert_eq!(press(&mut map, &key("h")), None);
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
-        map.update(&data); // A new layout revision can carry the same keymap.
+        // Reusing a snapshot and receiving an identical refresh both keep the prefix.
+        assert!(Arc::ptr_eq(map.snapshot().unwrap(), data.as_ref().unwrap()));
+        assert!(!map.update(&data));
+        let refreshed = data.as_deref().cloned().map(Arc::new);
+        assert!(!map.update(&refreshed));
         assert_eq!(
             press(&mut map, &key("x")),
             Some(Shortcut::Forward {
@@ -1905,18 +1502,18 @@ mod tests {
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert_eq!(press(&mut map, &key("escape")), Some(Shortcut::Consumed));
         assert_eq!(press(&mut map, &key("x")), None);
-        map.update(&json!({"bindings": []}));
+        map.update(&keymap(json!({"bindings": []})));
         assert_eq!(press(&mut map, &key("super-d")), None);
     }
 
     #[test]
     fn list_bindings_are_local_to_the_open_list_and_leave_search_typing_alone() {
         let mut map = WorkspaceKeymap::default();
-        map.update(&json!({"bindings":[
+        map.update(&keymap(json!({"bindings":[
             {"mode":"palette", "keys":["j"],"action":"client.list.next"},
             {"mode":"activity", "keys":["k"],"action":"client.list.previous"},
             {"keys":["j"],"action":"pane.close"}
-        ]}));
+        ]})));
         assert_eq!(
             map.list_binding("palette", &key("j"), false, true),
             Some(Shortcut::Perform {
@@ -1938,10 +1535,10 @@ mod tests {
     #[test]
     fn opening_key_hints_keeps_the_sequence_pending() {
         let mut map = WorkspaceKeymap::default();
-        map.update(&json!({"bindings":[
+        map.update(&keymap(json!({"bindings":[
             {"keys":["ctrl+b","h"],"action":"client.key_hints.show"},
             {"keys":["ctrl+b","x"],"action":"pane.close"}
-        ]}));
+        ]})));
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert_eq!(press(&mut map, &key("h")), Some(Shortcut::Consumed));
         assert!(map.hints_forced());
@@ -1958,11 +1555,11 @@ mod tests {
     #[test]
     fn sequence_hints_only_render_available_next_keys_after_a_prefix() {
         let mut map = WorkspaceKeymap::default();
-        map.update(&json!({"bindings":[
+        map.update(&keymap(json!({"bindings":[
             {"keys":["ctrl+b","h"],"action":"pane.zoom"},
             {"keys":["ctrl+b","z","u"],"action":"pane.focus.up"},
             {"keys":["ctrl+b","q"],"action":"pane.close"}
-        ]}));
+        ]})));
         assert!(map.sequence_hints(|_, _| true).is_empty());
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         let hints = map.sequence_hints(|a, _| a != "pane.close");
@@ -1979,11 +1576,7 @@ mod tests {
 
     #[test]
     fn copy_mode_keys_are_scoped_to_the_active_pane_and_zero_can_start_a_line() {
-        let mut map = WorkspaceKeymap::default();
-        let defaults = default_keymap_request();
-        let layer = &defaults["defaults"][0];
-        let bindings: Vec<_> = layer["bindings"].as_array().unwrap().iter().rev().collect();
-        map.update(&json!({"bindings":bindings,"modes":layer["modes"]}));
+        let mut map = default_map();
         assert_eq!(press(&mut map, &key("h")), None);
         map.set_copy_mode(true);
         assert_eq!(
@@ -2018,26 +1611,24 @@ mod tests {
     fn tmux_and_zellij_presets_merge_cleanly_with_super_defaults() -> anyhow::Result<()> {
         use crate::workspace::workspace_worker::test_server::Server;
         let server = Server::start()?;
-        let merge = |preset: KeybindPreset| -> anyhow::Result<Value> {
-            let merged: Value = serde_json::from_str(&server.rex(&[
+        let merge = |preset: KeybindPreset| -> anyhow::Result<Arc<ClientKeymap>> {
+            let merged: ClientKeymap = serde_json::from_str(&server.rex(&[
                 "api",
                 "call",
                 "client.keymap",
-                &keymap_request(preset).to_string(),
+                &serde_json::to_string(&keymap_request(preset))?,
             ])?)?;
-            assert_eq!(
-                merged["diagnostics"],
-                json!([]),
-                "unexpected diagnostics for {preset:?}: {}",
-                merged["diagnostics"]
+            assert!(
+                merged.diagnostics.is_empty(),
+                "unexpected diagnostics for {preset:?}: {:?}",
+                merged.diagnostics
             );
-            Ok(merged)
+            Ok(Arc::new(merged))
         };
 
         // tmux preset: Ctrl+B sequences alongside Super defaults.
-        let tmux_merged = merge(KeybindPreset::Tmux)?;
         let mut map = WorkspaceKeymap::default();
-        map.update(&tmux_merged);
+        map.update(&Some(merge(KeybindPreset::Tmux)?));
         assert_eq!(
             press(&mut map, &key("super-d")),
             Some(Shortcut::Perform {
@@ -2089,8 +1680,7 @@ mod tests {
 
         // Zellij preset: modal tables, direct switching, auto-exit, locked passthrough,
         // Alt quick-nav, and Super defaults intact.
-        let zellij_merged = merge(KeybindPreset::Zellij)?;
-        map.update(&zellij_merged);
+        map.update(&Some(merge(KeybindPreset::Zellij)?));
         assert_eq!(
             press(&mut map, &key("super-t")),
             Some(Shortcut::Perform {
@@ -2212,7 +1802,7 @@ mod tests {
         assert_eq!(press(&mut map, &key("ctrl-p")), Some(Shortcut::Consumed));
 
         // Switching back to Default clears active preset modes.
-        map.update(&merge(KeybindPreset::Default)?);
+        map.update(&Some(merge(KeybindPreset::Default)?));
         assert!(map.mode_hint(|_, _| true).is_none());
         assert_eq!(press(&mut map, &key("ctrl-p")), None);
         Ok(())

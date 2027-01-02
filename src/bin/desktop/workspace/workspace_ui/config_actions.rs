@@ -1,6 +1,10 @@
 use super::*;
 use crate::config::shortcuts::{self, Edit, KeymapSnapshot};
 use anyhow::{Context as _, Result, ensure};
+use rex_api::workspace::{
+    chord::same_chord,
+    keymap::{ClientKeymap, shortcut_args},
+};
 use serde::Deserialize;
 
 mod plugins;
@@ -107,7 +111,7 @@ struct ShortcutChange {
 fn shortcut_edit(
     operation: &str,
     input: &ShortcutChange,
-    keymap: &Value,
+    keymap: &ClientKeymap,
     cx: &gpui::App,
 ) -> Result<Edit> {
     let Some(action) = input.action.as_deref().filter(|action| !action.is_empty()) else {
@@ -128,11 +132,11 @@ fn shortcut_edit(
             .into_iter()
             .filter(|row| {
                 row.original.action == action
-                    && shortcuts::args(&row.original.args) == shortcuts::args(&input.args)
+                    && shortcut_args(&row.original.args) == shortcut_args(&input.args)
                     && input
                         .original_keys
                         .as_ref()
-                        .is_none_or(|keys| shortcuts::same_chord(keys, &row.original.keys))
+                        .is_none_or(|keys| same_chord(keys, &row.original.keys))
             })
             .collect();
         ensure!(
@@ -158,16 +162,31 @@ fn shortcut_edit(
     shortcuts::prepare_edit(action, &input.args, original, change, keymap, cx)
 }
 
+fn recorded_overrides(cx: &gpui::App) -> Option<Vec<Value>> {
+    let layers = &cx.try_global::<shortcuts::Changed>()?.0;
+    // Automation always exposes both lists, even when the Rex request omits them.
+    (!layers.is_empty()).then(|| {
+        layers
+            .iter()
+            .map(|layer| {
+                json!({"name":layer.name,"bindings":layer.bindings,"removals":layer.removals})
+            })
+            .collect()
+    })
+}
+
 fn snapshot(owner: gpui::EntityId, filter: Option<&str>, cx: &gpui::App) -> Value {
     let prefs = cx.global::<Preferences>();
     let keymap = KeymapSnapshot::current(owner, prefs.keybind_preset, cx);
-    let bindings: Vec<_> = shortcuts::items(&keymap["bindings"])
-        .filter(|entry| filter.is_none_or(|action| entry["action"] == action))
+    let bindings: Vec<_> = keymap
+        .bindings
+        .iter()
+        .filter(|entry| filter.is_none_or(|action| entry.action == action))
         .collect();
     let declarations = shortcuts::action_declarations(&keymap);
     let actions: Vec<_> = declarations
         .into_values()
-        .filter(|entry| filter.is_none_or(|action| entry["name"] == action))
+        .filter(|entry| filter.is_none_or(|action| entry.name == action))
         .collect();
     let copy_mode: Vec<_> = shortcuts::copy_rows(&keymap, cx)
         .into_iter()
@@ -178,7 +197,7 @@ fn snapshot(owner: gpui::EntityId, filter: Option<&str>, cx: &gpui::App) -> Valu
         })
         .collect();
     json!({"preset":prefs.keybind_preset,"actions":actions,"bindings":bindings,
-        "copy_mode":copy_mode,"overrides":shortcuts::overrides(cx)})
+        "copy_mode":copy_mode,"overrides":recorded_overrides(cx)})
 }
 
 impl WorkspaceUi {
@@ -228,7 +247,7 @@ impl WorkspaceUi {
             let _ = view.update(cx, |view, cx| {
                 let result = result.map(|()| {
                     json!({"saved":true,"action":target,
-                    "overrides":shortcuts::overrides(cx)})
+                    "overrides":recorded_overrides(cx)})
                 });
                 reply.finish(view, result, cx);
             });

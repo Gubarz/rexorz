@@ -8,6 +8,7 @@ import subprocess
 
 from Xlib.display import Display
 
+from harness import until
 from workspace import read_clipboard
 
 REQUIRED_ACTIONS = {
@@ -170,13 +171,30 @@ def check_documents(call, catalog):
 
 def check_shortcuts(call, perform):
     action = "client.settings"
+
+    def bindings_after(save):
+        # The override is saved immediately. Rex recomputes effective keys asynchronously.
+        current = call("client.shortcuts.get", action=action)
+        assert current["overrides"] == save["overrides"]
+        return current["bindings"]
+
     original = call("client.shortcuts.get", action=action)
     keys = ["ctrl+alt+shift+f11"]
-    assert call(
+    saved = call(
         "client.shortcuts.set", action=action, keys=keys, previous_keys=["cmd+,"]
-    )["saved"]
-    changed = call("client.shortcuts.get", action=action)
-    assert any(binding["keys"] == keys for binding in changed["bindings"])
+    )
+    assert saved["saved"]
+    assert saved["overrides"] == [
+        {
+            "name": "recorded-shortcuts",
+            "bindings": [{"action": action, "keys": keys}],
+            "removals": [{"action": action, "keys": ["cmd+,"]}],
+        }
+    ]
+    until(
+        "new shortcut becomes effective",
+        lambda: any(binding["keys"] == keys for binding in bindings_after(saved)),
+    )
     perform("client.shortcuts.copy_as_lua")
     with closing(Display()) as display:
         lua = read_clipboard(display)
@@ -187,12 +205,21 @@ def check_shortcuts(call, perform):
     ]
     if shutil.which("luac"):
         subprocess.run(["luac", "-p", "-"], input=lua, text=True, check=True)
-    assert call("client.shortcuts.remove", action=action, keys=keys)["saved"]
-    removed = call("client.shortcuts.get", action=action)
-    assert not any(binding["keys"] == keys for binding in removed["bindings"])
-    assert call("client.shortcuts.reset", action=action)["saved"]
-    assert (
-        call("client.shortcuts.get", action=action)["bindings"] == original["bindings"]
+    removed = call("client.shortcuts.remove", action=action, keys=keys)
+    assert removed["saved"]
+    assert removed["overrides"] == [{**saved["overrides"][0], "bindings": []}]
+    until(
+        "removed shortcut stops being effective",
+        lambda: not any(binding["keys"] == keys for binding in bindings_after(removed)),
+    )
+    reset = call("client.shortcuts.reset", action=action)
+    assert reset["saved"]
+    assert reset["overrides"] == [
+        {"name": "recorded-shortcuts", "bindings": [], "removals": []}
+    ]
+    until(
+        "reset restores the original bindings",
+        lambda: bindings_after(reset) == original["bindings"],
     )
     perform("client.shortcuts.copy_as_lua")
     with closing(Display()) as display:

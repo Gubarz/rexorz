@@ -1642,11 +1642,10 @@ mod tests {
     #[test]
     fn every_declared_setting_action_opens_its_own_panel() {
         let request = crate::workspace::workspace_keys::default_keymap_request();
-        let settings: Vec<_> = request["actions"]
-            .as_array()
-            .unwrap()
+        let settings: Vec<_> = request
+            .actions
             .iter()
-            .filter_map(|a| a["name"].as_str())
+            .map(|a| a.name.as_str())
             .filter(|a| a.starts_with("client.setting."))
             .collect();
         assert!(settings.len() >= 5);

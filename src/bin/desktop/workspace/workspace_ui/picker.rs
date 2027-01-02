@@ -648,13 +648,12 @@ impl WorkspaceUi {
                 .extra_actions()
                 .filter(|a| super::actions::palette_action(a, creator))
             {
-                if let (Some(name), Some(title)) =
-                    (action["name"].as_str(), action["title"].as_str())
+                if let Some(title) = &action.title
                     && !title.is_empty()
                 {
                     let row = Choice {
-                        title: title.to_owned(),
-                        action: name.to_owned(),
+                        title: title.clone(),
+                        action: action.name.clone(),
                         args: Value::Null,
                     };
                     if picker.block_actions.includes(action, &row.args) {

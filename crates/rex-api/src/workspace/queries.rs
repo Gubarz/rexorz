@@ -89,7 +89,7 @@ fn optional_entries<'de, D: Deserializer<'de>, T: DeserializeOwned>(
 }
 
 // A null list is an empty snapshot. A missing list is an invalid response.
-fn entries<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+pub(super) fn entries<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     deserializer: D,
 ) -> std::result::Result<Vec<T>, D::Error> {
     Ok(optional_entries(deserializer)?.unwrap_or_default())

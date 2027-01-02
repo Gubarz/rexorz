@@ -6,7 +6,7 @@ use common::Server;
 use rex_api::{
     connection::Input,
     prompt::{PromptAnswer, PromptEvent, PromptKind},
-    workspace::Workspace,
+    workspace::{Workspace, keymap::KeymapRequest},
 };
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
@@ -71,28 +71,26 @@ async fn local_diagnostics_use_the_existing_workspace_client() -> Result<()> {
 async fn client_keymap_preserves_palette_visibility_and_effective_keys() -> Result<()> {
     let server = Server::start()?;
     let (mut workspace, _, _) = browser(&server).await?;
-    workspace.configure_keys(json!({})).await?;
-    let actions = workspace.state().keymap["actions"]
-        .as_array()
-        .context("missing actions")?;
+    workspace.configure_keys(KeymapRequest::default()).await?;
+    let keymap = workspace
+        .state()
+        .keymap
+        .as_deref()
+        .context("missing keymap")?;
+    let actions = &keymap.actions;
     for (method, key) in [
         ("filter", "/"),
         ("page_up", "pgup"),
         ("page_down", "pgdown"),
     ] {
         let name = format!("com.superlogical.fs.{method}");
-        let action = actions.iter().find(|a| a["name"] == name).context(name)?;
-        assert!(
-            action["keys"]
-                .as_array()
-                .is_some_and(|keys| keys.iter().any(|k| k["key"] == key)),
-            "{action}"
-        );
+        let action = actions.iter().find(|a| a.name == name).context(name)?;
+        assert!(action.keys.iter().any(|k| k.key == key), "{action:?}");
     }
     assert!(
         actions
             .iter()
-            .any(|a| a["name"] == "com.superlogical.fs.select_next" && a["no_palette"] == true)
+            .any(|a| a.name == "com.superlogical.fs.select_next" && a.no_palette)
     );
     workspace.close().await?;
     Ok(())

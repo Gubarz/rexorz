@@ -2,12 +2,11 @@ PREFIX ?= $(HOME)/.local
 DESTDIR ?=
 DUPLICATE_BASE ?= HEAD
 IMPORT_BASE ?= HEAD
-RUST_PACKAGES = -p rexorz -p rex-api -p xim-ctext@0.3.1
 JSCPD = pnpm dlx jscpd@5.4.3
-DUPLICATE_ARGS = src crates/rex-api/src compat tests shell-integration packaging \
+DUPLICATE_ARGS = src crates compat tests shell-integration packaging \
 	--format rust,python,javascript,bash,lua,c --min-lines 8 --min-tokens 70 --fail-on-empty
 PYTHON_SOURCES = tests packaging
-SECURITY_SOURCES = build.rs src crates/rex-api/src compat/xim-ctext/src
+SECURITY_SOURCES = build.rs src crates compat/xim-ctext/src
 SEMGREP_SCAN = semgrep scan --metrics=off --disable-version-check --strict
 MUTATION_TARGETS = mutation-workspace mutation-terminal mutation-remote mutation-workflows mutation-desktop
 MUTATION_OUTPUT ?= target/mutation
@@ -23,7 +22,7 @@ dev:
 	cargo build --locked --features desktop --bins
 
 check-dev: lint-fast
-	cargo check --locked --all-targets --all-features $(RUST_PACKAGES)
+	cargo check --locked --workspace --all-targets --all-features
 
 share: build
 	bash packaging/share.sh
@@ -31,7 +30,7 @@ share: build
 check: security-static lint duplicate-check test
 
 test:
-	cargo test --release --locked --all-features $(RUST_PACKAGES) -- --test-threads=1
+	cargo test --release --locked --workspace --all-features -- --test-threads=1
 
 lint: lint-fast clippy
 
@@ -48,8 +47,8 @@ lint-fast: check-imports
 	bash scripts/check-syntax
 
 clippy:
-	cargo clippy --release --locked --all-targets --all-features $(RUST_PACKAGES) -- -D warnings
-	cargo clippy --release --locked --no-default-features $(RUST_PACKAGES) -- -D warnings
+	cargo clippy --release --locked --workspace --all-targets --all-features -- -D warnings
+	cargo clippy --release --locked --workspace --no-default-features -- -D warnings
 
 duplicates:
 	$(JSCPD) $(DUPLICATE_ARGS) --reporters console,json --output target/jscpd

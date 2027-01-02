@@ -213,7 +213,7 @@ impl WorkspaceUi {
         let creator = self.block_creator(id)?;
         let method = format!("{creator}.menu");
         self.extra_actions()
-            .any(|a| a["name"] == method)
+            .any(|a| a.name == method)
             .then_some(creator)
     }
 
@@ -257,7 +257,7 @@ impl WorkspaceUi {
                     let allowed = ui
                         .extra_actions()
                         .filter(|a| super::actions::palette_action(a, Some(&creator)))
-                        .filter_map(|a| a["name"].as_str())
+                        .map(|a| a.name.as_str())
                         .collect();
                     block_items(&creator, response.items, &allowed, None, &mut items);
                 }
@@ -508,7 +508,7 @@ impl WorkspaceUi {
                     && let Some(action) = &item.action
                     && let Some(creator) = self.block_menu_creator(&id)
                     && self.extra_actions().any(|a| {
-                        a["name"] == *action && super::actions::palette_action(a, Some(creator))
+                        a.name == *action && super::actions::palette_action(a, Some(creator))
                     })
                 {
                     self.send(

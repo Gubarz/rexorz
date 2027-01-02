@@ -2,8 +2,9 @@
 
 use super::{
     BlockEvent, DesktopNotification, Direction, FocusTarget, ProgramResumeSummary, ServerIdentity,
-    SessionView, TerminalDirectorySource, WorkspaceAction, WorkspaceState, program_resume,
-    session_layout,
+    SessionView, TerminalDirectorySource, WorkspaceAction, WorkspaceState,
+    keymap::KeymapRequest,
+    program_resume, session_layout,
     sessions::{same_account_rex_server, sessions, terminal_layout},
     state::{Pending, Property},
 };
@@ -39,9 +40,8 @@ pub struct Workspace {
     catalog_at: u64,
     creators_generation: u64,
     keymap_at: u64,
-    pub(super) key_defaults: Option<Value>,
+    pub(super) key_defaults: Option<KeymapRequest>,
     server_keymap: Option<bool>,
-    local_keymap: Option<fn(&Value) -> Value>,
     properties_at: HashMap<String, [Option<u64>; 5]>,
     resume_at: HashMap<String, u64>,
     resume_available: bool,
@@ -66,7 +66,7 @@ impl Workspace {
     pub async fn bootstrap(
         path: &Path,
         session: Option<&str>,
-        key_defaults: Option<Value>,
+        key_defaults: Option<KeymapRequest>,
     ) -> Result<(Self, Option<LocalPeer>)> {
         let (socket, api_revision) = timeout(
             Duration::from_secs(10),
@@ -87,7 +87,6 @@ impl Workspace {
             keymap_at: 0,
             key_defaults: None,
             server_keymap: None,
-            local_keymap: None,
             properties_at: HashMap::new(),
             resume_at: HashMap::new(),
             resume_available: false,
@@ -108,7 +107,6 @@ impl Workspace {
         let mut bootstrap = None;
         let keymap = key_defaults
             .as_ref()
-            .filter(|_| workspace.server_keymap.is_none())
             .map(|_| (false, "client.keymap", json!({})));
         workspace
             .read_snapshots(
@@ -123,10 +121,7 @@ impl Workspace {
                 },
             )
             .await?;
-        workspace.key_defaults = key_defaults;
-        if workspace.server_keymap == Some(true)
-            && let Some(defaults) = workspace.key_defaults.clone()
-        {
+        if let Some(defaults) = key_defaults {
             workspace.configure_keys(defaults).await?;
         }
         let (seq, mut boot) = bootstrap.context("missing Rex bootstrap response")?;
@@ -470,15 +465,6 @@ impl Workspace {
         std::mem::take(&mut self.client_actions)
     }
 
-    pub fn set_local_keymap_resolver(&mut self, resolve: fn(&Value) -> Value) {
-        self.local_keymap = Some(resolve);
-        if self.server_keymap == Some(false)
-            && let Some(defaults) = &self.key_defaults
-        {
-            self.state.keymap = resolve(defaults);
-        }
-    }
-
     fn accept_keymap_probe(&mut self, reply: Result<(u64, Value)>) -> Result<()> {
         let supported = match reply {
             Ok(_) => true,
@@ -505,7 +491,7 @@ impl Workspace {
     }
 
     pub async fn refresh_client_keymap(&mut self) -> Result<()> {
-        self.configure_keys(self.key_defaults.clone().unwrap_or_else(|| json!({})))
+        self.configure_keys(self.key_defaults.clone().unwrap_or_default())
             .await
     }
 
@@ -515,23 +501,23 @@ impl Workspace {
         Ok(())
     }
 
-    pub async fn configure_keys(&mut self, defaults: Value) -> Result<()> {
+    pub async fn configure_keys(&mut self, defaults: KeymapRequest) -> Result<()> {
         if self.server_keymap.is_none() {
             let probe = self.rpc("client.keymap", json!({})).await;
             self.accept_keymap_probe(probe)?;
         }
-        if self.server_keymap == Some(false) {
-            let resolve = self
-                .local_keymap
-                .context("No local keymap resolver is configured")?;
-            self.state.keymap = resolve(&defaults);
-            self.key_defaults = Some(defaults);
-            return Ok(());
-        }
-        let (seq, keys) = self.rpc("client.keymap", defaults.clone()).await?;
+        let keymap = if self.server_keymap == Some(false) {
+            defaults.resolve_local()
+        } else {
+            let (seq, keys) = self
+                .rpc("client.keymap", serde_json::to_value(&defaults)?)
+                .await?;
+            let keymap = serde_json::from_value(keys).context("invalid Rex client keymap")?;
+            self.keymap_at = seq;
+            keymap
+        };
         self.key_defaults = Some(defaults);
-        self.state.keymap = keys;
-        self.keymap_at = seq;
+        self.state.keymap = Some(keymap.into());
         Ok(())
     }
 

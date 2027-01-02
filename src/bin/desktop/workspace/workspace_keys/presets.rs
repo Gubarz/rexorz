@@ -4,6 +4,7 @@
 //! standard Super/Cmd defaults and beneath `~/.config/rex/init.lua` and user-recorded
 //! shortcut overrides.
 use crate::config::preferences::KeybindPreset;
+use rex_api::workspace::keymap::{KeyBinding, KeymapLayer};
 use serde_json::{Value, json};
 
 pub(super) const TMUX_LAYER: &str = "tmux";
@@ -19,18 +20,17 @@ const ZELLIJ_MODES: &[(&str, &str)] = &[
     ("session", "ctrl+o"),
 ];
 
-pub(super) fn extra_layers(preset: KeybindPreset) -> Vec<Value> {
-    match preset {
-        KeybindPreset::Default => Vec::new(),
-        KeybindPreset::Tmux => vec![json!({
-            "name": TMUX_LAYER,
-            "bindings": tmux_bindings(),
-        })],
-        KeybindPreset::Zellij => vec![json!({
-            "name": ZELLIJ_LAYER,
-            "bindings": zellij_bindings(),
-        })],
-    }
+pub(super) fn extra_layers(preset: KeybindPreset) -> Vec<KeymapLayer> {
+    let (name, bindings) = match preset {
+        KeybindPreset::Default => return Vec::new(),
+        KeybindPreset::Tmux => (TMUX_LAYER, tmux_bindings()),
+        KeybindPreset::Zellij => (ZELLIJ_LAYER, zellij_bindings()),
+    };
+    vec![KeymapLayer {
+        name: name.into(),
+        bindings,
+        ..Default::default()
+    }]
 }
 
 pub(super) fn is_passthrough_mode(mode: &str, from_zellij: bool) -> bool {
@@ -145,18 +145,14 @@ pub(super) fn mode_banner(
     })
 }
 
-fn bind(keys: &[&str], action: &str, args: Value, mode: Option<&str>) -> Value {
-    let mut entry = json!({"keys": keys, "action": action});
-    if !args.is_null() {
-        entry["args"] = args;
-    }
-    if let Some(mode) = mode {
-        entry["mode"] = json!(mode);
-    }
+fn bind(keys: &[&str], action: &str, args: Value, mode: Option<&str>) -> KeyBinding {
+    let mut entry = KeyBinding::new(action, keys.iter().copied());
+    entry.args = args;
+    entry.mode = mode.map(str::to_owned);
     entry
 }
 
-fn tmux_bindings() -> Vec<Value> {
+fn tmux_bindings() -> Vec<KeyBinding> {
     const P: &str = "ctrl+b";
     let mut out = Vec::new();
     let mut add = |key: &str, action: &str, args: Value| {
@@ -232,7 +228,7 @@ fn tmux_bindings() -> Vec<Value> {
     out
 }
 
-fn zellij_bindings() -> Vec<Value> {
+fn zellij_bindings() -> Vec<KeyBinding> {
     let mut out = Vec::new();
     let mut root = |key: &str, action: &str, args: Value| {
         out.push(bind(&[key], action, args, None));

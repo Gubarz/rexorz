@@ -19,7 +19,7 @@ path = "src/bin/desktop/main.rs"
 required-features = ["desktop"]
 
 [features]
-desktop = ["dep:shlex", "dep:image", "dep:x11rb", "dep:raw-window-handle", "dep:html5ever", "dep:ashpd", "dep:plist", "dep:zbus", "dep:gpui", "dep:ring", "dep:ureq", "dep:async-channel", "dep:qrcodegen", "dep:time", "dep:rustls-native-certs", "dep:tokio-rustls", "dep:accesskit", "dep:accesskit_unix", "dep:unicode-segmentation", "dep:httparse", "dep:notify", "dep:bytes", "tokio/process"]
+desktop = ["dep:shlex", "dep:image", "dep:x11rb", "dep:raw-window-handle", "dep:html5ever", "dep:ashpd", "dep:plist", "dep:zbus", "dep:gpui", "dep:rex-commands", "dep:ring", "dep:ureq", "dep:async-channel", "dep:qrcodegen", "dep:time", "dep:rustls-native-certs", "dep:tokio-rustls", "dep:accesskit", "dep:accesskit_unix", "dep:unicode-segmentation", "dep:httparse", "dep:notify", "dep:bytes", "tokio/process"]
 
 [dependencies]
 accesskit = { version = "0.25.2", optional = true }
@@ -45,6 +45,7 @@ ring = { version = "0.17", optional = true }
 ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
 qrcodegen = { version = "1.8", optional = true }
 rex-api = { path = "crates/rex-api" }
+rex-commands = { path = "crates/rex-commands", optional = true }
 rustix = { workspace = true, features = ["event", "net"] }
 rustls-native-certs = { version = "0.8", optional = true }
 serde.workspace = true
@@ -84,7 +85,7 @@ serde_json.workspace = true
 workspace = true
 
 [workspace]
-members = ["compat/xim-ctext", "crates/rex-api"]
+members = ["compat/xim-ctext", "crates/*"]
 
 [workspace.dependencies]
 anyhow = "1"

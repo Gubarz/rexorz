@@ -1,4 +1,6 @@
-use super::{LayoutNode, SessionView, Workspace, WorkspaceBlock, WorkspaceWindow};
+use super::{
+    LayoutNode, SessionView, Workspace, WorkspaceBlock, WorkspaceWindow, keymap::KeymapLayer,
+};
 use crate::Result;
 use crate::connection::RequestRejected;
 use crate::error::Context;
@@ -70,8 +72,8 @@ pub enum LayoutAction {
         session: String,
         confirmed: Option<HashSet<String>>,
     },
-    ApplyShortcuts(Value),
-    ApplyKeymapDefaults(Value),
+    ApplyShortcuts(Vec<KeymapLayer>),
+    ApplyKeymapDefaults(Vec<KeymapLayer>),
     MoveTab {
         window_id: String,
         position: TabPosition,
@@ -315,12 +317,12 @@ impl Workspace {
             LayoutAction::Onboarding => return self.open_onboarding().await,
             LayoutAction::ApplyShortcuts(overrides) => {
                 let mut defaults = self.key_defaults.clone().ok_or_else(stale)?;
-                defaults["overrides"] = overrides;
+                defaults.overrides = overrides;
                 return self.configure_keys(defaults).await;
             }
             LayoutAction::ApplyKeymapDefaults(layers) => {
                 let mut defaults = self.key_defaults.clone().ok_or_else(stale)?;
-                defaults["defaults"] = layers;
+                defaults.defaults = layers;
                 return self.configure_keys(defaults).await;
             }
             _ => {}

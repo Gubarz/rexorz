@@ -81,14 +81,14 @@ mod tests {
     };
 
     fn has_binding(workspace: &Workspace) -> bool {
-        workspace.state().keymap["bindings"]
-            .as_array()
+        workspace
+            .state()
+            .keymap
+            .as_ref()
             .unwrap()
+            .bindings
             .iter()
-            .any(|item| {
-                item["action"] == "client.key.forward"
-                    && item["keys"] == serde_json::json!(["ctrl+g"])
-            })
+            .any(|item| item.action == "client.key.forward" && item.keys == ["ctrl+g"])
     }
 
     #[tokio::test]

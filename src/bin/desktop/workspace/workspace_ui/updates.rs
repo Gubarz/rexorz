@@ -8,6 +8,7 @@ mod tests;
 use super::*;
 use anyhow::{Context as _, Result};
 use gpui::{App, Global, PromptLevel};
+use rex_commands::Builtin;
 use std::time::{Duration, Instant};
 use store::Location;
 
@@ -46,10 +47,10 @@ fn metered() -> bool {
 const LEVELS: [&str; 3] = ["notify", "download", "install"];
 const CHANNELS: [&str; 2] = ["preview", "snapshot"];
 
-pub(crate) fn update_schema(action: &str) -> Option<Value> {
-    let (field, allowed) = match action {
-        "client.update.set_automation" => ("level", LEVELS.as_slice()),
-        "client.update.set_channel" => ("channel", CHANNELS.as_slice()),
+pub(crate) fn update_schema(command: Builtin) -> Option<Value> {
+    let (field, allowed) = match command {
+        Builtin::UpdateSetAutomation => ("level", LEVELS.as_slice()),
+        Builtin::UpdateSetChannel => ("channel", CHANNELS.as_slice()),
         _ => return None,
     };
     Some(

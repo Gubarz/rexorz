@@ -4,7 +4,7 @@ use rex_client::workflow;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub(crate) const ACTION: &str = "client.custom_action.run";
+pub(crate) const ACTION: &str = rex_commands::Builtin::CustomActionRun.id();
 pub(crate) const MAX_OUTPUT: usize = 256 * 1024;
 pub(crate) const CENTERED: [f32; 4] = [0.15, 0.12, 0.70, 0.74];
 

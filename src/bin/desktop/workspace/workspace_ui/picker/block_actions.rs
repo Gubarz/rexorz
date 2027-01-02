@@ -1,8 +1,8 @@
 //! The keymap describes this client's keys. Only the focused block knows which
 //! commands apply to its current selection and which toggles are on.
 use super::super::{HostId, WorkspaceUi};
-use crate::workspace::workspace_keys::shortcut_args;
 use gpui::Context;
+use rex_api::workspace::keymap::{ActionDecl, shortcut_args};
 use rex_api::workspace::queries::{BlockAction, BlockShortcuts};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -45,12 +45,10 @@ impl BlockActions {
             .find(|entry| shortcut_args(&entry.args) == shortcut_args(args))
     }
 
-    pub(super) fn includes(&self, action: &Value, args: &Value) -> bool {
-        !matches!(action["kind"].as_str(), Some("block" | "method"))
+    pub(super) fn includes(&self, action: &ActionDecl, args: &Value) -> bool {
+        !matches!(action.kind.as_deref(), Some("block" | "method"))
             || self.actions.is_none()
-            || action["name"]
-                .as_str()
-                .is_some_and(|name| self.state(name, args).is_some())
+            || self.state(&action.name, args).is_some()
     }
 
     pub(super) fn checked(&self, action: &str, args: &Value) -> bool {
@@ -71,7 +69,7 @@ impl WorkspaceUi {
         let block = self.active_id()?;
         let creator = self.block_creator(block)?;
         let method = format!("{creator}.shortcuts");
-        if !self.extra_actions().any(|a| a["name"] == method) {
+        if !self.extra_actions().any(|a| a.name == method) {
             return None;
         }
         Some(Target {
@@ -132,7 +130,7 @@ impl WorkspaceUi {
 
 #[cfg(test)]
 mod tests {
-    use super::BlockActions;
+    use super::{ActionDecl, BlockActions};
     use serde_json::{Value, json};
 
     #[test]
@@ -147,12 +145,14 @@ mod tests {
                 {"method":"rename","disabled_reason":"No selection"}
             ]}))?,
         );
-        assert!(!actions.includes(
-            &json!({"kind":"block","name":"demo.clear_filter"}),
-            &Value::Null
-        ));
-        assert!(actions.includes(&json!({"kind":"lua","name":"other"}), &Value::Null));
-        assert!(actions.includes(&json!({"kind":"block","name":"demo.hidden"}), &Value::Null));
+        let [clear, other, hidden]: [ActionDecl; 3] = serde_json::from_value(json!([
+            {"kind":"block","name":"demo.clear_filter"},
+            {"kind":"lua","name":"other"},
+            {"kind":"block","name":"demo.hidden"}
+        ]))?;
+        assert!(!actions.includes(&clear, &Value::Null));
+        assert!(actions.includes(&other, &Value::Null));
+        assert!(actions.includes(&hidden, &Value::Null));
         assert!(actions.checked("demo.hidden", &json!({})));
         assert!(!actions.checked("demo.toggle", &Value::Null));
         assert_eq!(actions.disabled_reason("demo.hidden", &Value::Null), None);
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn custom_arguments_never_supply_state_for_the_base_action() -> serde_json::Result<()> {
-        let action = json!({"name":"demo.open", "kind":"block"});
+        let action = serde_json::from_value(json!({"name":"demo.open", "kind":"block"}))?;
         let args = json!({"path":"a"});
         let mut actions = BlockActions::default();
         actions.set_actions(
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn empty_snapshot_differs_from_an_unsupported_or_failed_lookup() -> serde_json::Result<()> {
-        let action = json!({"name":"demo.go","kind":"block"});
+        let action = serde_json::from_value(json!({"name":"demo.go","kind":"block"}))?;
         let mut states = BlockActions::default();
         assert!(states.includes(&action, &Value::Null));
         for response in [json!({"actions":[]}), json!({"actions":null})] {

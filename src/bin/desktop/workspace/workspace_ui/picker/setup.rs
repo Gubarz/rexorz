@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     config::shortcuts::{self, Edit},
     settings::options::general::{DEVELOPER, QUICK_SWITCHER},
+    workspace::workspace_keys::builtin_actions,
 };
 use rex_api::workspace::LayoutAction;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -84,30 +85,21 @@ impl WorkspaceUi {
         let Some(state) = self.connection.session.state.as_ref() else {
             return vec![];
         };
-        let bindings = state.keymap["bindings"]
-            .as_array()
-            .map(Vec::as_slice)
+        let bindings = state
+            .keymap
+            .as_ref()
+            .map(|keymap| keymap.bindings.as_slice())
             .unwrap_or_default();
         if picker.kind == Sheet::ShortcutChoices {
             let mut rows = vec![choice("Record New Shortcut…".into(), "record", Value::Null)];
             for b in bindings.iter().filter(|b| {
-                b["action"].as_str() == picker.target_id.as_deref()
-                    && b["args"] == picker.shortcut_args
-                    && b["mode"].is_null()
+                Some(&b.action) == picker.target_id.as_ref()
+                    && b.args == picker.shortcut_args
+                    && b.mode.is_none()
             }) {
-                if let Some(keys) = b["keys"].as_array() {
-                    let names = keys
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    if !names.is_empty() {
-                        rows.push(choice(
-                            format!("Remove {names}"),
-                            "remove",
-                            b["keys"].clone(),
-                        ));
-                    }
+                let names = b.keys.join(" ");
+                if !names.is_empty() {
+                    rows.push(choice(format!("Remove {names}"), "remove", json!(b.keys)));
                 }
             }
             rows.push(choice(
@@ -117,31 +109,21 @@ impl WorkspaceUi {
             ));
             return rows;
         }
-        let declarations = crate::workspace::workspace_keys::default_keymap_request();
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
-        for a in declarations["actions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(self.extra_actions())
-        {
-            let Some(id) = a["name"].as_str() else {
-                continue;
-            };
-            let title = a["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
-            if a["args"]["required"].as_array().is_none_or(Vec::is_empty)
-                && seen.insert((id.to_owned(), String::new()))
-            {
+        for a in builtin_actions().iter().chain(self.extra_actions()) {
+            let id = a.name.as_str();
+            let title = a.title.as_deref().filter(|s| !s.is_empty()).unwrap_or(id);
+            if !a.requires_args() && seen.insert((id.to_owned(), String::new())) {
                 rows.push(choice(title.into(), id, Value::Null));
             }
             for b in bindings
                 .iter()
-                .filter(|b| b["action"] == id && !b["args"].is_null() && b["mode"].is_null())
+                .filter(|b| b.action == id && !b.args.is_null() && b.mode.is_none())
             {
-                let args = b["args"].to_string();
+                let args = b.args.to_string();
                 if seen.insert((id.to_owned(), args.clone())) {
-                    rows.push(choice(format!("{title} {args}"), id, b["args"].clone()));
+                    rows.push(choice(format!("{title} {args}"), id, b.args.clone()));
                 }
             }
         }

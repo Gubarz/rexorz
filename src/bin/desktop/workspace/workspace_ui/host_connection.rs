@@ -14,7 +14,7 @@ use crate::{
 use gpui::{App, AppContext, BorrowAppContext, Context, Entity, Task, Window};
 use rex_api::{
     prompt::{PromptAnswer, PromptEvent},
-    workspace::{WorkspaceAction, WorkspaceState},
+    workspace::{WorkspaceAction, WorkspaceState, keymap::KeymapLayer},
 };
 use rex_client::remote::hosts::desktop_address;
 use serde_json::Value;
@@ -68,7 +68,7 @@ pub(super) struct ConnectionSession {
     pub(super) keys: WorkspaceKeymap,
     select_on_connect: Option<String>,
     pending_defaults: Option<KeybindPreset>,
-    pending_shortcuts: Option<Value>,
+    pending_shortcuts: Option<Vec<KeymapLayer>>,
     update_task: Option<Task<()>>,
 }
 
@@ -236,7 +236,7 @@ impl ConnectionSession {
         }
     }
 
-    pub(super) fn apply_shortcuts(&mut self, overrides: Value) {
+    pub(super) fn apply_shortcuts(&mut self, overrides: Vec<KeymapLayer>) {
         if let Some(commands) = &self.commands {
             let _ = commands.send(WorkspaceAction::Layout(
                 rex_api::workspace::LayoutAction::ApplyShortcuts(overrides),

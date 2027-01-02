@@ -1,6 +1,7 @@
-use super::{args, chord_strings, items, overrides, validate_keys, workspace_keys};
+use super::{overrides, validate_keys, workspace_keys};
 use anyhow::{Context, Result, ensure};
 use gpui::{App, ClipboardItem};
+use rex_api::workspace::keymap::{KeymapLayer, shortcut_args};
 use serde_json::Value;
 use std::fmt::Write;
 
@@ -42,32 +43,38 @@ fn literal(value: &Value) -> Result<String> {
     Ok(format!("{{ {} }}", fields.join(", ")))
 }
 
-fn export(overrides: &Value) -> Result<String> {
+fn export(overrides: &[KeymapLayer]) -> Result<String> {
     let mut text = String::new();
     let mut copy_mode = false;
-    for layer in items(overrides) {
-        for (name, field) in [("unbind", "removals"), ("bind", "bindings")] {
-            for binding in items(&layer[field]) {
-                let keys = chord_strings(binding);
-                validate_keys(&keys)?;
-                let mut key = keys.join(">");
-                if let Some(mode) = binding["mode"].as_str().filter(|s| !s.is_empty()) {
-                    if mode == workspace_keys::COPY_MODE && !copy_mode {
-                        writeln!(text, "rex.mode({}, {{ exclusive = true }})", quote(mode))?;
-                        copy_mode = true;
-                    }
-                    key = format!("{mode}/{key}");
-                }
-                let action = binding["action"]
-                    .as_str()
-                    .context("Missing shortcut action")?;
-                write!(text, "rex.{name}({}, {}", quote(&key), quote(action))?;
-                let arguments = args(&binding["args"]);
-                if name == "bind" && !arguments.is_null() {
-                    write!(text, ", {}", literal(arguments)?)?;
-                }
-                text.push_str(")\n");
+    let mut shortcut = |text: &mut String, keys: &[String], mode: Option<&str>| -> Result<String> {
+        validate_keys(keys)?;
+        let mut key = keys.join(">");
+        if let Some(mode) = mode.filter(|s| !s.is_empty()) {
+            if mode == workspace_keys::COPY_MODE && !copy_mode {
+                writeln!(text, "rex.mode({}, {{ exclusive = true }})", quote(mode))?;
+                copy_mode = true;
             }
+            key = format!("{mode}/{key}");
+        }
+        Ok(quote(&key))
+    };
+    for layer in overrides {
+        for removal in &layer.removals {
+            let key = shortcut(&mut text, &removal.keys, removal.mode.as_deref())?;
+            let action = removal
+                .action
+                .as_deref()
+                .context("Missing shortcut action")?;
+            writeln!(text, "rex.unbind({key}, {})", quote(action))?;
+        }
+        for binding in &layer.bindings {
+            let key = shortcut(&mut text, &binding.keys, binding.mode.as_deref())?;
+            write!(text, "rex.bind({key}, {}", quote(&binding.action))?;
+            let arguments = shortcut_args(&binding.args);
+            if !arguments.is_null() {
+                write!(text, ", {}", literal(arguments)?)?;
+            }
+            text.push_str(")\n");
         }
     }
     Ok(text)
@@ -76,20 +83,26 @@ fn export(overrides: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rex_api::workspace::keymap::KeyBinding;
     use serde_json::json;
 
     #[test]
     fn exports_only_changes_in_application_order() -> Result<()> {
-        let layer = json!([{
-            "removals":[{"mode":"copy_mode","keys":["b"],"action":"pane.copy_mode.motion"}],
-            "bindings":[
-                {"mode":"copy_mode","keys":["g","b"],"action":"pane.copy_mode.motion","args":{"count":2}},
-                {"keys":["ctrl+t"],"action":"pane.send_key","args":{"key":"a\"b\\c\nβ\u{1}2"}},
-                {"keys":["ctrl+e"],"action":"client.settings"}
-            ]
-        }]);
+        let mut remove = KeyBinding::new("pane.copy_mode.motion", ["b"]);
+        remove.mode = Some("copy_mode".into());
+        let mut motion = KeyBinding::new("pane.copy_mode.motion", ["g", "b"]);
+        motion.mode = Some("copy_mode".into());
+        motion.args = json!({"count":2});
+        let mut send = KeyBinding::new("pane.send_key", ["ctrl+t"]);
+        send.args = json!({"key":"a\"b\\c\nβ\u{1}2"});
+        let mut layer = KeymapLayer {
+            name: "recorded-shortcuts".into(),
+            removals: vec![remove.into()],
+            bindings: vec![motion, send, KeyBinding::new("client.settings", ["ctrl+e"])],
+            ..Default::default()
+        };
         assert_eq!(
-            export(&layer)?,
+            export(std::slice::from_ref(&layer))?,
             concat!(
                 "rex.mode(\"copy_mode\", { exclusive = true })\n",
                 "rex.unbind(\"copy_mode/b\", \"pane.copy_mode.motion\")\n",
@@ -98,7 +111,9 @@ mod tests {
                 "rex.bind(\"ctrl+e\", \"client.settings\")\n",
             )
         );
-        assert_eq!(export(&json!([]))?, "");
+        layer.removals[0].action = None;
+        assert!(matches!(export(&[layer]), Err(e) if e.to_string() == "Missing shortcut action"));
+        assert_eq!(export(&[])?, "");
         assert_eq!(
             literal(&json!({"end":[true,-2,"x"]}))?,
             r#"{ ["end"] = { true, -2, "x" } }"#

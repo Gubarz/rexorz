@@ -15,6 +15,7 @@ use rex_api::{
     workspace::{
         ActionPane, BlockEvent, DesktopNotification, FocusTarget, Workspace, WorkspaceAction,
         WorkspaceState,
+        keymap::KeymapRequest,
         queries::{
             BlockMenu, BlockShortcuts, QueryReceipt, ServerDiagnostics, TargetCompletions,
             TargetResolution,
@@ -494,10 +495,10 @@ impl Drop for WorkspaceWorker {
 async fn load_keymap(
     preset: crate::config::preferences::KeybindPreset,
     updates: &async_channel::Sender<WorkspaceUpdate>,
-) -> Result<serde_json::Value, tokio::task::JoinError> {
+) -> Result<KeymapRequest, tokio::task::JoinError> {
     let mut keymap = keymap_request(preset);
     match tokio::task::spawn_blocking(crate::config::shortcuts::load).await? {
-        Ok(overrides) => keymap["overrides"] = overrides,
+        Ok(overrides) => keymap.overrides = overrides,
         Err(error) => {
             let _ = updates
                 .send(WorkspaceUpdate::Error(format!(
@@ -551,8 +552,6 @@ async fn maintain(
                 start_error = None;
                 let setup = async {
                     workspace.set_terminal_compression(launch.remote);
-                    workspace
-                        .set_local_keymap_resolver(crate::config::shortcuts::resolve_local_keymap);
                     if connected_before {
                         restore_session(&mut workspace, preferred_session.as_deref()).await?;
                         launch.preset = tokio::task::spawn_blocking(

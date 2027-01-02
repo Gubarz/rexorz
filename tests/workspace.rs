@@ -2,7 +2,10 @@ mod common;
 
 use anyhow::{Context, Result, ensure};
 use common::Server;
-use rex_api::workspace::{Direction, Workspace, WorkspaceAction, WorkspaceState};
+use rex_api::workspace::{
+    Direction, Workspace, WorkspaceAction, WorkspaceState,
+    keymap::{ActionDecl, KeymapRequest},
+};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -310,33 +313,50 @@ async fn creator_actions_use_the_displayed_block_when_another_window_is_active()
 async fn reload_uses_the_selected_servers_config_and_keeps_last_good_bindings() -> Result<()> {
     let server = Server::start()?;
     let mut workspace = Workspace::open(&server.socket, None).await?;
-    let defaults = serde_json::json!({"actions":[{"kind":"client","name":"client.tab.new","title":"New Tab"}]});
+    let defaults = KeymapRequest {
+        actions: vec![ActionDecl::client("client.tab.new", "New Tab")],
+        ..Default::default()
+    };
     workspace.configure_keys(defaults).await?;
     let path = server.socket.with_file_name("empty.lua");
-    assert_eq!(
-        workspace.state().keymap["config"]["path"].as_str(),
-        path.to_str()
-    );
+    let config = workspace
+        .state()
+        .keymap
+        .as_ref()
+        .and_then(|map| map.config.as_ref())
+        .context("initial config")?;
+    assert_eq!(config.path.as_deref(), path.to_str());
     std::fs::write(&path, "rex.bind('ctrl+f7', 'client.tab.new')\n")?;
     workspace.apply(WorkspaceAction::ReloadConfig).await?;
-    let good_bindings = workspace.state().keymap["bindings"].clone();
-    assert!(good_bindings.as_array().context("merged bindings")?.iter().any(|b|
-        b["keys"] == serde_json::json!(["ctrl+f7"]) && b["action"] == "client.tab.new"));
-    let generation = workspace.state().keymap["config"]["generation"]
-        .as_u64()
-        .unwrap();
+    let good = workspace.state().keymap.clone().context("merged keymap")?;
+    assert!(
+        good.bindings
+            .iter()
+            .any(|b| b.keys == ["ctrl+f7"] && b.action == "client.tab.new")
+    );
+    let generation = good
+        .config
+        .as_ref()
+        .and_then(|c| c.generation)
+        .context("config generation")?;
     std::fs::write(&path, "this isn't valid Lua")?;
     let error = workspace
         .apply(WorkspaceAction::ReloadConfig)
         .await
         .unwrap_err();
     assert!(error.rejection().is_some());
-    assert_eq!(workspace.state().keymap["bindings"], good_bindings);
+    let current = workspace
+        .state()
+        .keymap
+        .as_deref()
+        .context("keymap after failed reload")?;
+    assert_eq!(current.bindings, good.bindings);
     assert!(
-        workspace.state().keymap["config"]["generation"]
-            .as_u64()
-            .unwrap()
-            > generation
+        current
+            .config
+            .as_ref()
+            .and_then(|c| c.generation)
+            .is_some_and(|g| g > generation)
     );
     workspace.close().await?;
     anyhow::Ok(())
