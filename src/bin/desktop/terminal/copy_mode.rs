@@ -1,16 +1,20 @@
 //! Keyboard navigation over a stable terminal history while live output continues.
-use crate::terminal::grid::{GridFrame, GridPoint, GridRenderer, hyperlink_at};
+use crate::terminal::grid::{GridFrame, GridRenderer, hyperlink_at};
 use anyhow::{Result, ensure};
 use ghostty_vt::{
     Terminal,
     screen::CellWide,
     search::Search,
-    selection::{FormatOptions, Selection},
+    selection::Selection,
     snapshot,
     terminal::{Point, PointCoordinate, PointSpace, ScrollViewport},
 };
 use rex_commands::copy::{CopyCommand, Mode, Motion};
-use rex_terminal_model::restore_snapshot;
+use rex_terminal_model::{
+    restore_snapshot,
+    search::search_slice,
+    selection::{GridPoint, selected_text},
+};
 
 const MAX_LINK_LINE: u32 = 65536;
 
@@ -59,30 +63,6 @@ struct CopySearch {
     text: String,
     hits: Vec<Position>,
     back: bool,
-}
-
-pub(crate) fn selected_text(term: &Terminal, selection: &Selection<'_>) -> Result<String> {
-    let opts = FormatOptions::new()
-        .with_selection(selection)
-        .with_unwrap(true)
-        .with_trim(true);
-    let bytes = term.format_selection_alloc(opts)?;
-    match bytes {
-        Some(bytes) => Ok(std::str::from_utf8(&bytes)?.to_owned()),
-        None => Ok(String::new()),
-    }
-}
-
-pub(crate) fn select_all(term: &Terminal) -> Result<()> {
-    let range = term.select_all()?;
-    term.set_selection(range.as_ref())?;
-    Ok(())
-}
-
-pub(crate) fn copy_selected(term: &Terminal) -> Result<Option<String>> {
-    term.selection()?
-        .map(|r| selected_text(term, &r))
-        .transpose()
 }
 
 impl CopyMode {
@@ -608,7 +588,7 @@ impl CopyView {
             let mut search = Search::new(terminal)?;
             search.set_needle(terminal, Some(&text))?;
             search.feed(terminal)?;
-            while !super::worker::search_slice(&mut search, terminal)? {
+            while !search_slice(&mut search, terminal)? {
                 tokio::task::yield_now().await;
             }
             let matches = search.matches(terminal)?;
@@ -838,17 +818,6 @@ mod tests {
         assert_eq!(
             copy.view.apply(&term, CopyCommand::Yank, 1).await?.unwrap(),
             "one"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn select_all_reads_history_and_unwraps_wide_and_combining_text() -> Result<()> {
-        let term = fixture(5, 2, "one\r\na界e\u{301}xyz\r\nend")?;
-        select_all(&term)?;
-        assert_eq!(
-            copy_selected(&term)?.unwrap().trim_end_matches('\n'),
-            "one\na界e\u{301}xyz\nend"
         );
         Ok(())
     }

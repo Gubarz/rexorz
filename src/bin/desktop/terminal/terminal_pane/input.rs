@@ -1,9 +1,6 @@
 //! Translate GPUI events into ordered Rex input and local terminal selection.
 use super::{PaneUpload, TerminalPane};
-use crate::terminal::{
-    grid::{GridFrame, GridPoint},
-    worker::Command,
-};
+use crate::terminal::{grid::GridFrame, worker::Command};
 use gpui::{
     AppContext, Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -13,6 +10,7 @@ use rex_api::connection::{
     Input, KeyAction, KeyInput, MouseAction, MouseButton as RexMouseButton, MouseInput,
     PixelPosition, WheelDeltaMode, WheelInput,
 };
+use rex_terminal_model::selection::{GridPoint, MouseSelectionUnit};
 use std::{collections::HashMap, ops::Range};
 
 const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
@@ -983,7 +981,7 @@ impl TerminalPane {
             );
         } else if event.button == MouseButton::Left {
             let unit = if event.modifiers.alt {
-                Some(crate::terminal::grid::MouseSelectionUnit::Rectangle)
+                Some(MouseSelectionUnit::Rectangle)
             } else {
                 self.frame
                     .as_ref()

@@ -2,6 +2,8 @@
 
 #[cfg(feature = "interactive")]
 pub mod inline_images;
+pub mod search;
+pub mod selection;
 mod shell_context;
 mod stream;
 

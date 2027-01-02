@@ -24,6 +24,10 @@ use gpui::{
     App, BorderStyle, Bounds, ContentMask, Font, FontFeatures, Hsla, Pixels, Point,
     StrikethroughStyle, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, rgb, size,
 };
+use rex_terminal_model::{
+    search::FindMarks,
+    selection::{GridPoint, MouseSelectionUnit},
+};
 
 pub const DEFAULT_FONT_SIZE: f32 = 12.;
 
@@ -37,19 +41,6 @@ pub(crate) fn register_bundled_fonts(cx: &App) -> Result<()> {
     ];
     cx.text_system()
         .add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct GridPoint {
-    pub row: u16,
-    pub col: u16,
-}
-
-#[derive(Clone, Copy)]
-pub enum MouseSelectionUnit {
-    Word,
-    Line,
-    Rectangle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1107,21 +1098,15 @@ pub struct Overlay<'a> {
     pub(crate) surface: PaneSurface,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct FindMarks {
-    pub count: usize,
-    pub selected: Option<(GridPoint, GridPoint)>,
-    pub visible: Arc<[(GridPoint, GridPoint)]>,
-}
-
-impl FindMarks {
-    fn color_at(&self, point: GridPoint) -> Option<u32> {
-        if self.selected.is_some_and(|(a, b)| (a..=b).contains(&point)) {
-            return Some(0xffb453);
-        }
-        let i = self.visible.partition_point(|(start, _)| *start <= point);
-        (i > 0 && point <= self.visible[i - 1].1).then_some(0xffdf8b)
+fn color_at(marks: &FindMarks, point: GridPoint) -> Option<u32> {
+    if marks
+        .selected
+        .is_some_and(|(a, b)| (a..=b).contains(&point))
+    {
+        return Some(0xffb453);
     }
+    let i = marks.visible.partition_point(|(start, _)| *start <= point);
+    (i > 0 && point <= marks.visible[i - 1].1).then_some(0xffdf8b)
 }
 
 impl GridFrame {
@@ -1596,7 +1581,7 @@ impl GridFrame {
                         } else {
                             device_selection_bg.unwrap_or(bg)
                         };
-                    } else if has_find && let Some(found) = self.find.color_at(p) {
+                    } else if has_find && let Some(found) = color_at(&self.find, p) {
                         marked = true;
                         bg = device(found);
                     }
@@ -1833,7 +1818,7 @@ impl GridFrame {
                                 style.selected = true;
                                 style.background = device_selection_bg.unwrap_or(style.background);
                                 style.foreground = device_selection_fg.unwrap_or(style.foreground);
-                            } else if has_find && let Some(found) = self.find.color_at(p) {
+                            } else if has_find && let Some(found) = color_at(&self.find, p) {
                                 style.background = device(found);
                                 style.foreground = device(0x191919);
                             }
@@ -2306,6 +2291,7 @@ impl ShapingStyle {
 mod tests {
     use super::*;
     use ghostty_vt::terminal::{Options, ScrollViewport};
+    use rex_terminal_model::selection::{copy_selected, select_all};
 
     #[test]
     #[ignore = "release-mode capture benchmark"]
@@ -2449,7 +2435,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&red.lines[1], &recolored.lines[1]));
         assert_ne!(before_red, 0x112233);
         assert_eq!(recolored.lines[1].cells[0].style.foreground, 0x112233);
-        crate::terminal::copy_mode::select_all(&term)?;
+        select_all(&term)?;
         let selected = renderer.capture(&term)?;
         assert!(!Arc::ptr_eq(&recolored.lines[1], &selected.lines[1]));
         assert!(selected.lines[1].selection.is_some());
@@ -2936,15 +2922,11 @@ mod tests {
         terminal.vt_write(b"past\r\ncurrent\r\n");
         let mut renderer = GridRenderer::new()?;
         renderer.capture(&terminal)?;
-        crate::terminal::copy_mode::select_all(&terminal)?;
+        select_all(&terminal)?;
         let selected = renderer.capture(&terminal)?;
         assert!(selected.lines[0].selection.is_some());
         terminal.vt_write(b"later");
-        assert!(
-            !crate::terminal::copy_mode::copy_selected(&terminal)?
-                .unwrap()
-                .contains("later")
-        );
+        assert!(!copy_selected(&terminal)?.unwrap().contains("later"));
         terminal.set_selection(None)?;
         let cleared = renderer.capture(&terminal)?;
         assert!(cleared.lines.iter().all(|r| r.selection.is_none()));

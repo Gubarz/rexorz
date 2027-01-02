@@ -539,11 +539,14 @@ async fn interrupted_resume(shutdown: bool) -> Result<()> {
             };
             assert_eq!(frame.find.count, 2);
             let first = frame.find.selected.context("missing selected match")?;
+            assert_eq!(frame.selected_text(first.0, first.1), "marker");
             inputs.send(Command::FindNext { previous: false })?;
             let Update::Frame(next) = frames.recv().await? else {
                 anyhow::bail!("missing next match");
             };
-            assert_ne!(next.find.selected.context("missing next match")?, first);
+            let second = next.find.selected.context("missing next match")?;
+            assert_ne!(second, first);
+            assert_eq!(next.selected_text(second.0, second.1), "marker");
         }
         tokio::task::spawn_blocking(move || worker.close()).await??;
         anyhow::Ok(())
