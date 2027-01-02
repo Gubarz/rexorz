@@ -1,11 +1,19 @@
 //! Browse the terminal's filesystem and upload desktop files to its host.
 mod composer;
-use super::picker::Choice;
-use super::*;
+use super::{HostId, Sheet, WorkspaceCommands, WorkspaceUi, picker::Choice};
+use crate::config::preferences::{Change, Preferences};
 use crate::settings::options::desktop::RECENTS;
 use anyhow::{Context as _, Result, ensure};
+use gpui::{AppContext, Context, Window};
 use rex_api::files;
-use std::{future::Future, path::Path};
+use rex_commands::files::{FileCommand, FileOperation};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    future::Future,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::sync::{oneshot, watch};
 
 pub(crate) fn run_file_task<T, E>(task: impl Future<Output = Result<T, E>>) -> Result<T>
@@ -56,23 +64,6 @@ impl Drop for Completion {
     fn drop(&mut self) {
         if let Some((c, id)) = self.0.take() {
             let _ = c.reply_perform(id, Err(("cancelled", "File selection cancelled")));
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FileOperation {
-    InsertPath,
-    ChangeDirectory,
-    Download,
-}
-
-impl FileOperation {
-    fn chooser_label(self) -> &'static str {
-        match self {
-            Self::InsertPath => "Insert",
-            Self::ChangeDirectory => "Go to",
-            Self::Download => "Download",
         }
     }
 }
@@ -214,6 +205,14 @@ pub(super) struct Browser {
     loading: bool,
 }
 impl Browser {
+    fn chooser_label(&self) -> &'static str {
+        match self.operation {
+            FileOperation::InsertPath => "Insert",
+            FileOperation::ChangeDirectory => "Go to",
+            FileOperation::Download => "Download",
+        }
+    }
+
     pub(super) fn path_completion(&self, query: &str, row: &Choice) -> Option<String> {
         if self.operation != FileOperation::InsertPath || self.loading {
             return None;
@@ -265,177 +264,173 @@ impl WorkspaceUi {
             })
     }
 
-    pub(super) fn can_file_action(&self, action: &str) -> Option<bool> {
+    pub(super) fn can_file_action(&self, command: &FileCommand) -> bool {
         let terminal = self
             .active_id()
             .is_some_and(|b| self.connection.pane_registry.terminals.contains_key(b));
-        match action {
-            "client.quick_look" => Some(terminal),
-            "client.composer.open"
-            | "pane.insert_file"
-            | "pane.insert_photo"
-            | "pane.insert_path"
-            | "pane.download"
-            | "pane.go_to_directory" => Some(
+        match command {
+            FileCommand::QuickLook => terminal,
+            FileCommand::ComposerOpen
+            | FileCommand::Path { .. }
+            | FileCommand::Upload { .. }
+            | FileCommand::Invalid(_) => {
                 terminal
                     && self.connection.session.commands.is_some()
                     && !self.connection.identity.read_only
-                    && self.copy_input.is_none(),
-            ),
-            _ => None,
+                    && self.copy_input.is_none()
+            }
         }
     }
 
     pub(super) fn perform_file_action(
         &mut self,
-        action: &str,
-        args: &Value,
+        command: FileCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if self.can_file_action(action).is_none() {
-            return false;
-        }
+    ) {
         let Some(target) = self.file_target(cx) else {
-            return true;
+            return;
         };
         let pending = Completion::take(self);
-        if action == "client.composer.open" {
-            let error = pending.finish(composer::open(target, cx));
-            self.connection_notice(error, cx);
-            return true;
-        }
-        let cwd = self
-            .tab()
-            .and_then(|t| {
-                Self::blocks(t)
-                    .into_iter()
-                    .find(|(b, _)| b.block_id == target.block)
-            })
-            .and_then(|(b, _)| self.connection.session.state.as_ref()?.pane_cwd(b))
-            .map(str::to_string);
-        if action == "client.quick_look" {
-            let outcome = (|| {
-                let pane = self
-                    .connection
-                    .pane_registry
-                    .terminals
-                    .get(&target.block)
-                    .context("No terminal selected")?
-                    .read(cx);
-                let source = pane
-                    .preview_source(cx)
-                    .context("Wait for the terminal to connect")?;
-                let forwards = pane.endpoint.remote_forwards.clone();
-                let mut links = pane
-                    .frame
-                    .as_ref()
-                    .map_or_else(Vec::new, |frame| frame.visible_links());
-                let mut pointer = pane.links_at_pointer(window.mouse_position()).into_iter();
-                let selected = pointer.next().map_or(0, |link| {
-                    links
-                        .iter()
-                        .position(|item| item == &link)
-                        .unwrap_or_else(|| {
-                            links.insert(0, link);
-                            0
-                        })
-                });
-                crate::terminal::preview::open_with_pointer(
-                    source,
-                    links,
-                    selected,
-                    pointer.collect(),
-                    forwards,
-                    cx,
-                )
-            })();
-            let error = pending.finish(outcome);
-            self.connection_notice(error, cx);
-            return true;
-        }
-        if let Some(operation) = match action {
-            "pane.insert_path" => Some(FileOperation::InsertPath),
-            "pane.go_to_directory" => Some(FileOperation::ChangeDirectory),
-            "pane.download" => Some(FileOperation::Download),
-            _ => None,
-        } {
-            if let Some(path) = args.get("path") {
-                if let Some(path) = path.as_str().filter(|p| !p.is_empty()) {
-                    self.use_terminal_path(target, path.into(), operation, pending, window, cx);
-                } else {
-                    self.connection_notice(
-                        pending.finish(Err(anyhow::anyhow!("Expected a nonempty path"))),
+        match command {
+            FileCommand::ComposerOpen => {
+                let error = pending.finish(composer::open(target, cx));
+                self.connection_notice(error, cx);
+            }
+            FileCommand::QuickLook => {
+                let outcome = self.open_quick_look(&target.block, window, cx);
+                self.connection_notice(pending.finish(outcome), cx);
+            }
+            FileCommand::Invalid(message) => {
+                self.connection_notice(pending.finish(Err(anyhow::Error::msg(message))), cx);
+            }
+            FileCommand::Path {
+                operation,
+                path: Some(path),
+            } => {
+                self.use_terminal_path(target, path, operation, pending, window, cx);
+            }
+            FileCommand::Path {
+                operation,
+                path: None,
+            } => {
+                let cwd = self
+                    .tab()
+                    .and_then(|t| {
+                        Self::blocks(t)
+                            .into_iter()
+                            .find(|(b, _)| b.block_id == target.block)
+                    })
+                    .and_then(|(b, _)| self.connection.session.state.as_ref()?.pane_cwd(b))
+                    .map(str::to_string);
+                self.open_sheet(Sheet::Browser, String::new(), window, cx);
+                if let Some(p) = self.picker.as_mut().filter(|p| p.kind == Sheet::Browser) {
+                    p.browser = Some(Browser {
+                        target,
+                        operation,
+                        current: String::new(),
+                        directory: None,
+                        generation: 0,
+                        pending,
+                        loading: true,
+                    });
+                    self.load_directory(
+                        cwd.unwrap_or_else(|| ".".into()),
+                        String::new(),
+                        window,
                         cx,
                     );
                 }
-                return true;
             }
-            self.open_sheet(Sheet::Browser, String::new(), window, cx);
-            if let Some(p) = self.picker.as_mut().filter(|p| p.kind == Sheet::Browser) {
-                p.browser = Some(Browser {
-                    target,
-                    operation,
-                    current: String::new(),
-                    directory: None,
-                    generation: 0,
-                    pending,
-                    loading: true,
-                });
-                self.load_directory(cwd.unwrap_or_else(|| ".".into()), String::new(), window, cx);
+            FileCommand::Upload {
+                photos,
+                paths: Some(paths),
+            } => {
+                self.upload_selected(target, paths, photos, pending, window, cx);
             }
-            return true;
-        }
-        let photos = action == "pane.insert_photo";
-        if args.get("paths").is_some() {
-            match explicit_paths(&args["paths"]) {
-                Ok(paths) => self.upload_selected(target, paths, photos, pending, window, cx),
-                Err(e) => self.connection_notice(pending.finish(Err(e)), cx),
-            }
-        } else {
-            // The portal supplies host-accessible paths, including document-portal grants.
-            #[cfg(target_os = "linux")]
-            let choice = cx.background_spawn(async move { choose_files(photos).await });
-            #[cfg(not(target_os = "linux"))]
-            let choice = cx.prompt_for_paths(gpui::PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: true,
-                prompt: Some(
-                    if photos {
-                        "Insert Photo"
-                    } else {
-                        "Insert File"
-                    }
-                    .into(),
-                ),
-            });
-            cx.spawn_in(window, async move |view, cx| {
+            FileCommand::Upload {
+                photos,
+                paths: None,
+            } => {
+                // The portal supplies host-accessible paths, including document-portal grants.
                 #[cfg(target_os = "linux")]
-                let result = choice.await;
+                let choice = cx.background_spawn(async move { choose_files(photos).await });
                 #[cfg(not(target_os = "linux"))]
-                let result = choice
-                    .await
-                    .context("Select files")
-                    .and_then(|paths| paths)
-                    .map(Option::unwrap_or_default);
-                let _ = view.update_in(cx, |ui, window, cx| match result {
-                    Ok(paths)
-                        if !paths.is_empty()
-                            && ui.file_target(cx).is_some_and(|t| {
-                                t.session == target.session && t.block == target.block
-                            })
-                            && !ui.connection.identity.read_only =>
-                    {
-                        ui.upload_selected(target, paths, photos, pending, window, cx)
-                    }
-                    Ok(_) => drop(pending),
-                    Err(e) => ui.connection_notice(pending.finish(Err(e)), cx),
+                let choice = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: true,
+                    prompt: Some(
+                        if photos {
+                            "Insert Photo"
+                        } else {
+                            "Insert File"
+                        }
+                        .into(),
+                    ),
                 });
-            })
-            .detach();
+                cx.spawn_in(window, async move |view, cx| {
+                    #[cfg(target_os = "linux")]
+                    let result = choice.await;
+                    #[cfg(not(target_os = "linux"))]
+                    let result = choice
+                        .await
+                        .context("Select files")
+                        .and_then(|paths| paths)
+                        .map(Option::unwrap_or_default);
+                    let _ = view.update_in(cx, |ui, window, cx| match result {
+                        Ok(paths)
+                            if !paths.is_empty()
+                                && ui.file_target(cx).is_some_and(|t| {
+                                    t.session == target.session && t.block == target.block
+                                })
+                                && !ui.connection.identity.read_only =>
+                        {
+                            ui.upload_selected(target, paths, photos, pending, window, cx)
+                        }
+                        Ok(_) => drop(pending),
+                        Err(e) => ui.connection_notice(pending.finish(Err(e)), cx),
+                    });
+                })
+                .detach();
+            }
         }
-        true
+    }
+
+    fn open_quick_look(&self, block: &str, window: &Window, cx: &mut Context<Self>) -> Result<()> {
+        let pane = self
+            .connection
+            .pane_registry
+            .terminals
+            .get(block)
+            .context("No terminal selected")?
+            .read(cx);
+        let source = pane
+            .preview_source(cx)
+            .context("Wait for the terminal to connect")?;
+        let forwards = pane.endpoint.remote_forwards.clone();
+        let mut links = pane
+            .frame
+            .as_ref()
+            .map_or_else(Vec::new, |frame| frame.visible_links());
+        let mut pointer = pane.links_at_pointer(window.mouse_position()).into_iter();
+        let selected = pointer.next().map_or(0, |link| {
+            links
+                .iter()
+                .position(|item| item == &link)
+                .unwrap_or_else(|| {
+                    links.insert(0, link);
+                    0
+                })
+        });
+        crate::terminal::preview::open_with_pointer(
+            source,
+            links,
+            selected,
+            pointer.collect(),
+            forwards,
+            cx,
+        )
     }
 
     fn upload_selected(
@@ -775,7 +770,7 @@ impl WorkspaceUi {
         if let Some(d) = &b.directory {
             if b.operation != FileOperation::Download {
                 rows.push(row(
-                    format!("{} {}", b.operation.chooser_label(), d.path),
+                    format!("{} {}", b.chooser_label(), d.path),
                     "choose",
                     &d.path,
                 ));
@@ -808,7 +803,7 @@ impl WorkspaceUi {
         if !b.loading && !p.query.is_empty() && (p.query.contains('/') || p.query == "~") {
             rows.push(row(format!("Browse {}", p.query), "browse", &p.query));
             rows.push(row(
-                format!("{} {}", b.operation.chooser_label(), p.query),
+                format!("{} {}", b.chooser_label(), p.query),
                 "choose",
                 &p.query,
             ));
@@ -860,21 +855,6 @@ impl WorkspaceUi {
             _ => (),
         }
     }
-}
-
-fn explicit_paths(value: &Value) -> Result<Vec<PathBuf>> {
-    let list = value
-        .as_array()
-        .context("paths must be a list of local file paths")?;
-    ensure!(!list.is_empty(), "Choose at least one file");
-    list.iter()
-        .map(|p| {
-            p.as_str()
-                .filter(|s| Path::new(s).is_absolute())
-                .map(PathBuf::from)
-                .context("Expected an absolute local file path")
-        })
-        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -942,7 +922,7 @@ fn photo(path: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod download_tests {
-    use super::*;
+    use super::{DownloadPresentation, HostId, PendingDownloads};
 
     #[test]
     fn result_after_switching_hosts_only_notifies_the_original_host() {

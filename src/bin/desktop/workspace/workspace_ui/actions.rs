@@ -3,7 +3,7 @@ use super::*;
 use crate::workspace::hosts::open_ssh_workspace;
 use anyhow::{Context as _, Result};
 use rex_api::workspace::{action::ActionOrigin, keymap::ActionDecl};
-use rex_commands::{Builtin, terminal::TerminalCommand};
+use rex_commands::{Builtin, Command, terminal::TerminalCommand};
 
 pub(super) fn browser_split(block_id: String, address: &str) -> anyhow::Result<WorkspaceAction> {
     let address = address.trim();
@@ -100,14 +100,17 @@ impl WorkspaceUi {
         self.connection.pane_registry.terminals.get(id)
     }
 
-    pub(super) fn can_terminal(&self, command: &TerminalCommand) -> bool {
-        self.terminal_for(command).is_some()
+    pub(super) fn can_command(&self, command: &Command) -> bool {
+        match command {
+            Command::Terminal(command) => self.terminal_for(command).is_some(),
+            Command::File(command) => self.can_file_action(command),
+        }
     }
 
     pub(super) fn can(&self, action: &str, args: &Value) -> bool {
         if let Some(builtin) = Builtin::from_id(action) {
-            match TerminalCommand::decode(builtin, args) {
-                Ok(Some(command)) => return self.can_terminal(&command),
+            match Command::decode(builtin, args) {
+                Ok(Some(command)) => return self.can_command(&command),
                 Err(_) => return false,
                 Ok(None) => {}
             }
@@ -127,9 +130,6 @@ impl WorkspaceUi {
             return true;
         }
         if let Some(available) = Self::can_plugin_action(action) {
-            return available;
-        }
-        if let Some(available) = self.can_file_action(action) {
             return available;
         }
         if let Some(available) = self
@@ -377,7 +377,24 @@ impl WorkspaceUi {
         self.connection_notice(Some(message), cx);
     }
 
-    pub(super) fn perform_terminal(
+    pub(super) fn perform_command(
+        &mut self,
+        command: Command,
+        origin: ActionOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            Command::Terminal(command) => self.perform_terminal(command, origin, window, cx),
+            Command::File(command) => {
+                if self.can_file_action(&command) {
+                    self.perform_file_action(command, window, cx);
+                }
+            }
+        }
+    }
+
+    fn perform_terminal(
         &mut self,
         command: TerminalCommand,
         origin: ActionOrigin,
@@ -457,8 +474,8 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         if let Some(builtin) = Builtin::from_id(action) {
-            match TerminalCommand::decode(builtin, args) {
-                Ok(Some(command)) => return self.perform_terminal(command, origin, window, cx),
+            match Command::decode(builtin, args) {
+                Ok(Some(command)) => return self.perform_command(command, origin, window, cx),
                 Err(_) => return,
                 Ok(None) => {}
             }
@@ -510,7 +527,6 @@ impl WorkspaceUi {
         if self.layout_action(action, args, window, cx)
             || self.perform_plugin_action(action, args, window, cx)
             || self.perform_presence_action(action, window, cx)
-            || self.perform_file_action(action, args, window, cx)
             || self.perform_host_action(action, args, window, cx)
             || self.perform_activity_action(action, args, window, cx)
             || self.perform_appearance(action, args, window, cx)

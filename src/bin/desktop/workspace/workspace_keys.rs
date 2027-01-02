@@ -11,7 +11,7 @@ use rex_api::workspace::{
         ActionDecl, ClientKeymap, KeyBinding, KeyMode, KeymapLayer, KeymapRequest, shortcut_args,
     },
 };
-use rex_commands::{Builtin, terminal::TerminalCommand};
+use rex_commands::{Builtin, Command};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -633,7 +633,7 @@ struct ActiveMode {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Shortcut {
-    Terminal(TerminalCommand),
+    Command(Command),
     Perform { action: String, args: Value },
     Forward { prefix: Vec<String> },
     ForwardCopy,
@@ -642,18 +642,16 @@ pub(crate) enum Shortcut {
 
 /// Borrow the keymap until an eligible command actually needs to be dispatched.
 pub(crate) enum ShortcutCandidate<'a> {
-    Terminal(TerminalCommand),
+    Command(Command),
     Binding(&'a KeyBinding),
 }
 
 impl<'a> ShortcutCandidate<'a> {
     fn from_binding(binding: &'a KeyBinding) -> Option<(Option<Builtin>, Self)> {
         let builtin = Builtin::from_id(&binding.action);
-        let terminal = builtin.map_or(Ok(None), |command| {
-            TerminalCommand::decode(command, &binding.args)
-        });
-        let shortcut = match terminal.ok()? {
-            Some(command) => Self::Terminal(command),
+        let decoded = builtin.map_or(Ok(None), |id| Command::decode(id, &binding.args));
+        let shortcut = match decoded.ok()? {
+            Some(command) => Self::Command(command),
             None => Self::Binding(binding),
         };
         Some((builtin, shortcut))
@@ -661,7 +659,7 @@ impl<'a> ShortcutCandidate<'a> {
 
     fn into_shortcut(self) -> Shortcut {
         match self {
-            Self::Terminal(command) => Shortcut::Terminal(command),
+            Self::Command(command) => Shortcut::Command(command),
             Self::Binding(binding) => Shortcut::Perform {
                 action: binding.action.clone(),
                 args: binding.args.clone(),
@@ -1142,8 +1140,10 @@ fn press_id(stroke: &Keystroke) -> String {
 mod tests {
     use super::*;
     use rex_commands::{
+        Command::Terminal,
         copy::{CopyAction, CopyCommand, Motion},
-        terminal::TerminalCommand::CopyMode,
+        files::{FileCommand, FileOperation},
+        terminal::TerminalCommand::{self, CopyMode},
     };
 
     fn default_map() -> WorkspaceKeymap {
@@ -1265,14 +1265,14 @@ mod tests {
                     assert!(std::ptr::eq(*binding, rejected));
                     false
                 }
-                ShortcutCandidate::Terminal(command) => {
-                    matches!(command, TerminalCommand::FindOpen)
+                ShortcutCandidate::Command(command) => {
+                    matches!(command, Terminal(TerminalCommand::FindOpen))
                 }
             },
         );
         assert_eq!(
             shortcut,
-            Some(Shortcut::Terminal(TerminalCommand::FindOpen))
+            Some(Shortcut::Command(Terminal(TerminalCommand::FindOpen)))
         );
     }
 
@@ -1326,7 +1326,7 @@ mod tests {
         );
         assert_eq!(
             resolve(key("ctrl-f"), None, "other"),
-            Some(Shortcut::Terminal(TerminalCommand::FindOpen))
+            Some(Shortcut::Command(Terminal(TerminalCommand::FindOpen)))
         );
     }
 
@@ -1384,7 +1384,7 @@ mod tests {
         ] {
             assert_eq!(
                 press(&mut map, &key(chord)),
-                Some(Shortcut::Terminal(command)),
+                Some(Shortcut::Command(Terminal(command))),
                 "{chord}"
             );
         }
@@ -1395,17 +1395,36 @@ mod tests {
         ]})));
         assert_eq!(
             press(&mut map, &key("ctrl-l")),
-            Some(Shortcut::Terminal(TerminalCommand::SendKey(
+            Some(Shortcut::Command(Terminal(TerminalCommand::SendKey(
                 "ctrl+l".into()
-            )))
+            ))))
         );
         assert_eq!(
             press(&mut map, &key("ctrl-m")),
-            Some(Shortcut::Terminal(TerminalCommand::MissingKey))
+            Some(Shortcut::Command(Terminal(TerminalCommand::MissingKey)))
         );
         assert_eq!(
             press(&mut map, &key("ctrl-n")),
-            Some(Shortcut::Terminal(TerminalCommand::PromptForKey))
+            Some(Shortcut::Command(Terminal(TerminalCommand::PromptForKey)))
+        );
+    }
+
+    #[test]
+    fn file_binding_checks_and_dispatches_the_same_host_path() {
+        let mut map = WorkspaceKeymap::default();
+        map.update(&keymap(json!({"bindings":[{
+            "keys":["ctrl+i"], "action":Builtin::PaneInsertPath.id(),
+            "args":{"path":"./example.rs"}
+        }]})));
+        let expected = Command::File(FileCommand::Path {
+            operation: FileOperation::InsertPath,
+            path: Some("./example.rs".into()),
+        });
+        assert_eq!(
+            map.resolve(&key("ctrl-i"), false, true, |candidate| {
+                matches!(candidate, ShortcutCandidate::Command(command) if command == &expected)
+            }),
+            Some(Shortcut::Command(expected))
         );
     }
 
@@ -1420,7 +1439,9 @@ mod tests {
         event.is_held = true;
         assert_eq!(
             press(&mut map, &event),
-            Some(Shortcut::Terminal(TerminalCommand::ScrollPages(0.5)))
+            Some(Shortcut::Command(Terminal(TerminalCommand::ScrollPages(
+                0.5
+            ))))
         );
     }
 
@@ -1442,7 +1463,7 @@ mod tests {
         }
         assert_eq!(
             map.list_binding("palette", &key("l"), false, true),
-            Some(Shortcut::Terminal(TerminalCommand::ScrollLines(2)))
+            Some(Shortcut::Command(Terminal(TerminalCommand::ScrollLines(2))))
         );
     }
 
@@ -1495,17 +1516,17 @@ mod tests {
         assert_eq!(
             map.resolve(&copy, false, true, |shortcut| !matches!(
                 shortcut,
-                ShortcutCandidate::Terminal(TerminalCommand::Copy)
+                ShortcutCandidate::Command(Terminal(TerminalCommand::Copy))
             )),
             None
         );
         assert_eq!(
             press(&mut map, &copy),
-            Some(Shortcut::Terminal(TerminalCommand::Copy))
+            Some(Shortcut::Command(Terminal(TerminalCommand::Copy)))
         );
         assert_eq!(
             press(&mut map, &key("ctrl-v")),
-            Some(Shortcut::Terminal(TerminalCommand::Paste))
+            Some(Shortcut::Command(Terminal(TerminalCommand::Paste)))
         );
         assert_eq!(
             press(&mut map, &key("super-shift-d")),
@@ -1534,13 +1555,13 @@ mod tests {
             map.release(&event.keystroke);
             assert_eq!(
                 press(&mut map, &event),
-                Some(Shortcut::Terminal(TerminalCommand::Copy))
+                Some(Shortcut::Command(Terminal(TerminalCommand::Copy)))
             );
         }
         assert_eq!(press(&mut map, &key("ctrl-g")), Some(Shortcut::Consumed));
         assert_eq!(
             map.resolve_with_copy(&key("c"), false, true, None, || true, |_| true),
-            Some(Shortcut::Terminal(TerminalCommand::Copy))
+            Some(Shortcut::Command(Terminal(TerminalCommand::Copy)))
         );
     }
 
@@ -1664,10 +1685,10 @@ mod tests {
     #[test]
     fn copy_mode_keys_are_scoped_to_the_active_pane_and_zero_can_start_a_line() {
         let run = |command| {
-            Some(Shortcut::Terminal(CopyMode(CopyAction::Run {
+            Some(Shortcut::Command(Terminal(CopyMode(CopyAction::Run {
                 command,
                 count: None,
-            })))
+            }))))
         };
         let mut map = default_map();
         assert_eq!(press(&mut map, &key("h")), None);
@@ -1689,12 +1710,10 @@ mod tests {
         }
         assert_eq!(press(&mut map, &key("x")), Some(Shortcut::Consumed));
         let mut zero = key("0");
+        let zero_count = Terminal(CopyMode(CopyAction::Count(Some(0))));
         assert_eq!(
             map.resolve(&zero, false, true, |shortcut| {
-                !matches!(
-                    shortcut,
-                    ShortcutCandidate::Terminal(CopyMode(CopyAction::Count(Some(0))))
-                )
+                !matches!(shortcut, ShortcutCandidate::Command(command) if command == &zero_count)
             }),
             run(CopyCommand::Move {
                 motion: Motion::LineStart,
@@ -1702,10 +1721,7 @@ mod tests {
             })
         );
         map.release(&zero.keystroke);
-        assert_eq!(
-            press(&mut map, &zero),
-            Some(Shortcut::Terminal(CopyMode(CopyAction::Count(Some(0)))))
-        );
+        assert_eq!(press(&mut map, &zero), Some(Shortcut::Command(zero_count)));
         zero.is_held = true;
         assert_eq!(press(&mut map, &zero), Some(Shortcut::Consumed));
         assert_eq!(press(&mut map, &key("escape")), run(CopyCommand::Exit));
@@ -1722,19 +1738,19 @@ mod tests {
         ]})));
         map.set_copy_mode(true);
         let quit = key("q");
-        let invalid = Shortcut::Terminal(CopyMode(CopyAction::Count(None)));
+        let invalid = Shortcut::Command(Terminal(CopyMode(CopyAction::Count(None))));
         assert_eq!(press(&mut map, &quit), Some(invalid));
         assert_eq!(
             map.resolve(&quit, false, true, |shortcut| {
                 !matches!(
                     shortcut,
-                    ShortcutCandidate::Terminal(CopyMode(CopyAction::Count(None)))
+                    ShortcutCandidate::Command(Terminal(CopyMode(CopyAction::Count(None))))
                 )
             }),
-            Some(Shortcut::Terminal(CopyMode(CopyAction::Run {
+            Some(Shortcut::Command(Terminal(CopyMode(CopyAction::Run {
                 command: CopyCommand::Exit,
                 count: None,
-            })))
+            }))))
         );
     }
 
@@ -1795,9 +1811,9 @@ mod tests {
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert_eq!(
             press(&mut map, &key("ctrl-b")),
-            Some(Shortcut::Terminal(TerminalCommand::SendKey(
+            Some(Shortcut::Command(Terminal(TerminalCommand::SendKey(
                 "ctrl+b".into()
-            )))
+            ))))
         );
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert_eq!(
@@ -1851,7 +1867,7 @@ mod tests {
             map.resolve(&ctrl_p, false, true, |shortcut| {
                 matches!(
                     shortcut,
-                    ShortcutCandidate::Terminal(TerminalCommand::FindNext { .. })
+                    ShortcutCandidate::Command(Terminal(TerminalCommand::FindNext { .. }))
                 )
             }),
             None

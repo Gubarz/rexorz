@@ -14,7 +14,7 @@ use rex_api::workspace::{
     Direction, FocusTarget, LayoutNode, SessionView, WorkspaceAction, WorkspaceBlock,
     WorkspaceState, WorkspaceWindow, action::ActionOrigin,
 };
-use rex_commands::terminal::TerminalCommand;
+use rex_commands::{Command, terminal::TerminalCommand};
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -1271,7 +1271,7 @@ impl WorkspaceUi {
                 .and_then(|id| self.block_creator(id)),
             forward_copy,
             |candidate| match candidate {
-                ShortcutCandidate::Terminal(command) => self.can_terminal(command),
+                ShortcutCandidate::Command(command) => self.can_command(command),
                 ShortcutCandidate::Binding(binding) => {
                     matches!(
                         binding.action.as_str(),
@@ -1296,8 +1296,8 @@ impl WorkspaceUi {
             cx.notify();
         }
         match shortcut {
-            Some(Shortcut::Terminal(command)) => {
-                self.perform_terminal(command, ActionOrigin::Key, window, cx)
+            Some(Shortcut::Command(command)) => {
+                self.perform_command(command, ActionOrigin::Key, window, cx)
             }
             Some(Shortcut::Perform { action, args }) => {
                 self.perform(&action, &args, ActionOrigin::Key, window, cx)
@@ -1356,8 +1356,8 @@ impl WorkspaceUi {
                     }) =>
             {
                 if !event.is_held {
-                    self.perform_terminal(
-                        TerminalCommand::SendKey("/".into()),
+                    self.perform_command(
+                        Command::Terminal(TerminalCommand::SendKey("/".into())),
                         ActionOrigin::Key,
                         window,
                         cx,

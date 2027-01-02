@@ -5,7 +5,7 @@ use rex_client::remote::{
     hosts::{SavedHost, saved_hosts},
     operations::SessionForward,
 };
-use rex_commands::terminal::TerminalCommand;
+use rex_commands::{Command, terminal::TerminalCommand};
 mod block_actions;
 mod detached;
 mod field;
@@ -1711,12 +1711,14 @@ impl WorkspaceUi {
                 |shortcut| {
                     matches!(
                         shortcut,
-                        ShortcutCandidate::Terminal(TerminalCommand::FindNext { .. })
+                        ShortcutCandidate::Command(Command::Terminal(
+                            TerminalCommand::FindNext { .. }
+                        ))
                     )
                 },
             );
-            if let Some(Shortcut::Terminal(command)) = shortcut {
-                self.perform_terminal(command, ActionOrigin::Key, window, cx);
+            if let Some(Shortcut::Command(command)) = shortcut {
+                self.perform_command(command, ActionOrigin::Key, window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1740,8 +1742,8 @@ impl WorkspaceUi {
             )
         {
             match shortcut {
-                Shortcut::Terminal(command) => {
-                    self.perform_terminal(command, ActionOrigin::Key, window, cx)
+                Shortcut::Command(command) => {
+                    self.perform_command(command, ActionOrigin::Key, window, cx)
                 }
                 Shortcut::Perform { action, args } => {
                     self.perform(&action, &args, ActionOrigin::Key, window, cx)

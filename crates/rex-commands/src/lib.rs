@@ -1,8 +1,29 @@
 //! Built-in workspace commands, in Rex registration order.
 
 pub mod copy;
+pub mod files;
 mod schema;
 pub mod terminal;
+
+use files::FileCommand;
+use serde_json::Value;
+use terminal::{InvalidScrollCount, TerminalCommand};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Terminal(TerminalCommand),
+    File(FileCommand),
+}
+
+impl Command {
+    /// Only builtins outside the typed families return `Ok(None)`.
+    pub fn decode(builtin: Builtin, args: &Value) -> Result<Option<Self>, InvalidScrollCount> {
+        if let Some(file) = FileCommand::decode(builtin, args) {
+            return Ok(Some(Self::File(file)));
+        }
+        Ok(TerminalCommand::decode(builtin, args)?.map(Self::Terminal))
+    }
+}
 
 macro_rules! builtins {
     ($($variant:ident => $id:literal, $title:literal, [$($key:expr),*];)+) => {
@@ -320,7 +341,23 @@ impl Builtin {
 
 #[cfg(test)]
 mod tests {
-    use super::Builtin;
+    use super::{Builtin, Command, FileCommand, InvalidScrollCount, TerminalCommand};
+    use serde_json::Value;
+
+    #[test]
+    fn decode_keeps_rejected_counts_out_of_unhandled_actions() {
+        let decode = |builtin| Command::decode(builtin, &Value::Null);
+        assert_eq!(decode(Builtin::ScrollLines), Err(InvalidScrollCount));
+        assert_eq!(decode(Builtin::WindowNew), Ok(None));
+        assert_eq!(
+            decode(Builtin::FindOpen),
+            Ok(Some(Command::Terminal(TerminalCommand::FindOpen)))
+        );
+        assert_eq!(
+            decode(Builtin::QuickLook),
+            Ok(Some(Command::File(FileCommand::QuickLook)))
+        );
+    }
 
     #[test]
     fn palette_only_exposes_enter_copy_mode_among_mode_commands() {
