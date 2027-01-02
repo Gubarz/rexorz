@@ -35,7 +35,7 @@ use gpui::{
     WindowOptions, div, prelude::*, px, rgb, size,
 };
 use rex_config::{
-    options::{self, MAX_PADDING},
+    options::{self, Field, MAX_PADDING},
     preferences::{BlinkSpeed, CursorShape, KeybindPreset, ToolbarLayout},
     theme::Appearance,
 };
@@ -67,9 +67,7 @@ impl Page {
         if let Some(spec) = options::find(action) {
             return Some(match spec.group() {
                 "themes" => Self::Appearance,
-                "interface" if action == "client.setting.interface.appearance.scheme" => {
-                    Self::Appearance
-                }
+                "interface" if spec.field == Some(Field::Appearance) => Self::Appearance,
                 "interface" => Self::Interface,
                 "terminal" => Self::Terminal,
                 "shortcuts" => Self::Shortcuts,
@@ -178,15 +176,16 @@ fn open_settings(
     cx: &mut App,
 ) -> Result<()> {
     let page = section.and_then(Page::for_action);
-    let edit = match section {
-        Some("client.setting.interface.pane_padding.horizontal") => Some(Edit::Padding(false)),
-        Some("client.setting.interface.pane_padding.vertical") => Some(Edit::Padding(true)),
-        Some("client.setting.terminal.typography.font") => Some(Edit::Font),
-        Some("client.setting.terminal.cursor.style") => Some(Edit::CursorStyle),
-        Some("client.setting.terminal.cursor.blink") => Some(Edit::BlinkSpeed),
-        Some(action) => options::find_generic(action).map(Edit::Option),
-        None => None,
-    };
+    let setting = section.and_then(options::find);
+    let edit = setting.and_then(|spec| match spec.field {
+        Some(Field::PaddingX) => Some(Edit::Padding(false)),
+        Some(Field::PaddingY) => Some(Edit::Padding(true)),
+        Some(Field::FontFamily) => Some(Edit::Font),
+        Some(Field::CursorShape) => Some(Edit::CursorStyle),
+        Some(Field::CursorBlink) => Some(Edit::BlinkSpeed),
+        Some(_) => None,
+        None => Some(Edit::Option(spec)),
+    });
     if let Some(handle) = cx
         .windows()
         .into_iter()
@@ -200,7 +199,7 @@ fn open_settings(
                 if let Some(plugin) = plugin {
                     view.inspect_plugin(inspector::Selection::Plugin(plugin), cx);
                 }
-                if section == Some("client.setting.interface.toolbar.layout") {
+                if setting.is_some_and(|spec| spec.field == Some(Field::ToolbarLayout)) {
                     view.scroll.set_offset(Default::default());
                     cx.notify();
                 }

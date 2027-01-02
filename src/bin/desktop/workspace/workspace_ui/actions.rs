@@ -561,10 +561,9 @@ impl WorkspaceUi {
             }
             _ => (),
         }
-        if let Some(spec) = options::find_generic(action) {
-            if self.can_open_action_sheet(&mut caller) {
-                self.open_option(spec, window, cx);
-            }
+        if let Some(spec) = options::find(action)
+            && self.open_option(spec, &mut caller, window, cx)
+        {
             return;
         }
         if self.layout_action(action, args, &mut caller, window, cx)
@@ -574,7 +573,6 @@ impl WorkspaceUi {
             || self.perform_appearance(action, args, &mut caller, window, cx)
             || self.perform_update(action, args, &mut caller, window, cx)
             || self.diagnostic_action(action, &mut caller, cx)
-            || self.perform_interface_setting(action, &mut caller, window, cx)
         {
             return;
         }

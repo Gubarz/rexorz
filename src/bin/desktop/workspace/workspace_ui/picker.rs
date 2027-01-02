@@ -2,7 +2,7 @@
 use super::*;
 use rex_api::workspace::action::ActionOrigin;
 use rex_commands::{Command, terminal::TerminalCommand};
-use rex_config::options::{self, Kind, terminal::FONT_FACES};
+use rex_config::options::{self, Field, Kind, Spec, terminal::FONT_FACES};
 mod block_actions;
 mod commands;
 pub(super) use commands::CommandPalette;
@@ -11,7 +11,6 @@ mod field;
 mod host;
 mod host_edit;
 pub(super) use host::{HostDialog, HostList};
-mod interface_setting;
 mod listening_ports;
 mod navigation;
 mod palette;
@@ -25,7 +24,6 @@ mod targets;
 pub(super) use ports::PortDialog;
 mod setup;
 mod shortcuts;
-use interface_setting::InterfaceSetting;
 use shortcuts::ShortcutDialog;
 #[derive(PartialEq)]
 pub(super) enum Sheet {
@@ -54,8 +52,10 @@ pub(super) enum Sheet {
     Prompt,
     Commands(Box<CommandPalette>),
     Themes(bool),
-    InterfaceSetting(InterfaceSetting),
-    Option(&'static str),
+    Option {
+        spec: &'static Spec,
+        title: &'static str,
+    },
     RenameSession,
     RenameTab,
     ReattachPane,
@@ -70,6 +70,18 @@ pub(super) enum Sheet {
 }
 
 impl Sheet {
+    fn option(spec: &'static Spec) -> Option<Self> {
+        let title = match spec.field {
+            None | Some(Field::FocusFollowsMouse) => spec.title,
+            Some(Field::PaddingX) => "Horizontal Padding",
+            Some(Field::PaddingY) => "Vertical Padding",
+            Some(Field::ExtendedLight) => "Extended Light Theme Palette",
+            Some(Field::ExtendedDark) => "Extended Dark Theme Palette",
+            Some(_) => return None,
+        };
+        Some(Self::Option { spec, title })
+    }
+
     pub(super) fn list_mode(&self) -> Option<&'static str> {
         match self {
             Sheet::Commands(_) => Some("palette"),
@@ -106,6 +118,37 @@ pub(super) struct Choice {
     pub(super) title: String,
     pub(super) action: String,
     pub(super) args: Value,
+}
+
+fn option_has_choices(spec: &Spec) -> bool {
+    matches!(spec.kind, Kind::Bool(_) | Kind::Choice(..)) || FONT_FACES.contains(&spec.id)
+}
+
+fn option_choices(spec: &Spec, title: &str, prefs: &Preferences) -> Vec<Choice> {
+    let choice = |title, value: Value| Choice {
+        title,
+        action: spec.id.into(),
+        args: json!({"value":value}),
+    };
+    match spec.kind {
+        Kind::Bool(_) if spec.field.is_some() => vec![
+            choice(format!("Enable {title}"), true.into()),
+            choice(format!("Disable {title}"), false.into()),
+        ],
+        Kind::Bool(_) => vec![
+            choice("On".into(), true.into()),
+            choice("Off".into(), false.into()),
+        ],
+        Kind::Choice(choices, _) => choices
+            .iter()
+            .map(|value| choice(options::choice_label(value), (*value).into()))
+            .collect(),
+        _ if FONT_FACES.contains(&spec.id) => crate::config::fonts::font_styles(prefs, spec.id)
+            .into_iter()
+            .map(|style| choice(style.clone(), style.into()))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 pub(super) fn setting(action: &str) -> Option<&'static str> {
@@ -171,27 +214,32 @@ impl WorkspaceUi {
 
     pub(super) fn open_option(
         &mut self,
-        spec: &'static options::Spec,
+        spec: &'static Spec,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.open_activity_status(spec.id, window, cx) {
-            return;
-        }
-        let value = cx.global::<Preferences>().value(spec.id);
-        let initial = match spec.kind {
-            _ if FONT_FACES.contains(&spec.id) => String::new(),
-            Kind::Bool(_) | Kind::Choice(..) => String::new(),
-            _ => options::display_value(&value),
+    ) -> bool {
+        let Some(sheet) = Sheet::option(spec) else {
+            return false;
         };
-        self.open_sheet(Sheet::Option(spec.id), initial, window, cx);
-        let chosen = self
-            .choices(cx)
-            .iter()
-            .position(|choice| choice.args["value"] == value);
-        if let (Some(picker), Some(i)) = (&mut self.picker, chosen) {
-            picker.chosen = i;
+        if !self.can_open_action_sheet(caller) || self.open_activity_status(spec.id, window, cx) {
+            return true;
         }
+        let value = cx.global::<Preferences>().setting(spec);
+        if option_has_choices(spec) {
+            self.open_sheet(sheet, String::new(), window, cx);
+            if let Some(i) = self
+                .choices(cx)
+                .iter()
+                .position(|choice| choice.args["value"] == value)
+                && let Some(picker) = &mut self.picker
+            {
+                picker.chosen = i;
+            }
+        } else {
+            self.open_sheet(sheet, options::display_value(&value), window, cx);
+        }
+        true
     }
     fn choices(&self, cx: &gpui::App) -> Vec<Choice> {
         let Some(picker) = &self.picker else {
@@ -261,34 +309,9 @@ impl WorkspaceUi {
                     })
                     .collect()
             }
-            Sheet::InterfaceSetting(setting) => setting.choices(),
             Sheet::Browser => self.file_rows(cx),
-            Sheet::Option(id) => {
-                let values = match options::find_generic(id).map(|s| s.kind) {
-                    _ if FONT_FACES.contains(&id) => {
-                        crate::config::fonts::font_styles(cx.global::<Preferences>(), id)
-                            .into_iter()
-                            .map(|style| (style.clone(), json!(style)))
-                            .collect()
-                    }
-                    Some(Kind::Bool(_)) => vec![
-                        ("On".to_owned(), json!(true)),
-                        ("Off".to_owned(), json!(false)),
-                    ],
-                    Some(Kind::Choice(choices, _)) => choices
-                        .iter()
-                        .map(|choice| (options::choice_label(choice), json!(choice)))
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                values
-                    .into_iter()
-                    .map(|(title, value)| Choice {
-                        title,
-                        action: id.into(),
-                        args: json!({"value":value}),
-                    })
-                    .collect()
+            Sheet::Option { spec, title } => {
+                option_choices(spec, title, cx.global::<Preferences>())
             }
             Sheet::Themes(dark) => crate::config::theme::available()
                 .into_iter()
@@ -595,19 +618,13 @@ impl WorkspaceUi {
                     }
                 }
             }
-            Sheet::Option(id)
-                if !FONT_FACES.contains(&id)
-                    && options::find_generic(id)
-                        .is_some_and(|s| !matches!(s.kind, Kind::Bool(_) | Kind::Choice(..))) =>
-            {
-                let Some(spec) = options::find_generic(id) else {
-                    return;
-                };
+            Sheet::Option { spec, .. } if !option_has_choices(spec) => {
                 match spec.parse(query) {
                     Ok(value) => {
                         self.close_sheet(window, cx);
-                        self.act(id, &json!({"value":value}), window, cx);
+                        self.act(spec.id, &json!({"value":value}), window, cx);
                     }
+                    Err(_) if matches!(spec.field, Some(Field::PaddingX | Field::PaddingY)) => (),
                     Err(error) => {
                         if let Some(picker) = &mut self.picker {
                             picker.key_error = Some(error.to_string());
@@ -621,10 +638,6 @@ impl WorkspaceUi {
                 if let Some(row) = dialog.submit(picker, &self.connection, cx) {
                     self.choose_port(row, window, cx);
                 }
-                return;
-            }
-            Sheet::InterfaceSetting(setting) if setting.is_padding() => {
-                self.submit_padding(setting, &new_label, window, cx);
                 return;
             }
             Sheet::SendKey => {
@@ -1274,9 +1287,8 @@ impl WorkspaceUi {
             Sheet::BrowserAddress => "Address or search (optional)",
             Sheet::BlockOptions { .. } => "Plugin options (JSON object)",
             Sheet::DownloadProgress => "Downloading File…",
-            Sheet::Option(id) => options::find_generic(id).map_or("Setting", |s| s.title),
+            Sheet::Option { title, .. } => title,
             Sheet::Themes(_) => "Change Theme…",
-            Sheet::InterfaceSetting(setting) => setting.title(),
             Sheet::Targets => "Session, tab or pane · Label, position or ID",
             Sheet::Projects(ref dialog) => dialog.hint(),
             Sheet::SessionLayouts => "New Session with Layout…",
@@ -1372,7 +1384,7 @@ impl WorkspaceUi {
             Sheet::DownloadProgress => Some("Cancel"),
             Sheet::CopyCharacter | Sheet::CopySearch => Some("Find"),
             Sheet::Projects(dialog) => (!dialog.is_list()).then_some("Save"),
-            Sheet::InterfaceSetting(_) => Some("Set"),
+            Sheet::Option { spec, .. } if spec.field.is_some() => Some("Set"),
             Sheet::SendKey => Some("Send"),
             _ => Some("Rename"),
         };
@@ -1395,8 +1407,7 @@ impl WorkspaceUi {
                 | Sheet::MovePaneToTab
                 | Sheet::TransferTab
                 | Sheet::NavigationHistory(_)
-        ) || matches!(picker.kind, Sheet::InterfaceSetting(setting) if !setting.is_padding())
-            || matches!(picker.kind, Sheet::Option(id) if FONT_FACES.contains(&id) || options::find_generic(id).is_some_and(|s| matches!(s.kind, Kind::Bool(_) | Kind::Choice(..))))
+        ) || matches!(picker.kind, Sheet::Option {spec, ..} if option_has_choices(spec))
         {
             let mut list = choice_list(&picker.scroll);
             if picker.target_request.is_some() {
@@ -1517,4 +1528,60 @@ fn choice_row(i: usize, selected: bool, c: Chrome) -> gpui::Stateful<gpui::Div> 
         .cursor_pointer()
         .when(selected, |s| s.bg(rgb(c.selected)))
         .hover(move |s| s.bg(rgb(c.hover)))
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::{Field, Preferences, Sheet, option_choices, option_has_choices, options};
+    use serde_json::json;
+
+    #[test]
+    fn only_inline_fields_open_in_the_option_picker() {
+        let prefs = Preferences::default();
+        let mut titles = Vec::new();
+        for spec in options::FIELDS {
+            let Some(Sheet::Option { title, .. }) = Sheet::option(spec) else {
+                continue;
+            };
+            titles.push(title);
+            if matches!(spec.field, Some(Field::PaddingX | Field::PaddingY)) {
+                assert!(!option_has_choices(spec));
+                assert!(option_choices(spec, title, &prefs).is_empty());
+            } else {
+                assert!(option_has_choices(spec));
+                let rows = option_choices(spec, title, &prefs);
+                assert_eq!(rows.len(), 2);
+                for (row, label, value) in
+                    [(&rows[0], "Enable", true), (&rows[1], "Disable", false)]
+                {
+                    assert_eq!(row.title, format!("{label} {title}"));
+                    assert_eq!(row.action, spec.id);
+                    assert_eq!(row.args, json!({"value":value}));
+                }
+            }
+        }
+        assert_eq!(
+            titles,
+            [
+                "Horizontal Padding",
+                "Vertical Padding",
+                "Extended Light Theme Palette",
+                "Extended Dark Theme Palette",
+                "Focus Follows Mouse"
+            ]
+        );
+    }
+
+    #[test]
+    fn generic_options_keep_catalog_titles_and_boolean_labels() {
+        for spec in options::generic() {
+            assert!(
+                matches!(Sheet::option(spec), Some(Sheet::Option {title, ..}) if title == spec.title)
+            );
+        }
+        let spec = options::find_generic(options::terminal::LIGATURES).unwrap();
+        let rows = option_choices(spec, spec.title, &Preferences::default());
+        assert_eq!(rows[0].title, "On");
+        assert_eq!(rows[1].title, "Off");
+    }
 }

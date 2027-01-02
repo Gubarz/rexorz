@@ -136,10 +136,8 @@ impl WorkspaceUi {
             return;
         }
         if profiles.is_empty() {
-            if let Some(spec) = find_generic(SHELL_PROFILES)
-                && self.can_open_action_sheet(caller)
-            {
-                self.open_option(spec, window, cx);
+            if let Some(spec) = find_generic(SHELL_PROFILES) {
+                self.open_option(spec, caller, window, cx);
             }
             return;
         }
