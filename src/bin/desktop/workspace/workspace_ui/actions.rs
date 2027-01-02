@@ -514,7 +514,7 @@ impl WorkspaceUi {
         self.send_with_hosts(wire, Vec::new(), caller.take_receipt(), cx);
     }
 
-    fn toggle_action_sheet(
+    pub(super) fn toggle_action_sheet(
         &mut self,
         sheet: Sheet,
         text: String,

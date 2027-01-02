@@ -2,6 +2,8 @@ pub(crate) mod forward_link;
 pub(crate) mod forwards;
 pub(crate) mod hosts;
 pub(crate) mod pairing;
+mod plugin_effects;
+pub(crate) use plugin_effects::apply_plugin_effect;
 pub(crate) mod projects;
 mod selection;
 pub(crate) mod workspace_keys;

@@ -3,6 +3,7 @@ use super::{
     controls::{InputWidget, SelectWidget, value_event},
     images::ImageWidget,
     protocol::{Align, DrawOp, Justify, TextWeight, Tone, UiAction, UiNode},
+    supervisor::HostEffect,
 };
 use crate::auxiliary;
 use crate::workspace::workspace_ui::{Chrome, hint, window_resize_handles};
@@ -771,6 +772,8 @@ pub(crate) struct PluginWindow {
     title: String,
 }
 
+impl gpui::EventEmitter<HostEffect> for PluginWindow {}
+
 impl PluginWindow {
     pub(crate) fn open(
         plugin_id: String,
@@ -823,6 +826,7 @@ impl Render for PluginWindow {
 
         let plugin_id = self.plugin_id.clone();
         let surface_id = self.surface_id.clone();
+        let view = cx.weak_entity();
         let dispatch: ActionDispatch = Rc::new(move |action, window, cx| match action {
             UiAction::PluginEvent { event, payload } => {
                 cx.global::<Plugins>()
@@ -836,7 +840,13 @@ impl Render for PluginWindow {
                 }
             }
             UiAction::RexAction { action, args } => {
-                Plugins::run_workspace_action(&plugin_id, &action, &args, cx);
+                let _ = view.update(cx, |_, cx| {
+                    cx.emit(HostEffect::RexAction {
+                        plugin_id: plugin_id.clone(),
+                        action,
+                        args,
+                    });
+                });
             }
             UiAction::OpenWindow { surface } => {
                 Plugins::open_window(&plugin_id, &surface, cx);

@@ -1,6 +1,11 @@
-use super::*;
+use super::WorkspaceUi;
 use anyhow::{Context as _, Result, ensure};
-use rex_api::connection::Input;
+use gpui::{Context, Window};
+use rex_api::{
+    connection::Input,
+    workspace::{Direction, WorkspaceAction},
+};
+use serde_json::Value;
 use std::path::Path;
 
 const MAX_PASTE: usize = 32 * 1024;
@@ -156,7 +161,10 @@ impl WorkspaceUi {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Direction, Input, MAX_PASTE, WorkspaceAction, editable_text, source_split};
+    use anyhow::{Context as _, Result};
+    use serde_json::{Value, json};
+    use std::time::Duration;
 
     #[test]
     fn plugin_briefs_cannot_submit_terminal_input() -> Result<()> {

@@ -1,18 +1,39 @@
-use super::*;
+use super::{Caller, Chrome, HostId, Sheet, WorkspaceUi, chrome, hint, label, picker, selection};
+use crate::config::preferences::Preferences;
 use crate::plugins::{
     Plugins,
     api::{BlockMount, Endpoint, WindowRoutes},
-    builtin_bars::{BuiltinBarContext, render_slot_bars},
+    builtin_bars::{BarAction, BuiltinBarContext, render_slot_bars},
     manifest::{BarZone, Slot, SubscriptionKind},
     protocol::{BlockTarget, UiAction},
     render::{ActionDispatch, render_node},
     supervisor::WorkspaceEvents,
 };
-use gpui::{AnyElement, AnyWindowHandle, App, SharedString};
+use gpui::{
+    AnyElement, AnyWindowHandle, App, Context, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px, rgb,
+};
+use rex_api::workspace::WorkspaceBlock;
+use rex_config::preferences::ToolbarLayout;
 use serde_json::{Value, json};
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 mod terminal;
+
+// Compact tabs belong to the originating host and window. Sidebar navigation
+// indexes can also include tabs from other sessions and attached hosts.
+fn resolve_bar_tab<'a>(
+    origin: HostId,
+    id: &str,
+    current: HostId,
+    mut local_ids: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    if current != origin {
+        return None;
+    }
+    local_ids.find(|&local| local == id).map(str::to_owned)
+}
 
 pub(super) struct PluginUiState {
     pub(super) left_panel: Option<(String, String)>,
@@ -301,9 +322,7 @@ impl WorkspaceUi {
         let surface_id = surface_id.to_owned();
         Rc::new(move |action, window, cx| match action {
             UiAction::RexAction { action, args } => {
-                if plugin_id == "__builtin"
-                    || cx.global::<Plugins>().allows_action(&plugin_id, &action)
-                {
+                if cx.global::<Plugins>().allows_action(&plugin_id, &action) {
                     view.update(cx, |ui, cx| ui.act(&action, &args, window, cx));
                 }
             }
@@ -353,6 +372,56 @@ impl WorkspaceUi {
         })
     }
 
+    fn bar_action(
+        &mut self,
+        origin: HostId,
+        action: &BarAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            BarAction::ToggleSidebar => self.toggle_sidebar(None, cx),
+            BarAction::TogglePalette => self.toggle_action_sheet(
+                Sheet::Commands(Box::new(picker::CommandPalette::new(
+                    self.connection.identity.id,
+                ))),
+                String::new(),
+                &mut Caller::Local,
+                window,
+                cx,
+            ),
+            BarAction::InspectPlugin(plugin) => self.inspect_plugin(Some(plugin.clone()), cx),
+            BarAction::SelectTab(id) => {
+                let Some(view) = self
+                    .connection
+                    .session
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.view.as_ref())
+                else {
+                    return;
+                };
+                let target = resolve_bar_tab(
+                    origin,
+                    id,
+                    self.connection.identity.id,
+                    self.local_tabs(view).map(|tab| tab.window_id.as_str()),
+                );
+                if let Some(target) = target {
+                    self.choose_tab_from_input(target, window, cx);
+                }
+            }
+        }
+    }
+
+    fn inspect_plugin(&mut self, plugin: Option<String>, cx: &mut Context<Self>) {
+        if let Err(error) =
+            crate::settings::open_plugin_inspector(self.settings_target(cx), plugin, cx)
+        {
+            self.connection_notice(Some(format!("{error:#}")), cx);
+        }
+    }
+
     pub(super) fn render_plugin_bars(
         &self,
         slot: Slot,
@@ -395,8 +464,7 @@ impl WorkspaceUi {
                 let view = s.view.as_ref()?;
                 let active_id = active_tab.map(|t| t.window_id.as_str());
                 Some(
-                    view.windows
-                        .iter()
+                    self.local_tabs(view)
                         .enumerate()
                         .map(|(i, tab)| {
                             (
@@ -414,7 +482,13 @@ impl WorkspaceUi {
             .unwrap_or_default();
         let (working_count, attention_count) = self.activity_counts(cx);
         let forwards_count = self.connection.port_forwards.read(cx).active_count();
+        let origin = self.connection.identity.id;
         let ctx = BuiltinBarContext {
+            dispatch: Rc::new(
+                cx.listener(move |ui, action, window, cx| {
+                    ui.bar_action(origin, action, window, cx)
+                }),
+            ),
             window,
             toolbar_hidden: snapshot.bars.hide_default_toolbar,
             sidebar_visible: self.sidebar_visible,
@@ -849,12 +923,7 @@ impl WorkspaceUi {
                 true
             }
             "rexorz.plugins.inspector" => {
-                let plugin = args["plugin_id"].as_str().map(str::to_owned);
-                if let Err(error) =
-                    crate::settings::open_plugin_inspector(self.settings_target(cx), plugin, cx)
-                {
-                    self.connection_notice(Some(format!("{error:#}")), cx);
-                }
+                self.inspect_plugin(args["plugin_id"].as_str().map(str::to_owned), cx);
                 true
             }
             "rexorz.plugins.right_sidebar.toggle" => {
@@ -981,5 +1050,20 @@ impl WorkspaceUi {
                 render_node(&tree, c, &dispatch, &prefix, 0)
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HostId, resolve_bar_tab};
+
+    #[test]
+    fn compact_tabs_follow_identity_across_reordering_and_ignore_stale_clicks() {
+        let origin = HostId(1);
+        let click = |host, tabs: [&str; 2]| resolve_bar_tab(origin, "b", host, tabs.into_iter());
+        assert_eq!(click(origin, ["a", "b"]).as_deref(), Some("b"));
+        assert_eq!(click(origin, ["b", "a"]).as_deref(), Some("b"));
+        assert_eq!(click(origin, ["a", "c"]), None);
+        assert_eq!(click(HostId(2), ["a", "b"]), None);
     }
 }
