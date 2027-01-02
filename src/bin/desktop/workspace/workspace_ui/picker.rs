@@ -4,6 +4,7 @@ use rex_api::workspace::action::ActionOrigin;
 use rex_client::remote::{hosts::saved_hosts, operations::SessionForward};
 use rex_commands::{Command, terminal::TerminalCommand};
 use rex_config::hosts::SavedHost;
+use rex_config::options::{self, Kind, terminal::FONT_FACES};
 mod block_actions;
 mod detached;
 mod field;
@@ -200,19 +201,18 @@ impl WorkspaceUi {
 
     pub(super) fn open_option(
         &mut self,
-        spec: &'static crate::settings::options::Spec,
+        spec: &'static options::Spec,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::settings::options::Kind;
         if self.open_activity_status(spec.id, window, cx) {
             return;
         }
         let value = cx.global::<Preferences>().value(spec.id);
         let initial = match spec.kind {
-            _ if crate::settings::options::terminal::FONT_FACES.contains(&spec.id) => String::new(),
+            _ if FONT_FACES.contains(&spec.id) => String::new(),
             Kind::Bool(_) | Kind::Choice(..) => String::new(),
-            _ => crate::settings::options::display_value(&value),
+            _ => options::display_value(&value),
         };
         self.open_sheet(Sheet::Option(spec.id), initial, window, cx);
         let chosen = self
@@ -235,16 +235,14 @@ impl WorkspaceUi {
                     action: String::new(),
                     args: json!({"value":!p.flag(id)}),
                 }];
-                rows.extend(crate::settings::options::activity::CHANNELS.iter().map(
-                    |(key, label)| {
-                        let enabled = p.activity_channel(id, key);
-                        Choice {
-                            title: format!("{label} · {}", if enabled { "On" } else { "Off" }),
-                            action: String::new(),
-                            args: json!({"channel":key,"value":!enabled}),
-                        }
-                    },
-                ));
+                rows.extend(options::activity::CHANNELS.iter().map(|(key, label)| {
+                    let enabled = p.activity_channel(id, key);
+                    Choice {
+                        title: format!("{label} · {}", if enabled { "On" } else { "Off" }),
+                        action: String::new(),
+                        args: json!({"channel":key,"value":!enabled}),
+                    }
+                }));
                 rows
             }
             Sheet::EditHost | Sheet::MoveHost(_) => picker
@@ -553,16 +551,12 @@ impl WorkspaceUi {
             Sheet::InterfaceSetting(setting) => setting.choices(),
             Sheet::Browser => self.file_rows(cx),
             Sheet::Option(id) => {
-                use crate::settings::options::Kind;
-                let values = match crate::settings::options::find(id).map(|s| s.kind) {
-                    _ if crate::settings::options::terminal::FONT_FACES.contains(&id) => {
-                        crate::settings::options::terminal::font_styles(
-                            cx.global::<Preferences>(),
-                            id,
-                        )
-                        .into_iter()
-                        .map(|style| (style.clone(), json!(style)))
-                        .collect()
+                let values = match options::find_generic(id).map(|s| s.kind) {
+                    _ if FONT_FACES.contains(&id) => {
+                        crate::config::fonts::font_styles(cx.global::<Preferences>(), id)
+                            .into_iter()
+                            .map(|style| (style.clone(), json!(style)))
+                            .collect()
                     }
                     Some(Kind::Bool(_)) => vec![
                         ("On".to_owned(), json!(true)),
@@ -570,12 +564,7 @@ impl WorkspaceUi {
                     ],
                     Some(Kind::Choice(choices, _)) => choices
                         .iter()
-                        .map(|choice| {
-                            (
-                                crate::settings::options::choice_label(choice),
-                                json!(choice),
-                            )
-                        })
+                        .map(|choice| (options::choice_label(choice), json!(choice)))
                         .collect(),
                     _ => Vec::new(),
                 };
@@ -599,7 +588,7 @@ impl WorkspaceUi {
                 .collect(),
             Sheet::Commands => crate::workspace::workspace_keys::palette_commands()
                 .filter(|(action, _)| {
-                    crate::settings::options::find(action)
+                    options::find_generic(action)
                         .is_none_or(|spec| cx.global::<Preferences>().shows_option(spec))
                 })
                 .map(|(action, title)| Choice {
@@ -1094,16 +1083,11 @@ impl WorkspaceUi {
                 }
             }
             Sheet::Option(id)
-                if !crate::settings::options::terminal::FONT_FACES.contains(&id)
-                    && crate::settings::options::find(id).is_some_and(|s| {
-                        !matches!(
-                            s.kind,
-                            crate::settings::options::Kind::Bool(_)
-                                | crate::settings::options::Kind::Choice(..)
-                        )
-                    }) =>
+                if !FONT_FACES.contains(&id)
+                    && options::find_generic(id)
+                        .is_some_and(|s| !matches!(s.kind, Kind::Bool(_) | Kind::Choice(..))) =>
             {
-                let Some(spec) = crate::settings::options::find(id) else {
+                let Some(spec) = options::find_generic(id) else {
                     return;
                 };
                 match spec.parse(&picker.query) {
@@ -1405,7 +1389,7 @@ impl WorkspaceUi {
         }
         if let Some(Sheet::ActivityStatus(id)) = kind {
             let enabled = row.args["value"].as_bool().unwrap_or(false);
-            let change = crate::settings::options::activity::CHANNELS
+            let change = options::activity::CHANNELS
                 .iter()
                 .find(|(c, _)| row.args["channel"] == *c)
                 .map_or_else(
@@ -1763,7 +1747,7 @@ impl WorkspaceUi {
         {
             if cx
                 .global::<Preferences>()
-                .flag(crate::settings::options::appearance::VIM_LIST)
+                .flag(options::appearance::VIM_LIST)
             {
                 self.move_picker_row(key == "k", cx);
                 cx.stop_propagation();
@@ -1979,7 +1963,7 @@ impl WorkspaceUi {
             Sheet::BrowserAddress => "Address or search (optional)",
             Sheet::BlockOptions => "Plugin options (JSON object)",
             Sheet::DownloadProgress => "Downloading File…",
-            Sheet::Option(id) => crate::settings::options::find(id).map_or("Setting", |s| s.title),
+            Sheet::Option(id) => options::find_generic(id).map_or("Setting", |s| s.title),
             Sheet::Themes(_) => "Change Theme…",
             Sheet::InterfaceSetting(setting) => setting.title(),
             Sheet::Targets => "Session, tab or pane · Label, position or ID",
@@ -2010,7 +1994,7 @@ impl WorkspaceUi {
             Sheet::HostsNewWindow => "Open Host in New Window…",
             Sheet::NewSessionHost => "New Session on Host…",
             Sheet::ActivityStatus(id) => {
-                crate::settings::options::find(id).map_or("Activity", |spec| spec.title)
+                options::find_generic(id).map_or("Activity", |spec| spec.title)
             }
             Sheet::ForwardPort => "Forward Port…",
             Sheet::SocketForward { remote: false } => {
@@ -2148,7 +2132,7 @@ impl WorkspaceUi {
                 | Sheet::ShortcutActions
                 | Sheet::ShortcutChoices
         ) || matches!(picker.kind, Sheet::InterfaceSetting(setting) if !setting.is_padding())
-            || matches!(picker.kind, Sheet::Option(id) if crate::settings::options::terminal::FONT_FACES.contains(&id) || crate::settings::options::find(id).is_some_and(|s|matches!(s.kind,crate::settings::options::Kind::Bool(_)|crate::settings::options::Kind::Choice(..))))
+            || matches!(picker.kind, Sheet::Option(id) if FONT_FACES.contains(&id) || options::find_generic(id).is_some_and(|s| matches!(s.kind, Kind::Bool(_) | Kind::Choice(..))))
         {
             let mut list = div()
                 .id("choices")

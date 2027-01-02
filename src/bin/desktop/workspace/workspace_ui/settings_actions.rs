@@ -1,7 +1,8 @@
 use super::*;
-use crate::config::preferences::controls;
-use anyhow::{Context as _, Result, bail};
-use serde_json::{Map, json};
+use anyhow::{Context as _, Result};
+use rex_config::options::{self, Spec};
+use serde::Deserialize;
+use serde_json::json;
 
 pub(crate) const ACTIONS: &[(&str, &str)] = &[
     ("client.settings.get", "Read App Settings"),
@@ -47,33 +48,33 @@ pub(crate) fn schema(name: &str) -> Option<Value> {
     })
 }
 
-fn value(prefs: &Preferences, name: &str) -> Result<Value> {
-    if let Some(setting) = controls::find(name) {
-        Ok(setting.value(prefs))
-    } else if let Some(spec) = crate::settings::options::find(name) {
-        Ok(prefs.value(spec.id))
-    } else {
-        bail!("Unknown app setting: {name}")
-    }
+fn requested_setting(name: &str) -> Result<&'static Spec> {
+    options::find(name).with_context(|| format!("Unknown app setting: {name}"))
 }
 
-fn change(name: &str, value: &Value, system: gpui::WindowAppearance) -> Result<Change> {
-    if let Some(setting) = controls::find(name) {
-        setting.change(value, system)
-    } else if let Some(spec) = crate::settings::options::find(name) {
-        spec.validate(value)?;
-        Ok(Change::Option(spec.id, value.clone()))
-    } else {
-        bail!("Unknown app setting: {name}")
-    }
-}
-
-fn snapshot(prefs: &Preferences, names: &[String]) -> Result<Value> {
-    let values = names
+fn requested_changes(
+    args: &Value,
+    system: gpui::WindowAppearance,
+) -> Result<(Vec<&'static Spec>, Vec<Change>)> {
+    args.get("values")
+        .and_then(Value::as_object)
+        .filter(|values| !values.is_empty())
+        .context("Provide a nonempty values object")?
         .iter()
-        .map(|name| Ok((name.clone(), value(prefs, name)?)))
-        .collect::<Result<Map<String, Value>>>()?;
-    Ok(json!({"values":values}))
+        .map(|(name, value)| {
+            let spec = requested_setting(name)?;
+            Ok((spec, Change::from_setting(spec, value, system)?))
+        })
+        .collect()
+}
+
+fn snapshot(prefs: &Preferences, specs: &[&Spec]) -> Value {
+    Value::Object(
+        specs
+            .iter()
+            .map(|spec| (spec.id.to_owned(), prefs.setting(spec)))
+            .collect(),
+    )
 }
 
 impl WorkspaceUi {
@@ -99,16 +100,16 @@ impl WorkspaceUi {
         }
         if action == "client.settings.get" {
             let result = (|| {
-                let names = match args.get("names") {
-                    Some(names) => serde_json::from_value::<Vec<String>>(names.clone())?,
-                    None => controls::all()
-                        .map(|s| s.spec.id)
-                        .chain(crate::settings::options::all().map(|s| s.id))
-                        .map(str::to_owned)
-                        .collect(),
+                let specs = match args.get("names") {
+                    Some(names) => Vec::<&str>::deserialize(names)?
+                        .into_iter()
+                        .map(requested_setting)
+                        .collect::<Result<Vec<_>>>()?,
+                    None => options::all().collect(),
                 };
-                let mut result = snapshot(cx.global::<Preferences>(), &names)?;
-                result["defaults"] = snapshot(&Preferences::default(), &names)?["values"].take();
+                let mut result = json!({});
+                result["values"] = snapshot(cx.global::<Preferences>(), &specs);
+                result["defaults"] = snapshot(&Preferences::default(), &specs);
                 result["capabilities"] = json!({"blur_supported":window.supports_background_blur(), "backdrop_color_supported":window.supports_backdrop_color()});
                 if args
                     .get("include_choices")
@@ -130,40 +131,26 @@ impl WorkspaceUi {
             self.reply_settings(result, "invalid_args", cx);
             return true;
         }
-        let values = if action == "client.settings.set" {
-            args.get("values")
-                .and_then(Value::as_object)
-                .cloned()
-                .filter(|values| !values.is_empty())
-                .context("Provide a nonempty values object")
-        } else if let Some(spec) = controls::find(action)
-            .map(|setting| &setting.spec)
-            .or_else(|| crate::settings::options::find(action))
-        {
-            match value(cx.global::<Preferences>(), action)
-                .and_then(|current| spec.action_value(&current, args))
-            {
-                Ok(Some(value)) => Ok(Map::from_iter([(action.to_owned(), value)])),
+        let system = window.appearance();
+        let requested = if action == "client.settings.set" {
+            requested_changes(args, system)
+        } else if let Some(spec) = options::find(action) {
+            match spec.action_value(&cx.global::<Preferences>().setting(spec), args) {
+                Ok(Some(value)) => Change::from_setting(spec, &value, system)
+                    .map(|change| (vec![spec], vec![change])),
                 Ok(None) => return false,
                 Err(error) => Err(error),
             }
         } else {
             return false;
         };
-        let result = values.and_then(|values| {
-            let changes = values
-                .iter()
-                .map(|(name, value)| change(name, value, window.appearance()))
-                .collect::<Result<Vec<_>>>()?;
+        let result = requested.and_then(|(specs, changes)| {
             let receipts = cx
                 .global::<Preferences>()
-                .set_many_persisted(changes, window.appearance())?;
-            Ok((
-                values.into_iter().map(|(name, _)| name).collect::<Vec<_>>(),
-                receipts,
-            ))
+                .set_many_persisted(changes, system)?;
+            Ok((specs, receipts))
         });
-        let (names, receipts) = match result {
+        let (specs, receipts) = match result {
             Ok(pending) => pending,
             Err(error) => {
                 self.reply_settings(Err(error), "invalid_args", cx);
@@ -179,7 +166,7 @@ impl WorkspaceUi {
                 for receipt in receipts {
                     receipt.await.context("preference writer stopped")??;
                 }
-                cx.update(|cx| snapshot(cx.global::<Preferences>(), &names))?
+                cx.update(|cx| json!({"values":snapshot(cx.global::<Preferences>(), &specs)}))
             }
             .await;
             match result {
@@ -219,5 +206,40 @@ impl WorkspaceUi {
         } else if let Err(error) = result {
             self.connection_notice(Some(format!("{error:#}")), cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, Preferences, Result, Value, json, options, requested_changes, snapshot};
+
+    #[test]
+    fn settings_batch_resolves_fields_and_options_before_writing() -> Result<()> {
+        let width = "client.setting.interface.window.sidebar_width";
+        let header = options::appearance::PROGRAM_HEADER;
+        let system = gpui::WindowAppearance::Light;
+        let args = json!({"values":{(width):300,(header):true}});
+        let (specs, changes) = requested_changes(&args, system)?;
+        assert_eq!(
+            snapshot(&Preferences::default(), &specs),
+            json!({(width):172,(header):false})
+        );
+        assert_eq!(changes.len(), 2);
+        assert!(
+            changes
+                .iter()
+                .any(|change| matches!(change, Change::SidebarWidth(300)))
+        );
+        assert!(changes.iter().any(
+            |change| matches!(change, Change::Option(id, Value::Bool(true)) if *id == header)
+        ));
+        for invalid in [
+            json!({}),
+            json!({(width):0,(header):true}),
+            json!({(width):300,"unknown":true}),
+        ] {
+            assert!(requested_changes(&json!({"values":invalid}), system).is_err());
+        }
+        Ok(())
     }
 }

@@ -1,7 +1,7 @@
 use super::{Target, run_file_task};
 use crate::auxiliary::{self, TITLEBAR_HEIGHT};
 use crate::config::preferences::Preferences;
-use crate::settings::{Colors, options::terminal, text_field::TextField};
+use crate::settings::{Colors, text_field::TextField};
 use crate::workspace::workspace_ui::{
     blend, hint, line_icon, window_corner_radius, window_resize_handles,
 };
@@ -11,6 +11,7 @@ use gpui::{
     Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
     size,
 };
+use rex_config::options::terminal;
 use std::path::PathBuf;
 
 const TITLE: &str = "Compose Input";

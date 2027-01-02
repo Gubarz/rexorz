@@ -1,9 +1,10 @@
 //! All-session activity from Rex program-status records and terminal notification events.
 use super::chrome::{ACTION_INSET, ACTION_WIDTH};
 use super::{picker::Choice, *};
-use crate::{platform::notifications, settings::options::activity as opt};
+use crate::platform::notifications;
 use gpui::{AnyWindowHandle, App, Global, WindowHandle};
 use rex_api::workspace::ProgramStatus;
+use rex_config::options::activity as opt;
 use std::{cmp::Reverse, process::Stdio};
 use time::OffsetDateTime;
 
@@ -788,7 +789,7 @@ impl WorkspaceUi {
         });
         let prefer_generated = cx
             .global::<Preferences>()
-            .flag(crate::settings::options::terminal::PREFER_GENERATED);
+            .flag(rex_config::options::terminal::PREFER_GENERATED);
         let entries = rows(state, prefer_generated);
         if self.connection.activity.capture(&entries) || !self.connection.activity.initialized {
             cx.update_global::<ActivityChanged, _>(|_, _| ());
@@ -1067,7 +1068,7 @@ impl WorkspaceUi {
         };
         let prefer_generated = cx
             .global::<Preferences>()
-            .flag(crate::settings::options::terminal::PREFER_GENERATED);
+            .flag(rex_config::options::terminal::PREFER_GENERATED);
         for (i, session) in state.sessions.iter().enumerate() {
             let Some(view) = state.session_view(&session.session_id) else {
                 continue;

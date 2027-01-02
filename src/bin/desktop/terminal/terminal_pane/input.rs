@@ -612,7 +612,7 @@ impl TerminalPane {
         }
         let policy = cx
             .global::<crate::Preferences>()
-            .text(crate::settings::options::terminal::CLIPBOARD_READ);
+            .text(rex_config::options::terminal::CLIPBOARD_READ);
         let allow = policy == "allow";
         let choice = (policy == "ask").then(|| {
             window.prompt(
@@ -672,7 +672,7 @@ impl TerminalPane {
     fn paste_text(&mut self, mut text: String, window: &mut Window, cx: &mut Context<Self>) {
         use super::paste::{PASTE, PASTE_AND_DISABLE, PastePrompt};
         use crate::config::preferences::Change;
-        use crate::settings::options::terminal::{TRIM_PASTE, WARN_BEFORE_PASTING};
+        use rex_config::options::terminal::{TRIM_PASTE, WARN_BEFORE_PASTING};
 
         let prefs = cx.global::<crate::Preferences>();
         if prefs.flag(TRIM_PASTE) {
@@ -773,7 +773,7 @@ impl TerminalPane {
             action,
             window.alt_keys(),
             cx.global::<crate::Preferences>()
-                .text(crate::settings::options::terminal::OPTION),
+                .text(rex_config::options::terminal::OPTION),
         );
         let key = match prefix {
             _ if direct => Input::DirectKey(event),
@@ -805,7 +805,7 @@ impl TerminalPane {
                 KeyAction::Release,
                 window.alt_keys(),
                 cx.global::<crate::Preferences>()
-                    .text(crate::settings::options::terminal::OPTION),
+                    .text(rex_config::options::terminal::OPTION),
             );
             self.send(
                 if direct {
@@ -1001,7 +1001,7 @@ impl TerminalPane {
         } else if event.button == MouseButton::Middle {
             match cx
                 .global::<crate::Preferences>()
-                .text(crate::settings::options::terminal::MIDDLE_PASTE)
+                .text(rex_config::options::terminal::MIDDLE_PASTE)
             {
                 "clipboard" => self.paste_clipboard(window, cx),
                 "primary" => self.paste_primary(window, cx),
@@ -1026,7 +1026,7 @@ impl TerminalPane {
     pub(crate) fn copy_mouse_selection(&mut self, text: String, cx: &mut Context<Self>) {
         if cx
             .global::<crate::Preferences>()
-            .flag(crate::settings::options::terminal::COPY_ON_SELECT)
+            .flag(rex_config::options::terminal::COPY_ON_SELECT)
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             self.copied_at = Some(std::time::Instant::now());
@@ -1262,7 +1262,7 @@ impl TerminalPane {
         if event.modifiers.control
             && cx
                 .global::<crate::config::preferences::Preferences>()
-                .flag(crate::settings::options::terminal::CTRL_SCROLL_FONT)
+                .flag(rex_config::options::terminal::CTRL_SCROLL_FONT)
         {
             let rows = scroll_delta_rows(
                 event.delta,
@@ -1331,7 +1331,7 @@ impl TerminalPane {
             }
             if cx
                 .global::<crate::Preferences>()
-                .flag(crate::settings::options::terminal::SMOOTH_SCROLL)
+                .flag(rex_config::options::terminal::SMOOTH_SCROLL)
             {
                 self.enqueue(
                     crate::terminal::worker::Command::ScrollPixels {

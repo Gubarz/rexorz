@@ -1,6 +1,5 @@
 use super::{HostId, Sheet, WorkspaceCommands, WorkspaceUi, cycle, label};
 use crate::config::preferences::{Change, Preferences};
-use crate::settings::options::appearance::{CONFIRM_PANES, CONFIRM_SESSION};
 use gpui::{Context, IntoElement, ParentElement, Window, div};
 use rex_api::prompt::PerformRequest;
 use rex_api::workspace::{
@@ -8,6 +7,7 @@ use rex_api::workspace::{
     WorkspaceState, WorkspaceWindow,
 };
 use rex_commands::layout::{LayoutCommand, MoveDirection, TabSource, TransferTarget};
+use rex_config::options::appearance::{CONFIRM_PANES, CONFIRM_SESSION};
 use serde_json::json;
 use std::collections::HashSet;
 

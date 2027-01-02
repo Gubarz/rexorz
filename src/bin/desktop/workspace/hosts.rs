@@ -22,7 +22,7 @@ use std::{
 
 #[cfg(unix)]
 pub(crate) fn ssh_agent(prefs: &Preferences) -> Result<Option<PathBuf>> {
-    use crate::settings::options::hosts::{AGENT, CUSTOM};
+    use rex_config::options::hosts::{AGENT, CUSTOM};
     let home = || {
         std::env::var_os("HOME")
             .map(PathBuf::from)

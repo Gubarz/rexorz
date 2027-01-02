@@ -1,5 +1,6 @@
 use super::*;
 use rex_api::workspace::LayoutAction;
+use rex_config::options::{find_generic, terminal::SHELL_PROFILES};
 
 const ONBOARDING_STEPS: [&str; 6] = [
     "welcome",
@@ -52,10 +53,7 @@ fn shell_profiles(prefs: &Preferences, local: bool) -> Vec<ShellProfile> {
             profiles.insert(name.into(), vec![shell.into()]);
         }
     }
-    if let Some(entries) = prefs
-        .value(crate::settings::options::terminal::SHELL_PROFILES)
-        .as_array()
-    {
+    if let Some(entries) = prefs.value(SHELL_PROFILES).as_array() {
         for entry in entries.iter().filter_map(Value::as_str) {
             let (name, command) = entry.split_once('=').unwrap_or((entry, entry));
             if let Some(argv) = shlex::split(command.trim()).filter(|v| !v.is_empty())
@@ -142,9 +140,7 @@ impl WorkspaceUi {
             return;
         }
         if profiles.is_empty() {
-            if let Some(spec) =
-                crate::settings::options::find(crate::settings::options::terminal::SHELL_PROFILES)
-            {
+            if let Some(spec) = find_generic(SHELL_PROFILES) {
                 self.open_option(spec, window, cx);
             }
             return;

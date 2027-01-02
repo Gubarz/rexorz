@@ -131,7 +131,7 @@ impl WorkspaceUi {
             || self.connection.identity.read_only
             || !cx
                 .global::<Preferences>()
-                .flag(crate::settings::options::appearance::NAVIGATION_BUTTONS)
+                .flag(rex_config::options::appearance::NAVIGATION_BUTTONS)
         {
             return None;
         }
@@ -340,7 +340,7 @@ impl WorkspaceUi {
     pub(super) fn history_rows(&self, forward: bool, cx: &App) -> Vec<picker::Choice> {
         let generated = cx
             .global::<Preferences>()
-            .flag(crate::settings::options::terminal::PREFER_GENERATED);
+            .flag(rex_config::options::terminal::PREFER_GENERATED);
         self.navigation_history
             .entries(forward)
             .filter_map(|(index, place)| {

@@ -1,10 +1,10 @@
 use super::{WorkspaceUi, geometry::Geometry};
 use crate::{
     config::{config_file, preferences::Preferences},
-    settings::options::desktop::RESTORE_WINDOWS,
     workspace::hosts::{self, RemoteHosts},
 };
 use gpui::{App, Context, Window, WindowBounds, WindowHandle};
+use rex_config::options::desktop::RESTORE_WINDOWS;
 use std::path::{Path, PathBuf};
 
 #[derive(serde::Serialize, serde::Deserialize)]

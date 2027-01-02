@@ -1,9 +1,9 @@
 //! Workspace toolbar, tab strip, and pane cards.
 use super::*;
-use crate::settings::options::appearance as opt;
 use ghostty_vt::terminal::ProgressState;
 use gpui::SharedString;
 use gpui::{App, fill, img, point, size};
+use rex_config::options::appearance as opt;
 use rex_terminal_model::TerminalProgress;
 use std::sync::{Arc, OnceLock};
 
@@ -491,7 +491,7 @@ impl WorkspaceUi {
             self.tab_destinations(across, cx)
         });
         let fill = !vertical && prefs.flag(opt::FILL);
-        let prefer_generated = prefs.flag(crate::settings::options::terminal::PREFER_GENERATED);
+        let prefer_generated = prefs.flag(rex_config::options::terminal::PREFER_GENERATED);
         let host_id = host.identity.id;
         let current_host = host_id == self.connection.identity.id;
         let current_session = current_host
@@ -504,7 +504,7 @@ impl WorkspaceUi {
                 )
                 .is_some_and(|(displayed, active)| displayed.session_id == active.session_id);
         let can_close = host.session.commands.is_some() && !host.identity.read_only;
-        let reserve_status = vertical && prefs.flag(crate::settings::options::activity::TABS);
+        let reserve_status = vertical && prefs.flag(rex_config::options::activity::TABS);
         let narrow = vertical && prefs.sidebar_width < 160;
         let mut icons = TabIcons::new(prefs, vertical);
         if narrow {
@@ -1004,7 +1004,7 @@ impl WorkspaceUi {
         let header_height = px(if compact { 24. } else { 34. });
         let header_mode = prefs.text(
             if crate::quick_terminal::is_window(window.window_handle(), cx) {
-                crate::options::desktop::QUICK_HEADER
+                rex_config::options::desktop::QUICK_HEADER
             } else {
                 opt::HEADERS
             },
@@ -1067,7 +1067,7 @@ impl WorkspaceUi {
                 self.connection.session.state.as_ref().map(|s| {
                     s.display_title(
                         block,
-                        prefs.flag(crate::settings::options::terminal::PREFER_GENERATED),
+                        prefs.flag(rex_config::options::terminal::PREFER_GENERATED),
                     )
                 })
             })

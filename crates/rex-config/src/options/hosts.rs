@@ -1,10 +1,13 @@
-use super::{Kind::*, Spec};
-pub(crate) const AGENT: &str = "client.setting.remote_hosts.ssh.agent";
-pub(crate) const CUSTOM: &str = "client.setting.remote_hosts.ssh.custom_path";
-pub(crate) const WARM_BACKGROUND_PANES: &str = "client.setting.remote_hosts.background_panes.warm";
-pub(crate) const SUPERLOGICAL_NETWORKING: &str =
+use super::{
+    Kind::{Bool, Choice, Text},
+    Spec,
+};
+pub const AGENT: &str = "client.setting.remote_hosts.ssh.agent";
+pub const CUSTOM: &str = "client.setting.remote_hosts.ssh.custom_path";
+pub const WARM_BACKGROUND_PANES: &str = "client.setting.remote_hosts.background_panes.warm";
+pub const SUPERLOGICAL_NETWORKING: &str =
     "client.setting.developer.experimental.superlogical_networking";
-pub(crate) const SPECS: &[Spec] = &[
+pub(super) const SPECS: &[Spec] = &[
     Spec::new(
         AGENT,
         "SSH Agent",

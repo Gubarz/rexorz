@@ -199,7 +199,7 @@ impl WorkspaceUi {
             if let Some(state) = state {
                 let prefer_generated = cx
                     .global::<Preferences>()
-                    .flag(crate::settings::options::terminal::PREFER_GENERATED);
+                    .flag(rex_config::options::terminal::PREFER_GENERATED);
                 if let Some(view) = view {
                     let active_id = active_tab.map(|tab| tab.window_id.as_str());
                     tabs = view.windows.iter().enumerate().map(|(index, tab)| json!({
@@ -371,7 +371,7 @@ impl WorkspaceUi {
         }
         let prefer_generated = cx
             .global::<Preferences>()
-            .flag(crate::settings::options::terminal::PREFER_GENERATED);
+            .flag(rex_config::options::terminal::PREFER_GENERATED);
         let session_name = self
             .connection
             .session

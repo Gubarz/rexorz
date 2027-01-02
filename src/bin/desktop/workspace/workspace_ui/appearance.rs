@@ -1,9 +1,9 @@
 use super::*;
-use crate::settings::options::appearance as opt;
 use gpui::{
     App, DispatchPhase, HitboxBehavior, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     ScrollDelta, ScrollWheelEvent, TouchPhase, WindowBackgroundAppearance,
 };
+use rex_config::options::appearance as opt;
 use std::time::{Duration, Instant};
 
 async fn apply_theme_color(
@@ -247,8 +247,8 @@ struct SidebarDrag {
     plugin_limit: Option<f32>,
 }
 
-const MIN_SIDEBAR_WIDTH: f32 = crate::config::preferences::MIN_SIDEBAR_WIDTH as f32;
-const MAX_SIDEBAR_WIDTH: f32 = crate::config::preferences::MAX_SIDEBAR_WIDTH as f32;
+const MIN_SIDEBAR_WIDTH: f32 = rex_config::options::MIN_SIDEBAR_WIDTH as f32;
+const MAX_SIDEBAR_WIDTH: f32 = rex_config::options::MAX_SIDEBAR_WIDTH as f32;
 
 fn preferred_sidebar_width(p: &Preferences) -> f32 {
     f32::from(p.sidebar_width).clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)

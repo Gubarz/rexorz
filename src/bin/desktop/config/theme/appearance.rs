@@ -1,6 +1,6 @@
 use super::color_hex;
-use crate::settings::options::{appearance as opt, find};
 use anyhow::{Context, Result};
+use rex_config::options::{appearance as opt, find_generic};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -167,7 +167,7 @@ impl Colors {
 impl Interface {
     pub(crate) fn validate(&self) -> Result<()> {
         for (id, value) in self.option_values() {
-            find(id)
+            find_generic(id)
                 .context("Unknown theme appearance setting")?
                 .validate(&value)?;
         }

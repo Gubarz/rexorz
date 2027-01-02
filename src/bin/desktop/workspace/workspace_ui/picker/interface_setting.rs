@@ -1,6 +1,6 @@
 use super::*;
-use crate::config::preferences::MAX_PADDING;
 use rex_api::workspace::action::ActionOrigin;
+use rex_config::options::MAX_PADDING;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::workspace::workspace_ui) enum InterfaceSetting {

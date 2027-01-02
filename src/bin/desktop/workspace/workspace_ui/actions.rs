@@ -4,6 +4,7 @@ use crate::workspace::hosts::open_ssh_workspace;
 use anyhow::{Context as _, Result};
 use rex_api::workspace::{action::ActionOrigin, keymap::ActionDecl};
 use rex_commands::{Builtin, Command, terminal::TerminalCommand};
+use rex_config::options;
 
 pub(super) fn workspace_direction(direction: rex_commands::direction::Direction) -> Direction {
     use rex_commands::direction::Direction as D;
@@ -130,9 +131,7 @@ impl WorkspaceUi {
             // Unknown copy-mode names are reserved, even if a plugin declares one.
             return false;
         }
-        if crate::config::preferences::controls::find(action).is_some()
-            || super::settings_actions::automation_action(action)
-        {
+        if super::settings_actions::automation_action(action) {
             return true;
         }
         if action == crate::config::custom_actions::ACTION {
@@ -150,7 +149,7 @@ impl WorkspaceUi {
         {
             return available;
         }
-        if crate::settings::options::find(action).is_some() {
+        if options::find(action).is_some() {
             return !action.starts_with("client.setting.developer.experimental.")
                 || self.developer_mode;
         }
@@ -526,7 +525,7 @@ impl WorkspaceUi {
             }
             _ => (),
         }
-        if let Some(spec) = crate::settings::options::find(action) {
+        if let Some(spec) = options::find_generic(action) {
             self.open_option(spec, window, cx);
             return;
         }
@@ -657,7 +656,7 @@ impl WorkspaceUi {
                     && self.pinned_tab.is_none()
                     && !cx
                         .global::<Preferences>()
-                        .flag(crate::settings::options::appearance::GO_TO_TAB_CURRENT_SESSION);
+                        .flag(options::appearance::GO_TO_TAB_CURRENT_SESSION);
                 let tabs = self.tab_destinations(across, cx);
                 let previous = action == "client.tab.previous";
                 let index = if action == "client.tab.goto" {

@@ -207,7 +207,7 @@ impl ConnectionSession {
     pub(super) fn complete_connection(&mut self, commands: WorkspaceCommands, cx: &App) {
         let label = cx
             .global::<Preferences>()
-            .text(crate::settings::options::general::CLIENT_LABEL);
+            .text(rex_config::options::general::CLIENT_LABEL);
         if !label.is_empty() {
             commands.set_client_label(label);
         }
@@ -496,7 +496,7 @@ impl WorkspaceUi {
     pub(super) fn prune_warm_hosts(&mut self, cx: &mut Context<Self>) {
         let mut remaining = if cx
             .global::<Preferences>()
-            .flag(crate::settings::options::hosts::WARM_BACKGROUND_PANES)
+            .flag(rex_config::options::hosts::WARM_BACKGROUND_PANES)
         {
             4
         } else {
@@ -553,7 +553,7 @@ impl WorkspaceUi {
             && self.pinned_tab.is_none()
             && cx
                 .global::<Preferences>()
-                .text(crate::settings::options::appearance::LAST_TAB)
+                .text(rex_config::options::appearance::LAST_TAB)
                 == "close_session"
             && let Some(host) = self.host_connection_mut(id)
             && !host.identity.read_only

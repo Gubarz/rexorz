@@ -1,15 +1,15 @@
 use crate::{
     Preferences, WorkspaceLaunch, WorkspaceWorker,
     hosts::{self, RemoteHosts},
-    options::desktop::{
-        QUICK_DISPLAY, QUICK_EDGE, QUICK_HEIGHT, QUICK_HIDE_ON_BLUR, QUICK_HOST, QUICK_WIDTH,
-    },
     workspace_ui::WorkspaceUi,
 };
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyWindowHandle, App, Bounds, Global, Pixels, Window, WindowBounds, WindowKind, WindowOptions,
     point, prelude::*, px, size,
+};
+use rex_config::options::desktop::{
+    QUICK_DISPLAY, QUICK_EDGE, QUICK_HEIGHT, QUICK_HIDE_ON_BLUR, QUICK_HOST, QUICK_WIDTH,
 };
 use std::path::PathBuf;
 
@@ -155,15 +155,15 @@ pub(crate) fn custom_style(window: &Window, cx: &App) -> bool {
     is_window(window.window_handle(), cx)
         && cx
             .global::<Preferences>()
-            .text(crate::options::desktop::QUICK_STYLE)
+            .text(rex_config::options::desktop::QUICK_STYLE)
             == "custom"
 }
 
 pub(crate) fn compact(window: &Window, cx: &App) -> bool {
     let id = if custom_style(window, cx) {
-        crate::options::desktop::QUICK_DENSITY
+        rex_config::options::desktop::QUICK_DENSITY
     } else {
-        crate::options::appearance::DENSITY
+        rex_config::options::appearance::DENSITY
     };
     cx.global::<Preferences>().text(id) == "compact"
 }
@@ -171,7 +171,7 @@ pub(crate) fn compact(window: &Window, cx: &App) -> bool {
 pub(crate) fn opacity(window: &Window, pane: bool, cx: &App) -> u8 {
     let prefs = cx.global::<Preferences>();
     if custom_style(window, cx) {
-        prefs.integer(crate::options::desktop::QUICK_OPACITY) as u8
+        prefs.integer(rex_config::options::desktop::QUICK_OPACITY) as u8
     } else {
         crate::config::theme::appearance::opacity(prefs, pane)
     }

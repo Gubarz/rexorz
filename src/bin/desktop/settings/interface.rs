@@ -1,6 +1,18 @@
 use super::*;
-use crate::settings::options::{self, appearance::*};
 use dialog::Edit;
+use rex_config::options::{
+    self,
+    appearance::{
+        ANIMATION, AUTOBALANCE, BLUR, BORDER, BORDER_ANIMATION, BORDER_COLOR, BORDER_OPACITY,
+        BRIGHTNESS, CONFIRM_PANES, CONFIRM_SESSION, DENSITY, FADE, FILL, GESTURES, GLASS,
+        GO_TO_TAB_CURRENT_SESSION, HEADERS, HIDE_SINGLE_TAB, ICON_COLOR, ICON_COUNT,
+        INACTIVE_CONTENT_OPACITY, INACTIVE_SURFACE_OPACITY, INACTIVE_WINDOW, LAST_TAB, MAX_FPS,
+        NAVIGATION_BUTTONS, PADDING_COLOR, PANE_OPACITY, PRESERVE_WIDTH, PROGRAM_HEADER,
+        SATURATION, SHELL_ICON, SIDEBAR_SIZE, SIDEBAR_STATE, SIDEBAR_SWIPE, SPECULAR, STYLE,
+        SYSTEM_INACTIVE, TAB_HINT_DELAY, TAB_HINTS, TINT, TOOLBAR, UNDO_CLOSE_ENABLED,
+        UNDO_CLOSE_SECONDS, VIM_LIST, WINDOW_OPACITY,
+    },
+};
 
 #[derive(Clone)]
 pub(super) enum Row {
@@ -164,7 +176,7 @@ pub(super) fn appearance_sections(
         (
             *title,
             ids.iter()
-                .filter_map(|id| options::find(id))
+                .filter_map(|id| options::find_generic(id))
                 .filter(|spec| prefs.shows_option(spec)),
         )
     })
@@ -182,7 +194,9 @@ impl Row {
             {
                 prefs.text(options::desktop::QUICK_STYLE) == "custom"
             }
-            Self::Option(id) => options::find(id).is_some_and(|spec| prefs.shows_option(spec)),
+            Self::Option(id) => {
+                options::find_generic(id).is_some_and(|spec| prefs.shows_option(spec))
+            }
             Self::Toggle(SHOW_SIDEBAR, ..) => matches!(
                 prefs.toolbar_layout,
                 ToolbarLayout::Left | ToolbarLayout::Right
@@ -211,7 +225,7 @@ impl Settings {
             for row in section {
                 rows = match row {
                     Row::Option(id) => {
-                        let Some(spec) = options::find(id) else {
+                        let Some(spec) = options::find_generic(id) else {
                             continue;
                         };
                         rows.child(self.option_row(spec, prefs, c, cx))
@@ -345,7 +359,7 @@ mod tests {
 
     #[test]
     fn appearance_and_interface_sections_cover_every_interface_option_once() {
-        let mut expected: Vec<_> = options::all()
+        let mut expected: Vec<_> = options::generic()
             .filter(|spec| spec.group() == "interface")
             .map(|spec| spec.id)
             .collect();
@@ -372,7 +386,7 @@ mod tests {
 
     #[test]
     fn visual_options_open_appearance_and_layout_options_open_interface() {
-        for spec in options::all().filter(|spec| spec.group() == "interface") {
+        for spec in options::generic().filter(|spec| spec.group() == "interface") {
             let expected = if appearance_option(spec.id) {
                 Page::Appearance
             } else {

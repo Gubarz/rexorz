@@ -347,7 +347,7 @@ impl PaneAnimations {
             let title = float.and(state).map_or_else(String::new, |state| {
                 state.display_title(
                     block,
-                    prefs.flag(crate::settings::options::terminal::PREFER_GENERATED),
+                    prefs.flag(rex_config::options::terminal::PREFER_GENERATED),
                 )
             });
             targets.insert(

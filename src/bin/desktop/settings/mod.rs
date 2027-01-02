@@ -10,7 +10,6 @@ mod interface;
 mod layouts;
 mod navigation;
 mod notification_settings;
-pub(crate) mod options;
 mod plugins;
 mod search;
 mod server;
@@ -21,12 +20,12 @@ mod skills;
 mod ssh_agent_status;
 pub(crate) mod text_field;
 mod theme_editor;
+use crate::config::fonts;
 use crate::settings::text_field::TextField as OptionField;
 use crate::workspace::workspace_ui::WorkspaceUi;
 use crate::{
     config::preferences::{
-        Appearance, BlinkSpeed, Change, CursorShape, KeybindPreset, MAX_PADDING, Preferences,
-        ToolbarLayout,
+        Appearance, BlinkSpeed, Change, CursorShape, KeybindPreset, Preferences, ToolbarLayout,
     },
     config::theme,
 };
@@ -37,6 +36,7 @@ use gpui::{
     SharedString, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowDecorations,
     WindowOptions, div, prelude::*, px, rgb, size,
 };
+use rex_config::options::{self, MAX_PADDING};
 use std::sync::Arc;
 
 const EXTENDED_PALETTE_LABEL: &str = "Use extended theme palette";
@@ -62,10 +62,7 @@ impl Page {
         if interface::appearance_option(action) {
             return Some(Self::Appearance);
         }
-        if let Some(spec) = crate::config::preferences::controls::find(action)
-            .map(|setting| &setting.spec)
-            .or_else(|| crate::settings::options::find(action))
-        {
+        if let Some(spec) = options::find(action) {
             return Some(match spec.group() {
                 "themes" => Self::Appearance,
                 "interface" if action == "client.setting.interface.appearance.scheme" => {
@@ -185,7 +182,7 @@ fn open_settings(
         Some("client.setting.terminal.typography.font") => Some(Edit::Font),
         Some("client.setting.terminal.cursor.style") => Some(Edit::CursorStyle),
         Some("client.setting.terminal.cursor.blink") => Some(Edit::BlinkSpeed),
-        Some(action) => crate::settings::options::find(action).map(Edit::Option),
+        Some(action) => options::find_generic(action).map(Edit::Option),
         None => None,
     };
     if let Some(handle) = cx
@@ -614,7 +611,7 @@ impl Settings {
         self.slider_drag = None;
         self.agent_check = None;
         if page == Page::Terminal {
-            crate::settings::options::terminal::load_in_background(cx);
+            fonts::load_in_background(cx);
         }
         if page == Page::Section("remote_hosts") {
             self.refresh_agent_status(cx);
@@ -698,11 +695,11 @@ impl Settings {
         c: Colors,
         cx: &mut Context<Self>,
     ) -> Div {
-        let specs: Vec<_> = crate::settings::options::all()
+        let specs: Vec<_> = options::generic()
             .filter(|s| {
                 s.group() == group
                     && prefs.shows_option(s)
-                    && s.id != crate::settings::options::general::AGENT_SKILL_ENABLED
+                    && s.id != options::general::AGENT_SKILL_ENABLED
             })
             .collect();
         let section = |id: &str| {
@@ -711,7 +708,7 @@ impl Settings {
             } else if id == options::terminal::DEFAULT_FOLDER {
                 Some("New Sessions")
             } else {
-                crate::settings::options::desktop::general_section(id)
+                options::desktop::general_section(id)
             }
         };
         let mut list = div().flex().flex_col().gap(px(26.));
@@ -833,24 +830,22 @@ impl Settings {
 
     fn option_row(
         &self,
-        spec: &'static crate::settings::options::Spec,
+        spec: &'static options::Spec,
         prefs: &Preferences,
         c: Colors,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        use crate::settings::options::appearance::{BRIGHTNESS, SATURATION};
+        use options::appearance::{BRIGHTNESS, SATURATION};
         if matches!(spec.id, BRIGHTNESS | SATURATION) && !c.backdrop_color_supported {
             let row = Self::value_row(spec.title, "Unavailable on this display")
                 .id(spec.title)
                 .opacity(0.45);
             return self.position_preference_row(spec.title, row, cx);
         }
-        if matches!(spec.kind, crate::settings::options::Kind::Bool(_))
-            && (!controls::material_enabled(
-                spec.id,
-                prefs.text(crate::settings::options::appearance::STYLE),
-            ) || (spec.id == crate::settings::options::appearance::TINT && !c.tint_enabled)
-                || (spec.id == crate::settings::options::appearance::BLUR && !c.blur_supported))
+        if matches!(spec.kind, options::Kind::Bool(_))
+            && (!controls::material_enabled(spec.id, prefs.text(options::appearance::STYLE))
+                || (spec.id == options::appearance::TINT && !c.tint_enabled)
+                || (spec.id == options::appearance::BLUR && !c.blur_supported))
         {
             let row = Self::value_row(spec.title, Self::switch(prefs.flag(spec.id), c))
                 .id(spec.title)
@@ -858,23 +853,20 @@ impl Settings {
             return self.position_preference_row(spec.title, row, cx);
         }
         let row = match spec.kind {
-            crate::settings::options::Kind::Bool(_) => {
+            options::Kind::Bool(_) => {
                 Self::toggle(spec.title, prefs.flag(spec.id), c, cx, move |enabled| {
                     Change::Option(spec.id, enabled.into())
                 })
             }
-            crate::settings::options::Kind::Integer(min, max, default)
-                if controls::uses_slider(spec) =>
-            {
-                self.integer_slider(
+            options::Kind::Integer(min, max, default) if controls::uses_slider(spec) => self
+                .integer_slider(
                     spec,
                     [min, max, default],
                     prefs.value(spec.id).as_i64().unwrap_or(default),
                     c,
                     cx,
-                )
-            }
-            crate::settings::options::Kind::Integer(min, max, _) => {
+                ),
+            options::Kind::Integer(min, max, _) => {
                 let value = prefs.value(spec.id).as_i64().unwrap_or(min);
                 Self::stepper(
                     spec.title,
@@ -1283,8 +1275,10 @@ impl Settings {
             KEEP_CELL_BG, KEEP_CELL_FG, SELECTION_BG, SELECTION_FG, SelectionColor,
         };
         let (bg, fg) = theme.selection();
-        let fg = SelectionColor::read(prefs, KEEP_CELL_FG, SELECTION_FG).override_for(fg);
-        let bg = SelectionColor::read(prefs, KEEP_CELL_BG, SELECTION_BG).override_for(bg);
+        let fg = SelectionColor::read(prefs.flag(KEEP_CELL_FG), prefs.text(SELECTION_FG))
+            .override_for(fg);
+        let bg = SelectionColor::read(prefs.flag(KEEP_CELL_BG), prefs.text(SELECTION_BG))
+            .override_for(bg);
         div()
             .flex()
             .items_center()
@@ -1597,11 +1591,11 @@ mod tests {
 
     #[test]
     fn general_app_icon_and_launch_settings_select_their_sidebar_page() {
-        use crate::settings::options::desktop::{
+        use options::desktop::{
             self, ICON_SELECTION, ICON_VISIBILITY, RESTORE_WINDOWS, SHOW_WINDOW,
         };
         let general = Page::Section("general");
-        let rows: Vec<_> = crate::settings::options::all()
+        let rows: Vec<_> = options::generic()
             .filter(|spec| spec.group() == general.navigation_group())
             .map(|spec| (spec.id, desktop::general_section(spec.id)))
             .collect();
@@ -1610,19 +1604,10 @@ mod tests {
             rows,
             [
                 #[cfg(target_os = "linux")]
-                (
-                    crate::settings::options::general::CHECK_INTERVAL,
-                    Some("Updates")
-                ),
-                (
-                    crate::settings::options::general::CLIENT_LABEL,
-                    Some("Client Info")
-                ),
-                (
-                    crate::settings::options::general::REMOTE_CONTROL,
-                    Some("Client Info")
-                ),
-                (crate::settings::options::general::AGENT_SKILL_ENABLED, None),
+                (options::general::CHECK_INTERVAL, Some("Updates")),
+                (options::general::CLIENT_LABEL, Some("Client Info")),
+                (options::general::REMOTE_CONTROL, Some("Client Info")),
+                (options::general::AGENT_SKILL_ENABLED, None),
                 (ICON_SELECTION, Some("App Icon")),
                 (ICON_VISIBILITY, Some("App Icon")),
                 #[cfg(target_os = "linux")]

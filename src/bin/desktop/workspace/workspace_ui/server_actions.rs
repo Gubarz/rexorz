@@ -69,7 +69,7 @@ impl WorkspaceUi {
 }
 
 fn remote_control_refusal(request: &PerformRequest, prefs: &Preferences) -> Option<&'static str> {
-    use crate::settings::options::general::REMOTE_CONTROL;
+    use rex_config::options::general::REMOTE_CONTROL;
     if !prefs.flag(REMOTE_CONTROL) {
         return Some("Remote Control is disabled in General settings");
     }
@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn remote_control_precedes_url_and_settings_dispatch() {
-        use crate::settings::options::general::REMOTE_CONTROL;
+        use rex_config::options::general::REMOTE_CONTROL;
         let mut prefs = Preferences::default();
         let url = requested("client.url.open");
         assert!(remote_control_refusal(&url, &prefs).is_none());

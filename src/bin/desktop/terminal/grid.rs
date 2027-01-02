@@ -4,8 +4,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::{config::preferences::Preferences, settings::options::terminal as settings};
+use crate::config::{fonts, preferences::Preferences};
 use anyhow::Result;
+use rex_config::options::terminal as settings;
 mod colors;
 mod graphics;
 mod images;
@@ -124,7 +125,7 @@ pub fn terminal_font(window: &Window, prefs: &Preferences) -> Font {
         if system.has_installed_font("Menlo") {
             "Menlo".into()
         } else {
-            settings::MONOSPACE.into()
+            fonts::MONOSPACE.into()
         }
     });
     let mut face = font(family);
@@ -134,7 +135,7 @@ pub fn terminal_font(window: &Window, prefs: &Preferences) -> Font {
         ("liga".into(), enable),
     ]));
     let style = prefs.text(settings::FONT_STYLE);
-    if let Some((weight, slant)) = settings::style_for(&face.family, style) {
+    if let Some((weight, slant)) = fonts::style_for(&face.family, style) {
         face.weight = weight;
         face.style = slant;
     }
@@ -145,7 +146,7 @@ pub fn terminal_font(window: &Window, prefs: &Preferences) -> Font {
         .flatten()
         .filter_map(|value| system.find_installed_font(value.as_str()?))
         .collect();
-    for fallback in [settings::SYMBOLS, settings::TERMINAL_SYMBOLS] {
+    for fallback in [fonts::SYMBOLS, fonts::TERMINAL_SYMBOLS] {
         if !families.iter().any(|family| family == fallback) {
             families.push(fallback.into());
         }
@@ -267,21 +268,19 @@ impl RenderConfig {
         let weight = prefs.text(settings::BOLD_ITALIC);
         Self {
             selection_bg: settings::SelectionColor::read(
-                prefs,
-                settings::KEEP_CELL_BG,
-                settings::SELECTION_BG,
+                prefs.flag(settings::KEEP_CELL_BG),
+                prefs.text(settings::SELECTION_BG),
             ),
             selection_fg: settings::SelectionColor::read(
-                prefs,
-                settings::KEEP_CELL_FG,
-                settings::SELECTION_FG,
+                prefs.flag(settings::KEEP_CELL_FG),
+                prefs.text(settings::SELECTION_FG),
             ),
             face_overrides: [
                 settings::FONT_BOLD,
                 settings::FONT_ITALIC,
                 settings::FONT_BOLD_ITALIC,
             ]
-            .map(|id| settings::style_for(settings::selected_family(prefs), prefs.text(id))),
+            .map(|id| fonts::style_for(fonts::selected_family(prefs), prefs.text(id))),
             bold_bright_light: matches!(
                 prefs.text(settings::BOLD_BRIGHT),
                 "always" | "light_themes"
@@ -301,7 +300,7 @@ impl RenderConfig {
             bold: matches!(weight, "both" | "boldOnly"),
             italic: matches!(weight, "both" | "italicOnly"),
             padding_color: prefs
-                .text(crate::settings::options::appearance::PADDING_COLOR)
+                .text(rex_config::options::appearance::PADDING_COLOR)
                 .to_owned(),
             copy_animation: prefs.flag(settings::COPY_ANIMATION),
             cursor_shaders: prefs.flag(settings::CURSOR_SHADERS),
@@ -1295,7 +1294,7 @@ impl GridFrame {
     }
 
     pub(crate) fn program_header_color(&self, prefs: &Preferences) -> Option<u32> {
-        use crate::settings::options::appearance::{PADDING_COLOR, PROGRAM_HEADER};
+        use rex_config::options::appearance::{PADDING_COLOR, PROGRAM_HEADER};
         if !prefs.flag(PROGRAM_HEADER) || !self.extends_background(prefs.text(PADDING_COLOR)) {
             return None;
         }
@@ -2010,7 +2009,7 @@ impl GridFrame {
                                                 };
                                                 if !covered(&run.font) {
                                                     for family in fallbacks.0.iter() {
-                                                        if family == settings::SYMBOLS
+                                                        if family == fonts::SYMBOLS
                                                             && text.contains('\u{fe0f}')
                                                         {
                                                             continue;

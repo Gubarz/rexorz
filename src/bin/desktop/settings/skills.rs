@@ -231,9 +231,8 @@ impl Settings {
             clippy::expect_used,
             reason = "The general settings catalog defines this ID"
         )]
-        let spec =
-            crate::settings::options::find(crate::settings::options::general::AGENT_SKILL_ENABLED)
-                .expect("agent skill maintenance setting");
+        let spec = options::find_generic(options::general::AGENT_SKILL_ENABLED)
+            .expect("agent skill maintenance setting");
         let (enabled, available, status) = self.skills.summary();
         let operation = if enabled {
             Operation::Remove

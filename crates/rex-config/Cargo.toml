@@ -12,7 +12,5 @@ workspace = true
 anyhow.workspace = true
 percent-encoding.workspace = true
 serde.workspace = true
-url = "2"
-
-[dev-dependencies]
 serde_json.workspace = true
+url = "2"

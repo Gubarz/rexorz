@@ -2,15 +2,13 @@ use super::custom_actions::{ActionControl, ChoiceGroup};
 use super::plugins::{BarPreset, PluginEdit};
 use super::*;
 use crate::{
-    config::preferences::MinimizedCorner,
-    plugins::manifest::SettingKind,
-    settings::options::{self, Kind, Spec},
-    settings::text_field::TextField,
-    workspace::workspace_ui::line_icon,
+    config::preferences::MinimizedCorner, plugins::manifest::SettingKind,
+    settings::text_field::TextField, workspace::workspace_ui::line_icon,
 };
 use anyhow::Context as _;
 use gpui::{Bounds, KeyUpEvent, MouseButton, Pixels, rgba};
 use rex_client::server_install::releases::Channel;
+use rex_config::options::{self, Kind, Spec};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -372,7 +370,7 @@ impl Draft {
                 };
                 if options::terminal::FONT_FACES.contains(&spec.id) {
                     return Self::choices(
-                        options::terminal::font_styles(prefs, spec.id)
+                        fonts::font_styles(prefs, spec.id)
                             .into_iter()
                             .map(|style| (style.clone(), Selection::Option(style))),
                         selection(&value).as_ref(),

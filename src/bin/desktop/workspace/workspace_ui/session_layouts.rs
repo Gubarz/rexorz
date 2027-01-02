@@ -49,7 +49,7 @@ impl WorkspaceUi {
                         endpoint,
                         self.layout_cwd(),
                         cx.global::<Preferences>()
-                            .text(crate::settings::options::terminal::DEFAULT_FOLDER),
+                            .text(rex_config::options::terminal::DEFAULT_FOLDER),
                     )
                 });
                 match result {

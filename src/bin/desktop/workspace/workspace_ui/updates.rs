@@ -15,7 +15,7 @@ use store::Location;
 fn interval(cx: &App) -> Option<Duration> {
     let choice = cx
         .global::<Preferences>()
-        .text(crate::settings::options::general::CHECK_INTERVAL);
+        .text(rex_config::options::general::CHECK_INTERVAL);
     let hours = match choice {
         "hourly" => 1,
         "weekly" => 168,

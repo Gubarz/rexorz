@@ -324,7 +324,7 @@ impl WorkspaceUi {
                 &label,
                 &endpoint,
                 inherited,
-                preferences.text(crate::settings::options::terminal::DEFAULT_FOLDER),
+                preferences.text(rex_config::options::terminal::DEFAULT_FOLDER),
             )?;
             let default = if local && startup.is_none() {
                 crate::platform::shell_integration::prepare();

@@ -1,7 +1,9 @@
 use crate::config::config_file::{self, Edit};
+use crate::config::fonts;
 use anyhow::{Context, Result, ensure};
 use gpui::{App, Global, WindowAppearance};
 use rex_client::server_install::releases::Channel;
+use rex_config::options::{self, Kind, MAX_PADDING, find_generic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -11,7 +13,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-pub(crate) mod controls;
+mod controls;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -153,10 +155,6 @@ pub(crate) struct Preferences {
     pub muted_tabs: std::collections::BTreeSet<String>,
     activity_channels: std::collections::BTreeMap<String, std::collections::BTreeMap<String, bool>>,
 }
-
-pub(crate) const MAX_PADDING: u16 = 48;
-pub(crate) const MIN_SIDEBAR_WIDTH: u16 = 128;
-pub(crate) const MAX_SIDEBAR_WIDTH: u16 = 520;
 
 impl Global for Preferences {}
 
@@ -375,10 +373,7 @@ impl Preferences {
         let sidebar_change = (self.sidebar_visible != initial_sidebar)
             .then_some(Change::SidebarVisible(initial_sidebar));
         self.sidebar_visible = initial_sidebar;
-        gpui::Window::set_max_fps(
-            self.integer(crate::settings::options::appearance::MAX_FPS) as u16,
-            cx,
-        );
+        gpui::Window::set_max_fps(self.integer(options::appearance::MAX_FPS) as u16, cx);
         cx.set_global(self);
         let Ok(writer) = WRITER.get_or_init(|| PreferenceWriter::start(config_path()?)) else {
             return;
@@ -399,8 +394,7 @@ impl Preferences {
                     && cx
                         .update(|cx| {
                             gpui::Window::set_max_fps(
-                                preferences.integer(crate::settings::options::appearance::MAX_FPS)
-                                    as u16,
+                                preferences.integer(options::appearance::MAX_FPS) as u16,
                                 cx,
                             );
                             cx.set_global(preferences);
@@ -418,7 +412,7 @@ impl Preferences {
     }
 
     fn initial_sidebar_visible(&self) -> bool {
-        use crate::settings::options::appearance::SIDEBAR_STATE;
+        use options::appearance::SIDEBAR_STATE;
         match self.text(SIDEBAR_STATE) {
             "alwaysOpen" => true,
             "alwaysClosed" => false,
@@ -446,35 +440,27 @@ impl Preferences {
 
     pub(crate) fn flag(&self, id: &str) -> bool {
         #[cfg(target_os = "linux")]
-        if id == crate::settings::options::desktop::OPEN_AT_LOGIN {
+        if id == options::desktop::OPEN_AT_LOGIN {
             return super::login::entry().is_ok_and(|path| super::login::enabled(&path));
         }
         self.options
             .get(id)
             .and_then(Value::as_bool)
-            .unwrap_or_else(|| {
-                matches!(
-                    crate::settings::options::find(id).map(|s| s.kind),
-                    Some(crate::settings::options::Kind::Bool(true))
-                )
-            })
+            .unwrap_or_else(|| matches!(find_generic(id).map(|s| s.kind), Some(Kind::Bool(true))))
     }
 
     pub(crate) fn text(&self, id: &str) -> &str {
         self.options
             .get(id)
             .and_then(Value::as_str)
-            .unwrap_or_else(|| {
-                use crate::settings::options::Kind::*;
-                match crate::settings::options::find(id).map(|s| s.kind) {
-                    Some(Text(v) | Color(v) | Choice(_, v)) => v,
-                    _ => "",
-                }
+            .unwrap_or_else(|| match find_generic(id).map(|s| s.kind) {
+                Some(Kind::Text(v) | Kind::Color(v) | Kind::Choice(_, v)) => v,
+                _ => "",
             })
     }
 
     pub(crate) fn undo_close_seconds(&self) -> u64 {
-        use crate::settings::options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
+        use options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
         if self.flag(UNDO_CLOSE_ENABLED) {
             self.integer(UNDO_CLOSE_SECONDS) as u64
         } else {
@@ -486,34 +472,32 @@ impl Preferences {
         self.options
             .get(id)
             .and_then(Value::as_i64)
-            .unwrap_or_else(
-                || match crate::settings::options::find(id).map(|s| s.kind) {
-                    Some(crate::settings::options::Kind::Integer(_, _, v)) => v,
-                    _ => 0,
-                },
-            )
+            .unwrap_or_else(|| match find_generic(id).map(|s| s.kind) {
+                Some(Kind::Integer(_, _, v)) => v,
+                _ => 0,
+            })
     }
 
     pub(crate) fn value(&self, id: &str) -> Value {
         #[cfg(target_os = "linux")]
-        if id == crate::settings::options::desktop::OPEN_AT_LOGIN {
+        if id == options::desktop::OPEN_AT_LOGIN {
             return self.flag(id).into();
         }
         self.options
             .get(id)
             .cloned()
             .or_else(|| {
-                use crate::settings::options::appearance::{PANE_OPACITY, WINDOW_OPACITY};
+                use options::appearance::{PANE_OPACITY, WINDOW_OPACITY};
                 matches!(id, WINDOW_OPACITY | PANE_OPACITY).then(|| {
                     crate::config::theme::appearance::opacity(self, id == PANE_OPACITY).into()
                 })
             })
-            .or_else(|| crate::settings::options::find(id).map(|s| s.default_value()))
+            .or_else(|| find_generic(id).map(|s| s.default_value()))
             .unwrap_or(Value::Null)
     }
 
     pub(crate) fn startup_command(&self) -> Option<Vec<String>> {
-        let value = self.value(crate::settings::options::terminal::STARTUP_COMMAND);
+        let value = self.value(options::terminal::STARTUP_COMMAND);
         let args = value.as_array().filter(|args| !args.is_empty())?;
         Some(
             args.iter()
@@ -522,11 +506,11 @@ impl Preferences {
         )
     }
 
-    pub(crate) fn shows_option(&self, spec: &crate::settings::options::Spec) -> bool {
-        use crate::settings::options::terminal as term;
+    pub(crate) fn shows_option(&self, spec: &options::Spec) -> bool {
+        use options::terminal as term;
         match spec.id {
             term::SHADER => self.flag(term::CURSOR_SHADERS),
-            term::SYNTHESIZE => term::has_missing_styles(self),
+            term::SYNTHESIZE => fonts::has_missing_styles(self),
             id if id.starts_with("client.setting.developer.experimental.") => {
                 self.flag("client.setting.developer.mode.enabled")
             }
@@ -539,7 +523,7 @@ impl Preferences {
     }
 
     fn decode(object: &Map<String, Value>) -> Result<Self> {
-        use crate::settings::options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
+        use options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
         let mut prefs: Self = serde_json::from_value(Value::Object(object.clone()))?;
         if prefs
             .options
@@ -554,7 +538,7 @@ impl Preferences {
                 .or_insert(false.into());
         }
         for (id, value) in &prefs.options {
-            if let Some(spec) = crate::settings::options::find(id) {
+            if let Some(spec) = find_generic(id) {
                 spec.validate(value)
                     .with_context(|| format!("invalid preference {id}"))?;
             }
@@ -596,7 +580,7 @@ impl Preferences {
     }
 
     pub(crate) fn app_link_policy(&self, url: &url::Url) -> &str {
-        match self.text(crate::settings::options::desktop::LINKS) {
+        match self.text(options::desktop::LINKS) {
             "ask" if self.trusted_links.contains(url.as_str()) => "always",
             policy => policy,
         }
@@ -703,9 +687,7 @@ impl Preferences {
                 .into_iter()
                 .map(|change| {
                     #[cfg(target_os = "linux")]
-                    if let Change::Option(crate::settings::options::desktop::OPEN_AT_LOGIN, value) =
-                        &change
-                    {
+                    if let Change::Option(options::desktop::OPEN_AT_LOGIN, value) = &change {
                         let enabled = value
                             .as_bool()
                             .context("Open at login requires true or false")?;
@@ -779,8 +761,8 @@ impl Preferences {
             }
             Change::ActivityChannel(id, channel, enabled) => {
                 ensure!(
-                    crate::settings::options::activity::is_status(id)
-                        && crate::settings::options::activity::CHANNELS
+                    options::activity::is_status(id)
+                        && options::activity::CHANNELS
                             .iter()
                             .any(|(c, _)| *c == channel),
                     "unknown activity channel"
@@ -793,12 +775,12 @@ impl Preferences {
                 ("activity_channels", serde_json::to_value(changes)?)
             }
             Change::Option(id, value) => {
-                let spec = crate::settings::options::find(id).context("Unknown settings action")?;
+                let spec = find_generic(id).context("Unknown settings action")?;
                 spec.validate(&value)?;
                 let current = Self::decode(object)?;
-                if crate::settings::options::terminal::FONT_FACES.contains(&id) {
-                    crate::settings::options::terminal::ensure_faces();
-                    let styles = crate::settings::options::terminal::font_styles(&current, id);
+                if options::terminal::FONT_FACES.contains(&id) {
+                    fonts::ensure_faces();
+                    let styles = fonts::font_styles(&current, id);
                     ensure!(
                         value
                             .as_str()
@@ -876,16 +858,16 @@ impl Preferences {
             Change::PluginSidebarWidth(value) => ("plugin_sidebar_width", value.into()),
             Change::FontSize(value) => ("font_size", serde_json::to_value(value)?),
             Change::FontFamily(family) => {
-                use crate::settings::options::terminal::{FONT_FACES, ensure_faces, font_styles};
+                use options::terminal::FONT_FACES;
                 let mut current = Self::decode(object)?;
                 current.font_family = family.clone();
                 if FONT_FACES
                     .iter()
                     .any(|id| current.options.contains_key(*id))
                 {
-                    ensure_faces();
+                    fonts::ensure_faces();
                     for id in FONT_FACES {
-                        if !font_styles(&current, id)
+                        if !fonts::font_styles(&current, id)
                             .iter()
                             .any(|face| face == current.text(id))
                         {
@@ -947,7 +929,11 @@ mod tests {
 
     #[test]
     fn undo_close_switch_remembers_the_time_limit_across_restarts() -> Result<()> {
-        use crate::settings::options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
+        use options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
+        let limit = find_generic(UNDO_CLOSE_SECONDS).unwrap();
+        assert!(
+            matches!(limit.kind, Kind::Integer(1, max, _) if max as u64 == rex_api::workspace::MAX_UNDO_CLOSE_SECS)
+        );
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("preferences.json");
         let mut prefs = Preferences::read_at(&path)?;
@@ -967,7 +953,7 @@ mod tests {
 
     #[test]
     fn trusted_links_are_exact_revocable_and_respect_never() -> Result<()> {
-        use crate::settings::options::desktop::LINKS;
+        use options::desktop::LINKS;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("preferences.json");
         let url = url::Url::parse("example://project/file?line=1")?;
@@ -995,7 +981,7 @@ mod tests {
 
     #[test]
     fn a_saved_zero_time_limit_leaves_undo_close_off_until_enabled() -> Result<()> {
-        use crate::settings::options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
+        use options::appearance::{UNDO_CLOSE_ENABLED, UNDO_CLOSE_SECONDS};
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("preferences.json");
         fs::write(
@@ -1087,7 +1073,7 @@ mod tests {
 
     #[test]
     fn terminal_font_controls_follow_current_family_and_cursor_effects() {
-        use crate::settings::options::{find, terminal};
+        use options::{find, terminal};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("preferences.json");
         let mut prefs = Preferences::default();
@@ -1103,7 +1089,7 @@ mod tests {
         );
         assert!(prefs.set_at(&path, invalid).is_err());
         // Linux hosts can have minimal font installations.
-        let styles = terminal::font_styles(&prefs, terminal::FONT_STYLE);
+        let styles = fonts::font_styles(&prefs, terminal::FONT_STYLE);
         if let Some(face) = styles.iter().find(|face| face.as_str() != "Regular") {
             let chosen = Change::Option(terminal::FONT_STYLE, face.as_str().into());
             prefs.set_at(&path, chosen).unwrap();
@@ -1299,7 +1285,7 @@ mod tests {
 
     #[test]
     fn sidebar_startup_policy_preserves_last_state_and_manual_changes() {
-        use crate::settings::options::appearance::SIDEBAR_STATE;
+        use options::appearance::SIDEBAR_STATE;
         for last_visible in [false, true] {
             let mut prefs = Preferences {
                 sidebar_visible: last_visible,

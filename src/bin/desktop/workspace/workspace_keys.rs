@@ -12,6 +12,7 @@ use rex_api::workspace::{
     },
 };
 use rex_commands::{Builtin, Command};
+use rex_config::options;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -22,9 +23,8 @@ use std::{
 mod presets;
 
 fn additional_actions() -> impl Iterator<Item = (&'static str, &'static str)> {
-    crate::settings::options::all()
+    options::all()
         .map(|s| (s.id, s.title))
-        .chain(crate::config::preferences::controls::all().map(|s| (s.spec.id, s.spec.title)))
         .chain(
             crate::workspace::workspace_ui::settings_actions::ACTIONS
                 .iter()
@@ -155,9 +155,7 @@ fn build_actions() -> Vec<ActionDecl> {
     }
     for (name, title) in additional_actions() {
         let mut action = ActionDecl::client(name, title);
-        if let Some(spec) = crate::settings::options::find(name).or_else(|| {
-            crate::config::preferences::controls::find(name).map(|setting| &setting.spec)
-        }) {
+        if let Some(spec) = options::find(name) {
             action.args = spec.schema();
             action.description = Some(spec.action_description().into());
         } else if let Some(schema) = crate::workspace::workspace_ui::settings_actions::schema(name)
@@ -179,7 +177,7 @@ fn theme_import_schema() -> Value {
         clippy::expect_used,
         reason = "The appearance settings catalog defines this ID"
     )]
-    let border = crate::settings::options::find(crate::settings::options::appearance::BORDER_COLOR)
+    let border = options::find(options::appearance::BORDER_COLOR)
         .expect("pane border color setting")
         .schema()["properties"]["value"]
         .clone();
@@ -305,8 +303,8 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
         "rexorz.settings.custom_actions",
         "client.host.open_in_new_window",
     ]);
-    documented.insert(crate::settings::options::hosts::WARM_BACKGROUND_PANES);
-    documented.insert(crate::settings::options::hosts::SUPERLOGICAL_NETWORKING);
+    documented.insert(options::hosts::WARM_BACKGROUND_PANES);
+    documented.insert(options::hosts::SUPERLOGICAL_NETWORKING);
     documented.insert("session.new.with_layout");
     documented.insert("session.layout.save_current");
     documented.insert("client.scratchpad.toggle");
@@ -316,16 +314,16 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
     documented.insert("client.url.open");
     documented.insert("rexorz.browser.split");
     documented.insert("rexorz.block.split");
-    documented.insert(crate::settings::options::appearance::SIDEBAR_STATE);
-    documented.insert(crate::settings::options::appearance::UNDO_CLOSE_ENABLED);
-    documented.insert(crate::settings::options::appearance::UNDO_CLOSE_SECONDS);
-    documented.insert(crate::settings::options::general::AGENT_SKILL_ENABLED);
+    documented.insert(options::appearance::SIDEBAR_STATE);
+    documented.insert(options::appearance::UNDO_CLOSE_ENABLED);
+    documented.insert(options::appearance::UNDO_CLOSE_SECONDS);
+    documented.insert(options::general::AGENT_SKILL_ENABLED);
     documented.extend(
         crate::config::agent_skills::ACTIONS
             .iter()
             .map(|(id, _, _)| *id),
     );
-    documented.extend(crate::config::preferences::controls::all().map(|setting| setting.spec.id));
+    documented.extend(options::FIELDS.iter().map(|spec| spec.id));
     documented.extend(
         crate::workspace::workspace_ui::settings_actions::ACTIONS
             .iter()

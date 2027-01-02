@@ -1,6 +1,7 @@
 use super::*;
-use crate::{settings::options, settings::text_field::TextField};
+use crate::settings::text_field::TextField;
 use gpui::MouseButton;
+use rex_config::options;
 use std::rc::Rc;
 
 pub(super) struct Search {
@@ -85,7 +86,7 @@ fn find_settings(
         SearchMatch::category(Page::PluginInspector),
         "plugin diagnostics status restarts logs stderr",
     );
-    for spec in options::all().filter(|spec| prefs.shows_option(spec)) {
+    for spec in options::generic().filter(|spec| prefs.shows_option(spec)) {
         if let Some(page) = Page::for_action(spec.id) {
             add(
                 SearchMatch::setting(page, spec.title),

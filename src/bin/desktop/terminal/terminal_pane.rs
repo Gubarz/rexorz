@@ -11,7 +11,6 @@ use crate::{
     config::theme,
     platform::desktop_presence,
     platform::perf_trace,
-    settings::options,
     terminal::grid::{self, CellMetrics, GridFrame, GridPoint, Overlay},
     terminal::worker::{self, Command, PaneTarget, Update, Worker},
     workspace::forwards,
@@ -27,6 +26,7 @@ use gpui::{
 };
 use raw_window_handle::RawWindowHandle;
 use rex_api::connection::Input;
+use rex_config::options;
 use rex_terminal_model::TerminalProgress;
 use std::{
     cell::RefCell,

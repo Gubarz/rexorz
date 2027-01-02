@@ -2,15 +2,15 @@
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
-pub(crate) mod activity;
-pub(crate) mod appearance;
-pub(crate) mod desktop;
-pub(crate) mod general;
-pub(crate) mod hosts;
-pub(crate) mod terminal;
+pub mod activity;
+pub mod appearance;
+pub mod desktop;
+pub mod general;
+pub mod hosts;
+pub mod terminal;
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Kind {
+pub enum Kind {
     Bool(bool),
     Choice(&'static [&'static str], &'static str),
     Integer(i64, i64, i64),
@@ -21,13 +21,66 @@ pub(crate) enum Kind {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Spec {
+pub struct Spec {
     pub id: &'static str,
     pub title: &'static str,
     pub kind: Kind,
+    pub field: Option<Field>,
 }
 
-pub(crate) fn all() -> impl Iterator<Item = &'static Spec> {
+pub const MAX_PADDING: u16 = 48;
+pub const MIN_SIDEBAR_WIDTH: u16 = 128;
+pub const MAX_SIDEBAR_WIDTH: u16 = 520;
+
+macro_rules! settings {
+    ($( $field:ident, $id:literal, $title:literal, $kind:expr; )*) => {
+        /// An explicitly stored preference outside the generic options map.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Field {
+            $($field,)*
+        }
+
+        pub const FIELDS: &[Spec] = &[$(Spec {
+            id: concat!("client.setting.", $id),
+            title: $title,
+            kind: $kind,
+            field: Some(Field::$field),
+        }),*];
+    };
+}
+
+settings! {
+    PaddingX, "interface.pane_padding.horizontal", "Padding X", Kind::Integer(0, MAX_PADDING as i64, 10);
+    PaddingY, "interface.pane_padding.vertical", "Padding Y", Kind::Integer(0, MAX_PADDING as i64, 6);
+    ExtendedLight, "themes.light.extended_palette", "Use Extended Light Theme Palette", Kind::Bool(true);
+    ExtendedDark, "themes.dark.extended_palette", "Use Extended Dark Theme Palette", Kind::Bool(true);
+    FocusFollowsMouse, "interface.splits_focus.focus_follows_mouse", "Focus Follows Mouse", Kind::Bool(false);
+    Appearance, "interface.appearance.scheme", "Color Scheme", Kind::Choice(&["auto", "light", "dark"], "auto");
+    ToolbarLayout, "interface.toolbar.layout", "Toolbar Layout", Kind::Choice(&["top", "bottom", "left", "right"], "top");
+    LightTheme, "themes.light.palette", "Light Theme", Kind::Text("merino-light");
+    DarkTheme, "themes.dark.palette", "Dark Theme", Kind::Text("merino-dark");
+    FontFamily, "terminal.typography.font", "Terminal Font", Kind::Text("");
+    FontSize, "terminal.typography.size", "Terminal Font Size", Kind::Number(6., 96., 12.);
+    CursorBlink, "terminal.cursor.blink", "Cursor Blink Speed", Kind::Choice(&["off", "slow", "normal", "fast", "custom"], "normal");
+    CursorInterval, "terminal.cursor.interval", "Cursor Blink Interval", Kind::Integer(1, 60_000, 500);
+    CursorShape, "terminal.cursor.style", "Cursor Style", Kind::Choice(&["block", "bar", "underline"], "block");
+    ForceCursorShape, "terminal.cursor.force", "Force Cursor Style", Kind::Bool(false);
+    MinimizedCorner, "interface.floating_windows.minimized_corner", "Minimized Floating Windows", Kind::Choice(&["top_left", "top_right", "bottom_left", "bottom_right"], "bottom_right");
+    InactivePaneButtons, "interface.splits_focus.inactive_pane_buttons", "Show Buttons on Inactive Panes", Kind::Bool(true);
+    KeybindPreset, "shortcuts.keybind_preset", "Keybind Preset", Kind::Choice(&["default", "tmux", "zellij"], "default");
+    ServerReleaseChannel, "server.release_channel", "Release Channel", Kind::Choice(&["stable", "preview", "snapshot"], "preview");
+    SidebarVisible, "interface.window.sidebar_visible", "Show Sidebar", Kind::Bool(false);
+    SidebarWidth, "interface.window.sidebar_width", "Sidebar Width", Kind::Integer(MIN_SIDEBAR_WIDTH as i64, MAX_SIDEBAR_WIDTH as i64, 172);
+    PluginSidebarWidth, "interface.window.plugin_sidebar_width", "Plugin Sidebar Width", Kind::Integer(MIN_SIDEBAR_WIDTH as i64, MAX_SIDEBAR_WIDTH as i64, 260);
+}
+
+/// The action catalog in registration order.
+pub fn all() -> impl Iterator<Item = &'static Spec> {
+    generic().chain(FIELDS)
+}
+
+/// Controls backed by the options map and rendered by the generic editor.
+pub fn generic() -> impl Iterator<Item = &'static Spec> {
     [
         appearance::SPECS,
         terminal::SPECS,
@@ -40,7 +93,7 @@ pub(crate) fn all() -> impl Iterator<Item = &'static Spec> {
     .flatten()
 }
 
-pub(crate) fn find(id: &str) -> Option<&'static Spec> {
+pub fn find(id: &str) -> Option<&'static Spec> {
     static BY_ID: std::sync::OnceLock<std::collections::HashMap<&str, &Spec>> =
         std::sync::OnceLock::new();
     BY_ID
@@ -49,9 +102,18 @@ pub(crate) fn find(id: &str) -> Option<&'static Spec> {
         .copied()
 }
 
+pub fn find_generic(id: &str) -> Option<&'static Spec> {
+    find(id).filter(|spec| spec.field.is_none())
+}
+
 impl Spec {
-    pub const fn new(id: &'static str, title: &'static str, kind: Kind) -> Self {
-        Self { id, title, kind }
+    const fn new(id: &'static str, title: &'static str, kind: Kind) -> Self {
+        Self {
+            id,
+            title,
+            kind,
+            field: None,
+        }
     }
 
     pub fn group(&self) -> &'static str {
@@ -65,7 +127,7 @@ impl Spec {
     }
 
     pub fn default_value(&self) -> Value {
-        use Kind::*;
+        use Kind::{Bool, Choice, Color, Integer, Number, Strings, Text};
         match self.kind {
             Bool(v) => json!(v),
             Choice(_, v) | Color(v) | Text(v) => json!(v),
@@ -76,12 +138,15 @@ impl Spec {
     }
 
     fn step(&self) -> Option<f64> {
+        if let Some(field) = self.field {
+            return match field {
+                Field::CursorInterval => Some(50.),
+                Field::FontSize | Field::PaddingX | Field::PaddingY => Some(1.),
+                _ => None,
+            };
+        }
         match self.id {
-            "client.setting.terminal.cursor.interval" => Some(50.),
-            "client.setting.terminal.typography.size"
-            | "client.setting.interface.pane_padding.horizontal"
-            | "client.setting.interface.pane_padding.vertical"
-            | terminal::LINE_HEIGHT
+            terminal::LINE_HEIGHT
             | activity::VOLUME
             | appearance::ICON_COUNT
             | appearance::SIDEBAR_SIZE
@@ -93,6 +158,15 @@ impl Spec {
     }
 
     fn toggles(&self) -> bool {
+        if let Some(field) = self.field {
+            return matches!(
+                field,
+                Field::FocusFollowsMouse
+                    | Field::ExtendedLight
+                    | Field::ExtendedDark
+                    | Field::ForceCursorShape
+            );
+        }
         matches!(
             self.id,
             activity::TABS
@@ -109,16 +183,12 @@ impl Spec {
                 | appearance::AUTOBALANCE
                 | appearance::GESTURES
                 | desktop::SHOW_WINDOW
-                | "client.setting.interface.splits_focus.focus_follows_mouse"
-                | "client.setting.themes.light.extended_palette"
-                | "client.setting.themes.dark.extended_palette"
                 | terminal::LIGATURES
                 | terminal::SYNTHESIZE
                 | terminal::SMOOTHING
                 | terminal::CONTRAST
                 | terminal::PALETTE
                 | terminal::DISPLAY_P3
-                | "client.setting.terminal.cursor.force"
                 | terminal::CURSOR_SHADERS
                 | terminal::SEQUENCE_HINTS
                 | terminal::SMOOTH_SCROLL
@@ -194,7 +264,7 @@ impl Spec {
     }
 
     pub fn schema(&self) -> Value {
-        use Kind::*;
+        use Kind::{Bool, Choice, Color, Integer, Number, Strings, Text};
         if let Some(step) = self.step() {
             return json!({"type":"object","properties":{
                 "value":{"type":"number"},
@@ -215,7 +285,7 @@ impl Spec {
     }
 
     pub fn validate(&self, value: &Value) -> Result<()> {
-        use Kind::*;
+        use Kind::{Bool, Choice, Color, Integer, Number, Strings, Text};
         match self.kind {
             Bool(_) => ensure!(value.is_boolean(), "{} requires true or false", self.title),
             Choice(values, _) => ensure!(
@@ -264,7 +334,7 @@ impl Spec {
     }
 
     pub fn parse(&self, input: &str) -> Result<Value> {
-        use Kind::*;
+        use Kind::{Bool, Choice, Color, Integer, Number, Strings, Text};
         let value = match self.kind {
             Bool(_) => json!(input.parse::<bool>()?),
             Integer(..) => json!(input.trim().parse::<i64>()?),
@@ -283,7 +353,7 @@ impl Spec {
     }
 }
 
-pub(crate) fn display_value(value: &Value) -> String {
+pub fn display_value(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Bool(true) => "On".into(),
@@ -292,7 +362,7 @@ pub(crate) fn display_value(value: &Value) -> String {
     }
 }
 
-pub(crate) fn choice_label(value: &str) -> String {
+pub fn choice_label(value: &str) -> String {
     match value {
         "dockAndMenuBar" => return "Dock and Menu Bar".into(),
         "dockOnly" => return "Dock Only".into(),
@@ -321,13 +391,13 @@ pub(crate) fn choice_label(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Kind, Result, Value, all, find, find_generic, generic, json};
     use std::collections::HashSet;
 
     #[test]
     fn settings_actions_toggle_only_documented_booleans() -> Result<()> {
         let mut count = 0;
-        for spec in all().chain(crate::config::preferences::controls::all().map(|s| &s.spec)) {
+        for spec in all() {
             if spec.toggles() {
                 count += 1;
                 for enabled in [false, true] {
@@ -360,7 +430,7 @@ mod tests {
     #[test]
     fn numeric_actions_apply_steps_reset_and_clamp_before_validation() -> Result<()> {
         let mut count = 0;
-        for spec in all().chain(crate::config::preferences::controls::all().map(|s| &s.spec)) {
+        for spec in all() {
             let Some(step) = spec.step() else { continue };
             count += 1;
             let (min, max) = match spec.kind {
@@ -405,6 +475,13 @@ mod tests {
         let mut ids = HashSet::new();
         for spec in all() {
             assert!(ids.insert(spec.id), "duplicated control {}", spec.id);
+            assert_eq!(find(spec.id).map(|s| s.field), Some(spec.field));
+            assert_eq!(
+                find_generic(spec.id).is_some(),
+                spec.field.is_none(),
+                "{}",
+                spec.id
+            );
             assert!(spec.id.starts_with("client.setting."));
             assert!(!spec.title.is_empty());
             assert!(
@@ -436,6 +513,7 @@ mod tests {
                 _ => (),
             }
         }
-        assert!(!ids.is_empty(), "settings catalog must not be empty");
+        assert!(generic().all(|spec| spec.field.is_none()));
+        assert_eq!(ids.len() - generic().count(), 22);
     }
 }

@@ -1051,7 +1051,7 @@ impl WorkspaceUi {
                         s.display_title(
                             b,
                             cx.global::<Preferences>()
-                                .flag(crate::settings::options::terminal::PREFER_GENERATED),
+                                .flag(rex_config::options::terminal::PREFER_GENERATED),
                         )
                     })
                 })

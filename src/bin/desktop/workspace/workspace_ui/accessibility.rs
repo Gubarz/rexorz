@@ -135,7 +135,7 @@ impl WorkspaceUi {
         {
             let prefer_generated = cx
                 .global::<Preferences>()
-                .flag(crate::settings::options::terminal::PREFER_GENERATED);
+                .flag(rex_config::options::terminal::PREFER_GENERATED);
             let tab_list_id = node_id("tabs", "", 0);
             let mut tab_list = Node::new(Role::TabList);
             let tab_nodes: Vec<_> = self

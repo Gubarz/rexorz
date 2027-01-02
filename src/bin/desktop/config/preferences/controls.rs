@@ -1,175 +1,127 @@
-use super::{Change, MAX_PADDING, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, Preferences};
-use crate::settings::options::{Kind, Spec};
+use super::{Change, Preferences};
 use anyhow::Result;
+use rex_config::options::{Field, Spec};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Field {
-    PaddingX,
-    PaddingY,
-    ExtendedLight,
-    ExtendedDark,
-    FocusFollowsMouse,
-    Appearance,
-    ToolbarLayout,
-    LightTheme,
-    DarkTheme,
-    FontFamily,
-    FontSize,
-    CursorBlink,
-    CursorInterval,
-    CursorShape,
-    ForceCursorShape,
-    MinimizedCorner,
-    InactivePaneButtons,
-    KeybindPreset,
-    ServerReleaseChannel,
-    SidebarVisible,
-    SidebarWidth,
-    PluginSidebarWidth,
-}
-
-pub(crate) struct Setting {
-    pub(crate) spec: Spec,
-    field: Field,
-}
-
-macro_rules! settings {
-    ($( $field:ident, $id:literal, $title:literal, $kind:expr; )*) => {
-        const SETTINGS: &[Setting] = &[$(Setting {
-            spec: Spec::new(concat!("client.setting.", $id), $title, $kind),
-            field: Field::$field,
-        }),*];
-    };
-}
-
-settings! {
-    PaddingX, "interface.pane_padding.horizontal", "Padding X", Kind::Integer(0, MAX_PADDING as i64, 10);
-    PaddingY, "interface.pane_padding.vertical", "Padding Y", Kind::Integer(0, MAX_PADDING as i64, 6);
-    ExtendedLight, "themes.light.extended_palette", "Use Extended Light Theme Palette", Kind::Bool(true);
-    ExtendedDark, "themes.dark.extended_palette", "Use Extended Dark Theme Palette", Kind::Bool(true);
-    FocusFollowsMouse, "interface.splits_focus.focus_follows_mouse", "Focus Follows Mouse", Kind::Bool(false);
-    Appearance, "interface.appearance.scheme", "Color Scheme", Kind::Choice(&["auto", "light", "dark"], "auto");
-    ToolbarLayout, "interface.toolbar.layout", "Toolbar Layout", Kind::Choice(&["top", "bottom", "left", "right"], "top");
-    LightTheme, "themes.light.palette", "Light Theme", Kind::Text("merino-light");
-    DarkTheme, "themes.dark.palette", "Dark Theme", Kind::Text("merino-dark");
-    FontFamily, "terminal.typography.font", "Terminal Font", Kind::Text("");
-    FontSize, "terminal.typography.size", "Terminal Font Size", Kind::Number(6., 96., 12.);
-    CursorBlink, "terminal.cursor.blink", "Cursor Blink Speed", Kind::Choice(&["off", "slow", "normal", "fast", "custom"], "normal");
-    CursorInterval, "terminal.cursor.interval", "Cursor Blink Interval", Kind::Integer(1, 60_000, 500);
-    CursorShape, "terminal.cursor.style", "Cursor Style", Kind::Choice(&["block", "bar", "underline"], "block");
-    ForceCursorShape, "terminal.cursor.force", "Force Cursor Style", Kind::Bool(false);
-    MinimizedCorner, "interface.floating_windows.minimized_corner", "Minimized Floating Windows", Kind::Choice(&["top_left", "top_right", "bottom_left", "bottom_right"], "bottom_right");
-    InactivePaneButtons, "interface.splits_focus.inactive_pane_buttons", "Show Buttons on Inactive Panes", Kind::Bool(true);
-    KeybindPreset, "shortcuts.keybind_preset", "Keybind Preset", Kind::Choice(&["default", "tmux", "zellij"], "default");
-    ServerReleaseChannel, "server.release_channel", "Release Channel", Kind::Choice(&["stable", "preview", "snapshot"], "preview");
-    SidebarVisible, "interface.window.sidebar_visible", "Show Sidebar", Kind::Bool(false);
-    SidebarWidth, "interface.window.sidebar_width", "Sidebar Width", Kind::Integer(MIN_SIDEBAR_WIDTH as i64, MAX_SIDEBAR_WIDTH as i64, 172);
-    PluginSidebarWidth, "interface.window.plugin_sidebar_width", "Plugin Sidebar Width", Kind::Integer(MIN_SIDEBAR_WIDTH as i64, MAX_SIDEBAR_WIDTH as i64, 260);
-}
-
-pub(crate) fn all() -> impl Iterator<Item = &'static Setting> {
-    SETTINGS.iter()
-}
-
-pub(crate) fn find(id: &str) -> Option<&'static Setting> {
-    SETTINGS.iter().find(|setting| setting.spec.id == id)
-}
-
-impl Setting {
-    pub(crate) fn value(&self, prefs: &Preferences) -> Value {
-        match self.field {
-            Field::PaddingX => prefs.padding_x.into(),
-            Field::PaddingY => prefs.padding_y.into(),
-            Field::ExtendedLight => prefs.extended_light_palette.into(),
-            Field::ExtendedDark => prefs.extended_dark_palette.into(),
-            Field::FocusFollowsMouse => prefs.focus_follows_mouse.into(),
-            Field::Appearance => json!(prefs.appearance),
-            Field::ToolbarLayout => json!(prefs.toolbar_layout),
-            Field::LightTheme => prefs.theme(false).unwrap_or("merino-light").into(),
-            Field::DarkTheme => prefs.theme(true).unwrap_or("merino-dark").into(),
-            Field::FontFamily => prefs.font_family.clone().unwrap_or_default().into(),
-            Field::FontSize => json!(prefs.font_size),
-            Field::CursorBlink => json!(prefs.cursor_blink),
-            Field::CursorInterval => prefs.cursor_interval_ms.into(),
-            Field::CursorShape => json!(prefs.cursor_shape),
-            Field::ForceCursorShape => prefs.force_cursor_shape.into(),
-            Field::MinimizedCorner => json!(prefs.minimized_corner),
-            Field::InactivePaneButtons => prefs.inactive_pane_buttons.into(),
-            Field::KeybindPreset => json!(prefs.keybind_preset),
-            Field::ServerReleaseChannel => json!(prefs.server_release_channel),
-            Field::SidebarVisible => prefs.sidebar_visible.into(),
-            Field::SidebarWidth => prefs.sidebar_width.into(),
-            Field::PluginSidebarWidth => prefs.plugin_sidebar_width.into(),
+impl Preferences {
+    pub(crate) fn setting(&self, spec: &Spec) -> Value {
+        let Some(field) = spec.field else {
+            return self.value(spec.id);
+        };
+        match field {
+            Field::PaddingX => self.padding_x.into(),
+            Field::PaddingY => self.padding_y.into(),
+            Field::ExtendedLight => self.extended_light_palette.into(),
+            Field::ExtendedDark => self.extended_dark_palette.into(),
+            Field::FocusFollowsMouse => self.focus_follows_mouse.into(),
+            Field::Appearance => json!(self.appearance),
+            Field::ToolbarLayout => json!(self.toolbar_layout),
+            Field::LightTheme => self.theme(false).unwrap_or("merino-light").into(),
+            Field::DarkTheme => self.theme(true).unwrap_or("merino-dark").into(),
+            Field::FontFamily => self.font_family.clone().unwrap_or_default().into(),
+            Field::FontSize => json!(self.font_size),
+            Field::CursorBlink => json!(self.cursor_blink),
+            Field::CursorInterval => self.cursor_interval_ms.into(),
+            Field::CursorShape => json!(self.cursor_shape),
+            Field::ForceCursorShape => self.force_cursor_shape.into(),
+            Field::MinimizedCorner => json!(self.minimized_corner),
+            Field::InactivePaneButtons => self.inactive_pane_buttons.into(),
+            Field::KeybindPreset => json!(self.keybind_preset),
+            Field::ServerReleaseChannel => json!(self.server_release_channel),
+            Field::SidebarVisible => self.sidebar_visible.into(),
+            Field::SidebarWidth => self.sidebar_width.into(),
+            Field::PluginSidebarWidth => self.plugin_sidebar_width.into(),
         }
     }
+}
 
-    #[expect(
-        clippy::unwrap_used,
-        reason = "The setting validates the JSON type and range before conversion"
-    )]
-    pub(crate) fn change(&self, value: &Value, system: gpui::WindowAppearance) -> Result<Change> {
-        self.spec.validate(value)?;
-        Ok(match self.field {
-            Field::PaddingX | Field::PaddingY => Change::Padding {
-                vertical: self.field == Field::PaddingY,
-                points: value.as_u64().unwrap() as u16,
+impl Change {
+    pub(crate) fn from_setting(
+        spec: &Spec,
+        value: &Value,
+        system: gpui::WindowAppearance,
+    ) -> Result<Self> {
+        spec.validate(value)?;
+        let Some(field) = spec.field else {
+            return Ok(Self::Option(spec.id, value.clone()));
+        };
+        Ok(match field {
+            Field::PaddingX | Field::PaddingY => Self::Padding {
+                vertical: field == Field::PaddingY,
+                points: u16::deserialize(value)?,
             },
-            Field::ExtendedLight | Field::ExtendedDark => Change::ExtendedPalette {
-                dark: self.field == Field::ExtendedDark,
-                enabled: value.as_bool().unwrap(),
+            Field::ExtendedLight | Field::ExtendedDark => Self::ExtendedPalette {
+                dark: field == Field::ExtendedDark,
+                enabled: bool::deserialize(value)?,
             },
-            Field::FocusFollowsMouse => Change::FocusFollowsMouse(value.as_bool().unwrap()),
-            Field::Appearance => Change::Appearance(serde_json::from_value(value.clone())?, system),
-            Field::ToolbarLayout => Change::ToolbarLayout(serde_json::from_value(value.clone())?),
-            Field::LightTheme | Field::DarkTheme => Change::Theme {
-                dark: self.field == Field::DarkTheme,
-                name: value.as_str().unwrap().to_owned(),
+            Field::FocusFollowsMouse => Self::FocusFollowsMouse(bool::deserialize(value)?),
+            Field::Appearance => Self::Appearance(Deserialize::deserialize(value)?, system),
+            Field::ToolbarLayout => Self::ToolbarLayout(Deserialize::deserialize(value)?),
+            Field::LightTheme | Field::DarkTheme => Self::Theme {
+                dark: field == Field::DarkTheme,
+                name: String::deserialize(value)?,
             },
             Field::FontFamily => {
-                let family = value.as_str().unwrap().trim();
-                Change::FontFamily((!family.is_empty()).then(|| family.to_owned()))
+                let family = <&str>::deserialize(value)?.trim();
+                Self::FontFamily((!family.is_empty()).then(|| family.to_owned()))
             }
-            Field::FontSize => Change::FontSize(value.as_f64().unwrap() as f32),
-            Field::CursorBlink => Change::CursorBlink(serde_json::from_value(value.clone())?),
-            Field::CursorInterval => Change::CursorInterval(value.as_u64().unwrap()),
-            Field::CursorShape => Change::CursorShape(serde_json::from_value(value.clone())?),
-            Field::ForceCursorShape => Change::ForceCursorShape(value.as_bool().unwrap()),
-            Field::MinimizedCorner => {
-                Change::MinimizedCorner(serde_json::from_value(value.clone())?)
-            }
-            Field::InactivePaneButtons => Change::InactivePaneButtons(value.as_bool().unwrap()),
-            Field::KeybindPreset => Change::KeybindPreset(serde_json::from_value(value.clone())?),
+            Field::FontSize => Self::FontSize(f32::deserialize(value)?),
+            Field::CursorBlink => Self::CursorBlink(Deserialize::deserialize(value)?),
+            Field::CursorInterval => Self::CursorInterval(u64::deserialize(value)?),
+            Field::CursorShape => Self::CursorShape(Deserialize::deserialize(value)?),
+            Field::ForceCursorShape => Self::ForceCursorShape(bool::deserialize(value)?),
+            Field::MinimizedCorner => Self::MinimizedCorner(Deserialize::deserialize(value)?),
+            Field::InactivePaneButtons => Self::InactivePaneButtons(bool::deserialize(value)?),
+            Field::KeybindPreset => Self::KeybindPreset(Deserialize::deserialize(value)?),
             Field::ServerReleaseChannel => {
-                Change::ServerReleaseChannel(serde_json::from_value(value.clone())?)
+                Self::ServerReleaseChannel(Deserialize::deserialize(value)?)
             }
-            Field::SidebarVisible => Change::SidebarVisible(value.as_bool().unwrap()),
-            Field::SidebarWidth => Change::SidebarWidth(value.as_u64().unwrap() as u16),
-            Field::PluginSidebarWidth => Change::PluginSidebarWidth(value.as_u64().unwrap() as u16),
+            Field::SidebarVisible => Self::SidebarVisible(bool::deserialize(value)?),
+            Field::SidebarWidth => Self::SidebarWidth(u16::deserialize(value)?),
+            Field::PluginSidebarWidth => Self::PluginSidebarWidth(u16::deserialize(value)?),
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Change, Preferences, Result, Value, json};
+    use rex_config::options::{FIELDS, find};
 
     #[test]
     fn every_field_round_trips_its_current_value_through_existing_changes() -> Result<()> {
         let system = gpui::WindowAppearance::Light;
         let prefs = Preferences::default();
         let object = serde_json::to_value(&prefs)?.as_object().unwrap().clone();
-        for setting in all() {
-            let value = setting.value(&prefs);
-            let restored =
-                Preferences::apply(&mut object.clone(), setting.change(&value, system)?)?;
-            assert_eq!(setting.value(&restored), value, "{}", setting.spec.id);
+        for spec in FIELDS {
+            let value = prefs.setting(spec);
+            assert_eq!(value, spec.default_value(), "{}", spec.id);
+            let restored = Preferences::apply(
+                &mut object.clone(),
+                Change::from_setting(spec, &value, system)?,
+            )?;
+            assert_eq!(restored.setting(spec), value, "{}", spec.id);
             assert!(
-                setting.change(&Value::Null, system).is_err(),
+                Change::from_setting(spec, &Value::Null, system).is_err(),
                 "{}",
-                setting.spec.id
+                spec.id
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn field_ids_cannot_be_written_as_generic_options() -> Result<()> {
+        let id = "client.setting.interface.window.sidebar_width";
+        let mut object = json!({"options":{(id):"unknown legacy data"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        let prefs = Preferences::decode(&object)?;
+        assert_eq!(prefs.options[id], "unknown legacy data");
+        assert_eq!(prefs.setting(find(id).unwrap()), 172);
+        assert!(Preferences::apply(&mut object, Change::Option(id, json!(321))).is_err());
         Ok(())
     }
 
@@ -177,22 +129,22 @@ mod tests {
     fn numeric_and_enum_settings_enforce_their_declared_wire_values() -> Result<()> {
         let system = gpui::WindowAppearance::Light;
         let size = find("client.setting.terminal.typography.size").unwrap();
-        assert_eq!(size.spec.schema()["properties"]["value"]["type"], "number");
+        assert_eq!(size.schema()["properties"]["value"]["type"], "number");
         assert!(
-            matches!(size.change(&json!(13.5), system)?, Change::FontSize(value) if value == 13.5)
+            matches!(Change::from_setting(size, &json!(13.5), system)?, Change::FontSize(value) if value == 13.5)
         );
         for value in [json!(5.5), json!(96.5), json!("14")] {
-            assert!(size.change(&value, system).is_err());
+            assert!(Change::from_setting(size, &value, system).is_err());
         }
         let layout = find("client.setting.interface.toolbar.layout").unwrap();
-        assert!(layout.change(&json!("sideways"), system).is_err());
+        assert!(Change::from_setting(layout, &json!("sideways"), system).is_err());
         assert!(matches!(
-            layout.change(&json!("left"), system)?,
+            Change::from_setting(layout, &json!("left"), system)?,
             Change::ToolbarLayout(super::super::ToolbarLayout::Left)
         ));
         let width = find("client.setting.interface.window.sidebar_width").unwrap();
-        assert!(width.change(&json!(127), system).is_err());
-        assert!(width.change(&json!(521), system).is_err());
+        assert!(Change::from_setting(width, &json!(127), system).is_err());
+        assert!(Change::from_setting(width, &json!(521), system).is_err());
         Ok(())
     }
 }

@@ -1,10 +1,10 @@
 use super::*;
-use crate::settings::options::{
+use gpui::{Bounds, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, canvas, point, relative};
+use rex_config::options::{
     Spec,
     activity::VOLUME,
     appearance::{BORDER_OPACITY, PANE_OPACITY, WINDOW_OPACITY},
 };
-use gpui::{Bounds, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, canvas, point, relative};
 use std::{cell::Cell, rc::Rc};
 
 pub(super) struct SliderDrag {
@@ -30,7 +30,7 @@ pub(super) fn uses_slider(spec: &Spec) -> bool {
 }
 
 pub(super) fn material_enabled(option: &str, style: &str) -> bool {
-    use crate::settings::options::appearance::{BLUR, GLASS};
+    use options::appearance::{BLUR, GLASS};
     let glass_control = matches!(option, BLUR | GLASS | WINDOW_OPACITY | PANE_OPACITY);
     !glass_control || style != "classic"
 }
@@ -180,8 +180,7 @@ impl Settings {
         let current = current.clamp(min, max);
         let enabled = material_enabled(
             spec.id,
-            cx.global::<Preferences>()
-                .text(crate::settings::options::appearance::STYLE),
+            cx.global::<Preferences>().text(options::appearance::STYLE),
         );
         let value = self
             .slider_drag
@@ -338,8 +337,7 @@ impl Settings {
             let value = x.map_or(drag.value, |x| drag.value_at(x));
             if material_enabled(
                 drag.option,
-                cx.global::<Preferences>()
-                    .text(crate::settings::options::appearance::STYLE),
+                cx.global::<Preferences>().text(options::appearance::STYLE),
             ) {
                 self.change(Change::Option(drag.option, value.into()), cx);
             }

@@ -6,7 +6,6 @@ mod picker;
 use super::*;
 use crate::config::theme::appearance::{AppColor, Colors as AppColors, Interface};
 use crate::config::theme::{ColorSlot, Theme};
-use crate::settings::options::appearance;
 use crate::workspace::workspace_ui::hint;
 use anyhow::ensure;
 use color_math::{
@@ -15,6 +14,7 @@ use color_math::{
 };
 use gpui::{ClipboardItem, Entity, Subscription};
 use picker::PickerDrag;
+use rex_config::options::appearance;
 use std::time::Instant;
 
 struct ColorTip {

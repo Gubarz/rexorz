@@ -23,7 +23,7 @@ use platform::{
 };
 use rex_api::endpoint::local_socket;
 use rex_client::remote::reconnect::WorkspaceTunnel;
-use settings::options;
+use rex_config::options;
 use std::path::PathBuf;
 use terminal::{
     terminal_pane::{self, PaneWorkers},
@@ -434,7 +434,7 @@ fn main() -> Result<()> {
             .iter()
             .any(|id| cx.global::<Preferences>().options.contains_key(*id))
         {
-            options::terminal::load_in_background(cx);
+            config::fonts::load_in_background(cx);
         }
         cx.set_global(workspace_ui::ActivityChanged);
         cx.set_global(shortcuts::load_changed().unwrap_or_else(|error| {

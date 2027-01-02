@@ -98,7 +98,7 @@ pub(crate) fn available() -> Vec<std::sync::Arc<Theme>> {
 
 pub(crate) fn current(window: &Window, cx: &App) -> std::sync::Arc<Theme> {
     let prefs = cx.global::<Preferences>();
-    let appearance = if prefs.flag(crate::settings::options::appearance::SYSTEM_INACTIVE)
+    let appearance = if prefs.flag(rex_config::options::appearance::SYSTEM_INACTIVE)
         && !window.is_window_active()
     {
         crate::config::preferences::Appearance::System

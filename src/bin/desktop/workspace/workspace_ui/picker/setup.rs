@@ -1,10 +1,10 @@
 use super::*;
 use crate::{
     config::shortcuts::{self, Edit},
-    settings::options::general::{DEVELOPER, QUICK_SWITCHER},
     workspace::workspace_keys::builtin_actions,
 };
 use rex_api::workspace::LayoutAction;
+use rex_config::options::general::{DEVELOPER, QUICK_SWITCHER};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 fn choice(title: String, action: &str, args: Value) -> Choice {

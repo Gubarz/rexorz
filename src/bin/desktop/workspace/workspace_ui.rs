@@ -151,7 +151,7 @@ impl WorkspaceUi {
         cx.on_release(move |_, cx| crate::config::shortcuts::KeymapSnapshot::remove(owner, cx))
             .detach();
         focus.focus(window);
-        use crate::settings::options::general::CLIENT_LABEL;
+        use rex_config::options::general::CLIENT_LABEL;
         let mut label = cx.global::<Preferences>().text(CLIENT_LABEL).to_owned();
         let mut undo_seconds = cx.global::<Preferences>().undo_close_seconds();
         cx.observe_global_in::<Preferences>(window, move |ui, window, cx| {
@@ -1444,7 +1444,7 @@ impl Render for WorkspaceUi {
             .collect();
         let compact = cx
             .global::<Preferences>()
-            .text(crate::settings::options::appearance::DENSITY)
+            .text(rex_config::options::appearance::DENSITY)
             == "compact";
         let inset = px(if compact { 1. } else { 4. });
         let pane_radius = appearance::pane_radius(compact);
@@ -1585,7 +1585,7 @@ impl Render for WorkspaceUi {
         let hide_toolbar = snapshot.bars.hide_default_toolbar || quick_panel;
         let toolbar_behavior = cx
             .global::<Preferences>()
-            .text(crate::settings::options::appearance::TOOLBAR);
+            .text(rex_config::options::appearance::TOOLBAR);
         let hover_toolbar = !hide_toolbar && toolbar_behavior == "onHover";
         let dock_toolbar = !hide_toolbar && toolbar_behavior == "always";
         let navigation_bar = if layout != ToolbarLayout::Top && (dock_toolbar || hover_toolbar) {
@@ -1683,15 +1683,14 @@ impl Render for WorkspaceUi {
                     let prefs = cx.global::<Preferences>();
                     let held = event.modifiers;
                     if held == gpui::Modifiers::default()
-                        || !prefs.flag(crate::settings::options::appearance::TAB_HINTS)
+                        || !prefs.flag(rex_config::options::appearance::TAB_HINTS)
                     {
                         return;
                     }
                     let labels = ui.connection.session.keys.tab_shortcuts(held);
                     if !labels.is_empty() {
                         let delay = Duration::from_millis(
-                            prefs.integer(crate::settings::options::appearance::TAB_HINT_DELAY)
-                                as u64,
+                            prefs.integer(rex_config::options::appearance::TAB_HINT_DELAY) as u64,
                         );
                         ui.tab_hint_timer = Some(cx.spawn(async move |view, cx| {
                             cx.background_executor().timer(delay).await;
@@ -1838,7 +1837,7 @@ impl Render for WorkspaceUi {
         if let Some(notice) = self.connection.session.notice.clone() {
             let position = cx
                 .global::<Preferences>()
-                .text(crate::settings::options::activity::POSITION);
+                .text(rex_config::options::activity::POSITION);
             workspace = workspace.child(
                 div()
                     .absolute()
@@ -1883,7 +1882,7 @@ impl Render for WorkspaceUi {
         if self.picker.is_none() {
             let show_hints = cx
                 .global::<Preferences>()
-                .flag(crate::settings::options::terminal::SEQUENCE_HINTS);
+                .flag(rex_config::options::terminal::SEQUENCE_HINTS);
             let keys = &self.connection.session.keys;
             let sequence_hints =
                 if (show_hints || keys.hints_forced()) && keys.hint_delay().is_none() {
