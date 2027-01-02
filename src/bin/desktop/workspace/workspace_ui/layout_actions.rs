@@ -1,7 +1,15 @@
-use super::*;
+use super::{HostId, Sheet, WorkspaceCommands, WorkspaceUi, cycle, label};
+use crate::config::preferences::{Change, Preferences};
 use crate::settings::options::appearance::{CONFIRM_PANES, CONFIRM_SESSION};
+use gpui::{Context, IntoElement, ParentElement, Window, div};
 use rex_api::prompt::PerformRequest;
-use rex_api::workspace::{LayoutAction, SessionInfo, TabOperation, TabPosition};
+use rex_api::workspace::{
+    LayoutAction, SessionInfo, TabOperation, TabPosition, WorkspaceAction, WorkspaceBlock,
+    WorkspaceState, WorkspaceWindow,
+};
+use rex_commands::layout::{LayoutCommand, MoveDirection, TabSource, TransferTarget};
+use serde_json::json;
+use std::collections::HashSet;
 
 pub(super) struct CloseConfirmation {
     pub(super) question: &'static str,
@@ -51,16 +59,10 @@ fn busy_detail(state: &WorkspaceState, block: &WorkspaceBlock) -> Option<String>
     }
 }
 
-fn tab_position(action: &str, args: &Value) -> Option<TabPosition> {
-    match action {
-        "client.tab.move.backward" => Some(TabPosition::Backward),
-        "client.tab.move.forward" => Some(TabPosition::Forward),
-        "client.tab.move" => match args["direction"].as_str() {
-            Some("backward") => Some(TabPosition::Backward),
-            Some("forward") => Some(TabPosition::Forward),
-            _ => None,
-        },
-        _ => None,
+fn tab_position(direction: MoveDirection) -> TabPosition {
+    match direction {
+        MoveDirection::Backward => TabPosition::Backward,
+        MoveDirection::Forward => TabPosition::Forward,
     }
 }
 
@@ -475,192 +477,133 @@ impl WorkspaceUi {
         }
     }
 
-    pub(super) fn can_layout_action(&self, action: &str, args: &Value) -> Option<bool> {
-        let editable =
-            self.connection.session.commands.is_some() && !self.connection.identity.read_only;
-        if editable
-            && self.external_call.is_none()
-            && let Some(position) = tab_position(action, args)
-            && let Some((session, windows)) = self.selected_tab_group()
-        {
-            return Some(
-                self.tab_group_position(session, &windows, position == TabPosition::Forward)
-                    .is_some(),
-            );
-        }
-        match action {
-            "client.onboarding" | "client.shortcuts.edit" => return Some(editable),
-            "client.agents.setup" => return Some(!self.connection.identity.read_only),
-            "session.undo_close" => {
-                return Some(
-                    editable
-                        && self.pinned_tab.is_none()
-                        && self
-                            .connection
-                            .session
-                            .state
-                            .as_ref()
-                            .is_some_and(|state| state.server.supports_undo_close()),
-                );
+    pub(super) fn can_layout_action(&self, command: &LayoutCommand) -> bool {
+        let state = self.connection.session.state.as_ref();
+        let view = state.and_then(|state| state.view.as_ref());
+        match command {
+            LayoutCommand::InvalidArguments => false,
+            LayoutCommand::AgentsSetup => !self.connection.identity.read_only,
+            _ if self.connection.identity.read_only
+                || self.connection.session.commands.is_none() =>
+            {
+                false
             }
-            "client.tab.move_to_next_session"
-            | "client.tab.move_to_previous_session"
-            | "client.tab.move_to_session" => {
-                return Some(self.transfer_source(args).is_some_and(|(session, tab)| {
+            LayoutCommand::Onboarding | LayoutCommand::ShortcutsEdit => true,
+            LayoutCommand::SessionUndoClose => {
+                self.pinned_tab.is_none()
+                    && state.is_some_and(|state| state.server.supports_undo_close())
+            }
+            LayoutCommand::SessionClose | LayoutCommand::PaneGoTo => view.is_some(),
+            LayoutCommand::TabTransfer { source, .. } => {
+                self.transfer_source(source).is_some_and(|(session, tab)| {
                     self.can_transfer_tabs(session, &self.transfer_tabs_for_action(session, tab))
-                }));
+                })
             }
-            "session.close" | "pane.go_to" => {
-                return Some(
-                    editable
-                        && self
-                            .connection
-                            .session
-                            .state
-                            .as_ref()
-                            .is_some_and(|s| s.view.is_some()),
-                );
-            }
-            "client.tab.move_to_new_window" => {
-                return Some(editable && self.pinned_tab.is_none() && self.tab().is_some());
-            }
-            _ => {}
-        }
-        let available = || {
-            if self.connection.identity.read_only || self.connection.session.commands.is_none() {
-                return None;
-            }
-            let tab = self.tab()?;
-            let view = self.connection.session.state.as_ref()?.view.as_ref()?;
-            let active = self.active_id();
-            let count = view.windows.len();
-            Some(match action {
-                "client.tab.move" | "client.tab.move.backward" | "client.tab.move.forward" => {
-                    let from = view
-                        .windows
-                        .iter()
-                        .position(|w| w.window_id == tab.window_id)?;
-                    tab_position(action, args)?.resolve(from, count).is_some()
+            LayoutCommand::TabMoveToNewWindow => self.pinned_tab.is_none() && self.tab().is_some(),
+            LayoutCommand::TabClose => self.tab().is_some(),
+            LayoutCommand::TabMove(direction) => {
+                if self.external_call.is_none()
+                    && let Some((session, windows)) = self.selected_tab_group()
+                {
+                    return self
+                        .tab_group_position(session, &windows, *direction == MoveDirection::Forward)
+                        .is_some();
                 }
-                "client.tab.close_others" => self.local_tabs(view).nth(1).is_some(),
-                "pane.move_to_tab" => {
-                    active.is_some() && self.pane_move_targets(&tab.window_id).next().is_some()
-                }
-                "pane.move_to_new_tab" => active.is_some(),
-                "pane.close_others" => {
-                    active.is_some() && tab.layers.iter().map(|l| l.blocks.len()).sum::<usize>() > 1
-                }
-                "pane.balance" => tab
-                    .layers
+                let (Some(tab), Some(view)) = (self.tab(), view) else {
+                    return false;
+                };
+                view.windows
                     .iter()
-                    .any(|l| l.layout.as_ref().is_some_and(|r| r.split.is_some())),
-                _ => false,
-            })
-        };
-        match action {
-            "client.tab.move"
-            | "client.tab.move.backward"
-            | "client.tab.move.forward"
-            | "client.tab.close_others"
-            | "pane.move_to_tab"
-            | "pane.move_to_new_tab"
-            | "pane.close_others"
-            | "pane.balance" => Some(available().unwrap_or(false)),
-            _ => None,
+                    .position(|w| w.window_id == tab.window_id)
+                    .and_then(|from| tab_position(*direction).resolve(from, view.windows.len()))
+                    .is_some()
+            }
+            LayoutCommand::TabCloseOthers => {
+                self.tab().is_some()
+                    && view.is_some_and(|view| self.local_tabs(view).nth(1).is_some())
+            }
+            LayoutCommand::PaneMoveToTab => {
+                self.active_id().is_some()
+                    && self
+                        .tab()
+                        .is_some_and(|tab| self.pane_move_targets(&tab.window_id).next().is_some())
+            }
+            LayoutCommand::PaneMoveToNewTab => self.active_id().is_some(),
+            LayoutCommand::PaneCloseOthers => {
+                self.active_id().is_some()
+                    && self.tab().is_some_and(|tab| {
+                        tab.layers.iter().map(|l| l.blocks.len()).sum::<usize>() > 1
+                    })
+            }
+            LayoutCommand::PaneBalance => self.tab().is_some_and(|tab| {
+                tab.layers
+                    .iter()
+                    .any(|l| l.layout.as_ref().is_some_and(|r| r.split.is_some()))
+            }),
         }
     }
 
     pub(super) fn perform_layout_action(
         &mut self,
-        action: &str,
-        args: &Value,
+        command: LayoutCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if self.external_call.is_none()
-            && let Some((session, windows)) = self.selected_tab_group()
-        {
-            if action == "client.tab.close" {
-                self.close_tabs(session.to_owned(), windows, window, cx);
-                return true;
+    ) {
+        let action = match command {
+            LayoutCommand::InvalidArguments => return,
+            LayoutCommand::Onboarding => WorkspaceAction::Layout(LayoutAction::Onboarding),
+            LayoutCommand::AgentsSetup => return self.install_agent_skill(window, cx),
+            LayoutCommand::ShortcutsEdit => {
+                return self.open_sheet(Sheet::ShortcutActions, String::new(), window, cx);
             }
-            let operation = tab_position(action, args)
-                .and_then(|position| {
-                    self.tab_group_position(session, &windows, position == TabPosition::Forward)
-                })
-                .map(TabOperation::Reorder);
-            if let Some(operation) = operation {
-                self.send_tabs(session.to_owned(), windows, operation, cx);
-                return true;
+            LayoutCommand::PaneGoTo => {
+                return self.open_sheet(Sheet::Navigate, String::new(), window, cx);
             }
-        }
-        match action {
-            "client.onboarding" => {
-                self.send(WorkspaceAction::Layout(LayoutAction::Onboarding), cx);
-                return true;
-            }
-            "client.agents.setup" => {
-                self.install_agent_skill(window, cx);
-                return true;
-            }
-            "client.shortcuts.edit" => {
-                self.open_sheet(Sheet::ShortcutActions, String::new(), window, cx);
-                return true;
-            }
-            "pane.go_to" => {
-                self.open_sheet(Sheet::Navigate, String::new(), window, cx);
-                return true;
-            }
-            "client.tab.move_to_new_window" => {
-                self.detach_tab(window, cx);
-                return true;
-            }
-            "session.undo_close" => {
-                self.send(WorkspaceAction::UndoClose, cx);
-                return true;
-            }
-            "client.tab.move_to_next_session"
-            | "client.tab.move_to_previous_session"
-            | "client.tab.move_to_session" => {
-                if let Some((session, tab)) = self.transfer_source(args) {
-                    let windows = self.transfer_tabs_for_action(session, tab);
-                    if !self.can_transfer_tabs(session, &windows) {
-                        return true;
-                    }
-                    let session_id = session.to_owned();
-                    let window_id = tab.to_owned();
-                    let to = match action {
-                        "client.tab.move_to_next_session"
-                        | "client.tab.move_to_previous_session" => {
-                            self.connection.session.state.as_ref().and_then(|state| {
-                                let sessions = &state.sessions;
-                                let current = sessions
-                                    .iter()
-                                    .position(|item| item.session_id == session)?;
-                                let next = cycle(
-                                    current,
-                                    sessions.len(),
-                                    action == "client.tab.move_to_previous_session",
-                                )?;
-                                Some(sessions[next].session_id.as_str())
-                            })
-                        }
-                        _ => args["to_session_id"].as_str(),
-                    };
-                    if let Some(to) = to {
-                        self.send_tabs(
-                            session_id,
-                            windows,
-                            TabOperation::Transfer { to: to.to_owned() },
+            LayoutCommand::TabMoveToNewWindow => return self.detach_tab(window, cx),
+            LayoutCommand::SessionUndoClose => WorkspaceAction::UndoClose,
+            LayoutCommand::TabTransfer { source, target } => {
+                let Some((session, tab)) = self.transfer_source(&source) else {
+                    return;
+                };
+                let to = match target {
+                    TransferTarget::Picker => {
+                        return self.open_tab_transfer(
+                            session.to_owned(),
+                            tab.to_owned(),
+                            window,
                             cx,
                         );
-                    } else {
-                        self.open_tab_transfer(session_id, window_id, window, cx);
                     }
-                }
-                return true;
+                    TransferTarget::Session(id) => id,
+                    TransferTarget::Adjacent(direction) => {
+                        let Some(state) = &self.connection.session.state else {
+                            return;
+                        };
+                        let sessions = &state.sessions;
+                        let Some(current) =
+                            sessions.iter().position(|item| item.session_id == session)
+                        else {
+                            return;
+                        };
+                        let Some(next) = cycle(
+                            current,
+                            sessions.len(),
+                            direction == MoveDirection::Backward,
+                        ) else {
+                            return;
+                        };
+                        sessions[next].session_id.clone()
+                    }
+                };
+                let windows = self.transfer_tabs_for_action(session, tab);
+                return self.send_tabs(
+                    session.to_owned(),
+                    windows,
+                    TabOperation::Transfer { to },
+                    cx,
+                );
             }
-            "session.close" => {
+            LayoutCommand::SessionClose => {
                 if let Some(view) = self
                     .connection
                     .session
@@ -670,61 +613,84 @@ impl WorkspaceUi {
                 {
                     self.close_session(view.session_id.clone(), false, window, cx);
                 }
-                return true;
+                return;
             }
-            _ => {}
-        }
-        let Some(tab) = self.tab() else {
-            return false;
-        };
-        let window_id = tab.window_id.clone();
-        let mutation = match action {
-            "client.tab.move" | "client.tab.move.backward" | "client.tab.move.forward" => {
-                let Some(position) = tab_position(action, args) else {
-                    return true;
-                };
-                LayoutAction::MoveTab {
-                    window_id,
-                    position,
+            LayoutCommand::TabClose => {
+                if self.external_call.is_none()
+                    && let Some((session, windows)) = self.selected_tab_group()
+                {
+                    return self.close_tabs(session.to_owned(), windows, window, cx);
                 }
+                let Some(tab) = self.tab() else { return };
+                WorkspaceAction::CloseWindow(tab.window_id.clone())
             }
-            "client.tab.close_others"
-                if self.pinned_tab.is_some()
-                    || !self.connection.pane_registry.detached.is_empty() =>
-            {
-                let Some(view) = self
-                    .connection
-                    .session
-                    .state
-                    .as_ref()
-                    .and_then(|s| s.view.as_ref())
-                else {
-                    return true;
-                };
-                let windows = self
-                    .local_tabs(view)
-                    .filter(|t| t.window_id != window_id)
-                    .map(|t| t.window_id.clone())
-                    .collect();
-                self.close_tabs(view.session_id.clone(), windows, window, cx);
-                return true;
+            LayoutCommand::TabMove(direction) => {
+                if self.external_call.is_none()
+                    && let Some((session, windows)) = self.selected_tab_group()
+                {
+                    if let Some(before) = self.tab_group_position(
+                        session,
+                        &windows,
+                        direction == MoveDirection::Forward,
+                    ) {
+                        self.send_tabs(
+                            session.to_owned(),
+                            windows,
+                            TabOperation::Reorder(before),
+                            cx,
+                        );
+                    }
+                    return;
+                }
+                let Some(tab) = self.tab() else { return };
+                WorkspaceAction::Layout(LayoutAction::MoveTab {
+                    window_id: tab.window_id.clone(),
+                    position: tab_position(direction),
+                })
             }
-            "client.tab.close_others" => LayoutAction::CloseOtherTabs {
-                window_id,
-                confirmed: None,
-            },
-            "pane.balance" => LayoutAction::Balance { window_id },
-            "pane.move_to_tab" => {
+            LayoutCommand::TabCloseOthers => {
+                let Some(tab) = self.tab() else { return };
+                if self.pinned_tab.is_some() || !self.connection.pane_registry.detached.is_empty() {
+                    let Some(view) = self
+                        .connection
+                        .session
+                        .state
+                        .as_ref()
+                        .and_then(|s| s.view.as_ref())
+                    else {
+                        return;
+                    };
+                    let windows = self
+                        .local_tabs(view)
+                        .filter(|t| t.window_id != tab.window_id)
+                        .map(|t| t.window_id.clone())
+                        .collect();
+                    return self.close_tabs(view.session_id.clone(), windows, window, cx);
+                }
+                WorkspaceAction::Layout(LayoutAction::CloseOtherTabs {
+                    window_id: tab.window_id.clone(),
+                    confirmed: None,
+                })
+            }
+            LayoutCommand::PaneBalance => {
+                let Some(tab) = self.tab() else { return };
+                WorkspaceAction::Layout(LayoutAction::Balance {
+                    window_id: tab.window_id.clone(),
+                })
+            }
+            LayoutCommand::PaneMoveToTab => {
                 if let Some(id) = self.active_id() {
                     self.open_pane_transfer(id.to_owned(), window, cx);
                 }
-                return true;
+                return;
             }
-            "pane.move_to_new_tab" | "pane.close_others" => {
-                let Some(block_id) = self.active_id().map(str::to_owned) else {
-                    return true;
+            LayoutCommand::PaneMoveToNewTab | LayoutCommand::PaneCloseOthers => {
+                let (Some(tab), Some(block)) = (self.tab(), self.active_id()) else {
+                    return;
                 };
-                if action == "pane.close_others" {
+                let window_id = tab.window_id.clone();
+                let block_id = block.to_owned();
+                WorkspaceAction::Layout(if command == LayoutCommand::PaneCloseOthers {
                     LayoutAction::CloseOtherPanes {
                         window_id,
                         block_id,
@@ -736,15 +702,12 @@ impl WorkspaceUi {
                         block_id,
                         destination: None,
                     }
-                }
+                })
             }
-            _ => return false,
         };
-        let mutation = WorkspaceAction::Layout(mutation);
-        if !self.confirm_bulk_close(&mutation, false, window, cx) {
-            self.send(mutation, cx);
+        if !self.confirm_bulk_close(&action, false, window, cx) {
+            self.send(action, cx);
         }
-        true
     }
 
     fn transfer_tabs_for_action(&self, session: &str, window: &str) -> Vec<String> {
@@ -755,14 +718,19 @@ impl WorkspaceUi {
         }
     }
 
-    fn transfer_source<'a>(&'a self, args: &'a Value) -> Option<(&'a str, &'a str)> {
-        if let Some(session) = args["session_id"].as_str() {
-            return Some((session, args["window_id"].as_str()?));
+    fn transfer_source<'a>(&'a self, source: &'a TabSource) -> Option<(&'a str, &'a str)> {
+        if let TabSource::Window {
+            session: Some(session),
+            window,
+        } = source
+        {
+            return Some((session, window));
         }
         let view = self.connection.session.state.as_ref()?.view.as_ref()?;
-        let tab = args["window_id"]
-            .as_str()
-            .or_else(|| self.tab().map(|tab| tab.window_id.as_str()))?;
+        let tab = match source {
+            TabSource::Current => &self.tab()?.window_id,
+            TabSource::Window { window, .. } => window,
+        };
         Some((&view.session_id, tab))
     }
 }

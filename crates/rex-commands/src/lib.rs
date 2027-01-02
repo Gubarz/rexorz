@@ -1,11 +1,16 @@
 //! Built-in workspace commands, in Rex registration order.
 
 pub mod copy;
+pub mod direction;
 pub mod files;
+pub mod floating;
+pub mod layout;
 mod schema;
 pub mod terminal;
 
 use files::FileCommand;
+use floating::FloatCommand;
+use layout::LayoutCommand;
 use serde_json::Value;
 use terminal::{InvalidScrollCount, TerminalCommand};
 
@@ -13,6 +18,8 @@ use terminal::{InvalidScrollCount, TerminalCommand};
 pub enum Command {
     Terminal(TerminalCommand),
     File(FileCommand),
+    Float(FloatCommand),
+    Layout(LayoutCommand),
 }
 
 impl Command {
@@ -20,6 +27,12 @@ impl Command {
     pub fn decode(builtin: Builtin, args: &Value) -> Result<Option<Self>, InvalidScrollCount> {
         if let Some(file) = FileCommand::decode(builtin, args) {
             return Ok(Some(Self::File(file)));
+        }
+        if let Some(float) = FloatCommand::decode(builtin, args) {
+            return Ok(Some(Self::Float(float)));
+        }
+        if let Some(layout) = LayoutCommand::decode(builtin, args) {
+            return Ok(Some(Self::Layout(layout)));
         }
         Ok(TerminalCommand::decode(builtin, args)?.map(Self::Terminal))
     }

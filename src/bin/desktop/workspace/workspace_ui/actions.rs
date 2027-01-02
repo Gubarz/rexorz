@@ -5,6 +5,16 @@ use anyhow::{Context as _, Result};
 use rex_api::workspace::{action::ActionOrigin, keymap::ActionDecl};
 use rex_commands::{Builtin, Command, terminal::TerminalCommand};
 
+pub(super) fn workspace_direction(direction: rex_commands::direction::Direction) -> Direction {
+    use rex_commands::direction::Direction as D;
+    match direction {
+        D::Left => Direction::Left,
+        D::Right => Direction::Right,
+        D::Up => Direction::Up,
+        D::Down => Direction::Down,
+    }
+}
+
 pub(super) fn browser_split(block_id: String, address: &str) -> anyhow::Result<WorkspaceAction> {
     let address = address.trim();
     anyhow::ensure!(
@@ -104,6 +114,8 @@ impl WorkspaceUi {
         match command {
             Command::Terminal(command) => self.terminal_for(command).is_some(),
             Command::File(command) => self.can_file_action(command),
+            Command::Float(command) => self.can_float_action(command),
+            Command::Layout(command) => self.can_layout_action(command),
         }
     }
 
@@ -142,14 +154,8 @@ impl WorkspaceUi {
             return !action.starts_with("client.setting.developer.experimental.")
                 || self.developer_mode;
         }
-        if let Some(available) = self.can_layout_action(action, args) {
-            return available;
-        }
         if let Some(forward) = super::navigation_history::direction(action) {
             return self.navigation_destination(forward).is_some();
-        }
-        if let Some(available) = self.can_float_action(action, args) {
-            return available;
         }
         let connected = self.connection.session.commands.is_some();
         let editable = connected && !self.connection.identity.read_only;
@@ -245,7 +251,7 @@ impl WorkspaceUi {
                         .is_some_and(|s| s.view.is_some())
             }
             "client.tab.goto" | "client.tab.previous" | "client.tab.next" => tab,
-            "client.tab.rename" | "client.tab.close" => editable && tab,
+            "client.tab.rename" => editable && tab,
             "client.scratchpad.toggle" => editable && tab && self.pinned_tab.is_none(),
             "rexorz.quick_scratchpad.toggle" => editable && tab,
             "client.zoom.in" | "client.zoom.out" | "client.zoom.reset" => true,
@@ -385,12 +391,12 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         match command {
+            // Terminal dispatch checks availability while looking up the target pane.
             Command::Terminal(command) => self.perform_terminal(command, origin, window, cx),
-            Command::File(command) => {
-                if self.can_file_action(&command) {
-                    self.perform_file_action(command, window, cx);
-                }
-            }
+            command if !self.can_command(&command) => {}
+            Command::File(command) => self.perform_file_action(command, window, cx),
+            Command::Float(command) => self.perform_float_action(command, window, cx),
+            Command::Layout(command) => self.perform_layout_action(command, window, cx),
         }
     }
 
@@ -531,7 +537,6 @@ impl WorkspaceUi {
             || self.perform_activity_action(action, args, window, cx)
             || self.perform_appearance(action, args, window, cx)
             || self.perform_update(action, args, window, cx)
-            || self.perform_layout_action(action, args, window, cx)
             || self.diagnostic_action(action, window, cx)
             || self.perform_interface_setting(action, window, cx)
         {
@@ -539,9 +544,6 @@ impl WorkspaceUi {
         }
         if let Some(step) = rex_api::history::HistoryAction::from_id(action) {
             self.send(WorkspaceAction::History(step), cx);
-            return;
-        }
-        if self.perform_float_action(action, args, window, cx) {
             return;
         }
         let tab_id = self.tab().map(|t| t.window_id.clone()).unwrap_or_default();
@@ -643,7 +645,6 @@ impl WorkspaceUi {
                 WorkspaceAction::SelectSession(state.sessions[index].session_id.clone())
             }
             "client.tab.new" => WorkspaceAction::NewWindow,
-            "client.tab.close" => WorkspaceAction::CloseWindow(tab_id),
             "client.close" if self.connection.identity.read_only || tab_id.is_empty() => {
                 window.remove_window();
                 return;

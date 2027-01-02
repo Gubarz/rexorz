@@ -1757,6 +1757,11 @@ mod tests {
     #[test]
     fn tmux_and_zellij_presets_merge_cleanly_with_super_defaults() -> anyhow::Result<()> {
         use crate::workspace::workspace_worker::test_server::Server;
+        use rex_commands::{
+            Command::Float,
+            direction::Direction,
+            floating::{Adjustment, FloatCommand},
+        };
         let server = Server::start()?;
         let merge = |preset: KeybindPreset| -> anyhow::Result<Arc<ClientKeymap>> {
             let merged: ClientKeymap = serde_json::from_str(&server.rex(&[
@@ -1845,20 +1850,17 @@ mod tests {
         let alt_f = key("alt-f");
         assert_eq!(
             map.resolve(&alt_f, false, true, |shortcut| {
-                !matches!(shortcut, ShortcutCandidate::Binding(binding) if binding.action == "pane.minimize_all_floating")
+                !matches!(
+                    shortcut,
+                    ShortcutCandidate::Command(Float(FloatCommand::MinimizeAll))
+                )
             }),
-            Some(Shortcut::Perform {
-                action: "pane.new_floating".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Command(Float(FloatCommand::New)))
         );
         map.release(&alt_f.keystroke);
         assert_eq!(
             press(&mut map, &key("alt-f")),
-            Some(Shortcut::Perform {
-                action: "pane.minimize_all_floating".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Command(Float(FloatCommand::MinimizeAll)))
         );
 
         // Restricted availability (e.g. Find bar) does not trigger Zellij mode entry.
@@ -1914,21 +1916,14 @@ mod tests {
         // Resize mode repeats pane.resize when key is held.
         assert_eq!(press(&mut map, &key("ctrl-n")), Some(Shortcut::Consumed));
         let mut held_l = key("l");
-        assert_eq!(
-            map.resolve(&held_l, false, true, |_| true),
-            Some(Shortcut::Perform {
-                action: "pane.resize".into(),
-                args: json!({"direction": "right", "amount": 5}),
-            })
-        );
+        let resize = Some(Shortcut::Command(Float(FloatCommand::Adjust {
+            direction: Direction::Right,
+            pixels: 5.,
+            operation: Adjustment::Resize { percent: Some(5.) },
+        })));
+        assert_eq!(map.resolve(&held_l, false, true, |_| true), resize);
         held_l.is_held = true;
-        assert_eq!(
-            map.resolve(&held_l, false, true, |_| true),
-            Some(Shortcut::Perform {
-                action: "pane.resize".into(),
-                args: json!({"direction": "right", "amount": 5}),
-            })
-        );
+        assert_eq!(map.resolve(&held_l, false, true, |_| true), resize);
         map.release(&held_l.keystroke);
         assert_eq!(press(&mut map, &key("enter")), Some(Shortcut::Consumed));
         assert!(map.mode_hint(|_, _| true).is_none());
