@@ -1,3 +1,4 @@
+mod actions;
 mod client_scripts;
 mod custom_actions;
 mod publication;
@@ -78,12 +79,7 @@ enum Command {
     SetClientLabel(String),
     SetClientScripts(Vec<(String, String)>, oneshot::Sender<Result<()>>),
     SetUndoCloseSeconds(u64),
-    Action(
-        WorkspaceAction,
-        Option<PerformReceipt>,
-        Vec<ScriptHost>,
-        Option<u64>,
-    ),
+    Action(actions::Request),
     DragGeometry {
         action: WorkspaceAction,
         request: u64,
@@ -160,7 +156,11 @@ impl WorkspaceCommands {
 
     fn enqueue(&self, command: Command) -> Result<()> {
         self.0.send(command).map_err(|error| {
-            if let Command::Action(_, Some(receipt), ..) = error.0 {
+            if let Command::Action(actions::Request {
+                receipt: Some(receipt),
+                ..
+            }) = error.0
+            {
                 let _ = self.reply_perform(receipt.call_id, Err(("refused", "Rex disconnected")));
             }
             anyhow::anyhow!("Rex workspace connection closed")
@@ -203,14 +203,24 @@ impl WorkspaceCommands {
         receipt: PerformReceipt,
         action: WorkspaceAction,
     ) -> Result<()> {
-        self.enqueue(Command::Action(action, Some(receipt), Vec::new(), None))
+        self.enqueue(Command::Action(actions::Request {
+            action,
+            receipt: Some(receipt),
+            hosts: Vec::new(),
+            navigation: None,
+        }))
     }
     pub fn send(&self, action: WorkspaceAction) -> Result<()> {
         self.send_with_hosts(action, Vec::new())
     }
 
     pub fn send_with_hosts(&self, action: WorkspaceAction, hosts: Vec<ScriptHost>) -> Result<()> {
-        self.enqueue(Command::Action(action, None, hosts, None))
+        self.enqueue(Command::Action(actions::Request {
+            action,
+            receipt: None,
+            hosts,
+            navigation: None,
+        }))
     }
 
     pub(super) fn restore_navigation(
@@ -219,7 +229,12 @@ impl WorkspaceCommands {
         receipt: Option<PerformReceipt>,
         token: u64,
     ) -> Result<()> {
-        self.enqueue(Command::Action(action, receipt, Vec::new(), Some(token)))
+        self.enqueue(Command::Action(actions::Request {
+            action,
+            receipt,
+            hosts: Vec::new(),
+            navigation: Some(token),
+        }))
     }
 
     pub fn tear_out_pane(&self, session: String, window: String, block: String) -> Result<()> {
@@ -1003,122 +1018,46 @@ async fn follow_workspace(
                         workspace.set_undo_close_seconds(seconds);
                         false
                     }
-                    Command::Action(action, receipt, hosts, navigation) => {
+                    Command::Action(request) => {
                         // A layout edit or Lua action can derive its target from server
                         // focus. The view request follows previously written focus events.
                         if !focus_replies.is_empty() {
                             workspace.refresh_active_view().await?;
                         }
-                        let call_id = if let Some(receipt) = receipt {
-                            let active = workspace
-                                .state()
-                                .view
-                                .as_ref()
-                                .map(|v| v.session_id.as_str());
-                            if !receipt.matches_session(active) {
-                                performed.performed(
-                                    receipt.call_id,
-                                    Err(("refused", "The requested session is no longer active")),
-                                )?;
-                                if let Some(token) = navigation {
-                                    let _ = updates
-                                        .send(WorkspaceUpdate::NavigationSettled {
-                                            token,
-                                            restored: false,
-                                        })
-                                        .await;
-                                }
+                        match request
+                            .dispatch(
+                                workspace,
+                                read_only,
+                                launch.pinned_tab.as_ref(),
+                                &performed,
+                                updates,
+                                &mut publication,
+                            )
+                            .await?
+                        {
+                            actions::Settlement::Refused => continue,
+                            actions::Settlement::Routed {
+                                ordered,
+                                call_id,
+                                reply,
+                            } => {
+                                // Block later commands until Rex finishes or prompts.
+                                let id = ordered.id;
+                                ordered_script = Some(ordered);
+                                scripts.push(async move {
+                                    Command::ScriptFinished {
+                                        id,
+                                        call_id,
+                                        result: reply.await,
+                                    }
+                                });
                                 continue;
                             }
-                            Some(receipt.call_id)
-                        } else {
-                            None
-                        };
-                        if read_only
-                            && !matches!(
-                                action,
-                                WorkspaceAction::SelectSession(_)
-                                    | WorkspaceAction::Refresh
-                                    | WorkspaceAction::Layout(
-                                        rex_api::workspace::LayoutAction::ApplyKeymapDefaults(_)
-                                    )
-                            )
-                        {
-                            if let Some(id) = call_id {
-                                performed
-                                    .performed(id, Err(("refused", "This window is read-only")))?;
-                            }
-                            let _ = updates
-                                .send(WorkspaceUpdate::Error("This window is read-only".into()))
-                                .await;
-                            if let Some(token) = navigation {
-                                let _ = updates
-                                    .send(WorkspaceUpdate::NavigationSettled {
-                                        token,
-                                        restored: false,
-                                    })
-                                    .await;
-                            }
-                            continue;
-                        }
-                        if let WorkspaceAction::PerformServer {
-                            action,
-                            args,
-                            origin,
-                            block_id,
-                        } = action
-                        {
-                            let (id, reply) = workspace.begin_routed_action(
-                                &action,
-                                &args,
-                                origin,
-                                block_id.as_deref(),
-                                hosts,
-                            )?;
-                            // Preserve normal ordering until this action ends or Rex shows its
-                            // prompt. A yielded action can finish after later command replies.
-                            ordered_script = Some(OrderedScript {
-                                id,
-                                action,
-                                deadline: time::Instant::now() + Duration::from_secs(35),
-                            });
-                            scripts.push(async move {
-                                Command::ScriptFinished {
-                                    id,
-                                    call_id,
-                                    result: reply.await,
-                                }
-                            });
-                            continue;
-                        }
-                        let reload = matches!(action, WorkspaceAction::ReloadConfig);
-                        let outcome = if matches!(launch.pinned_tab, Some(PinnedTab::Detached(_))) {
-                            workspace
-                                .apply_with_local_tabs(action)
-                                .await
-                                .map(|created| {
-                                    publication.tab = created.map(WorkspaceUpdate::LocalTabCreated);
-                                })
-                        } else {
-                            workspace.apply(action).await
-                        };
-                        publication.navigation = navigation.map(|token| (token, outcome.is_ok()));
-                        match (reload, call_id) {
-                            (true, Some(id)) => {
-                                let outcome = match outcome {
-                                    Ok(()) => Ok(()),
-                                    Err(error) if error.rejection().is_some() => {
-                                        Err(error.to_string())
-                                    }
-                                    Err(error) => return Err(error.into()),
-                                };
-                                config_reply = Some((id, outcome));
-                            }
-                            (_, call_id) => {
-                                report_action(outcome, call_id, &performed, updates).await?
+                            actions::Settlement::Reconcile { reload } => {
+                                config_reply = reload;
+                                true
                             }
                         }
-                        true
                     }
                     Command::ScriptFinished {
                         id,
@@ -1435,11 +1374,19 @@ mod tests {
         assert!(receipt.matches_session(None));
     }
 
-    #[tokio::test]
-    async fn rejected_command_replies_on_the_originating_connection() -> Result<()> {
-        let server = Server::start()?;
+    struct PendingRefresh {
+        _worker: WorkspaceWorker,
+        _server: Arc<Server>,
+        updates: async_channel::Receiver<WorkspaceUpdate>,
+        commands: WorkspaceCommands,
+        receipt: PerformReceipt,
+        caller: tokio::task::JoinHandle<Result<String>>,
+    }
+
+    async fn pending_refresh() -> Result<PendingRefresh> {
+        let server = Arc::new(Server::start()?);
         server.rex(&["new", "--shell=none", "receipt", "--", "/bin/cat"])?;
-        let (_worker, updates) = WorkspaceWorker::start(
+        let (worker, updates) = WorkspaceWorker::start(
             server.socket.clone(),
             None,
             false,
@@ -1449,6 +1396,7 @@ mod tests {
         let client = state.client_id.as_ref().context("missing client id")?;
         let session = &state.view.as_ref().context("missing session")?.session_id;
         let caller = tokio::task::spawn_blocking({
+            let server = server.clone();
             let client = client.clone();
             let session = session.clone();
             move || server.rex(&["-C", &client, "do", "-s", &session, "session.refresh"])
@@ -1461,19 +1409,99 @@ mod tests {
             _ => None,
         })
         .await?;
+        Ok(PendingRefresh {
+            _worker: worker,
+            _server: server,
+            updates,
+            commands,
+            receipt,
+            caller,
+        })
+    }
 
+    #[tokio::test]
+    async fn rejected_command_replies_on_the_originating_connection() -> Result<()> {
+        let pending = pending_refresh().await?;
         // Lose just the actor queue while the original control socket can still reply.
-        let mut closed = commands.clone();
+        let mut closed = pending.commands.clone();
         closed.0 = mpsc::unbounded_channel().0;
         assert!(
             closed
-                .perform_action(receipt, WorkspaceAction::Refresh)
+                .perform_action(pending.receipt, WorkspaceAction::Refresh)
                 .is_err()
         );
-        let error = time::timeout(Duration::from_secs(5), caller)
+        let error = time::timeout(Duration::from_secs(5), pending.caller)
             .await??
             .unwrap_err();
         assert!(error.to_string().contains("Rex disconnected"), "{error:#}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queued_session_change_refuses_the_old_receipt_and_settles_navigation() -> Result<()> {
+        let pending = pending_refresh().await?;
+        pending.commands.send(WorkspaceAction::NewSession)?;
+        pending
+            .commands
+            .restore_navigation(WorkspaceAction::Refresh, Some(pending.receipt), 41)?;
+        let restored = next_update(&pending.updates, |update| match update {
+            WorkspaceUpdate::NavigationSettled {
+                token: 41,
+                restored,
+            } => Some(restored),
+            _ => None,
+        })
+        .await?;
+        assert!(!restored);
+        let error = time::timeout(Duration::from_secs(5), pending.caller)
+            .await??
+            .unwrap_err();
+        assert!(error.to_string().contains("no longer active"), "{error:#}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn config_reload_publishes_new_bindings_before_the_reply() -> Result<()> {
+        let server = Server::start()?;
+        let (_worker, updates) = WorkspaceWorker::start(
+            server.socket.clone(),
+            None,
+            false,
+            WorkspaceLaunch::default(),
+        )?;
+        let (_, commands) = next_update(&updates, connected).await?;
+        fs::write(
+            server.socket.with_file_name("empty.lua"),
+            "rex.bind('ctrl+f7', 'client.tab.new')\n",
+        )?;
+        commands.perform_action(
+            PerformReceipt {
+                call_id: "reload".into(),
+                session_id: None,
+            },
+            WorkspaceAction::ReloadConfig,
+        )?;
+        next_update(&updates, |update| match update {
+            WorkspaceUpdate::Snapshot(state)
+                if state.keymap.as_ref().is_some_and(|map| {
+                    map.bindings
+                        .iter()
+                        .any(|b| b.keys == ["ctrl+f7"] && b.action == "client.tab.new")
+                }) =>
+            {
+                Some(())
+            }
+            WorkspaceUpdate::ConfigReloadFinished { .. } => panic!("reply preceded the new keymap"),
+            _ => None,
+        })
+        .await?;
+        let (id, outcome) = next_update(&updates, |update| match update {
+            WorkspaceUpdate::ConfigReloadFinished { call_id, outcome } => Some((call_id, outcome)),
+            _ => None,
+        })
+        .await?;
+        assert_eq!(id, "reload");
+        assert_eq!(outcome, Ok(()));
         Ok(())
     }
 
@@ -1550,7 +1578,12 @@ mod tests {
                 reply,
             ),
             layer("a", 3),
-            Action(api_action.clone(), None, Vec::new(), None),
+            Action(actions::Request {
+                action: api_action.clone(),
+                receipt: None,
+                hosts: Vec::new(),
+                navigation: None,
+            }),
             layer("a", 4),
             layer("b", 5),
             split("two", 6),
@@ -1572,7 +1605,12 @@ mod tests {
                     order.push(Geometry(std::mem::take(&mut receipts)));
                 }
                 SendInput(_, _, Input::Paste(text), _) if text == "typed" => order.push(Paste),
-                Action(action, None, _, None) if action == api_action => order.push(ApiResize),
+                Action(actions::Request {
+                    action,
+                    receipt: None,
+                    navigation: None,
+                    ..
+                }) if action == api_action => order.push(ApiResize),
                 _ => panic!("unexpected command"),
             }
         }
