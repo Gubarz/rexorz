@@ -75,6 +75,7 @@ mod server_actions;
 mod session_layouts;
 mod setup;
 mod tab_groups;
+mod tab_order;
 mod tabs;
 mod tunnel;
 #[cfg_attr(not(target_os = "linux"), path = "workspace_ui/updates_portable.rs")]

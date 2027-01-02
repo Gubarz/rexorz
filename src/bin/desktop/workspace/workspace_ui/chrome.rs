@@ -478,18 +478,13 @@ impl WorkspaceUi {
         view: Option<&rex_api::workspace::SessionView>,
         c: Chrome,
         vertical: bool,
+        hints: Option<&tab_order::Hints<'_>>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let prefs = cx.global::<Preferences>();
-        if prefs.flag(opt::HIDE_SINGLE_TAB) && self.tab_destinations(vertical, cx).len() == 1 {
+        let Some(hints) = hints else {
             return div().into_any_element();
-        }
-        let destinations = (!self.tab_hints.is_empty()).then(|| {
-            let across = self.sidebar
-                && self.pinned_tab.is_none()
-                && !prefs.flag(opt::GO_TO_TAB_CURRENT_SESSION);
-            self.tab_destinations(across, cx)
-        });
+        };
+        let prefs = cx.global::<Preferences>();
         let fill = !vertical && prefs.flag(opt::FILL);
         let prefer_generated = prefs.flag(rex_config::options::terminal::PREFER_GENERATED);
         let host_id = host.identity.id;
@@ -562,16 +557,9 @@ impl WorkspaceUi {
                 let selected = active.is_some_and(|t| t.window_id == tab.window_id);
                 let id = tab.window_id.clone();
                 let session = view.session_id.clone();
-                let tab_hint = destinations.as_ref().and_then(|tabs| {
-                    let index = tabs
-                        .iter()
-                        .position(|(h, s, t)| *h == host_id && *s == session && *t == id)?;
-                    self.tab_hints.get(&(index as i64 + 1)).or_else(|| {
-                        (index + 1 == tabs.len())
-                            .then(|| self.tab_hints.get(&-1))
-                            .flatten()
-                    })
-                });
+                let tab_hint = hints
+                    .get(&(host_id, session.as_str(), id.as_str()))
+                    .copied();
                 let grouped = host.session.tab_selection.includes(&session, &id);
                 let first = tab.title_block();
                 let name = host.tab_display_title(state, tab, prefer_generated);
@@ -942,7 +930,8 @@ impl WorkspaceUi {
                     })),
             )
             .when(!self.sidebar, |s| {
-                s.child(self.tabs(&self.connection, view, c, false, cx))
+                let hints = self.strip_hints(None, cx.global::<Preferences>());
+                s.child(self.tabs(&self.connection, view, c, false, hints.as_ref(), cx))
             })
             .when(self.can("client.tab.new", &Value::Null), |s| {
                 s.child(self.action_button("New Tab", "+", "client.tab.new", c, cx))

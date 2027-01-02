@@ -640,30 +640,17 @@ impl WorkspaceUi {
             "client.close" | "pane.close" => WorkspaceAction::CloseBlock(pane_id),
             "pane.zoom" => WorkspaceAction::ZoomBlock(pane_id),
             "client.tab.next" | "client.tab.previous" | "client.tab.goto" => {
-                let across = self.sidebar
-                    && self.pinned_tab.is_none()
-                    && !cx
-                        .global::<Preferences>()
-                        .flag(options::appearance::GO_TO_TAB_CURRENT_SESSION);
-                let tabs = self.tab_destinations(across, cx);
-                let previous = action == "client.tab.previous";
-                let index = if action == "client.tab.goto" {
-                    match args["index"].as_i64() {
-                        Some(-1) => tabs.len().checked_sub(1),
-                        Some(i) if i > 0 => usize::try_from(i - 1).ok(),
-                        _ => None,
-                    }
-                } else if let Some(current) = tabs
-                    .iter()
-                    .position(|(host, _, id)| *host == self.connection.identity.id && *id == tab_id)
-                {
-                    cycle(current, tabs.len(), previous)
-                } else if previous {
-                    tabs.len().checked_sub(1)
+                let tabs = self.tab_destinations(cx);
+                let target = if action == "client.tab.goto" {
+                    args["index"].as_i64().and_then(|index| tabs.goto(index))
                 } else {
-                    Some(0)
+                    tabs.adjacent(
+                        self.connection.identity.id,
+                        &tab_id,
+                        action == "client.tab.previous",
+                    )
                 };
-                if let Some(&(host, session, id)) = index.and_then(|i| tabs.get(i)) {
+                if let Some((host, session, id)) = target {
                     let same_session = host == self.connection.identity.id
                         && self
                             .connection

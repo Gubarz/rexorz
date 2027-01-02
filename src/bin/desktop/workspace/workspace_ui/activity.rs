@@ -1,5 +1,6 @@
 //! All-session activity from Rex program-status records and terminal notification events.
 use super::chrome::{ACTION_INSET, ACTION_WIDTH};
+use super::tab_order::{Hints, Scope, TabOrder};
 use super::{Chrome, HostConnection, HostId, Sheet, WorkspaceUi, blend, hint, label};
 use crate::config::preferences::{Change, Preferences};
 use crate::platform::notifications;
@@ -1090,54 +1091,63 @@ impl WorkspaceUi {
         hosts
     }
 
-    pub(super) fn tab_destinations(&self, across: bool, cx: &App) -> Vec<(HostId, &str, &str)> {
-        let mut tabs = Vec::new();
-        if !across {
-            if let Some(view) = self
-                .connection
-                .session
-                .state
-                .as_ref()
-                .and_then(|s| s.view.as_ref())
-            {
-                for tab in &view.windows {
-                    if !self.shows_tab(&view.session_id, &tab.window_id) {
-                        continue;
-                    }
-                    tabs.push((
-                        self.connection.identity.id,
-                        view.session_id.as_str(),
-                        tab.window_id.as_str(),
-                    ));
-                }
-            }
-            return tabs;
-        }
-        for host in self.sidebar_hosts(cx) {
-            if host.collapsed
-                || host.session.commands.is_none()
-                || (self.external_call.is_some() && host.identity.id != self.connection.identity.id)
-            {
-                continue;
-            }
-            let Some(state) = &host.session.state else {
-                continue;
-            };
-            for session in &state.sessions {
-                if !host.activity.collapsed.contains(&session.session_id)
-                    && let Some(view) = state.session_view(&session.session_id)
+    fn navigation_scope(&self, prefs: &Preferences) -> Scope {
+        Scope::navigation(
+            self.sidebar,
+            self.pinned_tab.is_some(),
+            prefs.flag(rex_config::options::appearance::GO_TO_TAB_CURRENT_SESSION),
+        )
+    }
+
+    fn tab_order<'a>(&'a self, scope: Scope, hosts: &[&'a HostConnection]) -> TabOrder<'a> {
+        match scope {
+            Scope::Session => TabOrder::session(
+                self.connection.identity.id,
+                self.connection
+                    .session
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.view.as_ref()),
+                |session, tab| self.shows_tab(session, tab),
+            ),
+            Scope::Sidebar => TabOrder::expanded(hosts.iter().filter_map(|host| {
+                let id = host.identity.id;
+                if host.collapsed
+                    || host.session.commands.is_none()
+                    || (self.external_call.is_some() && id != self.connection.identity.id)
                 {
-                    for tab in &view.windows {
-                        tabs.push((
-                            host.identity.id,
-                            view.session_id.as_str(),
-                            tab.window_id.as_str(),
-                        ));
-                    }
+                    return None;
                 }
-            }
+                Some((id, host.session.state.as_deref()?, &host.activity.collapsed))
+            })),
         }
-        tabs
+    }
+
+    pub(super) fn tab_destinations(&self, cx: &App) -> TabOrder<'_> {
+        let scope = self.navigation_scope(cx.global::<Preferences>());
+        let hosts = match scope {
+            Scope::Session => Vec::new(),
+            Scope::Sidebar => self.sidebar_hosts(cx),
+        };
+        self.tab_order(scope, &hosts)
+    }
+
+    pub(super) fn strip_hints<'a>(
+        &'a self,
+        sidebar: Option<&[&'a HostConnection]>,
+        prefs: &Preferences,
+    ) -> Option<Hints<'a>> {
+        let display = if sidebar.is_some() {
+            Scope::Sidebar
+        } else {
+            Scope::Session
+        };
+        self.navigation_scope(prefs).hints(
+            display,
+            prefs.flag(rex_config::options::appearance::HIDE_SINGLE_TAB),
+            &self.tab_hints,
+            |scope| self.tab_order(scope, sidebar.unwrap_or_default()),
+        )
     }
 
     pub(super) fn activity_sidebar(
@@ -1361,7 +1371,9 @@ impl WorkspaceUi {
                     .state
                     .as_ref()
                     .is_some_and(|state| state.sessions.len() > 1);
-            for host in self.sidebar_hosts(cx) {
+            let hosts = self.sidebar_hosts(cx);
+            let hints = self.strip_hints(Some(&hosts), cx.global::<Preferences>());
+            for host in hosts {
                 let status = Self::session_status(host, cx.global::<Preferences>(), now);
                 let host_id = host.identity.id;
                 let active = self.connection.identity.id == host_id;
@@ -1499,7 +1511,14 @@ impl WorkspaceUi {
                             continue;
                         }
                         if let Some(view) = state.session_view(&s.session_id) {
-                            section = section.child(self.tabs(host, Some(view), c, true, cx));
+                            section = section.child(self.tabs(
+                                host,
+                                Some(view),
+                                c,
+                                true,
+                                hints.as_ref(),
+                                cx,
+                            ));
                         }
                     }
                 }
