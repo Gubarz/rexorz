@@ -11,8 +11,8 @@ use gpui::{
     UTF16Selection, Window, WindowControlArea, canvas, div, prelude::*, px, relative, rgb,
 };
 use rex_api::workspace::{
-    Direction, FocusTarget, LayoutNode, WorkspaceAction, WorkspaceBlock, WorkspaceState,
-    WorkspaceWindow,
+    Direction, FocusTarget, LayoutNode, SessionView, WorkspaceAction, WorkspaceBlock,
+    WorkspaceState, WorkspaceWindow,
 };
 use serde_json::{Value, json};
 use std::{
@@ -337,6 +337,13 @@ impl WorkspaceUi {
                     self.connection.pane_registry.terminals.clear();
                     self.clear_browsers(window, cx);
                     self.connection.pane_registry.pane_errors.clear();
+                } else if !self.connection.identity.read_only {
+                    // Focusing a pane in another window can update Rex's shared
+                    // active tab. Keep our current tab until focus returns here.
+                    self.connection.session.observer_tab = state.view.as_ref()
+                        .and_then(|v| v.active_window_id.as_ref())
+                        .filter(|id| self.connection.pane_registry.detached.contains_key(*id))
+                        .and_then(|_| self.tab().map(|t| t.window_id.clone()));
                 }
                 self.connection.session.tab_selection.prune(&state);
                 self.connection.session.state = Some(state);
@@ -354,6 +361,8 @@ impl WorkspaceUi {
                     .dispatch_block_events(self.connection.identity.socket.clone(), events);
                 return;
             }
+            WorkspaceUpdate::PaneTornOut(id) => self.detach_tab_by_id(&id, window, cx),
+            WorkspaceUpdate::LocalTabCreated(id) => self.local_tab_created(id, window, cx),
             WorkspaceUpdate::CustomActionDelivered(target) => {
                 if self
                     .copy_input
@@ -500,6 +509,26 @@ impl WorkspaceUi {
         Self::tab_in(&self.connection, self.pinned_tab.as_deref())
     }
 
+    fn shows_tab(&self, session: &str, id: &str) -> bool {
+        if let Some(group) = &self.connection.pane_registry.detached_from {
+            return group.session != session || group.tabs.contains(id);
+        }
+        self.pinned_tab.as_deref().is_none_or(|pinned| pinned == id)
+    }
+
+    fn local_tabs<'a>(&self, view: &'a SessionView) -> impl Iterator<Item = &'a WorkspaceWindow> {
+        view.windows
+            .iter()
+            .filter(|tab| self.shows_tab(&view.session_id, &tab.window_id))
+            .filter(|tab| {
+                !self
+                    .connection
+                    .pane_registry
+                    .detached
+                    .contains_key(&tab.window_id)
+            })
+    }
+
     fn tab_in<'a>(
         connection: &'a HostConnection,
         pinned_tab: Option<&str>,
@@ -635,17 +664,11 @@ impl WorkspaceUi {
     }
 
     fn reconcile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.update_tab_presentation(window, cx);
-        if let Some(id) = &self.pinned_tab
-            && let Some(state) = &self.connection.session.state
-            && !state
-                .view
-                .as_ref()
-                .is_some_and(|v| v.windows.iter().any(|w| w.window_id == *id))
-        {
+        if !self.reconcile_tab_selection() {
             window.remove_window();
             return;
         }
+        self.update_tab_presentation(window, cx);
         if let Some(state) = &self.connection.session.state {
             self.connection
                 .port_forwards
@@ -680,16 +703,8 @@ impl WorkspaceUi {
             .session
             .state
             .iter()
-            .filter_map(|s| s.view.as_ref())
-            .flat_map(|v| &v.windows)
-            .filter(|w| {
-                self.pinned_tab.as_ref().is_none_or(|id| id == &w.window_id)
-                    && !self
-                        .connection
-                        .pane_registry
-                        .detached
-                        .contains_key(&w.window_id)
-            })
+            .filter_map(|state| state.view.as_ref())
+            .flat_map(|view| self.local_tabs(view))
             .flat_map(|w| &w.layers)
             .flat_map(|l| &l.blocks)
             .filter(|b| b.is_terminal())
@@ -1072,7 +1087,29 @@ impl WorkspaceUi {
     fn choose_tab(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.navigation_history.cancel_step();
         if let Some(other) = self.connection.pane_registry.detached.get(&id) {
-            let _ = other.update(cx, |_, window, _| window.activate_window());
+            let session = self
+                .connection
+                .session
+                .state
+                .as_ref()
+                .and_then(|s| s.view.as_ref());
+            let _ = other.update(cx, |ui, window, cx| {
+                if let Some(view) = session {
+                    ui.open_activity_target(
+                        activity::Target::tab(view.session_id.clone(), id),
+                        window,
+                        cx,
+                    );
+                }
+                window.activate_window();
+            });
+            return;
+        }
+        if self.connection.pane_registry.detached_from.is_some() {
+            self.pinned_tab = Some(id);
+            self.reconcile(window, cx);
+            self.focus_terminal(window, cx);
+            cx.notify();
             return;
         }
         if self.connection.identity.read_only {

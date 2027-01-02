@@ -556,12 +556,7 @@ impl WorkspaceUi {
         if let (Some(state), Some(view)) = (&host.session.state, view) {
             let active = current_session.then(|| self.tab()).flatten();
             for (i, tab) in view.windows.iter().enumerate() {
-                if current_session
-                    && self
-                        .pinned_tab
-                        .as_ref()
-                        .is_some_and(|id| *id != tab.window_id)
-                {
+                if current_host && !self.shows_tab(&view.session_id, &tab.window_id) {
                     continue;
                 }
                 let selected = active.is_some_and(|t| t.window_id == tab.window_id);
@@ -856,13 +851,13 @@ impl WorkspaceUi {
             && let Some(index) = view
                 .windows
                 .iter()
+                .filter(|t| self.shows_tab(&view.session_id, &t.window_id))
                 .position(|t| t.window_id == tab.window_id)
         {
             let indicator = usize::from(
                 tab_pill_shown(tabs_fill, view.windows.len())
                     && super::appearance::duration(prefs) > 0.,
             );
-            let index = if self.pinned_tab.is_some() { 0 } else { index };
             self.appearance.tab_scroll.scroll_to_item(index + indicator);
             self.appearance.last_tab_in_strip = Some(tab.window_id.clone());
         }

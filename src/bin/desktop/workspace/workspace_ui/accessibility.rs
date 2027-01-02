@@ -77,17 +77,7 @@ impl WorkspaceUi {
             .state
             .iter()
             .filter_map(|state| state.view.as_ref())
-            .flat_map(|view| &view.windows)
-            .filter(|tab| {
-                self.pinned_tab
-                    .as_ref()
-                    .is_none_or(|id| id == &tab.window_id)
-                    && !self
-                        .connection
-                        .pane_registry
-                        .detached
-                        .contains_key(&tab.window_id)
-            })
+            .flat_map(|view| self.local_tabs(view))
     }
 
     pub(super) fn publish_accessibility(&mut self, window: &Window, cx: &Context<Self>) {

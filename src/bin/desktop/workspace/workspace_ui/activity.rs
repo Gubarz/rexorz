@@ -1148,6 +1148,9 @@ impl WorkspaceUi {
                 .and_then(|s| s.view.as_ref())
             {
                 for tab in &view.windows {
+                    if !self.shows_tab(&view.session_id, &tab.window_id) {
+                        continue;
+                    }
                     tabs.push((
                         self.connection.identity.id,
                         view.session_id.as_str(),

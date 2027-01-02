@@ -79,8 +79,30 @@ pub(super) struct PendingFocus {
     pub(super) request: u64,
 }
 
+pub(super) struct DetachedTabs {
+    pub(super) parent: gpui::WindowHandle<WorkspaceUi>,
+    pub(super) origin: HostId,
+    pub(super) session: String,
+    pub(super) tabs: HashSet<String>,
+}
+
+impl DetachedTabs {
+    pub(super) fn register(&self, id: &str, child: gpui::WindowHandle<WorkspaceUi>, cx: &mut App) {
+        let _ = self.parent.update(cx, |ui, window, cx| {
+            if let Some(host) = ui.host_connection_mut(self.origin) {
+                host.pane_registry.detached.insert(id.to_owned(), child);
+            }
+            if ui.connection.identity.id == self.origin {
+                ui.reconcile(window, cx);
+            }
+            cx.notify();
+        });
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PaneRegistry {
+    pub(super) detached_from: Option<DetachedTabs>,
     pub(super) detached: HashMap<String, gpui::WindowHandle<WorkspaceUi>>,
     pub(super) terminals: HashMap<String, Entity<TerminalPane>>,
     pub(super) output_watches:

@@ -99,16 +99,17 @@ def check_tab_controls(
         return until(description, painted)
 
     sessions = wait_for_heading("Sessions heading settled", lambda _: True)
-    click(164, 57)
+    view_switch = (150, 59)
+    click(*view_switch)
     activity = wait_for_heading(
         "view switch shows Activity", lambda heading: heading != sessions
     )
-    click(164, 57)
+    click(*view_switch)
     wait_for_heading(
         "view switch returns to Sessions in the open sidebar",
         lambda heading: heading == sessions,
     )
-    click(164, 57)
+    click(*view_switch)
     wait_for_heading("Activity heading restored", lambda heading: heading == activity)
     click(18, 22)
     until("toolbar button hides the sidebar", lambda: columns() == full)
@@ -182,8 +183,6 @@ def check_tab_controls(
     click(50, 22)
     for char in "new tab":
         key("space" if char == " " else char)
-    # The Work section lists "Move Pane to New Tab" before "New Tab" in Commands.
-    key("Down")
     key("Return")
     until("left menu opened a working command palette", lambda: len(order()) == 3)
 
@@ -754,6 +753,58 @@ def check_tab_closes(
             ),
         )
     )["window_id"]
+    # Switch the detached window to another session and back via its sidebar.
+    # Confirm actual input routing, even when the original window is still open.
+    settings_click(display, 18, 20)
+
+    def click_sidebar(label):
+        def row():
+            assert extra_window() == torn
+            return next(
+                (
+                    (x, y)
+                    for word, x, y in settings_words(torn, display)
+                    if word.startswith(label[:4]) and x < 160 and y > 42
+                ),
+                None,
+            )
+
+        settings_click(display, *until(f"detached sidebar shows {label}", row))
+
+    click_sidebar("destination")
+    target_block = next(
+        w["focused_block_id"]
+        for w in landing_view()["windows"]
+        if w["window_id"] == destination
+    )
+    until(
+        "other session in detached tab bar",
+        lambda: any(
+            word == "destination" and y < 42
+            for word, _, y in settings_words(torn, display)
+        ),
+    )
+    for char in "localswitch":
+        key(char)
+    until(
+        "typing in the detached window reaches the selected session",
+        lambda: "localswitch"
+        in rex("capture", "--trim", "-s", landing, "-b", target_block),
+    )
+    key("Control_L", "u")
+    click_sidebar("transfer")
+    until(
+        "detached split selected again",
+        lambda: any(
+            word == "transfer" and y < 42
+            for word, _, y in settings_words(torn, display)
+        ),
+    )
+    settings_click(display, 18, 20)
+    until("returned to the detached split", lambda: painted(transfer_marker, 0))
+    print(
+        "PASS detached sidebar switches sessions and returns to the split", flush=True
+    )
     perform("session.select", session_id=landing)
 
     def sidebar_rows():

@@ -81,6 +81,11 @@ enum Command {
         action: WorkspaceAction,
         request: u64,
     },
+    TearOutPane {
+        session: String,
+        window: String,
+        block: String,
+    },
     SelectFocus {
         session: String,
         target: FocusTarget,
@@ -214,6 +219,14 @@ impl WorkspaceCommands {
         ))
     }
 
+    pub fn tear_out_pane(&self, session: String, window: String, block: String) -> Result<()> {
+        self.enqueue(Command::TearOutPane {
+            session,
+            window,
+            block,
+        })
+    }
+
     pub fn send_drag_geometry(&self, action: WorkspaceAction) -> Result<u64> {
         anyhow::ensure!(
             matches!(
@@ -336,6 +349,8 @@ pub enum WorkspaceUpdate {
     BlockEvents(Vec<BlockEvent>),
     SplitRatioOverridden,
     CustomActionDelivered(String),
+    PaneTornOut(String),
+    LocalTabCreated(String),
     FocusSettled {
         request: u64,
     },
@@ -365,12 +380,17 @@ pub struct WorkspaceWorker {
 
 pub(crate) type WorkspaceStartup = (WorkspaceWorker, async_channel::Receiver<WorkspaceUpdate>);
 
+pub(crate) enum PinnedTab {
+    Detached(String),
+    QuickTerminal(String),
+}
+
 #[derive(Default)]
 pub(crate) struct WorkspaceLaunch {
     pub preset: crate::config::preferences::KeybindPreset,
     pub autostart: bool,
     pub remote: bool,
-    pub pinned_tab: Option<String>,
+    pub pinned_tab: Option<PinnedTab>,
     pub restore_session: Option<String>,
 }
 
@@ -736,8 +756,11 @@ async fn follow_workspace(
     let first_snapshot = Arc::new(tokio::sync::Notify::new());
     let mut last = Arc::new(workspace.state().clone());
     let remote = launch.remote;
+    let initial_tab = launch.pinned_tab.as_ref().map(|pin| match pin {
+        PinnedTab::Detached(id) | PinnedTab::QuickTerminal(id) => id.as_str(),
+    });
     let mut prefetched = remote
-        .then(|| Preopened::start(workspace, launch.pinned_tab.as_deref()))
+        .then(|| Preopened::start(workspace, initial_tab))
         .flatten();
     let mut registering = remote && !read_only;
     let mut claiming = if registering {
@@ -899,6 +922,7 @@ async fn follow_workspace(
             let mut config_reply = None;
             let mut settled_focus = None;
             let mut settled_navigation = None;
+            let mut tab_update = None;
             let changed = if let Some(command) = command {
                 let changed = match command {
                     Command::CustomAction(run, reply) => {
@@ -924,6 +948,22 @@ async fn follow_workspace(
                             workspace.refresh().await?;
                             true
                         }
+                    }
+                    Command::TearOutPane {
+                        session,
+                        window,
+                        block,
+                    } => {
+                        if read_only || draining {
+                            continue;
+                        }
+                        match workspace.tear_out_pane(&session, &window, &block).await {
+                            Ok(id) => tab_update = Some(WorkspaceUpdate::PaneTornOut(id)),
+                            Err(error) => {
+                                report_action(Err(error), None, &performed, updates).await?
+                            }
+                        }
+                        true
                     }
                     Command::DragGeometry { action, .. } => {
                         let rejected = if read_only {
@@ -1090,7 +1130,16 @@ async fn follow_workspace(
                             continue;
                         }
                         let reload = matches!(action, WorkspaceAction::ReloadConfig);
-                        let outcome = workspace.apply(action).await;
+                        let outcome = if matches!(launch.pinned_tab, Some(PinnedTab::Detached(_))) {
+                            workspace
+                                .apply_with_local_tabs(action)
+                                .await
+                                .map(|created| {
+                                    tab_update = created.map(WorkspaceUpdate::LocalTabCreated);
+                                })
+                        } else {
+                            workspace.apply(action).await
+                        };
                         settled_navigation = navigation.map(|token| (token, outcome.is_ok()));
                         if let (true, Some(id)) = (reload, call_id.as_ref()) {
                             let outcome = match outcome {
@@ -1358,6 +1407,10 @@ async fn follow_workspace(
             // Even a refused drag needs the authoritative geometry before its receipt.
             if !draining && (state_changed || !geometry_receipts.is_empty()) {
                 let _ = updates.send(WorkspaceUpdate::Snapshot(last.clone())).await;
+            }
+            // The tab must be present in the UI's snapshot before it can be pinned.
+            if let Some(update) = tab_update {
+                let _ = updates.send(update).await;
             }
             let notifications = workspace.take_notifications();
             if !draining && !notifications.is_empty() {

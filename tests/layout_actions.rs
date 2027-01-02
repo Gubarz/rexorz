@@ -415,6 +415,42 @@ async fn grouped_tabs_keep_their_order_and_live_split_tree_when_merged() -> Resu
 }
 
 #[tokio::test]
+async fn tear_out_rejects_stale_source_and_reuses_a_single_pane_tab() -> Result<()> {
+    let server = Server::start()?;
+    let mut app = Workspace::open(&server.socket, None).await?;
+    app.apply(WorkspaceAction::NewSession).await?;
+    let session = app.state().view.as_ref().unwrap().session_id.clone();
+    let source = windows(&app)[0].window_id.clone();
+    let block = panes(&windows(&app)[0])[0].to_owned();
+    assert_eq!(app.tear_out_pane(&session, &source, &block).await?, source);
+    assert_eq!(order(&app), [&source]);
+
+    app.apply(WorkspaceAction::NewWindow).await?;
+    let other = windows(&app)[1].window_id.clone();
+    let anchor = panes(&windows(&app)[1])[0].to_owned();
+    // Another client moves the pane after drag start, before this client refreshes.
+    server.rex(&["move", &block, "right", &anchor, "-s", &session])?;
+    let stale = app
+        .tear_out_pane(&session, &source, &block)
+        .await
+        .unwrap_err();
+    assert_eq!(stale.rejection().map(|r| r.code()), Some("stale_target"));
+    app.refresh().await?;
+    assert_eq!(order(&app), [&other]);
+    assert_eq!(panes(&windows(&app)[0]).len(), 2);
+    let detached = app.tear_out_pane(&session, &other, &block).await?;
+    assert_eq!(order(&app), [&other, &detached]);
+    assert_eq!(panes(&windows(&app)[0]), [&anchor]);
+    assert_eq!(panes(&windows(&app)[1]), [&block]);
+    assert_eq!(
+        app.state().view.as_ref().unwrap().active_window_id.as_ref(),
+        Some(&other)
+    );
+    app.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn pane_drop_places_existing_blocks_and_rechecks_both_windows() -> Result<()> {
     let server = Server::start()?;
     let mut app = Workspace::open(&server.socket, None).await?;

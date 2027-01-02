@@ -531,9 +531,16 @@ impl WorkspaceUi {
             }
             Command::RestoreTab => {
                 if let MenuTarget::Tab { id, .. } = target
-                    && let Some(child) = self.connection.pane_registry.detached.get(&id)
+                    && let Some(child) = self.connection.pane_registry.detached.remove(&id)
                 {
-                    let _ = child.update(cx, |_, window, _| window.remove_window());
+                    let _ = child.update(cx, |ui, window, cx| {
+                        if let Some(group) = &mut ui.connection.pane_registry.detached_from {
+                            group.tabs.remove(&id);
+                            ui.reconcile(window, cx);
+                            cx.notify();
+                        }
+                    });
+                    self.reconcile(window, cx);
                 }
             }
             Command::ListeningPorts => {
