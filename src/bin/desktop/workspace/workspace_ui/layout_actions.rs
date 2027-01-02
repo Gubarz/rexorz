@@ -554,7 +554,12 @@ impl WorkspaceUi {
             LayoutCommand::Onboarding => WorkspaceAction::Layout(LayoutAction::Onboarding),
             LayoutCommand::AgentsSetup => return self.install_agent_skill(window, cx),
             LayoutCommand::ShortcutsEdit => {
-                return self.open_sheet(Sheet::ShortcutActions, String::new(), window, cx);
+                return self.open_sheet(
+                    Sheet::Shortcuts(Default::default()),
+                    String::new(),
+                    window,
+                    cx,
+                );
             }
             LayoutCommand::PaneGoTo => {
                 return self.open_sheet(Sheet::Navigate, String::new(), window, cx);

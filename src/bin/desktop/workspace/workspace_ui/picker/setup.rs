@@ -1,8 +1,4 @@
 use super::*;
-use crate::{
-    config::shortcuts::{self, Edit},
-    workspace::workspace_keys::builtin_actions,
-};
 use rex_api::workspace::LayoutAction;
 use rex_config::options::general::{DEVELOPER, QUICK_SWITCHER};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -81,128 +77,42 @@ impl WorkspaceUi {
         rows
     }
 
-    pub(super) fn shortcut_rows(&self, picker: &Picker) -> Vec<Choice> {
-        let Some(state) = self.connection.session.state.as_ref() else {
-            return vec![];
-        };
-        let bindings = state
-            .keymap
-            .as_ref()
-            .map(|keymap| keymap.bindings.as_slice())
-            .unwrap_or_default();
-        if picker.kind == Sheet::ShortcutChoices {
-            let mut rows = vec![choice("Record New Shortcut…".into(), "record", Value::Null)];
-            for b in bindings.iter().filter(|b| {
-                Some(&b.action) == picker.target_id.as_ref()
-                    && b.args == picker.shortcut_args
-                    && b.mode.is_none()
-            }) {
-                let names = b.keys.join(" ");
-                if !names.is_empty() {
-                    rows.push(choice(format!("Remove {names}"), "remove", json!(b.keys)));
-                }
-            }
-            rows.push(choice(
-                "Reset Recorded Shortcuts".into(),
-                "reset",
-                Value::Null,
-            ));
-            return rows;
-        }
-        let mut rows = Vec::new();
-        let mut seen = HashSet::new();
-        for a in builtin_actions().iter().chain(self.extra_actions()) {
-            let id = a.name.as_str();
-            let title = a.title.as_deref().filter(|s| !s.is_empty()).unwrap_or(id);
-            if !a.requires_args() && seen.insert((id.to_owned(), String::new())) {
-                rows.push(choice(title.into(), id, Value::Null));
-            }
-            for b in bindings
-                .iter()
-                .filter(|b| b.action == id && !b.args.is_null() && b.mode.is_none())
-            {
-                let args = b.args.to_string();
-                if seen.insert((id.to_owned(), args.clone())) {
-                    rows.push(choice(format!("{title} {args}"), id, b.args.clone()));
-                }
-            }
-        }
-        rows
-    }
     pub(super) fn choose_setup_row(
         &mut self,
-        row: Choice,
+        row: &Choice,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(p) = &self.picker else {
+        let Some(session) = row.args["session"].as_str() else {
             return;
         };
-        match p.kind {
-            Sheet::Navigate | Sheet::NavigateSession => {
-                let Some(session) = row.args["session"].as_str() else {
-                    return;
-                };
-                if row.action == "expand" {
-                    self.open_sheet(Sheet::NavigateSession, String::new(), window, cx);
-                    if let Some(p) = &mut self.picker {
-                        p.target_id = Some(session.into());
-                    }
-                    return;
-                }
-                let action = LayoutAction::Navigate {
-                    session: session.into(),
-                    window: row.args["window"].as_str().map(str::to_owned),
-                    block: row.args["block"].as_str().map(str::to_owned),
-                };
-                self.close_sheet(window, cx);
-                if let Some(host) = row.args["host_id"].as_u64() {
-                    let id = HostId(host);
-                    if self.hosts.iter().any(|host| {
-                        host.identity.id == id
-                            && !host.identity.read_only
-                            && host.session.commands.is_some()
-                    }) {
-                        self.select_attached_host(id, window, cx);
-                        self.send(WorkspaceAction::Layout(action), cx);
-                    }
-                } else if let Some(host_window) = row.args["host_window"].as_u64() {
-                    self.navigate_other_host(host_window.into(), action, window, cx);
-                } else {
-                    self.send(WorkspaceAction::Layout(action), cx);
-                }
+        if row.action == "expand" {
+            self.open_sheet(Sheet::NavigateSession, String::new(), window, cx);
+            if let Some(p) = &mut self.picker {
+                p.target_id = Some(session.into());
             }
-            Sheet::ShortcutActions => {
-                self.open_sheet(Sheet::ShortcutChoices, String::new(), window, cx);
-                if let Some(p) = &mut self.picker {
-                    p.target_id = Some(row.action);
-                    p.shortcut_args = row.args;
-                }
+            return;
+        }
+        let action = LayoutAction::Navigate {
+            session: session.into(),
+            window: row.args["window"].as_str().map(str::to_owned),
+            block: row.args["block"].as_str().map(str::to_owned),
+        };
+        self.close_sheet(window, cx);
+        if let Some(host) = row.args["host_id"].as_u64() {
+            let id = HostId(host);
+            if self.hosts.iter().any(|host| {
+                host.identity.id == id
+                    && !host.identity.read_only
+                    && host.session.commands.is_some()
+            }) {
+                self.select_attached_host(id, window, cx);
+                self.send(WorkspaceAction::Layout(action), cx);
             }
-            Sheet::ShortcutChoices => {
-                let Some(action) = p.target_id.clone() else {
-                    return;
-                };
-                let args = p.shortcut_args.clone();
-                if row.action == "record" {
-                    self.open_sheet(Sheet::ShortcutRecord, String::new(), window, cx);
-                    if let Some(p) = &mut self.picker {
-                        p.target_id = Some(action);
-                        p.shortcut_args = args;
-                    }
-                } else {
-                    let edit = if row.action == "reset" {
-                        Edit::Reset
-                    } else {
-                        let Ok(keys) = serde_json::from_value(row.args) else {
-                            return;
-                        };
-                        Edit::Remove(keys)
-                    };
-                    self.commit_shortcut(&action, &args, edit, window, cx);
-                }
-            }
-            _ => {}
+        } else if let Some(host_window) = row.args["host_window"].as_u64() {
+            self.navigate_other_host(host_window.into(), action, window, cx);
+        } else {
+            self.send(WorkspaceAction::Layout(action), cx);
         }
     }
 
@@ -275,64 +185,6 @@ impl WorkspaceUi {
                 });
             }
         });
-    }
-    fn commit_shortcut(
-        &mut self,
-        action: &str,
-        args: &Value,
-        edit: Edit,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if matches!(&edit, Edit::Bind(keys) if keys.is_empty()) {
-            if let Some(p) = &mut self.picker {
-                p.key_error = Some("Record at least one key.".into());
-            }
-            cx.notify();
-            return;
-        }
-        let save = shortcuts::save_background(action.to_owned(), args.clone(), edit, cx);
-        self.close_sheet(window, cx);
-        cx.spawn(async move |view, cx| {
-            if let Err(error) = save.await {
-                let _ = view.update(cx, |view, cx| {
-                    view.connection_notice(Some(format!("{error:#}")), cx)
-                });
-            }
-        })
-        .detach();
-    }
-    pub(super) fn record_shortcut_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(p) = &mut self.picker else {
-            return;
-        };
-        use shortcuts::RecordOutcome::*;
-        match shortcuts::record_keystroke(
-            event,
-            &mut p.recorded,
-            window.modifiers().shift,
-            cx.keyboard_layout().name() == "English (US)",
-        ) {
-            Cancel => self.close_sheet(window, cx),
-            Save => {
-                if let Some(action) = p.target_id.clone() {
-                    let args = p.shortcut_args.clone();
-                    let keys = p.recorded.clone();
-                    self.commit_shortcut(&action, &args, Edit::Bind(keys), window, cx);
-                }
-            }
-            outcome @ (Changed | Invalid) => {
-                p.key_error = matches!(outcome, Invalid)
-                    .then(|| "Hold Ctrl, Alt, or Super with a typing key.".into());
-                cx.notify();
-            }
-            Ignored => {}
-        }
     }
 }
 

@@ -88,7 +88,7 @@ impl Section {
     }
 }
 
-pub(super) fn is_palette(kind: Sheet) -> bool {
+pub(super) fn is_palette(kind: &Sheet) -> bool {
     matches!(
         kind,
         Sheet::Commands
@@ -100,11 +100,11 @@ pub(super) fn is_palette(kind: Sheet) -> bool {
     )
 }
 
-pub(super) fn section(kind: Sheet, row: &Choice) -> Section {
-    if kind == Sheet::ActivityFilter {
+pub(super) fn section(kind: &Sheet, row: &Choice) -> Section {
+    if *kind == Sheet::ActivityFilter {
         return Section::Tabs;
     }
-    if kind == Sheet::Commands {
+    if *kind == Sheet::Commands {
         let action = row.action.as_str();
         if action.starts_with("client.setting.")
             || action.starts_with("client.theme.")
@@ -445,7 +445,7 @@ impl WorkspaceUi {
         .then(|| self.connection.session.keys.command_shortcuts());
         let mut previous = None;
         for (i, row) in rows.iter().enumerate() {
-            let section = section(picker.kind, row);
+            let section = section(&picker.kind, row);
             let host = &row.args["menu_host"];
             let group = (section, host["id"].as_u64());
             let new_section = previous != Some(group);
@@ -488,8 +488,8 @@ impl WorkspaceUi {
                 let Some(picker) = &ui.picker else {
                     return div().into_any_element();
                 };
-                let group = section(Sheet::Commands, &rows[i]);
-                let heading = (i == 0 || section(Sheet::Commands, &rows[i - 1]) != group)
+                let group = section(&Sheet::Commands, &rows[i]);
+                let heading = (i == 0 || section(&Sheet::Commands, &rows[i - 1]) != group)
                     .then(|| div().child(group.label()).into_any_element());
                 let option = ui.palette_option(picker, &rows, i, c, labels[i].clone(), cx);
                 grouped_option(i, heading, option, c)
@@ -514,7 +514,7 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let row = &rows[i];
-        let section = section(picker.kind, row);
+        let section = section(&picker.kind, row);
         let host = &row.args["menu_host"];
         let selected = picker.chosen.min(rows.len() - 1);
         let selection = blend(c.panel, c.accent, if c.dark { 0.26 } else { 0.20 });
