@@ -3,6 +3,7 @@ use anyhow::{Context as _, Result};
 use rex_config::options::{self, Spec};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::oneshot;
 
 pub(crate) const ACTIONS: &[(&str, &str)] = &[
     ("client.settings.get", "Read App Settings"),
@@ -77,6 +78,13 @@ fn snapshot(prefs: &Preferences, specs: &[&Spec]) -> Value {
     )
 }
 
+async fn wait_for_writes(receipts: Vec<oneshot::Receiver<Result<()>>>) -> Result<()> {
+    for receipt in receipts {
+        receipt.await.context("preference writer stopped")??;
+    }
+    Ok(())
+}
+
 impl WorkspaceUi {
     pub(super) fn perform_settings_action(
         &mut self,
@@ -147,6 +155,17 @@ impl WorkspaceUi {
         } else {
             return false;
         };
+        self.persist_settings(requested, system, caller, cx);
+        true
+    }
+
+    pub(super) fn persist_settings(
+        &mut self,
+        requested: Result<(Vec<&'static Spec>, Vec<Change>)>,
+        system: gpui::WindowAppearance,
+        caller: &mut Caller<'_>,
+        cx: &mut Context<Self>,
+    ) {
         let result = requested.and_then(|(specs, changes)| {
             let receipts = cx
                 .global::<Preferences>()
@@ -157,15 +176,13 @@ impl WorkspaceUi {
             Ok(pending) => pending,
             Err(error) => {
                 self.reply_settings(Err(error), "invalid_args", caller, cx);
-                return true;
+                return;
             }
         };
         let reply = caller.take_reply();
         cx.spawn(async move |view, cx| {
             let result = async {
-                for receipt in receipts {
-                    receipt.await.context("preference writer stopped")??;
-                }
+                wait_for_writes(receipts).await?;
                 cx.update(|cx| json!({"values":snapshot(cx.global::<Preferences>(), &specs)}))
             }
             .await;
@@ -174,7 +191,6 @@ impl WorkspaceUi {
             }
         })
         .detach();
-        true
     }
 
     fn reply_settings(
@@ -196,7 +212,31 @@ impl WorkspaceUi {
 
 #[cfg(test)]
 mod tests {
-    use super::{Change, Preferences, Result, Value, json, options, requested_changes, snapshot};
+    use super::{
+        Change, Preferences, Result, Value, json, oneshot, options, requested_changes, snapshot,
+        wait_for_writes,
+    };
+
+    #[tokio::test]
+    async fn settings_wait_for_every_receipt_and_propagate_failures() {
+        let (first, first_write) = oneshot::channel();
+        let (last, last_write) = oneshot::channel();
+        first.send(Ok(())).unwrap();
+        let writes = tokio::spawn(wait_for_writes(vec![first_write, last_write]));
+        tokio::task::yield_now().await;
+        assert!(!writes.is_finished());
+        last.send(Err(anyhow::anyhow!("read only"))).unwrap();
+        assert_eq!(writes.await.unwrap().unwrap_err().to_string(), "read only");
+        let (sender, receipt) = oneshot::channel();
+        drop(sender);
+        assert_eq!(
+            wait_for_writes(vec![receipt])
+                .await
+                .unwrap_err()
+                .to_string(),
+            "preference writer stopped"
+        );
+    }
 
     #[test]
     fn settings_batch_resolves_fields_and_options_before_writing() -> Result<()> {

@@ -1,7 +1,7 @@
 //! Availability and dispatch for Rex client and server actions.
 use super::*;
 use anyhow::{Context as _, Result};
-use rex_api::workspace::{action::ActionOrigin, keymap::ActionDecl};
+use rex_api::workspace::{ScratchpadKind, action::ActionOrigin, keymap::ActionDecl};
 use rex_commands::{
     Builtin, Command,
     navigation::{SessionCommand, TabCommand},
@@ -189,6 +189,13 @@ impl WorkspaceUi {
         }
     }
 
+    pub(super) fn can_set_option(&self, spec: &options::Spec) -> bool {
+        !spec
+            .id
+            .starts_with("client.setting.developer.experimental.")
+            || self.developer_mode
+    }
+
     pub(super) fn can(&self, action: &str, args: &Value) -> bool {
         if let Some(builtin) = Builtin::from_id(action) {
             // Mode and sequence hints only need permission, not an owned session ID.
@@ -219,9 +226,8 @@ impl WorkspaceUi {
         if let Some(available) = self.can_activity_action(action, args) {
             return available;
         }
-        if options::find(action).is_some() {
-            return !action.starts_with("client.setting.developer.experimental.")
-                || self.developer_mode;
+        if let Some(spec) = options::find(action) {
+            return self.can_set_option(spec);
         }
         if let Some(forward) = super::navigation_history::direction(action) {
             return self.navigation_destination(forward).is_some();
@@ -835,11 +841,22 @@ impl WorkspaceUi {
                 return;
             }
             "rexorz.quick_scratchpad.toggle" => {
-                self.toggle_quick_terminal(&mut caller, cx);
+                self.scratchpad_action(ScratchpadKind::QuickTerminal, &mut caller, cx);
                 return;
             }
             "client.scratchpad.toggle" => {
-                self.scratchpad_action(args, &mut caller, window, cx);
+                if let Some(name) = args["name"].as_str() {
+                    self.scratchpad_action(
+                        ScratchpadKind::Named {
+                            name: name.to_owned(),
+                            create_only: args["create_only"] == true,
+                        },
+                        &mut caller,
+                        cx,
+                    );
+                } else if self.can_open_action_sheet(&mut caller) {
+                    self.open_sheet(Sheet::Scratchpads, String::new(), window, cx);
+                }
                 return;
             }
             "client.shortcuts.copy_as_lua" => {

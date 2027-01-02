@@ -2,7 +2,7 @@
 use super::*;
 use rex_api::workspace::action::ActionOrigin;
 use rex_commands::{Command, terminal::TerminalCommand};
-use rex_config::options::{self, Field, Kind, Spec, terminal::FONT_FACES};
+use rex_config::options::{self, Field, Spec};
 mod block_actions;
 mod commands;
 pub(super) use commands::CommandPalette;
@@ -17,8 +17,13 @@ mod listening_ports;
 mod navigation;
 mod palette;
 mod placement;
+mod preferences;
 use navigation::{Filter, Navigator, Scope};
 pub(super) use placement::{Placement, pane_move_targets};
+use preferences::{
+    activity_change, activity_rows, option_choices, option_has_choices, option_index, option_input,
+    theme_rows,
+};
 mod ports;
 mod project_actions;
 mod projects;
@@ -73,18 +78,6 @@ pub(super) enum Sheet {
 }
 
 impl Sheet {
-    fn option(spec: &'static Spec) -> Option<Self> {
-        let title = match spec.field {
-            None | Some(Field::FocusFollowsMouse) => spec.title,
-            Some(Field::PaddingX) => "Horizontal Padding",
-            Some(Field::PaddingY) => "Vertical Padding",
-            Some(Field::ExtendedLight) => "Extended Light Theme Palette",
-            Some(Field::ExtendedDark) => "Extended Dark Theme Palette",
-            Some(_) => return None,
-        };
-        Some(Self::Option { spec, title })
-    }
-
     pub(super) fn list_mode(&self) -> Option<&'static str> {
         match self {
             Sheet::Commands(_) => Some("palette"),
@@ -110,47 +103,35 @@ pub(super) struct Picker {
     pending_key: Option<gpui::Task<()>>,
 }
 
-#[derive(Clone)]
-pub(super) struct Choice {
-    pub(super) title: String,
-    pub(super) action: String,
-    pub(super) args: Value,
-}
-
-fn option_has_choices(spec: &Spec) -> bool {
-    matches!(spec.kind, Kind::Bool(_) | Kind::Choice(..)) || FONT_FACES.contains(&spec.id)
-}
-
-fn option_choices(spec: &Spec, title: &str, prefs: &Preferences) -> Vec<Choice> {
-    let choice = |title, value: Value| Choice {
-        title,
-        action: spec.id.into(),
-        args: json!({"value":value}),
-    };
-    match spec.kind {
-        Kind::Bool(_) if spec.field.is_some() => vec![
-            choice(format!("Enable {title}"), true.into()),
-            choice(format!("Disable {title}"), false.into()),
-        ],
-        Kind::Bool(_) => vec![
-            choice("On".into(), true.into()),
-            choice("Off".into(), false.into()),
-        ],
-        Kind::Choice(choices, _) => choices
-            .iter()
-            .map(|value| choice(options::choice_label(value), (*value).into()))
-            .collect(),
-        _ if FONT_FACES.contains(&spec.id) => crate::config::fonts::font_styles(prefs, spec.id)
-            .into_iter()
-            .map(|style| choice(style.clone(), style.into()))
-            .collect(),
-        _ => Vec::new(),
+fn filtered<T>(query: &str, mut rows: Vec<(String, T)>) -> Vec<(String, T)> {
+    if !query.is_empty() {
+        let query = query.to_lowercase();
+        rows.retain(|(title, _)| title.to_lowercase().contains(&query));
     }
+    rows
+}
+
+fn row_is_current<T: PartialEq>(
+    query: &str,
+    rows: Vec<(String, T)>,
+    index: usize,
+    rendered: &(String, T),
+) -> bool {
+    filtered(query, rows).get(index) == Some(rendered)
 }
 
 pub(super) fn setting(action: &str) -> Option<&'static str> {
     action.strip_prefix("client.setting.")?;
     crate::workspace::workspace_keys::action_title(action)
+}
+
+impl Picker {
+    fn selected<T>(&self, rows: Vec<(String, T)>) -> Option<T> {
+        filtered(self.field.text(), rows)
+            .into_iter()
+            .nth(self.chosen)
+            .map(|(_, value)| value)
+    }
 }
 
 impl WorkspaceUi {
@@ -189,62 +170,19 @@ impl WorkspaceUi {
             return true;
         }
         let value = cx.global::<Preferences>().setting(spec);
-        if option_has_choices(spec) {
+        if let Sheet::Option { title, .. } = sheet
+            && option_has_choices(spec)
+        {
+            let rows = option_choices(spec, title, cx.global::<Preferences>());
+            let chosen = option_index(&rows, &value);
             self.open_sheet(sheet, String::new(), window, cx);
-            if let Some(i) = self
-                .choices(cx)
-                .iter()
-                .position(|choice| choice.args["value"] == value)
-                && let Some(picker) = &mut self.picker
-            {
-                picker.chosen = i;
+            if let Some(picker) = &mut self.picker {
+                picker.chosen = chosen;
             }
         } else {
             self.open_sheet(sheet, options::display_value(&value), window, cx);
         }
         true
-    }
-    fn choices(&self, cx: &gpui::App) -> Vec<Choice> {
-        let Some(picker) = &self.picker else {
-            return vec![];
-        };
-        let mut items: Vec<Choice> = match picker.kind {
-            Sheet::ActivityStatus(id) => {
-                let p = cx.global::<Preferences>();
-                let mut rows = vec![Choice {
-                    title: format!("{} Activity", if p.flag(id) { "Disable" } else { "Enable" }),
-                    action: String::new(),
-                    args: json!({"value":!p.flag(id)}),
-                }];
-                rows.extend(options::activity::CHANNELS.iter().map(|(key, label)| {
-                    let enabled = p.activity.activity_channel(id, key);
-                    Choice {
-                        title: format!("{label} · {}", if enabled { "On" } else { "Off" }),
-                        action: String::new(),
-                        args: json!({"channel":key,"value":!enabled}),
-                    }
-                }));
-                rows
-            }
-            Sheet::NavigationHistory(forward) => self.history_rows(forward, cx),
-            Sheet::Scratchpads => self.scratchpad_rows(picker.field.text()),
-            Sheet::Option { spec, title } => {
-                option_choices(spec, title, cx.global::<Preferences>())
-            }
-            Sheet::Themes(dark) => crate::config::theme::import::available()
-                .into_iter()
-                .filter(|t| t.dark == dark)
-                .map(|theme| Choice {
-                    title: theme.name.clone(),
-                    action: "client.theme.change".into(),
-                    args: json!({"theme":theme.id}),
-                })
-                .collect(),
-            _ => vec![],
-        };
-        let query = picker.field.text().to_lowercase();
-        items.retain(|c| c.title.to_lowercase().contains(&query));
-        items
     }
 
     pub(super) fn open_sheet(
@@ -546,11 +484,23 @@ impl WorkspaceUi {
                     }
                 }
             }
-            Sheet::Option { spec, .. } if !option_has_choices(spec) => {
-                match spec.parse(query) {
-                    Ok(value) => {
+            Sheet::Option { spec, title } => {
+                match option_input(
+                    spec,
+                    title,
+                    cx.global::<Preferences>(),
+                    query,
+                    picker.chosen,
+                ) {
+                    Ok(None) => return,
+                    Ok(Some(value)) => {
                         self.close_sheet(window, cx);
-                        self.act(spec.id, &json!({"value":value}), window, cx);
+                        if self.can_set_option(spec) {
+                            let system = window.appearance();
+                            let requested = Change::from_setting(spec, &value, system)
+                                .map(|change| (vec![spec], vec![change]));
+                            self.persist_settings(requested, system, &mut Caller::Local, cx);
+                        }
                     }
                     Err(_) if matches!(spec.field, Some(Field::PaddingX | Field::PaddingY)) => (),
                     Err(error) => {
@@ -559,6 +509,36 @@ impl WorkspaceUi {
                         }
                         cx.notify();
                     }
+                }
+                return;
+            }
+            Sheet::Scratchpads => {
+                if let Some(kind) = picker.selected(self.scratchpad_rows(query)) {
+                    self.close_sheet(window, cx);
+                    self.scratchpad_action(kind, &mut Caller::Local, cx);
+                }
+                return;
+            }
+            Sheet::NavigationHistory(forward) => {
+                if let Some((index, _)) = picker.selected(self.history_rows(forward, cx)) {
+                    self.close_sheet(window, cx);
+                    self.revisit(index, &mut Caller::Local, window, cx);
+                }
+                return;
+            }
+            Sheet::ActivityStatus(id) => {
+                let prefs = cx.global::<Preferences>();
+                if let Some(channel) = picker.selected(activity_rows(id, prefs)) {
+                    let change = activity_change(id, channel, prefs);
+                    self.save_preference(change, None, cx);
+                    cx.notify();
+                }
+                return;
+            }
+            Sheet::Themes(dark) => {
+                if let Some(name) = picker.selected(theme_rows(dark)) {
+                    self.close_sheet(window, cx);
+                    self.save_preference(Change::Theme { dark, name }, None, cx);
                 }
                 return;
             }
@@ -649,55 +629,12 @@ impl WorkspaceUi {
                     block_id: id.clone(),
                     label: new_label,
                 }),
-            _ => {
-                let choices = self.choices(cx);
-                let Some(selected) = choices.get(picker.chosen) else {
-                    return;
-                };
-                self.choose_row(selected, window, cx);
-                return;
-            }
+            _ => return,
         };
         self.close_sheet(window, cx);
         if let Some(action) = action {
             self.send(action, cx);
         }
-    }
-
-    fn choose_row(&mut self, row: &Choice, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = self.picker.as_ref().map(|p| &p.kind);
-        if kind == Some(&Sheet::Scratchpads) {
-            self.close_sheet(window, cx);
-            self.scratchpad_action(&row.args, &mut Caller::Local, window, cx);
-            return;
-        }
-        if let Some(Sheet::ActivityStatus(id)) = kind {
-            let enabled = row.args["value"].as_bool().unwrap_or(false);
-            let change = options::activity::CHANNELS
-                .iter()
-                .find(|(c, _)| row.args["channel"] == *c)
-                .map_or_else(
-                    || Change::Option(id, json!(enabled)),
-                    |(key, _)| Change::ActivityChannel(id, key, enabled),
-                );
-            if let Err(e) = cx.global::<Preferences>().set(change) {
-                self.connection_notice(Some(e.to_string()), cx);
-            }
-            cx.notify();
-            return;
-        }
-        if matches!(kind, Some(Sheet::NavigationHistory(_))) {
-            self.close_sheet(window, cx);
-            if let Some(index) = row.args["index"]
-                .as_u64()
-                .and_then(|id| usize::try_from(id).ok())
-            {
-                self.revisit(index, &mut Caller::Local, window, cx);
-            }
-            return;
-        }
-        self.close_sheet(window, cx);
-        self.act(&row.action, &row.args, window, cx);
     }
 
     fn choose_placement(
@@ -934,7 +871,26 @@ impl WorkspaceUi {
             Some(picker) if palette::is_navigation(&picker.kind) => {
                 self.navigation_rows(picker, cx).len()
             }
-            _ => self.choices(cx).len(),
+            Some(picker) => {
+                let query = picker.field.text();
+                match picker.kind {
+                    Sheet::ActivityStatus(id) => {
+                        filtered(query, activity_rows(id, cx.global::<Preferences>())).len()
+                    }
+                    Sheet::NavigationHistory(forward) => {
+                        filtered(query, self.history_rows(forward, cx)).len()
+                    }
+                    Sheet::Scratchpads => filtered(query, self.scratchpad_rows(query)).len(),
+                    Sheet::Option { spec, title } => filtered(
+                        query,
+                        option_choices(spec, title, cx.global::<Preferences>()),
+                    )
+                    .len(),
+                    Sheet::Themes(dark) => filtered(query, theme_rows(dark)).len(),
+                    _ => 0,
+                }
+            }
+            None => 0,
         };
         let Some(picker) = self.picker.as_mut().filter(|_| rows != 0) else {
             return;
@@ -1176,6 +1132,56 @@ impl WorkspaceUi {
         cx.notify();
     }
 
+    fn value_list<T: PartialEq + 'static>(
+        &self,
+        picker: &Picker,
+        c: Chrome,
+        cx: &mut Context<Self>,
+        source: impl Fn(&Self, &str, &gpui::App) -> Vec<(String, T)> + Copy + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let query = gpui::SharedString::from(picker.field.text().to_owned());
+        let rows = filtered(&query, source(self, &query, cx));
+        let mut list = choice_list(&picker.scroll);
+        if rows.is_empty() && picker.kind != Sheet::Scratchpads {
+            return list.child(div().p_2().text_color(rgb(c.muted)).child("No matches"));
+        }
+        let id = picker.id;
+        let dynamic = match picker.kind {
+            Sheet::Option { spec, .. } => options::terminal::FONT_FACES.contains(&spec.id),
+            _ => true,
+        };
+        for (i, row) in rows.into_iter().enumerate() {
+            let query = query.clone();
+            list = list.child(
+                choice_row(i, i == picker.chosen, c)
+                    .child(
+                        div()
+                            .when(matches!(picker.kind, Sheet::NavigationHistory(_)), |d| {
+                                d.flex_1().min_w_0().truncate()
+                            })
+                            .child(row.0.clone()),
+                    )
+                    .on_click(cx.listener(move |ui, _, window, cx| {
+                        if !ui
+                            .picker
+                            .as_ref()
+                            .is_some_and(|p| p.id == id && p.field.text() == query.as_str())
+                        {
+                            return;
+                        }
+                        if dynamic && !row_is_current(&query, source(ui, &query, cx), i, &row) {
+                            return;
+                        }
+                        if let Some(picker) = &mut ui.picker {
+                            picker.chosen = i;
+                            ui.submit_sheet(window, cx);
+                        }
+                    })),
+            );
+        }
+        list
+    }
+
     pub(super) fn picker_view(
         &self,
         c: Chrome,
@@ -1371,38 +1377,25 @@ impl WorkspaceUi {
             && dialog.is_list()
         {
             menu = menu.child(dialog.content(picker, &self.connection, c, cx));
-        } else if matches!(
-            picker.kind,
-            Sheet::Scratchpads
-                | Sheet::ActivityStatus(_)
-                | Sheet::Themes(_)
-                | Sheet::NavigationHistory(_)
-        ) || matches!(picker.kind, Sheet::Option {spec, ..} if option_has_choices(spec))
+        } else if let Sheet::NavigationHistory(forward) = picker.kind {
+            menu = menu.child(
+                self.value_list(picker, c, cx, move |ui, _, cx| ui.history_rows(forward, cx)),
+            );
+        } else if picker.kind == Sheet::Scratchpads {
+            menu = menu
+                .child(self.value_list(picker, c, cx, |ui, query, _| ui.scratchpad_rows(query)));
+        } else if let Sheet::Themes(dark) = picker.kind {
+            menu = menu.child(self.value_list(picker, c, cx, move |_, _, _| theme_rows(dark)));
+        } else if let Sheet::ActivityStatus(id) = picker.kind {
+            menu = menu.child(self.value_list(picker, c, cx, move |_, _, cx| {
+                activity_rows(id, cx.global::<Preferences>())
+            }));
+        } else if let Sheet::Option { spec, title } = picker.kind
+            && option_has_choices(spec)
         {
-            let rows = self.choices(cx);
-            let mut list = choice_list(&picker.scroll);
-            if rows.is_empty() && picker.kind != Sheet::Scratchpads {
-                list = list.child(div().p_2().text_color(rgb(c.muted)).child("No matches"));
-            }
-            for (i, row) in rows.into_iter().enumerate() {
-                list = list.child(
-                    choice_row(i, i == picker.chosen, c)
-                        .child(if matches!(picker.kind, Sheet::NavigationHistory(_)) {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(row.title.clone())
-                                .into_any_element()
-                        } else {
-                            div().child(row.title.clone()).into_any_element()
-                        })
-                        .on_click(cx.listener(move |ui, _, window, cx| {
-                            ui.choose_row(&row, window, cx);
-                        })),
-                );
-            }
-            menu = menu.child(list);
+            menu = menu.child(self.value_list(picker, c, cx, move |_, _, cx| {
+                option_choices(spec, title, cx.global::<Preferences>())
+            }));
         } else if picker.kind == Sheet::Find {
             let count = self
                 .connection
@@ -1480,57 +1473,48 @@ fn choice_row(i: usize, selected: bool, c: Chrome) -> gpui::Stateful<gpui::Div> 
 }
 
 #[cfg(test)]
-mod option_tests {
-    use super::{Field, Preferences, Sheet, option_choices, option_has_choices, options};
-    use serde_json::json;
+mod selection_tests {
+    use super::{Preferences, activity_rows, filtered, options, row_is_current};
 
     #[test]
-    fn only_inline_fields_open_in_the_option_picker() {
-        let prefs = Preferences::default();
-        let mut titles = Vec::new();
-        for spec in options::FIELDS {
-            let Some(Sheet::Option { title, .. }) = Sheet::option(spec) else {
-                continue;
-            };
-            titles.push(title);
-            if matches!(spec.field, Some(Field::PaddingX | Field::PaddingY)) {
-                assert!(!option_has_choices(spec));
-                assert!(option_choices(spec, title, &prefs).is_empty());
-            } else {
-                assert!(option_has_choices(spec));
-                let rows = option_choices(spec, title, &prefs);
-                assert_eq!(rows.len(), 2);
-                for (row, label, value) in
-                    [(&rows[0], "Enable", true), (&rows[1], "Disable", false)]
-                {
-                    assert_eq!(row.title, format!("{label} {title}"));
-                    assert_eq!(row.action, spec.id);
-                    assert_eq!(row.args, json!({"value":value}));
-                }
-            }
-        }
+    fn unfiltered_activity_clicks_refuse_reversed_toggles() {
+        let id = options::activity::DONE;
+        let mut prefs = Preferences::default();
+        let rows = activity_rows(id, &prefs);
+        let (index, sound) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.1 == Some("sound"))
+            .unwrap();
+        assert!(row_is_current("", activity_rows(id, &prefs), index, sound));
+        prefs.activity.set_channel(id, "sound", false).unwrap();
+        assert!(!row_is_current("", activity_rows(id, &prefs), index, sound));
+        let disabled = vec![("Enable Activity".into(), None)];
+        assert!(!row_is_current("", disabled, 0, &rows[0]));
+    }
+
+    #[test]
+    fn filtering_preserves_original_history_indices_and_order() {
+        let rows = vec![
+            ("Alpha".into(), 7usize),
+            ("Beta".into(), 2),
+            ("Alpha".into(), 0),
+        ];
         assert_eq!(
-            titles,
-            [
-                "Horizontal Padding",
-                "Vertical Padding",
-                "Extended Light Theme Palette",
-                "Extended Dark Theme Palette",
-                "Focus Follows Mouse"
-            ]
+            filtered("aLp", rows),
+            [("Alpha".into(), 7), ("Alpha".into(), 0)]
         );
     }
 
     #[test]
-    fn generic_options_keep_catalog_titles_and_boolean_labels() {
-        for spec in options::generic() {
-            assert!(
-                matches!(Sheet::option(spec), Some(Sheet::Option {title, ..}) if title == spec.title)
-            );
-        }
-        let spec = options::find_generic(options::terminal::LIGATURES).unwrap();
-        let rows = option_choices(spec, spec.title, &Preferences::default());
-        assert_eq!(rows[0].title, "On");
-        assert_eq!(rows[1].title, "Off");
+    fn clicks_refuse_reordered_rows_and_reused_history_indices() {
+        let expected = ("Shell".to_owned(), (7usize, "pane A"));
+        let rows = vec![("Editor".into(), (5, "pane B")), expected.clone()];
+        assert!(row_is_current("shell", rows, 0, &expected));
+        let shifted = vec![("Shell".into(), (6, "pane B")), expected.clone()];
+        assert!(!row_is_current("shell", shifted, 0, &expected));
+        let reused = vec![("Shell".into(), (7, "pane C"))];
+        assert!(!row_is_current("shell", reused, 0, &expected));
+        assert!(!row_is_current("shell", vec![], 0, &expected));
     }
 }
