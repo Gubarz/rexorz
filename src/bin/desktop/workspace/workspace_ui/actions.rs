@@ -1023,7 +1023,7 @@ impl WorkspaceUi {
         let mut names = HashMap::new();
         let windows = self.connected_host_windows(window.window_handle().window_id(), cx);
         for other in self
-            .hosts
+            .attached
             .iter()
             .chain(windows.iter().map(|(_, window)| &window.connection))
         {

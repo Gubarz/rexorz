@@ -59,7 +59,7 @@ mod host_connection;
 mod navigation_history;
 mod open_url;
 pub(crate) mod restore;
-use host_connection::{HostConnection, HostId};
+use host_connection::{AttachedHosts, HostConnection, HostId};
 pub(crate) mod system_appearance;
 pub(crate) use file_actions::run_file_task;
 mod layout_actions;
@@ -93,8 +93,7 @@ pub(crate) use window_role::WindowRole;
 pub(crate) struct WorkspaceUi {
     pending_targets: Vec<crate::launch_target::Target>,
     connection: HostConnection,
-    hosts: Vec<HostConnection>,
-    next_host: u64,
+    attached: AttachedHosts,
     last_badge: usize,
     accessibility: crate::platform::accessibility::Bridge,
     pub(super) role: WindowRole,
@@ -150,8 +149,10 @@ impl WorkspaceUi {
         .detach();
         cx.observe_global_in::<crate::config::shortcuts::Changed>(window, |ui, _, cx| {
             let overrides = cx.global::<crate::config::shortcuts::Changed>().0.clone();
-            for host in std::iter::once(&mut ui.connection).chain(&mut ui.hosts) {
-                host.session.apply_shortcuts(overrides.clone());
+            for session in
+                std::iter::once(&mut ui.connection.session).chain(ui.attached.sessions_mut())
+            {
+                session.apply_shortcuts(overrides.clone());
             }
         })
         .detach();
@@ -187,8 +188,10 @@ impl WorkspaceUi {
             let preset = prefs.client.keybind_preset;
             if ui.keybind_preset != preset {
                 ui.keybind_preset = preset;
-                for host in std::iter::once(&mut ui.connection).chain(&mut ui.hosts) {
-                    host.session.apply_defaults(preset);
+                for session in
+                    std::iter::once(&mut ui.connection.session).chain(ui.attached.sessions_mut())
+                {
+                    session.apply_defaults(preset);
                 }
             }
             cx.notify()
@@ -238,11 +241,11 @@ impl WorkspaceUi {
             }
         })
         .detach();
+        let mut attached = AttachedHosts::default();
         let mut ui = Self {
             pending_targets: Vec::new(),
-            connection: HostConnection::new(HostId(0), socket, read_only, cx),
-            hosts: Vec::new(),
-            next_host: 1,
+            connection: HostConnection::new(attached.allocate_id(), socket, read_only, cx),
+            attached,
             last_badge: 0,
             accessibility: crate::platform::accessibility::Bridge::new(
                 window,

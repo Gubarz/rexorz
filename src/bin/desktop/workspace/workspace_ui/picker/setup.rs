@@ -58,7 +58,7 @@ impl WorkspaceUi {
                 self.connection
                     .append_navigation_rows(&mut rows, &search, Destination::Here);
                 if nav.filter().is_some() && !self.connection.identity.read_only {
-                    for host in &self.hosts {
+                    for host in self.attached.iter() {
                         if !host.identity.read_only && host.session.commands.is_some() {
                             host.append_navigation_rows(
                                 &mut rows,
@@ -179,7 +179,7 @@ impl WorkspaceUi {
                 match destination {
                     Destination::Here => (),
                     Destination::Attached(id) => {
-                        if !self.hosts.iter().any(|host| {
+                        if !self.attached.iter().any(|host| {
                             host.identity.id == id
                                 && !host.identity.read_only
                                 && host.session.commands.is_some()

@@ -24,6 +24,10 @@ use std::{
     sync::Arc,
 };
 
+mod attached;
+pub(super) use attached::AttachedHosts;
+use attached::{Disconnect, Selection};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct HostId(pub u64);
 
@@ -244,12 +248,12 @@ impl PaneRegistry {
 
 impl WorkspaceUi {
     pub(super) fn host_connections(&self) -> impl Iterator<Item = &HostConnection> {
-        std::iter::once(&self.connection).chain(&self.hosts)
+        std::iter::once(&self.connection).chain(self.attached.iter())
     }
 
     pub(super) fn host_connection_mut(&mut self, id: HostId) -> Option<&mut HostConnection> {
         std::iter::once(&mut self.connection)
-            .chain(&mut self.hosts)
+            .chain(self.attached.iter_mut())
             .find(|host| host.identity.id == id)
     }
 
@@ -275,14 +279,12 @@ impl WorkspaceUi {
         let canonical = lease
             .as_ref()
             .and_then(|remote| desktop_address(remote.endpoint()).ok());
-        let existing = self
-            .host_connections()
-            .find(|host| {
-                host.identity.read_only == read_only
-                    && (host.identity.socket == socket
-                        || canonical.as_ref() == Some(&host.identity.canonical_key))
-            })
-            .map(|host| host.identity.id);
+        let existing = self.attached.matching(
+            &self.connection.identity,
+            &socket,
+            canonical.as_deref(),
+            read_only,
+        );
         if let Some(id) = existing {
             self.select_attached_host(id, window, cx);
             if let Some(session) = session {
@@ -294,8 +296,7 @@ impl WorkspaceUi {
             }
             return Ok(());
         }
-        let id = HostId(self.next_host);
-        self.next_host += 1;
+        let id = self.attached.allocate_id();
         let launch = crate::workspace::workspace_worker::WorkspaceLaunch {
             preset: self.keybind_preset,
             autostart: false,
@@ -306,7 +307,7 @@ impl WorkspaceUi {
         let work = WorkspaceWorker::start(socket.clone(), session, read_only, launch)?;
         let mut host = HostConnection::new(id, socket, read_only, cx);
         host.bind_worker(Ok(work), window, cx);
-        self.hosts.push(host);
+        self.attached.attach(host);
         self.select_attached_host(id, window, cx);
         Ok(())
     }
@@ -317,22 +318,18 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.switch_attached_host(id, false, window, cx);
+        if let Some(selection) = self.attached.selection(id) {
+            self.navigation_history.cancel_step();
+            self.switch_attached_host(&selection, window, cx);
+        }
     }
 
     pub(super) fn switch_attached_host(
         &mut self,
-        id: HostId,
-        restoring_history: bool,
+        selection: &Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.hosts.iter().position(|host| host.identity.id == id) else {
-            return;
-        };
-        if !restoring_history {
-            self.navigation_history.cancel_step();
-        }
         self.finish_divider(cx);
         self.finish_floating(cx);
         self.clear_drag_geometry();
@@ -358,10 +355,7 @@ impl WorkspaceUi {
             });
         }
         self.connection.activity.pause_clock();
-        let mut next = self.hosts.remove(index);
-        next.activity.follow_view(&self.connection.activity);
-        let previous = std::mem::replace(&mut self.connection, next);
-        self.hosts.insert(0, previous);
+        self.attached.activate(&mut self.connection, selection);
         self.prune_warm_hosts(cx);
         self.connection.session.keys.reset();
         self.connection.session.focused = None;
@@ -392,29 +386,41 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         self.navigation_history.cancel_step();
-        if self.hosts.is_empty() {
-            if id != self.connection.identity.id || self.connection.identity.is_local() {
-                return Ok(());
+        match self
+            .attached
+            .disconnect(&self.connection.identity, id, self.role.is_workspace())
+        {
+            Disconnect::Keep => return Ok(()),
+            Disconnect::Remove => (),
+            Disconnect::Activate(next) => self.select_attached_host(next, window, cx),
+            Disconnect::OpenLocal => {
+                let local = rex_api::endpoint::local_socket(None)
+                    .ok()
+                    .filter(|socket| *socket != self.connection.identity.socket);
+                let Some(local) = local else {
+                    window.remove_window();
+                    return Ok(());
+                };
+                self.open_host_here(local, None, false, false, window, cx)?;
             }
-            let local = rex_api::endpoint::local_socket(None)
-                .ok()
-                .filter(|socket| *socket != self.connection.identity.socket);
-            let Some(local) = local.filter(|_| self.role.is_workspace()) else {
+            Disconnect::CloseWindow => {
                 window.remove_window();
                 return Ok(());
-            };
-            self.open_host_here(local, None, false, false, window, cx)?;
+            }
         }
-        if id == self.connection.identity.id {
-            self.select_attached_host(self.hosts[0].identity.id, window, cx);
-        }
-        if let Some(index) = self.hosts.iter().position(|host| host.identity.id == id) {
-            drop(self.hosts.remove(index));
+        if self.attached.remove(id) {
             self.update_activity(window, cx);
             cx.update_global::<ActivityChanged, _>(|_, _| ());
             cx.notify();
         }
         Ok(())
+    }
+
+    pub(super) fn refresh_all_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for host in self.attached.iter_mut() {
+            activity::update_host_activity(host, None, window, cx);
+        }
+        self.update_activity(window, cx);
     }
 
     pub(super) fn prune_warm_hosts(&mut self, cx: &mut Context<Self>) {
@@ -426,7 +432,7 @@ impl WorkspaceUi {
         } else {
             0
         };
-        for host in &mut self.hosts {
+        for host in self.attached.iter_mut() {
             host.pane_registry
                 .keep_panes(&host.session, &mut remaining, cx);
         }
@@ -507,7 +513,7 @@ impl WorkspaceUi {
             self.apply_host_update(update, window, cx);
             return;
         }
-        let Some(host) = self.hosts.iter_mut().find(|host| host.identity.id == id) else {
+        let Some(host) = self.attached.iter_mut().find(|host| host.identity.id == id) else {
             return;
         };
         if matches!(

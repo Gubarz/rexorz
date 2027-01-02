@@ -136,7 +136,7 @@ impl WorkspaceUi {
                 host.session.commands.is_some() && !host.identity.read_only
             }
             SidebarHostAction::OpenWindow => true,
-            SidebarHostAction::Disconnect => !host.identity.is_local() || !self.hosts.is_empty(),
+            SidebarHostAction::Disconnect => self.attached.can_disconnect(&host.identity),
         }
     }
 
@@ -231,11 +231,7 @@ impl WorkspaceUi {
                     .gap(px(6.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |ui, _, _, cx| {
-                        if ui.connection.identity.id == id {
-                            ui.connection.collapsed = !ui.connection.collapsed;
-                        } else if let Some(host) =
-                            ui.hosts.iter_mut().find(|host| host.identity.id == id)
-                        {
+                        if let Some(host) = ui.host_connection_mut(id) {
                             host.collapsed = !host.collapsed;
                         }
                         cx.notify();

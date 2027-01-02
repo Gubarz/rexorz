@@ -619,7 +619,7 @@ impl WorkspaceUi {
                 }
             })
             .chain(
-                self.hosts
+                self.attached
                     .iter()
                     .filter(|_| self.connection.activity.status_only)
                     .map(|host| ConnectedWorkspace {
@@ -942,13 +942,6 @@ impl WorkspaceUi {
             }
         }
         self.sync_activity_badge(window, cx);
-    }
-
-    pub(super) fn refresh_all_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for host in &mut self.hosts {
-            update_host_activity(host, None, window, cx);
-        }
-        self.update_activity(window, cx);
     }
 
     pub(super) fn sync_activity_badge(&mut self, window: &mut Window, cx: &mut Context<Self>) {

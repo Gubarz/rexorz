@@ -271,7 +271,9 @@ impl WorkspaceUi {
             if let Some(reply) = caller.take_reply() {
                 let _ = reply.finish(Ok(Value::Null));
             }
-            self.switch_attached_host(place.host, true, window, cx);
+            if let Some(selection) = self.attached.selection(place.host) {
+                self.switch_attached_host(&selection, window, cx);
+            }
             if self.connection.identity.id != place.host {
                 self.navigation_history.cancel_step();
                 return;
