@@ -77,6 +77,7 @@ mod server_actions;
 use server_actions::{Caller, Invocation, PerformReply};
 mod session_layouts;
 mod setup;
+mod sidebar;
 mod tab_groups;
 mod tab_order;
 mod tabs;
@@ -108,8 +109,6 @@ pub(crate) struct WorkspaceUi {
     navigation_history: navigation_history::History,
     copy_input: Option<copy_keys::CopyInput>,
     prompt: Option<script_prompt::ScriptPrompt>,
-    sidebar: bool,
-    sidebar_visible: bool,
     appearance: appearance::AppearanceState,
     divider: divider::State,
     floating: floating::State,
@@ -206,13 +205,13 @@ impl WorkspaceUi {
         })
         .detach();
         cx.observe_global::<crate::workspace::hosts::RemoteHosts>(|ui, cx| {
-            if ui.sidebar {
+            if ui.appearance.sidebar.vertical() {
                 cx.notify();
             }
         })
         .detach();
         cx.observe_global::<ActivityChanged>(|ui, cx| {
-            if ui.connection.activity.open || ui.sidebar {
+            if ui.connection.activity.open || ui.appearance.sidebar.vertical() {
                 cx.notify();
             }
         })
@@ -231,7 +230,7 @@ impl WorkspaceUi {
                 ui.connection.session.keys.reset();
                 ui.finish_divider(cx);
                 ui.finish_floating(cx);
-                ui.cancel_sidebar_drag(false);
+                ui.appearance.sidebar.cancel_drag();
             }
         })
         .detach();
@@ -262,8 +261,6 @@ impl WorkspaceUi {
             navigation_history: Default::default(),
             copy_input: None,
             prompt: None,
-            sidebar: false,
-            sidebar_visible: true,
             appearance: Default::default(),
             divider: divider::State::default(),
             floating: floating::State::default(),
@@ -1137,7 +1134,7 @@ impl Render for WorkspaceUi {
         let dragging = preview.is_some()
             || self.divider.dragging()
             || self.floating.dragging()
-            || self.appearance.sidebar_drag_active()
+            || self.appearance.sidebar.dragging()
             || pane_drag::PaneDrag::active(cx).is_some();
         let prefs = cx.global::<Preferences>();
         self.appearance.panes.animate(
@@ -1365,36 +1362,36 @@ impl Render for WorkspaceUi {
         } else {
             (None, toolbar)
         };
-        let sidebar_width = self.sidebar_width(self.sidebar_visible && !quick_panel, window, cx);
-        let sidebar_on_right = layout == ToolbarLayout::Right;
         let top_plugin_bars =
             self.render_plugin_bars(crate::plugins::manifest::Slot::TopBar, c, window, cx);
         let bottom_plugin_bars =
             self.render_plugin_bars(crate::plugins::manifest::Slot::BottomBar, c, window, cx);
-        let toolbar_width =
-            if dock_toolbar && matches!(layout, ToolbarLayout::Left | ToolbarLayout::Right) {
-                chrome::TOOLBAR_SIZE
-            } else {
-                0.
-            };
-        let right_limit =
-            (f32::from(window.viewport_size().width) - sidebar_width - toolbar_width - 244.)
-                .max(0.);
-        let right_width = if quick_panel
-            || self.plugins.right_hidden
-            || right_limit < 110.
-            || !snapshot.has_slot(crate::plugins::manifest::Slot::RightSidebar)
-        {
-            0.
+        let toolbar_width = if dock_toolbar && self.appearance.sidebar.vertical() {
+            chrome::TOOLBAR_SIZE
         } else {
-            self.plugin_sidebar_width(right_limit, cx)
+            0.
         };
+        let sidebar::Geometry {
+            width: sidebar_width,
+            right: sidebar_on_right,
+            plugin_width: right_width,
+            handle: sidebar_handle,
+            plugin_handle,
+        } = self.appearance.sidebar.geometry(
+            &cx.global::<Preferences>().window,
+            f32::from(window.viewport_size().width),
+            toolbar_width,
+            quick_panel,
+            || {
+                !self.plugins.right_hidden
+                    && snapshot.has_slot(crate::plugins::manifest::Slot::RightSidebar)
+            },
+        );
         if right_width == 0. {
             self.hide_plugin_dock(window, cx);
         }
         let right_plugin_sidebar = self.render_right_sidebar_dock(right_width, c, cx);
-        let plugin_sidebar_handle =
-            self.plugin_sidebar_resize_handle(right_width, right_limit, c, cx);
+        let plugin_sidebar_handle = self.resize_handle(plugin_handle, c, cx);
         let plugin_overlays = self.render_plugin_overlays(c, window, cx);
         let mut workspace = div()
             .id("workspace")
@@ -1526,12 +1523,7 @@ impl Render for WorkspaceUi {
                                         )
                                     })
                                     .child(panels)
-                                    .children(self.sidebar_resize_handle(
-                                        sidebar_width,
-                                        sidebar_on_right,
-                                        c,
-                                        cx,
-                                    )),
+                                    .children(self.resize_handle(sidebar_handle, c, cx)),
                             )
                             .children(right_plugin_sidebar)
                             .children(plugin_sidebar_handle),

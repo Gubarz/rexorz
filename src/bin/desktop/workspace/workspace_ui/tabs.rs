@@ -382,7 +382,7 @@ impl WorkspaceUi {
                     && self.accepts_pane_tab_drop(drag, Some(destination))
             }
             PaneHoverTarget::ShowSidebar => {
-                !self.sidebar_visible
+                !self.appearance.sidebar.visible()
                     && !self.connection.identity.read_only
                     && self.role.is_workspace()
                     && self.connection.identity.socket == drag.socket

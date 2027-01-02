@@ -678,7 +678,7 @@ impl WorkspaceUi {
     pub(super) fn toggle_sidebar(&mut self, reply: Option<PerformReply>, cx: &mut Context<Self>) {
         self.navigation_history.cancel_step();
         let prefs = cx.global::<Preferences>();
-        let show = !(prefs.window.sidebar_visible || self.connection.activity.open);
+        let show = !super::sidebar::shown(&prefs.window, self.connection.activity.open);
         self.connection.activity.open = false;
         self.save_preference(Change::SidebarVisible(show), reply, cx);
         self.record_navigation();
@@ -808,7 +808,7 @@ impl WorkspaceUi {
                 self.connection.activity.status_only = true;
             }
             "client.sidebar.activity.toggle" => {
-                self.connection.activity.open |= !self.sidebar_visible;
+                self.connection.activity.open |= !self.appearance.sidebar.visible();
                 self.connection.activity.pane = None;
                 self.connection.activity.status_only = !self.connection.activity.status_only;
             }
@@ -893,7 +893,7 @@ impl WorkspaceUi {
                         cx.background_executor().timer(Duration::from_secs(1)).await;
                         if weak
                             .update(cx, |ui, cx| {
-                                if ui.sidebar || ui.connection.activity.open {
+                                if ui.appearance.sidebar.vertical() || ui.connection.activity.open {
                                     cx.notify();
                                 }
                             })
@@ -1000,7 +1000,7 @@ impl WorkspaceUi {
 
     fn navigation_scope(&self, prefs: &Preferences) -> Scope {
         Scope::navigation(
-            self.sidebar,
+            self.appearance.sidebar.vertical(),
             !self.role.is_workspace(),
             prefs.flag(rex_config::options::appearance::GO_TO_TAB_CURRENT_SESSION),
         )

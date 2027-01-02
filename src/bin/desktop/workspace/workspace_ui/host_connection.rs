@@ -246,7 +246,7 @@ impl WorkspaceUi {
         self.finish_divider(cx);
         self.finish_floating(cx);
         self.clear_drag_geometry();
-        self.cancel_sidebar_drag(false);
+        self.appearance.sidebar.cancel_drag();
         self.leave_previous_copy(None, cx);
         if self
             .picker

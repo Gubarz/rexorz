@@ -131,7 +131,7 @@ impl WorkspaceUi {
             .text_size(px(16.))
             .text_color(rgb(c.muted))
             .when(
-                action == "client.sidebar.toggle" && self.sidebar_visible,
+                action == "client.sidebar.toggle" && self.appearance.sidebar.visible(),
                 |s| s.bg(rgb(c.selected)).text_color(rgb(c.text)),
             )
             .cursor_pointer()
@@ -161,7 +161,7 @@ impl WorkspaceUi {
                 self.pane_tab_drop_target(button, None, false, cx)
             })
             .when(
-                action == "client.sidebar.toggle" && !self.sidebar_visible,
+                action == "client.sidebar.toggle" && !self.appearance.sidebar.visible(),
                 |button| self.pane_sidebar_hover_target(button, cx),
             )
             .into_any_element()
@@ -371,19 +371,20 @@ impl WorkspaceUi {
         let prefs = cx.global::<Preferences>();
         let toolbar_layout = prefs.window.toolbar_layout;
         let top = toolbar_layout == ToolbarLayout::Top;
-        let tabs_fill = !self.sidebar && prefs.flag(opt::FILL);
+        let vertical = self.appearance.sidebar.vertical();
+        let tabs_fill = !vertical && prefs.flag(opt::FILL);
         let selector_bounds = self.appearance.session_selector_bounds.clone();
         let controls = div()
             .size_full()
             .when(!c.active_window, |s| s.opacity(INACTIVE_CHROME_OPACITY))
-            .when(self.sidebar, |s| s.flex_col().py(px(7.)))
-            .when(!self.sidebar, |s| s.px(px(6.)).pt(px(3.)))
+            .when(vertical, |s| s.flex_col().py(px(7.)))
+            .when(!vertical, |s| s.px(px(6.)).pt(px(3.)))
             .gap(px(8.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .child(self.action_button(
-                if self.sidebar_visible {
+                if self.appearance.sidebar.visible() {
                     "Hide Sidebar"
                 } else {
                     "Show Sidebar"
@@ -404,19 +405,19 @@ impl WorkspaceUi {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .when(self.sidebar, |s| {
+                    .when(vertical, |s| {
                         s.size(px(28.))
                             .justify_center()
                             .tooltip(|window, cx| hint("Switch Session", window, cx))
                     })
-                    .when(!self.sidebar, |s| {
+                    .when(!vertical, |s| {
                         s.max_w(px(220.)).px(px(5.)).h(px(36.)).gap(px(6.))
                     })
                     .cursor_pointer()
                     .rounded(px(6.))
                     .hover(move |s| s.bg(rgb(c.hover)))
                     .child(chrome_glyph("ui-host", c))
-                    .when(!self.sidebar, |selector| {
+                    .when(!vertical, |selector| {
                         selector.child(
                             div()
                                 .flex()
@@ -452,7 +453,7 @@ impl WorkspaceUi {
                         ui.open_session_menu(event.position(), window, cx);
                     })),
             )
-            .when(!self.sidebar, |s| {
+            .when(!vertical, |s| {
                 let hints = self.strip_hints(None, cx.global::<Preferences>());
                 s.child(self.tabs(&self.connection, view, c, false, hints.as_ref(), cx))
             })
@@ -462,8 +463,8 @@ impl WorkspaceUi {
             .child(
                 div()
                     .id("drag-toolbar")
-                    .when(self.sidebar, |s| s.w_full())
-                    .when(!self.sidebar, |s| s.h_full().min_w(px(12.)))
+                    .when(vertical, |s| s.w_full())
+                    .when(!vertical, |s| s.h_full().min_w(px(12.)))
                     .when(!tabs_fill, |s| s.flex_1())
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
@@ -477,7 +478,7 @@ impl WorkspaceUi {
             .when(
                 matches!(window.window_decorations(), Decorations::Client { .. })
                     && !window.is_fullscreen(),
-                |s| s.child(window_control_stack(window, c.text, c.hover, self.sidebar)),
+                |s| s.child(window_control_stack(window, c.text, c.hover, vertical)),
             );
         let corner_radius = window_corner_radius(window);
         div()
@@ -491,8 +492,8 @@ impl WorkspaceUi {
                 (c.background << 8) | u32::from(c.background_alpha),
             ))
             .flex_shrink_0()
-            .when(self.sidebar, |s| s.w(px(TOOLBAR_SIZE)).h_full())
-            .when(!self.sidebar, |s| s.w_full().h(px(TOOLBAR_SIZE)))
+            .when(vertical, |s| s.w(px(TOOLBAR_SIZE)).h_full())
+            .when(!vertical, |s| s.w_full().h(px(TOOLBAR_SIZE)))
             .child(controls)
             .into_any_element()
     }
@@ -801,7 +802,7 @@ impl WorkspaceUi {
         } else if let Some(browser) = self.connection.pane_registry.browsers.get(&id) {
             body = body.child(browser.clone());
         } else if let Some(pane) = self.connection.pane_registry.terminals.get(&id) {
-            let defer = visual.moving || self.appearance.sidebar_motion.is_some();
+            let defer = visual.moving || self.appearance.sidebar.animating();
             let prefs = cx.global::<Preferences>();
             let surface = crate::terminal::grid::PaneSurface {
                 padding_x: px(f32::from(prefs.window.padding_x)),

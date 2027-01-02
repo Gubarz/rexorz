@@ -96,7 +96,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn hide_plugin_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_sidebar_drag(true);
+        self.appearance.sidebar.cancel_plugin_drag();
         if self.plugins.right_focus.contains_focused(window, cx) {
             self.focus_terminal(window, cx);
         }
@@ -493,7 +493,7 @@ impl WorkspaceUi {
             ),
             window,
             toolbar_hidden: snapshot.bars.hide_default_toolbar,
-            sidebar_visible: self.sidebar_visible,
+            sidebar_visible: self.appearance.sidebar.visible(),
             sidebar_right: cx.global::<Preferences>().window.toolbar_layout == ToolbarLayout::Right,
             host: &self.connection.identity.name,
             session_name: &session_name,
