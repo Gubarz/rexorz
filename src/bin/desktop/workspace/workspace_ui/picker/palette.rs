@@ -1,12 +1,13 @@
 use super::navigation::{Filter, Navigator, Row, Scope, Section, Selection};
 use super::projects::ProjectRow;
 use super::{Chrome, Picker, Sheet, WorkspaceUi, commands::CommandRow, hint};
-use crate::workspace::workspace_ui::chrome::{blend, line_icon};
+use crate::workspace::workspace_ui::chrome::line_icon;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, relative, rgb,
 };
 use rex_commands::Builtin;
+use rex_config::theme::blend;
 use serde_json::Value;
 
 impl Section {

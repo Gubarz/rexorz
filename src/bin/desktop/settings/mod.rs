@@ -18,6 +18,7 @@ mod shortcuts;
 mod skills;
 #[cfg_attr(windows, path = "ssh_agent_status_windows.rs")]
 mod ssh_agent_status;
+mod terminal;
 pub(crate) mod text_field;
 mod theme_editor;
 use crate::config::{
@@ -37,7 +38,7 @@ use gpui::{
 use rex_config::{
     options::{self, Field, MAX_PADDING},
     preferences::{BlinkSpeed, CursorShape, KeybindPreset, ToolbarLayout},
-    theme::Appearance,
+    theme::{Appearance, Theme},
 };
 use std::sync::Arc;
 
@@ -1146,7 +1147,7 @@ impl Settings {
 
     fn themes(
         &self,
-        current: std::sync::Arc<theme::Theme>,
+        current: Arc<Theme>,
         prefs: &Preferences,
         c: Colors,
         cx: &mut Context<Self>,
@@ -1246,7 +1247,7 @@ impl Settings {
         .detach();
     }
 
-    fn export_terminal_theme(theme: std::sync::Arc<theme::Theme>, cx: &mut Context<Self>) {
+    fn export_terminal_theme(theme: Arc<Theme>, cx: &mut Context<Self>) {
         let home = std::env::var_os("HOME")
             .map_or_else(|| std::path::PathBuf::from("/"), std::path::PathBuf::from);
         let chooser = cx.prompt_for_new_path(&home, Some(&format!("{}.conf", theme.id)));
@@ -1271,7 +1272,7 @@ impl Settings {
         .detach();
     }
 
-    fn selection_preview(prefs: &Preferences, theme: &theme::Theme) -> Div {
+    fn selection_preview(prefs: &Preferences, theme: &Theme) -> Div {
         use options::terminal::{
             KEEP_CELL_BG, KEEP_CELL_FG, SELECTION_BG, SELECTION_FG, SelectionColor,
         };
@@ -1306,7 +1307,7 @@ impl Settings {
             )
     }
 
-    fn theme_preview(theme: &theme::Theme, selected: Option<bool>, c: Colors) -> Div {
+    fn theme_preview(theme: &Theme, selected: Option<bool>, c: Colors) -> Div {
         let mut swatches = div().flex().items_center().gap(px(3.));
         for color in theme.preview_colors() {
             swatches = swatches.child(div().size(px(10.)).rounded_full().bg(rgb(color)));
@@ -1340,67 +1341,11 @@ impl Settings {
     }
 
     fn terminal(&self, prefs: &Preferences, c: Colors, cx: &mut Context<Self>) -> Div {
-        let size = prefs.terminal.font_size;
-        let font_size_row = self.position_preference_row(
-            "Font Size",
-            Self::stepper(
-                "Font Size",
-                format!("{size} pt"),
-                [size > 6., size < 96.],
-                c,
-                cx,
-                move |increase| {
-                    Change::FontSize(if increase {
-                        (size + 1.).min(96.)
-                    } else {
-                        (size - 1.).max(6.)
-                    })
-                },
-            ),
-            cx,
-        );
-        let choose_font = self.preference_row(Edit::Font, prefs, c, cx);
-        let mut cursor = Self::list_group(c)
-            .child(self.preference_row(Edit::CursorStyle, prefs, c, cx))
-            .child(self.position_preference_row(
-                "Force cursor style",
-                Self::toggle(
-                    "Force cursor style",
-                    prefs.terminal.force_cursor_shape,
-                    c,
-                    cx,
-                    Change::ForceCursorShape,
-                ),
-                cx,
-            ))
-            .child(self.preference_row(Edit::BlinkSpeed, prefs, c, cx));
-        if prefs.terminal.cursor_blink == BlinkSpeed::Custom {
-            let ms = prefs.terminal.cursor_interval_ms;
-            let interval = Self::stepper(
-                "Blink Interval",
-                format!("{ms} ms"),
-                [ms > 1, ms < 60_000],
-                c,
-                cx,
-                move |increase| {
-                    Change::CursorInterval(if increase {
-                        (ms + 50).min(60_000)
-                    } else {
-                        ms.saturating_sub(50).max(1)
-                    })
-                },
-            );
-            cursor = cursor.child(self.position_preference_row("Blink Interval", interval, cx));
-        }
         div()
             .flex()
             .flex_col()
             .gap(px(26.))
-            .child(
-                Self::section("Typography")
-                    .child(Self::list_group(c).child(choose_font).child(font_size_row)),
-            )
-            .child(Self::section("Cursor").child(cursor))
+            .children(self.terminal_controls(prefs, c, cx))
             .when(!prefs.client.trusted_links.is_empty(), |view| {
                 let mut links = Self::list_group(c);
                 for (i, url) in prefs.client.trusted_links.iter().enumerate() {

@@ -1,16 +1,28 @@
 use super::{
     manifest::{BarSpec, BarWidget, BarZone, Slot, plugin_widget},
-    protocol::{Tone, UiAction},
+    protocol::Tone,
     render::{ActionDispatch, render_node, tone_color},
     supervisor::{PluginRuntimeState, PluginSnapshot, PluginStatus},
 };
 use crate::workspace::workspace_ui::{Chrome, hint, menu_icon, sidebar_icon, window_controls};
 use gpui::{
-    AnyElement, Decorations, FontWeight, MouseButton, SharedString, Window, WindowControlArea, div,
-    prelude::*, px, rgb,
+    AnyElement, App, Decorations, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, WindowControlArea,
+    div, prelude::FluentBuilder, px, rgb,
 };
+use std::rc::Rc;
+
+pub(crate) enum BarAction {
+    ToggleSidebar,
+    TogglePalette,
+    SelectTab(String),
+    InspectPlugin(String),
+}
+
+type BarDispatch = Rc<dyn Fn(&BarAction, &mut Window, &mut App)>;
 
 pub(crate) struct BuiltinBarContext<'a> {
+    pub(crate) dispatch: BarDispatch,
     pub(crate) window: &'a Window,
     pub(crate) toolbar_hidden: bool,
     pub(crate) sidebar_visible: bool,
@@ -122,7 +134,7 @@ pub(crate) fn render_slot_bars(
                 &format!("{slot:?}-auto-error-{idx}"),
                 plugin,
                 c,
-                dispatch_for("__builtin", "plugin-error"),
+                &ctx.dispatch,
             ))
         } else {
             None
@@ -259,14 +271,14 @@ fn render_zone(
                             &format!("{prefix}-error-{idx}"),
                             plugin,
                             c,
-                            dispatch_for("__builtin", "plugin-error"),
+                            &ctx.dispatch,
                         ));
                     }
                 }
             }
             continue;
         }
-        if let Some(widget) = render_builtin_widget(item, ctx, c, dispatch_for, prefix, idx) {
+        if let Some(widget) = render_builtin_widget(item, ctx, c, prefix, idx) {
             out.push(widget);
         }
     }
@@ -277,7 +289,6 @@ fn render_builtin_widget(
     name: &str,
     ctx: &BuiltinBarContext<'_>,
     c: Chrome,
-    dispatch_for: &impl Fn(&str, &str) -> ActionDispatch,
     prefix: &str,
     idx: usize,
 ) -> Option<AnyElement> {
@@ -293,13 +304,13 @@ fn render_builtin_widget(
                     } else {
                         "Show Sidebar"
                     },
-                    "client.sidebar.toggle",
+                    BarAction::ToggleSidebar,
                     sidebar_icon(ctx.sidebar_right),
                 )
             } else {
-                ("Command Palette", "client.palette.toggle", menu_icon())
+                ("Command Palette", BarAction::TogglePalette, menu_icon())
             };
-            let dispatch = dispatch_for("__builtin", name);
+            let dispatch = ctx.dispatch.clone();
             Some(
                 div()
                     .id(key)
@@ -315,16 +326,7 @@ fn render_builtin_widget(
                     .tooltip(move |w, cx| hint(title, w, cx))
                     .child(icon)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, window, cx| {
-                        dispatch(
-                            UiAction::RexAction {
-                                action: action.into(),
-                                args: serde_json::Value::Null,
-                            },
-                            window,
-                            cx,
-                        )
-                    })
+                    .on_click(move |_, window, cx| dispatch(&action, window, cx))
                     .into_any_element(),
             )
         }
@@ -359,11 +361,11 @@ fn render_builtin_widget(
                 .into_any_element()
         }),
         BarWidget::TabsCompact => {
-            let dispatch = dispatch_for("__builtin", "tabs");
             let mut row = div().flex().items_center().gap(px(4.));
-            for (i, (_id, title, active)) in ctx.tabs.iter().enumerate() {
-                let tab_key = SharedString::from(format!("{key}-t-{i}"));
-                let d = dispatch.clone();
+            for (i, (id, title, active)) in ctx.tabs.iter().enumerate() {
+                let tab_key = SharedString::from(format!("{key}-t-{id}"));
+                let dispatch = ctx.dispatch.clone();
+                let action = BarAction::SelectTab(id.clone());
                 let tab_index = i + 1;
                 row = row.child(
                     div()
@@ -379,16 +381,7 @@ fn render_builtin_widget(
                         .hover(move |s| s.bg(rgb(c.hover)))
                         .child(format!("{tab_index}:{title}"))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, window, cx| {
-                            d(
-                                UiAction::RexAction {
-                                    action: "client.tab.goto".into(),
-                                    args: serde_json::json!({"index": tab_index}),
-                                },
-                                window,
-                                cx,
-                            );
-                        }),
+                        .on_click(move |_, window, cx| dispatch(&action, window, cx)),
                 );
             }
             Some(row.into_any_element())
@@ -444,29 +437,21 @@ fn plugin_error_pill(
     id: &str,
     plugin: &PluginRuntimeState,
     c: Chrome,
-    dispatch: ActionDispatch,
+    dispatch: &BarDispatch,
 ) -> AnyElement {
     let name = &plugin.manifest.name;
     let label = match plugin.status {
         PluginStatus::BackingOff => format!("{name}: restarting"),
         _ => format!("{name}: error"),
     };
-    let plugin_id = plugin.manifest.id.clone();
+    let action = BarAction::InspectPlugin(plugin.manifest.id.clone());
+    let dispatch = dispatch.clone();
     div()
         .id(SharedString::from(id.to_owned()))
         .cursor_pointer()
         .tooltip(|w, cx| hint("Open Plugin Inspector", w, cx))
         .child(status_pill(&label, Tone::Danger, c))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
-            dispatch(
-                UiAction::RexAction {
-                    action: "rexorz.plugins.inspector".into(),
-                    args: serde_json::json!({"plugin_id": plugin_id}),
-                },
-                window,
-                cx,
-            );
-        })
+        .on_click(move |_, window, cx| dispatch(&action, window, cx))
         .into_any_element()
 }

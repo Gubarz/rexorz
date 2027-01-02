@@ -1,15 +1,98 @@
-use super::super::WorkspaceUi;
-use super::Choice;
-use gpui::{Context, Window};
+use super::{Chrome, HostConnection, HostId, Picker, Sheet, WorkspaceUi, choice_list, choice_row};
+use gpui::{Context, ParentElement, StatefulInteractiveElement, Styled, Task, Window, div, rgb};
 use rex_api::workspace::queries::{
     TargetCandidate, TargetCompletions, TargetKind, TargetResolution,
 };
 use rex_api::workspace::{LayoutAction, WorkspaceAction};
-use serde_json::Value;
 use std::collections::HashSet;
 use std::time::Duration;
 
-fn target_choice(target: &TargetCandidate) -> Choice {
+pub(in crate::workspace::workspace_ui) struct TargetDialog {
+    host: HostId,
+    session: Option<String>,
+    rows: Vec<TargetRow>,
+    request: Option<Task<()>>,
+}
+
+impl PartialEq for TargetDialog {
+    fn eq(&self, other: &Self) -> bool {
+        self.host == other.host && self.session == other.session
+    }
+}
+
+struct TargetRow {
+    title: String,
+    query: String,
+}
+
+impl TargetDialog {
+    pub(in crate::workspace::workspace_ui) fn new(connection: &HostConnection) -> Self {
+        Self {
+            host: connection.identity.id,
+            session: Self::session(connection).map(str::to_owned),
+            rows: Vec::new(),
+            request: None,
+        }
+    }
+
+    fn session(connection: &HostConnection) -> Option<&str> {
+        Some(&connection.session.state.as_ref()?.view.as_ref()?.session_id)
+    }
+
+    pub(super) fn active(&self, connection: &HostConnection) -> bool {
+        self.host == connection.identity.id && self.session.as_deref() == Self::session(connection)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(super) fn submission(&self, chosen: usize, input: &str) -> Option<String> {
+        let query = self
+            .rows
+            .get(chosen)
+            .map_or(input.trim(), |r| r.query.as_str());
+        (!query.is_empty()).then(|| query.to_owned())
+    }
+
+    pub(super) fn content(
+        &self,
+        picker: &Picker,
+        c: Chrome,
+        cx: &mut Context<WorkspaceUi>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let mut list = choice_list(&picker.scroll);
+        if self.rows.is_empty() {
+            let text = if self.request.is_some() {
+                "Looking up targets…"
+            } else {
+                "No matches"
+            };
+            return list.child(div().p_2().text_color(rgb(c.muted)).child(text));
+        }
+        let id = picker.id;
+        for (i, row) in self.rows.iter().enumerate() {
+            let query = row.query.clone();
+            list = list.child(
+                choice_row(i, i == picker.chosen, c)
+                    .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+                    .on_click(cx.listener(move |ui, _, window, cx| {
+                        if let Some(Picker {
+                            kind: Sheet::Targets(dialog),
+                            ..
+                        }) = ui.picker.as_ref().filter(|p| p.id == id)
+                            && dialog.rows.get(i).is_some_and(|r| r.query == query)
+                        {
+                            ui.lookup_target(Some(query.clone()), window, cx);
+                        }
+                    })),
+            );
+        }
+        list
+    }
+}
+
+fn target_choice(target: &TargetCandidate) -> TargetRow {
     let kind = match target.kind {
         TargetKind::Session => "Session".to_owned(),
         TargetKind::Window(ordinal) => format!("Tab {ordinal}"),
@@ -22,14 +105,13 @@ fn target_choice(target: &TargetCandidate) -> Choice {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    Choice {
+    TargetRow {
         title,
-        action: target.id.clone(),
-        args: Value::Null,
+        query: target.id.clone(),
     }
 }
 
-fn completions(response: &TargetCompletions, query: &str) -> Vec<Choice> {
+fn completions(response: &TargetCompletions, query: &str) -> Vec<TargetRow> {
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
     let mut exact = 0;
@@ -46,7 +128,7 @@ fn completions(response: &TargetCompletions, query: &str) -> Vec<Choice> {
             rows.push(row);
         }
     }
-    rows.retain(|row| seen.insert(row.action.clone()));
+    rows.retain(|row| seen.insert(row.query.clone()));
     // Only the server knows whether a label, position or ID suffix wins a collision.
     if !query.is_empty()
         && (exact > 1
@@ -55,10 +137,9 @@ fn completions(response: &TargetCompletions, query: &str) -> Vec<Choice> {
     {
         rows.insert(
             0,
-            Choice {
+            TargetRow {
                 title: format!("Look up “{query}”"),
-                action: query.into(),
-                args: Value::Null,
+                query: query.into(),
             },
         );
     }
@@ -66,7 +147,7 @@ fn completions(response: &TargetCompletions, query: &str) -> Vec<Choice> {
 }
 
 enum TargetUpdate {
-    Rows(Vec<Choice>, Option<String>),
+    Rows(Vec<TargetRow>, Option<String>),
     Navigate(LayoutAction),
 }
 
@@ -98,18 +179,25 @@ impl WorkspaceUi {
         let Some(picker) = &mut self.picker else {
             return;
         };
+        let Sheet::Targets(dialog) = &mut picker.kind else {
+            return;
+        };
+        if !dialog.active(&self.connection) {
+            self.close_sheet(window, cx);
+            return;
+        }
+        dialog.request = None;
+        dialog.rows.clear();
         let Some(commands) = self.connection.session.commands.clone() else {
             picker.key_error = Some("Reconnect to the host to search for targets.".into());
             return;
         };
-        let host = self.connection.identity.id;
         let id = picker.id;
         let query = picker.field.text().trim().to_owned();
         picker.chosen = 0;
         picker.scroll.scroll_to_item(0);
-        picker.target_rows.clear();
         picker.key_error = None;
-        picker.target_request = Some(cx.spawn_in(window, async move |view, cx| {
+        dialog.request = Some(cx.spawn_in(window, async move |view, cx| {
             let update = if let Some(selected) = selection {
                 commands.resolve_target(selected).await.map(resolution)
             } else {
@@ -128,14 +216,17 @@ impl WorkspaceUi {
                 let Some(picker) = ui.picker.as_mut().filter(|p| p.id == id) else {
                     return;
                 };
-                if ui.connection.identity.id != host {
+                let Sheet::Targets(dialog) = &mut picker.kind else {
+                    return;
+                };
+                if !dialog.active(&ui.connection) {
                     ui.close_sheet(window, cx);
                     return;
                 }
-                picker.target_request = None;
+                dialog.request = None;
                 match update {
                     TargetUpdate::Rows(rows, error) => {
-                        picker.target_rows = rows;
+                        dialog.rows = rows;
                         picker.key_error = error;
                         cx.notify();
                     }
@@ -152,7 +243,9 @@ impl WorkspaceUi {
 
 #[cfg(test)]
 mod tests {
-    use super::{TargetCandidate, TargetCompletions, TargetKind, completions};
+    use super::{
+        HostId, TargetCandidate, TargetCompletions, TargetDialog, TargetKind, completions,
+    };
     use rex_api::workspace::queries::TargetCompletion;
 
     #[test]
@@ -183,11 +276,20 @@ mod tests {
         };
         let rows = completions(&response, "2");
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].action, "2");
+        assert_eq!(rows[0].query, "2");
         assert_eq!(rows[1].title, "Session · 2 · abcdef");
         assert_eq!(rows[2].title, "Tab 2 · dev · local · abcdef");
-        assert_eq!(rows[2].action, "window:abcdef");
-        assert_eq!(completions(&response, "abcdef")[0].action, "abcdef");
+        assert_eq!(rows[2].query, "window:abcdef");
+        assert_eq!(completions(&response, "abcdef")[0].query, "abcdef");
+        let dialog = TargetDialog {
+            host: HostId(1),
+            session: None,
+            rows,
+            request: None,
+        };
+        assert_eq!(dialog.submission(2, "2").as_deref(), Some("window:abcdef"));
+        assert_eq!(dialog.submission(3, "  other  ").as_deref(), Some("other"));
+        assert_eq!(dialog.submission(3, "  "), None);
     }
 
     #[test]
@@ -197,7 +299,7 @@ mod tests {
         };
         assert!(completions(&empty, "").is_empty());
         assert_eq!(
-            completions(&empty, "window:abcdef")[0].action,
+            completions(&empty, "window:abcdef")[0].query,
             "window:abcdef"
         );
     }

@@ -2,6 +2,7 @@ use super::*;
 use crate::auxiliary;
 use gpui::{App, MouseDownEvent, MouseMoveEvent, WeakEntity, WindowBounds, WindowOptions, size};
 use rex_api::workspace::{ProgramStatus, WorkspaceBlock};
+use rex_config::theme::blend;
 
 #[derive(Clone)]
 struct Source {
@@ -282,7 +283,7 @@ impl Render for Preview {
         let c = Chrome::appearance(window, cx);
         let panes = self.panes(c, cx);
         let single = !self.detached && panes.len() == 1;
-        let hover = rgb(chrome::blend(c.panel, c.hover, 0.55));
+        let hover = rgb(blend(c.panel, c.hover, 0.55));
         let list = div()
             .id("preview-panes")
             .min_h_0()

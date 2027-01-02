@@ -1,6 +1,10 @@
-use super::*;
+use super::placement::Detached;
+use super::{Picker, Placement, Sheet, WorkspaceUi, label, run_file_task};
+use gpui::{AppContext, Context};
+use rex_api::workspace::WorkspaceBlock;
+use serde_json::{Value, json};
 
-fn detached_panes(reply: Value) -> serde_json::Result<Vec<Choice>> {
+fn detached_panes(reply: Value) -> serde_json::Result<Vec<Detached>> {
     #[derive(serde::Deserialize)]
     struct ListedBlock {
         placement: String,
@@ -26,10 +30,9 @@ fn detached_panes(reply: Value) -> serde_json::Result<Vec<Choice>> {
             let block = entry.block;
             let title = label(&block.label, &block.flavor);
             let suffix = block.block_id.rsplit('-').next().unwrap_or_default();
-            Choice {
+            Detached {
                 title: format!("{title} · {suffix}"),
-                action: String::new(),
-                args: json!({"block_id":block.block_id}),
+                id: block.block_id,
             }
         })
         .collect())
@@ -37,11 +40,16 @@ fn detached_panes(reply: Value) -> serde_json::Result<Vec<Choice>> {
 
 impl WorkspaceUi {
     pub(super) fn load_detached_panes(&self, cx: &mut Context<Self>) {
-        let Some(picker) = &self.picker else { return };
-        let Some(session) = picker.target_session.clone() else {
+        let Some(Picker {
+            id,
+            kind: Sheet::Placement(Placement::Reattach { session, .. }),
+            ..
+        }) = &self.picker
+        else {
             return;
         };
-        let request = picker.id;
+        let request = *id;
+        let session = session.clone();
         let socket = self.connection.identity.socket.clone();
         let load = cx.background_spawn(async move {
             run_file_task(async {
@@ -59,14 +67,14 @@ impl WorkspaceUi {
         cx.spawn(async move |view, cx| {
             let result = load.await;
             let _ = view.update(cx, |ui, cx| {
-                if let Some(picker) = ui.picker.as_mut().filter(|p| p.id == request) {
-                    picker.detached = Some(match result {
-                        Ok(rows) => rows,
-                        Err(error) => {
-                            picker.key_error = Some(error.to_string());
-                            Vec::new()
-                        }
-                    });
+                if let Some(Picker {
+                    id,
+                    kind: Sheet::Placement(Placement::Reattach { panes, .. }),
+                    ..
+                }) = &mut ui.picker
+                    && *id == request
+                {
+                    *panes = Some(result.map_err(|error| error.to_string()));
                     cx.notify();
                 }
             });
@@ -86,8 +94,8 @@ fn detached_panes_exclude_placed_blocks_and_devices() {
     ]})).unwrap();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].title, "logs · c");
-    assert_eq!(rows[0].args["block_id"], "c");
+    assert_eq!(rows[0].id, "c");
     assert_eq!(rows[1].title, "logs · d");
-    assert_eq!(rows[2].args["block_id"], "e");
+    assert_eq!(rows[2].id, "e");
     assert!(detached_panes(json!({"blocks":null})).unwrap().is_empty());
 }

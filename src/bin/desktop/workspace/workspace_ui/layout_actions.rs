@@ -1,9 +1,9 @@
+use super::picker::{Placement, pane_move_targets};
 use super::{Caller, HostId, PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi, cycle, label};
 use crate::config::preferences::{Change, Preferences};
 use gpui::{Context, IntoElement, ParentElement, Window, div};
 use rex_api::workspace::{
-    LayoutAction, SessionInfo, TabOperation, TabPosition, WorkspaceAction, WorkspaceBlock,
-    WorkspaceState, WorkspaceWindow,
+    LayoutAction, TabOperation, TabPosition, WorkspaceAction, WorkspaceBlock, WorkspaceState,
 };
 use rex_commands::layout::{LayoutCommand, MoveDirection, TabSource, TransferTarget};
 use rex_config::options::appearance::{CONFIRM_PANES, CONFIRM_SESSION};
@@ -85,33 +85,6 @@ impl WorkspaceUi {
 
     pub(super) fn can_transfer_tabs(&self, session: &str, tabs: &[String]) -> bool {
         !tabs.is_empty() && tabs.iter().all(|tab| self.can_transfer_tab(session, tab))
-    }
-
-    pub(super) fn pane_move_targets<'a>(
-        &'a self,
-        window: &'a str,
-    ) -> impl Iterator<Item = (&'a SessionInfo, &'a WorkspaceWindow)> + 'a {
-        self.connection.session.state.iter().flat_map(move |state| {
-            let active = state.view.as_ref().map(|view| view.session_id.as_str());
-            state
-                .sessions
-                .iter()
-                .filter(move |session| {
-                    Some(session.session_id.as_str()) == active
-                        || state.server.supports_window_transfer()
-                })
-                .flat_map(move |session| {
-                    state
-                        .session_view(&session.session_id)
-                        .into_iter()
-                        .flat_map(|view| &view.windows)
-                        .filter(move |tab| {
-                            tab.window_id != window
-                                && tab.layers.iter().any(|l| !l.blocks.is_empty())
-                        })
-                        .map(move |tab| (session, tab))
-                })
-        })
     }
 
     pub(super) fn close_session(
@@ -238,7 +211,6 @@ impl WorkspaceUi {
             .then(|| self.tab())
             .flatten()
             .map(|tab| tab.window_id.as_str());
-        let output = host.pane_registry.output_watches.get(&view.session_id);
         let activity = targets.iter().find_map(|(tab, block)| {
             let background = active != Some(*tab);
             if let Some(detail) = busy_detail(state, block) {
@@ -258,9 +230,10 @@ impl WorkspaceUi {
             let message = if host.activity.tab_has_unseen_activity(tab) {
                 "has unread activity in this tab"
             } else if background
-                && output
-                    .and_then(|watches| watches.get(&block.block_id))
-                    .is_some_and(|watch| watch.is_unseen())
+                && host
+                    .pane_registry
+                    .terminals
+                    .has_unseen_output(&view.session_id, &block.block_id)
             {
                 "has unseen terminal output"
             } else {
@@ -533,9 +506,9 @@ impl WorkspaceUi {
             }
             LayoutCommand::PaneMoveToTab => {
                 self.active_id().is_some()
-                    && self
-                        .tab()
-                        .is_some_and(|tab| self.pane_move_targets(&tab.window_id).next().is_some())
+                    && state.zip(self.tab()).is_some_and(|(state, tab)| {
+                        pane_move_targets(state, &tab.window_id).next().is_some()
+                    })
             }
             LayoutCommand::PaneMoveToNewTab => self.active_id().is_some(),
             LayoutCommand::PaneCloseOthers => {
@@ -593,9 +566,12 @@ impl WorkspaceUi {
                         if !self.can_open_action_sheet(caller) {
                             return;
                         }
-                        return self.open_tab_transfer(
-                            session.to_owned(),
-                            tab.to_owned(),
+                        return self.open_sheet(
+                            Sheet::Placement(Placement::Transfer {
+                                session: session.to_owned(),
+                                window: tab.to_owned(),
+                            }),
+                            String::new(),
                             window,
                             cx,
                         );
@@ -709,8 +685,22 @@ impl WorkspaceUi {
             LayoutCommand::PaneMoveToTab => {
                 if let Some(id) = self.active_id()
                     && self.can_open_action_sheet(caller)
+                    && let Some(view) = self
+                        .connection
+                        .session
+                        .state
+                        .as_ref()
+                        .and_then(|s| s.view.as_ref())
                 {
-                    self.open_pane_transfer(id.to_owned(), window, cx);
+                    self.open_sheet(
+                        Sheet::Placement(Placement::Move {
+                            session: view.session_id.clone(),
+                            block: id.to_owned(),
+                        }),
+                        String::new(),
+                        window,
+                        cx,
+                    );
                 }
                 return;
             }

@@ -1,4 +1,5 @@
 //! Local workspace chrome, session navigation and pane placement.
+use super::selection;
 use super::workspace_keys::{Shortcut, ShortcutCandidate};
 use super::workspace_worker::{PerformReceipt, WorkspaceCommands, WorkspaceUpdate};
 use crate::config::preferences::{Change, Preferences};
@@ -43,7 +44,7 @@ mod appearance;
 mod appearance_motion;
 mod browser;
 mod chrome;
-pub(crate) use chrome::{blend as blend_surface, hint};
+pub(crate) use chrome::hint;
 pub(crate) mod connection_notice;
 mod connection_session;
 mod context_menu;
@@ -78,13 +79,14 @@ mod setup;
 mod tab_groups;
 mod tab_order;
 mod tabs;
+mod terminal_registry;
 mod tunnel;
 #[cfg_attr(not(target_os = "linux"), path = "workspace_ui/updates_portable.rs")]
 pub(crate) mod updates;
 mod window_role;
 pub(crate) use chrome::Chrome;
 pub(crate) use chrome::{
-    SEARCH, blend, line_icon, menu_icon, paint_window_surface, sidebar_icon, window_controls,
+    SEARCH, line_icon, menu_icon, paint_window_surface, sidebar_icon, window_controls,
     window_corner_radius, window_resize_handles,
 };
 use picker::{Picker, Sheet};
@@ -100,8 +102,6 @@ pub(crate) struct WorkspaceUi {
     developer_mode: bool,
     keybind_preset: KeybindPreset,
     focus: FocusHandle,
-    tab_hint_timer: Option<gpui::Task<()>>,
-    tab_hints: std::collections::HashMap<i64, String>,
     last_tab_present: Option<Instant>,
     tab_presentation: presentation::TabPresentation,
     last_drag_present: Option<Instant>,
@@ -115,10 +115,8 @@ pub(crate) struct WorkspaceUi {
     sidebar: bool,
     sidebar_visible: bool,
     appearance: appearance::AppearanceState,
-    divider_drag: Option<divider::Drag>,
-    pending_dividers: Vec<(u64, divider::Drag)>,
-    floating_drag: Option<floating::Drag>,
-    floating_pending: Vec<floating::Pending>,
+    divider: divider::State,
+    floating: floating::State,
     plugins: plugin_slots::PluginUiState,
 }
 
@@ -232,8 +230,7 @@ impl WorkspaceUi {
             cx.notify();
             if !window.is_window_active() {
                 ui.context_menu = None;
-                ui.tab_hint_timer = None;
-                ui.tab_hints.clear();
+                ui.appearance.tab_strip.dismiss_hints();
                 ui.connection.session.keys.reset();
                 ui.finish_divider(cx);
                 ui.finish_floating(cx);
@@ -258,8 +255,6 @@ impl WorkspaceUi {
             keybind_preset: cx.global::<Preferences>().client.keybind_preset,
             role,
             focus,
-            tab_hint_timer: None,
-            tab_hints: Default::default(),
             last_tab_present: None,
             tab_presentation: Default::default(),
             last_drag_present: None,
@@ -273,10 +268,8 @@ impl WorkspaceUi {
             sidebar: false,
             sidebar_visible: true,
             appearance: Default::default(),
-            divider_drag: None,
-            pending_dividers: Vec::new(),
-            floating_drag: None,
-            floating_pending: Vec::new(),
+            divider: divider::State::default(),
+            floating: floating::State::default(),
             plugins: plugin_slots::PluginUiState::new(cx),
         };
         cx.observe_in(&cx.entity(), window, |ui, _, window, cx| {
@@ -294,18 +287,10 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         let can_configure_server = self.can_configure_server();
-        let connection_changed = matches!(
+        let mut notify_resume = matches!(
             update,
             WorkspaceUpdate::Connected { .. } | WorkspaceUpdate::Disconnected(_)
         );
-        let resume_snapshot = matches!(update, WorkspaceUpdate::Snapshot(_));
-        let had_records = resume_snapshot
-            && self
-                .connection
-                .session
-                .state
-                .as_ref()
-                .is_some_and(|state| state.resume_counts() != (0, 0));
         match update {
             WorkspaceUpdate::Connected { state, commands } => {
                 let keymap_changed = self.connection.session.complete_connection(
@@ -327,21 +312,15 @@ impl WorkspaceUi {
                 }
             }
             WorkspaceUpdate::Snapshot(state) => {
-                self.prune_manual_splits(&state);
-                self.autobalance_changed_layout(&state, cx);
-                if !self.connection.identity.read_only {
-                    // Preserve the previous tab when another window takes shared focus.
-                    // A session switch clears this override in apply_snapshot.
-                    self.connection.session.observer_tab = state.view.as_ref()
-                        .and_then(|v| v.active_window_id.as_ref())
-                        .filter(|id| self.connection.pane_registry.detached.contains_key(*id))
-                        .and_then(|_| self.tab().map(|t| t.window_id.clone()));
-                }
-                let change = self.connection.apply_snapshot(state);
+                notify_resume = self.connection.session.state.as_ref()
+                    .is_some_and(|previous| previous.resume_counts() != (0, 0))
+                    || state.resume_counts() != (0, 0);
+                let change = self.connection.apply_snapshot(
+                    state, host_connection::SnapshotTarget::Foreground, &self.role, cx,
+                );
                 self.update_keymap(change.keymap_changed, cx);
                 if change.session_changed {
                     self.clear_drag_geometry();
-                    self.connection.pane_registry.terminals.clear();
                     self.clear_browsers(window, cx);
                 }
                 self.update_activity(window, cx);
@@ -371,7 +350,7 @@ impl WorkspaceUi {
                 }
             }
             WorkspaceUpdate::FocusSettled { request } => {
-                if self.connection.session.pending_focus.settle(request) {
+                if self.connection.session.focus.settle(request) {
                     self.reconcile(window, cx);
                 }
             }
@@ -379,8 +358,8 @@ impl WorkspaceUi {
                 self.settle_navigation(token, restored);
             }
             WorkspaceUpdate::GeometrySettled { request } => {
-                self.settle_floating(request);
-                self.settle_divider(request);
+                self.floating.settle(request);
+                self.divider.settle(request);
             }
             WorkspaceUpdate::ConfigReloadFinished { call_id, outcome } => {
                 self.connection.session.config_reload_finished(call_id, outcome);
@@ -418,26 +397,15 @@ impl WorkspaceUi {
         if can_configure_server != writable {
             crate::settings::refresh_server_access(cx.entity_id(), writable, cx);
         }
-        if connection_changed
-            || resume_snapshot
-                && (had_records
-                    || self
-                        .connection
-                        .session
-                        .state
-                        .as_ref()
-                        .is_some_and(|state| state.resume_counts() != (0, 0)))
-        {
+        if notify_resume {
             cx.emit(ProgramResumeUpdated);
         }
         cx.notify();
     }
 
     fn clear_drag_geometry(&mut self) {
-        self.divider_drag = None;
-        self.pending_dividers.clear();
-        self.floating_drag = None;
-        self.floating_pending.clear();
+        self.divider = Default::default();
+        self.floating = Default::default();
     }
 
     fn present_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -483,7 +451,9 @@ impl WorkspaceUi {
     }
 
     fn tab(&self) -> Option<&WorkspaceWindow> {
-        Self::tab_in(&self.connection, &self.role)
+        self.connection
+            .session
+            .selected_tab(&self.role, &self.connection.pane_registry.detached)
     }
 
     fn local_tabs<'a>(&self, view: &'a SessionView) -> impl Iterator<Item = &'a WorkspaceWindow> {
@@ -499,131 +469,8 @@ impl WorkspaceUi {
             })
     }
 
-    fn tab_in<'a>(
-        connection: &'a HostConnection,
-        role: &WindowRole,
-    ) -> Option<&'a WorkspaceWindow> {
-        let view = connection.session.state.as_ref()?.view.as_ref()?;
-        if !role.is_workspace() {
-            let id = role.selected_tab()?;
-            return view.windows.iter().find(|w| w.window_id == id);
-        }
-        connection
-            .session
-            .pending_focus
-            .tab
-            .as_ref()
-            .or(connection.session.observer_tab.as_ref())
-            .and_then(|id| {
-                view.windows.iter().find(|w| {
-                    &w.window_id == id && !connection.pane_registry.detached.contains_key(id)
-                })
-            })
-            .or_else(|| {
-                view.windows.iter().find(|w| {
-                    Some(&w.window_id) == view.active_window_id.as_ref()
-                        && !connection.pane_registry.detached.contains_key(&w.window_id)
-                })
-            })
-            .or_else(|| {
-                view.windows
-                    .iter()
-                    .find(|w| !connection.pane_registry.detached.contains_key(&w.window_id))
-            })
-    }
-
-    fn blocks(tab: &WorkspaceWindow) -> Vec<(&WorkspaceBlock, [f32; 4])> {
-        let mut ordered = Self::unzoomed_blocks(tab);
-        if let Some(id) = &tab.zoomed_block_id
-            && ordered.iter().any(|(block, _)| block.block_id == *id)
-        {
-            let overlay = tab.layers.iter().find(|layer| {
-                layer.is_quick_terminal() && !layer.blocks.iter().any(|block| block.block_id == *id)
-            });
-            ordered.retain_mut(|(block, rect)| {
-                if block.block_id == *id {
-                    *rect = [0., 0., 1., 1.];
-                    true
-                } else {
-                    overlay.is_some_and(|layer| {
-                        layer
-                            .blocks
-                            .iter()
-                            .any(|item| item.block_id == block.block_id)
-                    })
-                }
-            });
-            return ordered;
-        }
-        if let Some(zoomed) = &tab.tiled_zoomed_block_id
-            && let Some(tiled) = tab.layers.iter().find(|layer| layer.kind == "tiled")
-            && tiled.blocks.iter().any(|block| block.block_id == *zoomed)
-        {
-            ordered.retain_mut(|(block, rect)| {
-                if block.block_id == *zoomed {
-                    *rect = [0., 0., 1., 1.];
-                    true
-                } else {
-                    !tiled
-                        .blocks
-                        .iter()
-                        .any(|other| other.block_id == block.block_id)
-                }
-            });
-        }
-        ordered
-    }
-
-    fn unzoomed_blocks(tab: &WorkspaceWindow) -> Vec<(&WorkspaceBlock, [f32; 4])> {
-        fn leaves<'a>(
-            node: &'a LayoutNode,
-            blocks: &'a [WorkspaceBlock],
-            out: &mut Vec<(&'a WorkspaceBlock, [f32; 4])>,
-        ) {
-            if let Some(id) = &node.block_id {
-                if let Some(block) = blocks.iter().find(|b| b.block_id == *id) {
-                    out.push((block, node.rect));
-                }
-            } else if let Some(split) = &node.split {
-                leaves(&split.before, blocks, out);
-                leaves(&split.after, blocks, out);
-            }
-        }
-        let mut ordered = Vec::new();
-        for layer in &tab.layers {
-            if layer.state.as_deref() != Some("minimized")
-                && let Some(root) = &layer.layout
-            {
-                leaves(root, &layer.blocks, &mut ordered);
-            }
-        }
-        ordered
-    }
-
     fn active_id(&self) -> Option<&str> {
-        let tab = self.tab()?;
-        let blocks = Self::blocks(tab);
-        Self::active_id_in(&self.connection, tab, &blocks)
-    }
-
-    fn active_id_in<'a>(
-        connection: &'a HostConnection,
-        tab: &'a WorkspaceWindow,
-        blocks: &[(&'a WorkspaceBlock, [f32; 4])],
-    ) -> Option<&'a str> {
-        connection
-            .session
-            .pending_focus
-            .pane
-            .as_deref()
-            .or(connection.session.observer_pane.as_deref())
-            .filter(|id| blocks.iter().any(|(b, _)| b.block_id == *id))
-            .or_else(|| {
-                tab.focused_block_id
-                    .as_deref()
-                    .filter(|id| blocks.iter().any(|(b, _)| b.block_id == *id))
-            })
-            .or_else(|| blocks.first().map(|(b, _)| b.block_id.as_str()))
+        self.connection.session.focus.panes(self.tab()).active
     }
 
     fn update_keymap(&self, changed: bool, cx: &mut Context<Self>) {
@@ -655,7 +502,11 @@ impl WorkspaceUi {
             .as_ref()
             .and_then(|s| s.view.as_ref())
             .map(|v| v.session_id.clone());
-        let visible_blocks = self.tab().map(Self::blocks).unwrap_or_default();
+        let selection::Panes {
+            visible: visible_blocks,
+            active,
+        } = self.connection.session.focus.panes(self.tab());
+        let focused = active.map(str::to_owned);
         let browsers = visible_blocks
             .iter()
             .filter(|(block, _)| block.creator_name == browser::CREATOR)
@@ -684,74 +535,16 @@ impl WorkspaceUi {
             .filter(|b| b.is_terminal())
             .map(|b| b.block_id.as_str())
             .collect();
-        if let Some(state) = &self.connection.session.state {
-            self.connection
-                .pane_registry
-                .prune_output_watches(state, |block| live.contains(block));
-        }
-        use reconciliation::PaneAction;
-        let plan = reconciliation::plan_panes(
+        let terminals = &mut self.connection.pane_registry.terminals;
+        let mounts = terminals.reconcile(
+            self.connection.session.state.as_deref(),
             &visible,
             &live,
-            self.connection
-                .pane_registry
-                .terminals
-                .iter()
-                .map(|(id, pane)| (id.as_str(), pane.read(cx).visible)),
-            &self.connection.pane_registry.recent_panes,
+            self.connection.session.focused.as_deref(),
+            cx,
         );
-        self.connection
-            .pane_registry
-            .saved_screens
-            .retain(|(id, _)| live.contains(id.as_str()));
-        self.connection
-            .pane_registry
-            .terminals
-            .retain(|id, pane| match plan.action(id) {
-                action @ (PaneAction::KeepVisible | PaneAction::KeepWarm) => {
-                    let visible = action == PaneAction::KeepVisible;
-                    if pane.read(cx).visible != visible {
-                        pane.update(cx, |pane, cx| pane.set_tab_visible(visible, cx));
-                    }
-                    true
-                }
-                PaneAction::Retire => {
-                    if let Some(frame) = pane.read(cx).displayed_frame() {
-                        self.connection
-                            .pane_registry
-                            .saved_screens
-                            .push_front((id.clone(), frame.for_saved_screen()));
-                    }
-                    false
-                }
-                PaneAction::RemoveClosed => false,
-            });
-        let remount_focused = plan.remounts_focus(self.connection.session.focused.as_deref());
-        self.connection.pane_registry.recent_panes = plan.recent;
-        // Keep only a screenful per evicted terminal, without retaining its VT history or socket.
-        // The cell budget also bounds the cost of unusually large desktop windows.
-        self.connection.pane_registry.saved_screens.truncate(32);
-        let mut cells = 0_u64;
-        self.connection
-            .pane_registry
-            .saved_screens
-            .retain(|(_, frame)| {
-                let count = u64::from(frame.rows) * u64::from(frame.cols);
-                if cells + count > 262_144 {
-                    return false;
-                }
-                cells += count;
-                true
-            });
-        self.connection
-            .pane_registry
-            .pane_errors
-            .retain(|id, _| visible.contains(id));
         if let (Some(session), Some(commands)) = (session, &self.connection.session.commands) {
-            for id in plan.mount {
-                if self.connection.pane_registry.pane_errors.contains_key(&id) {
-                    continue;
-                }
+            for id in mounts.ids {
                 let endpoint = PaneEndpoint {
                     socket: self.connection.identity.socket.clone(),
                     block: id.clone(),
@@ -759,134 +552,96 @@ impl WorkspaceUi {
                         || remote_blocks.contains(&id))
                     .then(|| self.connection.port_forwards.clone()),
                 };
-                match TerminalPane::attach(
+                let result = TerminalPane::attach(
                     commands,
                     &session,
                     endpoint,
                     self.connection.identity.read_only,
                     window,
                     cx,
-                ) {
-                    Ok(pane) => {
-                        if let Some(index) = self
-                            .connection
-                            .pane_registry
-                            .saved_screens
-                            .iter()
-                            .position(|(block, _)| block == &id)
-                            && let Some((_, frame)) =
-                                self.connection.pane_registry.saved_screens.remove(index)
+                );
+                let Some(pane) = terminals.record_mount(&session, &id, result, cx) else {
+                    continue;
+                };
+                let drop_target = id.clone();
+                let origin = self.connection.identity.id;
+                cx.subscribe_in(pane, window, move |ui, _, _: &FilesDropped, window, cx| {
+                    if ui.connection.identity.id == origin {
+                        ui.choose_pane(drop_target.clone(), &mut Caller::Local, window, cx);
+                    }
+                })
+                .detach();
+                let upload_target = id.clone();
+                cx.subscribe_in(
+                    pane,
+                    window,
+                    move |ui,
+                          _,
+                          _: &crate::terminal::terminal_pane::ChooseUploadedPath,
+                          window,
+                          cx| {
+                        if ui.connection.identity.id == origin && !ui.connection.identity.read_only
                         {
-                            pane.update(cx, |pane, _| pane.restore_screen(frame));
+                            ui.choose_pane(upload_target.clone(), &mut Caller::Local, window, cx);
+                            if ui.active_id() == Some(&upload_target) {
+                                ui.act("pane.insert_path", &Value::Null, window, cx);
+                            }
                         }
-                        let drop_target = id.clone();
-                        let origin = self.connection.identity.id;
-                        cx.subscribe_in(
-                            &pane,
-                            window,
-                            move |ui, _, _: &FilesDropped, window, cx| {
-                                if ui.connection.identity.id == origin {
-                                    ui.choose_pane(
-                                        drop_target.clone(),
-                                        &mut Caller::Local,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            },
-                        )
-                        .detach();
-                        let upload_target = id.clone();
-                        cx.subscribe_in(
-                            &pane,
-                            window,
-                            move |ui,
-                                  _,
-                                  _: &crate::terminal::terminal_pane::ChooseUploadedPath,
-                                  window,
-                                  cx| {
-                                if ui.connection.identity.id == origin
-                                    && !ui.connection.identity.read_only
-                                {
-                                    ui.choose_pane(
-                                        upload_target.clone(),
-                                        &mut Caller::Local,
-                                        window,
-                                        cx,
-                                    );
-                                    if ui.active_id() == Some(&upload_target) {
-                                        ui.act("pane.insert_path", &Value::Null, window, cx);
-                                    }
-                                }
-                            },
-                        )
-                        .detach();
-                        let observed_id = id.clone();
-                        let mut progress = pane.read(cx).progress();
-                        let mut presentable = pane.read(cx).displayed_frame().is_some();
-                        // The cached terminal view owns row backgrounds, including the padding.
-                        let mut header_color = pane.read(cx).displayed_frame().and_then(|frame| {
-                            frame.program_header_color(cx.global::<Preferences>())
-                        });
-                        cx.observe_in(&pane, window, move |ui, pane, window, cx| {
-                            if ui.connection.identity.id != origin {
-                                return;
-                            }
-                            if ui
-                                .copy_input
-                                .as_ref()
-                                .is_some_and(|m| m.pane_id == observed_id)
-                                && !pane.read(cx).copy_input
-                            {
-                                ui.leave_previous_copy(None, cx);
-                                ui.focus_terminal(window, cx);
-                                cx.notify();
-                            }
-                            let next = pane.read(cx).displayed_frame().and_then(|frame| {
-                                frame.program_header_color(cx.global::<Preferences>())
-                            });
-                            let next_progress = pane.read(cx).progress();
-                            let next_presentable = pane.read(cx).displayed_frame().is_some();
-                            let cold_tab_ready = ui.tab_presentation.holding()
-                                && next_presentable
-                                && !presentable
-                                && pane.read(cx).visible;
-                            presentable = next_presentable;
-                            if ui.accessibility.active()
-                                || cold_tab_ready
-                                || next != header_color
-                                || next_progress != progress
-                                || (ui.connection.session.focused.as_ref() == Some(&observed_id)
-                                    && ui.picker.as_ref().is_some_and(|p| p.kind == Sheet::Find))
-                            {
-                                header_color = next;
-                                progress = next_progress;
-                                cx.notify();
-                            }
-                        })
-                        .detach();
-                        self.connection
-                            .pane_registry
-                            .output_watches
-                            .entry(session.clone())
-                            .or_default()
-                            .insert(id.clone(), pane.read(cx).output_watch.clone());
-                        self.connection.pane_registry.terminals.insert(id, pane);
+                    },
+                )
+                .detach();
+                let observed_id = id;
+                let mut progress = pane.read(cx).progress();
+                let mut presentable = pane.read(cx).displayed_frame().is_some();
+                // The cached terminal view owns row backgrounds, including the padding.
+                let mut header_color = pane
+                    .read(cx)
+                    .displayed_frame()
+                    .and_then(|frame| frame.program_header_color(cx.global::<Preferences>()));
+                cx.observe_in(pane, window, move |ui, pane, window, cx| {
+                    if ui.connection.identity.id != origin {
+                        return;
                     }
-                    Err(error) => {
-                        self.connection
-                            .pane_registry
-                            .pane_errors
-                            .insert(id, format!("{error:#}"));
+                    if ui
+                        .copy_input
+                        .as_ref()
+                        .is_some_and(|m| m.pane_id == observed_id)
+                        && !pane.read(cx).copy_input
+                    {
+                        ui.leave_previous_copy(None, cx);
+                        ui.focus_terminal(window, cx);
+                        cx.notify();
                     }
-                }
+                    let next = pane
+                        .read(cx)
+                        .displayed_frame()
+                        .and_then(|frame| frame.program_header_color(cx.global::<Preferences>()));
+                    let next_progress = pane.read(cx).progress();
+                    let next_presentable = pane.read(cx).displayed_frame().is_some();
+                    let cold_tab_ready = ui.tab_presentation.holding()
+                        && next_presentable
+                        && !presentable
+                        && pane.read(cx).visible;
+                    presentable = next_presentable;
+                    if ui.accessibility.active()
+                        || cold_tab_ready
+                        || next != header_color
+                        || next_progress != progress
+                        || (ui.connection.session.focused.as_ref() == Some(&observed_id)
+                            && ui.picker.as_ref().is_some_and(|p| p.kind == Sheet::Find))
+                    {
+                        header_color = next;
+                        progress = next_progress;
+                        cx.notify();
+                    }
+                })
+                .detach();
             }
         }
-        let id = self.active_id().map(str::to_owned);
-        self.leave_previous_copy(id.as_deref(), cx);
-        if self.connection.session.focused != id || remount_focused {
+        self.leave_previous_copy(focused.as_deref(), cx);
+        if self.connection.session.focused != focused || mounts.remount_focused {
             self.connection.session.keys.reset();
-            self.connection.session.focused = id;
+            self.connection.session.focused = focused;
             self.focus_terminal(window, cx);
         }
         self.sync_sheet_target(window, cx);
@@ -894,7 +649,7 @@ impl WorkspaceUi {
 
     fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
         let mut has_focus = false;
-        for (id, pane) in &self.connection.pane_registry.terminals {
+        for (id, pane) in self.connection.pane_registry.terminals.iter() {
             let active = self.copy_input.is_none()
                 && self.picker.is_none()
                 && self.connection.session.focused.as_deref() == Some(id);
@@ -1036,30 +791,11 @@ impl WorkspaceUi {
                     || ui.tab().is_none_or(|tab| tab.window_id != id)
                     || ui.picker.is_some()
                     || ui.prompt.is_some()
-                    || !ui.connection.pane_registry.pane_errors.is_empty()
-                {
-                    return false;
-                }
-                let Some(focused) = ui
-                    .connection
-                    .session
-                    .focused
-                    .as_ref()
-                    .and_then(|id| ui.connection.pane_registry.terminals.get(id))
-                else {
-                    return false;
-                };
-                let pane = focused.read(cx);
-                if !pane.can_present_focused_input(window)
-                    || ui
-                        .connection
-                        .pane_registry
-                        .terminals
-                        .values()
-                        .any(|entity| {
-                            let pane = entity.read(cx);
-                            pane.visible && pane.frame.is_none()
-                        })
+                    || !ui.connection.pane_registry.terminals.can_present_input(
+                        ui.connection.session.focused.as_deref(),
+                        window,
+                        cx,
+                    )
                 {
                     return false;
                 }
@@ -1109,8 +845,7 @@ impl WorkspaceUi {
             return;
         }
         if self.connection.identity.read_only {
-            self.connection.session.observer_tab = Some(id);
-            self.connection.session.observer_pane = None;
+            self.connection.session.focus.observe(FocusTarget::Tab(id));
             self.reconcile(window, cx);
             cx.notify();
         } else if caller.is_external() {
@@ -1149,7 +884,7 @@ impl WorkspaceUi {
             return;
         }
         if self.connection.identity.read_only {
-            self.connection.session.observer_pane = Some(id);
+            self.connection.session.focus.observe(FocusTarget::Pane(id));
             self.reconcile(window, cx);
             cx.notify();
         } else if caller.is_external() {
@@ -1167,7 +902,7 @@ impl WorkspaceUi {
         let Some(commands) = &session.commands else {
             return;
         };
-        match session.pending_focus.enqueue(target, |target, request| {
+        match session.focus.enqueue(target, |target, request| {
             commands.select_focus(view.session_id.clone(), target, request)
         }) {
             Ok(()) => {
@@ -1180,9 +915,7 @@ impl WorkspaceUi {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab_hint_timer = None;
-        if !self.tab_hints.is_empty() {
-            self.tab_hints.clear();
+        if self.appearance.tab_strip.dismiss_hints() {
             cx.notify();
         }
         if event.keystroke.key == "escape" && cx.has_active_drag() {
@@ -1270,6 +1003,7 @@ impl WorkspaceUi {
             forward_copy,
             |candidate| match candidate {
                 ShortcutCandidate::Command(command) => self.can_command(command, false),
+                ShortcutCandidate::SelectSession(_) => self.can_session_navigation(),
                 ShortcutCandidate::Binding(binding) => {
                     matches!(
                         binding.action.as_str(),
@@ -1379,24 +1113,33 @@ impl Render for WorkspaceUi {
         }
         self.apply_window_appearance(window, cx);
         self.publish_accessibility(window, cx);
-        self.retain_floating();
-        self.retain_divider();
-        let preview = self.tab().and_then(|tab| {
-            (self.floating_preview_active(tab) || self.divider_preview_active(tab)).then(|| {
-                let mut tab = tab.clone();
-                self.preview_floating(&mut tab);
-                self.preview_divider(&mut tab);
-                tab
-            })
-        });
-        let now = std::time::Instant::now();
-        let tab = preview
+        let view = self
+            .connection
+            .session
+            .state
             .as_ref()
-            .or_else(|| Self::tab_in(&self.connection, &self.role));
-        let visible_blocks = tab.map(Self::blocks).unwrap_or_default();
+            .and_then(|state| state.view.as_ref());
+        if let Some(view) = view {
+            floating::retain_restores(&mut self.connection.pane_registry.floating_restore, view);
+        }
+        let windows = view.map_or(&[][..], |view| view.windows.as_slice());
+        let selected = self
+            .connection
+            .session
+            .selected_tab(&self.role, &self.connection.pane_registry.detached);
+        // A floating layer establishes the bounds for any split previews inside it.
+        let mut preview = None;
+        self.floating.project(windows, selected, &mut preview);
+        self.divider.project(windows, selected, &mut preview);
+        let now = std::time::Instant::now();
+        let tab = preview.as_ref().or(selected);
+        let selection::Panes {
+            visible: visible_blocks,
+            active,
+        } = self.connection.session.focus.panes(tab);
         let dragging = preview.is_some()
-            || self.divider_drag.is_some()
-            || self.floating_drag.is_some()
+            || self.divider.dragging()
+            || self.floating.dragging()
             || self.appearance.sidebar_drag_active()
             || pane_drag::PaneDrag::active(cx).is_some();
         let prefs = cx.global::<Preferences>();
@@ -1409,7 +1152,6 @@ impl Render for WorkspaceUi {
             window,
             prefs,
         );
-        let active = tab.and_then(|tab| Self::active_id_in(&self.connection, tab, &visible_blocks));
         self.appearance
             .track_rects(tab, &visible_blocks, preview.is_some(), active, prefs);
         let c = Chrome::appearance(window, cx);
@@ -1435,7 +1177,7 @@ impl Render for WorkspaceUi {
             .and_then(|tab| tab.zoomed_block_id.as_deref())
             .filter(|id| self.appearance.panes.moving(id));
         let blocks = if zooming.is_some() {
-            tab.map(Self::unzoomed_blocks).unwrap_or_default()
+            tab.map(selection::unzoomed_blocks).unwrap_or_default()
         } else {
             visible_blocks
         };
@@ -1676,31 +1418,11 @@ impl Render for WorkspaceUi {
             .on_drag_move::<pane_drag::PaneDrag>(pane_drag::PaneDrag::track_window)
             .on_modifiers_changed(
                 cx.listener(|ui, event: &gpui::ModifiersChangedEvent, _, cx| {
-                    ui.tab_hint_timer = None;
-                    if !ui.tab_hints.is_empty() {
-                        ui.tab_hints.clear();
-                        cx.notify();
-                    }
-                    let prefs = cx.global::<Preferences>();
-                    let held = event.modifiers;
-                    if held == gpui::Modifiers::default()
-                        || !prefs.flag(rex_config::options::appearance::TAB_HINTS)
-                    {
-                        return;
-                    }
-                    let labels = ui.connection.session.keys.tab_shortcuts(held);
-                    if !labels.is_empty() {
-                        let delay = Duration::from_millis(
-                            prefs.integer(rex_config::options::appearance::TAB_HINT_DELAY) as u64,
-                        );
-                        ui.tab_hint_timer = Some(cx.spawn(async move |view, cx| {
-                            cx.background_executor().timer(delay).await;
-                            let _ = view.update(cx, |ui, cx| {
-                                ui.tab_hints = labels;
-                                cx.notify();
-                            });
-                        }));
-                    }
+                    ui.appearance.tab_strip.modifiers_changed(
+                        event.modifiers,
+                        &ui.connection.session.keys,
+                        cx,
+                    );
                 }),
             )
             .capture_key_down(cx.listener(Self::key_down))

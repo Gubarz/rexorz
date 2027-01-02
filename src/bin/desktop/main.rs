@@ -459,7 +459,7 @@ fn main() -> Result<()> {
             Err(error) => eprintln!("rexorz: {error:#}"),
         })
         .detach();
-        plugins::Plugins::start(cx);
+        plugins::Plugins::start(cx, workspace::apply_plugin_effect);
         let mut hosts = RemoteHosts::default();
         let remote = args
             .endpoint

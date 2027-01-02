@@ -1,32 +1,33 @@
 use super::{
     ActivityChanged, Picker, Sheet, WorkspaceUi, activity, browser,
-    connection_session::{ConnectionSession, SnapshotChange},
+    connection_session::ConnectionSession,
     floating, script_prompt,
+    terminal_registry::{TerminalRegistry, WarmBudget},
 };
 use crate::{
     config::preferences::Preferences,
-    terminal::terminal_pane::TerminalPane,
     workspace::hosts::{RemoteHost, RemoteHosts},
     workspace::workspace_worker::{
         WorkspaceCommands, WorkspaceStartup, WorkspaceUpdate, WorkspaceWorker,
     },
 };
-use gpui::{App, AppContext, BorrowAppContext, Context, Entity, Window};
+use gpui::{AppContext, BorrowAppContext, Context, Entity, Window};
 use rex_api::{
     prompt::{PromptAnswer, PromptEvent},
-    workspace::{WorkspaceAction, WorkspaceState},
+    workspace::WorkspaceAction,
 };
 use rex_client::remote::hosts::desktop_address;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
 };
 
 mod attached;
+mod snapshot;
 pub(super) use attached::AttachedHosts;
 use attached::{Disconnect, Selection};
+pub(super) use snapshot::SnapshotTarget;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct HostId(pub u64);
@@ -60,12 +61,7 @@ impl HostIdentity {
 #[derive(Default)]
 pub(super) struct PaneRegistry {
     pub(super) detached: HashMap<String, gpui::WindowHandle<WorkspaceUi>>,
-    pub(super) terminals: HashMap<String, Entity<TerminalPane>>,
-    pub(super) output_watches:
-        HashMap<String, HashMap<String, Arc<crate::terminal::worker::OutputWatch>>>,
-    pub(super) recent_panes: VecDeque<String>,
-    pub(super) saved_screens: VecDeque<(String, crate::terminal::grid::GridFrame)>,
-    pub(super) pane_errors: HashMap<String, String>,
+    pub(super) terminals: TerminalRegistry,
     pub(super) floating_restore: HashMap<String, floating::SnapRestore>,
     pub(super) manual_splits: HashSet<String>,
     pub(super) browsers: HashMap<String, Entity<browser::BrowserPane>>,
@@ -129,19 +125,9 @@ impl HostConnection {
         }
     }
 
-    pub(super) fn apply_snapshot(&mut self, state: Arc<WorkspaceState>) -> SnapshotChange {
-        let change = self.session.apply_snapshot(state);
-        if change.session_changed {
-            self.pane_registry.clear_history();
-        }
-        change
-    }
-
     pub(super) fn disconnected(&mut self, message: String) {
         self.session.disconnected(message);
-        self.pane_registry.clear_history();
-        self.pane_registry.terminals.clear();
-        self.pane_registry.output_watches.clear();
+        self.pane_registry.terminals.disconnected();
         self.pane_registry.browser_titles.clear();
     }
 
@@ -172,77 +158,6 @@ impl HostConnection {
                 }
             }
         }));
-    }
-}
-
-impl PaneRegistry {
-    fn clear_history(&mut self) {
-        self.recent_panes.clear();
-        self.saved_screens.clear();
-        self.pane_errors.clear();
-    }
-
-    pub(super) fn prune_output_watches(
-        &mut self,
-        state: &WorkspaceState,
-        live: impl Fn(&str) -> bool,
-    ) {
-        // Only the selected session has a complete live pane set.
-        self.output_watches.retain(|session, watches| {
-            if state
-                .view
-                .as_ref()
-                .is_some_and(|v| &v.session_id == session)
-            {
-                watches.retain(|block, _| live(block));
-            }
-            !watches.is_empty() && state.sessions.iter().any(|s| &s.session_id == session)
-        });
-    }
-
-    fn keep_panes(&mut self, session: &ConnectionSession, remaining: &mut usize, cx: &mut App) {
-        let view = session.state.as_ref().and_then(|state| state.view.as_ref());
-        let active = session
-            .observer_tab
-            .as_ref()
-            .or_else(|| view.and_then(|view| view.active_window_id.as_ref()));
-        let visible = view
-            .into_iter()
-            .flat_map(|view| &view.windows)
-            .filter(|tab| Some(&tab.window_id) == active)
-            .flat_map(|tab| &tab.layers)
-            .flat_map(|layer| &layer.blocks)
-            .map(|block| &block.block_id);
-        let order = session
-            .focused
-            .iter()
-            .chain(visible)
-            .chain(self.recent_panes.iter())
-            .chain(self.terminals.keys())
-            .filter(|id| self.terminals.contains_key(*id))
-            .cloned();
-        let keep = warm_selection(order, remaining);
-        self.terminals.retain(|id, pane| {
-            if keep.contains(id) {
-                return true;
-            }
-            if let Some(frame) = pane.read(cx).displayed_frame() {
-                self.saved_screens.retain(|(saved, _)| saved != id);
-                self.saved_screens
-                    .push_front((id.clone(), frame.for_saved_screen()));
-            }
-            false
-        });
-        self.saved_screens.truncate(32);
-        let mut cells = 0u64;
-        self.saved_screens.retain(|(_, frame)| {
-            let count = u64::from(frame.rows) * u64::from(frame.cols);
-            if cells + count > 262_144 {
-                return false;
-            }
-            cells += count;
-            true
-        });
     }
 }
 
@@ -348,7 +263,7 @@ impl WorkspaceUi {
         self.context_menu = None;
         self.prompt = None;
         self.clear_browsers(window, cx);
-        for pane in self.connection.pane_registry.terminals.values() {
+        for (_, pane) in self.connection.pane_registry.terminals.iter() {
             pane.update(cx, |pane, cx| {
                 pane.set_workspace_focus(false, window, cx);
                 pane.set_tab_visible(false, cx);
@@ -424,17 +339,27 @@ impl WorkspaceUi {
     }
 
     pub(super) fn prune_warm_hosts(&mut self, cx: &mut Context<Self>) {
-        let mut remaining = if cx
-            .global::<Preferences>()
-            .flag(rex_config::options::hosts::WARM_BACKGROUND_PANES)
-        {
-            4
-        } else {
-            0
-        };
+        let mut budget = WarmBudget::new(
+            cx.global::<Preferences>()
+                .flag(rex_config::options::hosts::WARM_BACKGROUND_PANES),
+        );
         for host in self.attached.iter_mut() {
-            host.pane_registry
-                .keep_panes(&host.session, &mut remaining, cx);
+            let view = host
+                .session
+                .state
+                .as_ref()
+                .and_then(|state| state.view.as_ref());
+            let active = host
+                .session
+                .focus
+                .warm_tab(view)
+                .and_then(|id| view?.windows.iter().find(|tab| tab.window_id == id));
+            host.pane_registry.terminals.keep_warm(
+                host.session.focused.as_deref(),
+                active,
+                &mut budget,
+                cx,
+            );
         }
     }
 
@@ -479,36 +404,6 @@ impl WorkspaceUi {
             self.connection_notice(Some(format!("Same server as {name}")), cx);
             return;
         }
-        if let WorkspaceUpdate::Snapshot(next) = &update
-            && self.role.is_workspace()
-            && cx
-                .global::<Preferences>()
-                .text(rex_config::options::appearance::LAST_TAB)
-                == "close_session"
-            && let Some(host) = self.host_connection_mut(id)
-            && !host.identity.read_only
-            && let (Some(previous), Some(commands)) = (&host.session.state, &host.session.commands)
-        {
-            for session in &next.sessions {
-                let id = &session.session_id;
-                if next
-                    .session_view(id)
-                    .is_some_and(|view| view.windows.is_empty())
-                    && previous
-                        .session_view(id)
-                        .is_some_and(|view| !view.windows.is_empty())
-                {
-                    // Recheck the empty pane set on the worker in case a new tab arrived.
-                    let close = rex_api::workspace::LayoutAction::CloseSession {
-                        session: id.clone(),
-                        confirmed: Some(HashSet::new()),
-                    };
-                    if let Err(error) = commands.send(WorkspaceAction::Layout(close)) {
-                        host.session.notice = Some(error.to_string());
-                    }
-                }
-            }
-        }
         if self.connection.identity.id == id {
             self.apply_host_update(update, window, cx);
             return;
@@ -529,24 +424,10 @@ impl WorkspaceUi {
                 host.activity.last_event = 0;
             }
             WorkspaceUpdate::Snapshot(state) => {
-                let active = state.view.as_ref();
-                let live = |id: &str| {
-                    active.is_some_and(|view| {
-                        view.windows
-                            .iter()
-                            .flat_map(|tab| &tab.layers)
-                            .flat_map(|layer| &layer.blocks)
-                            .any(|pane| pane.block_id == id)
-                    })
-                };
-                host.pane_registry.terminals.retain(|id, _| live(id));
-                host.pane_registry.prune_output_watches(&state, live);
-                host.port_forwards
-                    .update(cx, |forwards, cx| forwards.reconcile_sources(&state, cx));
-                host.apply_snapshot(state);
+                host.apply_snapshot(state, SnapshotTarget::Background, &self.role, cx);
             }
             WorkspaceUpdate::FocusSettled { request } => {
-                host.session.pending_focus.settle(request);
+                host.session.focus.settle(request);
                 return;
             }
             WorkspaceUpdate::Perform(request) => {
@@ -588,68 +469,5 @@ impl WorkspaceUi {
         activity::update_host_activity(host, None, window, cx);
         self.sync_activity_badge(window, cx);
         cx.notify();
-    }
-}
-
-fn warm_selection<T: Eq + std::hash::Hash>(
-    mut order: impl Iterator<Item = T>,
-    remaining: &mut usize,
-) -> HashSet<T> {
-    let mut keep = HashSet::new();
-    while *remaining > 0 {
-        let Some(id) = order.next() else { break };
-        if keep.insert(id) {
-            *remaining -= 1;
-        }
-    }
-    keep
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snapshot_prunes_blocks_only_in_the_selected_session() {
-        let mut state = WorkspaceState::default();
-        state.sessions = ["current", "other"]
-            .map(|id| rex_api::workspace::SessionInfo {
-                session_id: id.into(),
-                label: String::new(),
-            })
-            .into();
-        state.view = Some(
-            serde_json::from_value(serde_json::json!({
-                "session_id": "current", "revision": 1
-            }))
-            .unwrap(),
-        );
-        let mut panes = PaneRegistry::default();
-        for session in ["current", "other", "removed"] {
-            panes.output_watches.insert(
-                session.into(),
-                HashMap::from([
-                    ("live".into(), Arc::default()),
-                    ("unknown".into(), Arc::default()),
-                ]),
-            );
-        }
-
-        panes.prune_output_watches(&state, |id| id == "live");
-        assert_eq!(panes.output_watches["current"].len(), 1);
-        assert!(panes.output_watches["current"].contains_key("live"));
-        assert_eq!(panes.output_watches["other"].len(), 2);
-        assert!(!panes.output_watches.contains_key("removed"));
-    }
-
-    #[test]
-    fn background_panes_use_one_budget_and_distinct_host_scopes() {
-        let mut remaining = 4;
-        let local = warm_selection(["same-id", "same-id", "second"].into_iter(), &mut remaining);
-        let remote = warm_selection(["same-id", "third", "fourth"].into_iter(), &mut remaining);
-        assert_eq!(local, HashSet::from(["same-id", "second"]));
-        assert_eq!(remote, HashSet::from(["same-id", "third"]));
-        assert_eq!(remaining, 0);
-        assert!(warm_selection(["active"].into_iter(), &mut remaining).is_empty());
     }
 }

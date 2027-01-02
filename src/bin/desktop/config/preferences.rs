@@ -683,7 +683,7 @@ impl Preferences {
 
     fn apply_theme_interface(
         object: &mut Map<String, Value>,
-        theme: &crate::config::theme::Theme,
+        theme: &rex_config::theme::Theme,
     ) -> Result<()> {
         if let Some(interface) = &theme.interface {
             interface.validate()?;

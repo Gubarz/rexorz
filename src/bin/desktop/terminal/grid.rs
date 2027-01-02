@@ -640,7 +640,7 @@ impl BackgroundArea {
         if inner != rect {
             let mut padding = self.padding_color.unwrap_or(color);
             if let Some((panel, weight)) = self.fade {
-                padding = crate::workspace::workspace_ui::blend_surface(padding, panel, weight);
+                padding = rex_config::theme::blend(padding, panel, weight);
             }
             paint_outside(rect, self.viewport, |part| emit(draw(part, padding)));
             if !inner.is_empty() {
@@ -709,7 +709,7 @@ pub struct Overlay<'a> {
     pub forced_cursor: Option<CursorVisualStyle>,
     pub selection: Option<(GridPoint, GridPoint)>,
     pub preedit: &'a str,
-    pub theme: &'a crate::config::theme::Theme,
+    pub theme: &'a rex_config::theme::Theme,
     pub config: &'a RenderConfig,
     pub copy_flash: Option<f32>,
     pub trail: Option<(GridPoint, f32)>,
@@ -2120,7 +2120,7 @@ mod tests {
             forced_cursor: Some(CursorVisualStyle::Block),
             selection: None,
             preedit: "",
-            theme: &crate::config::theme::all()[0],
+            theme: &rex_config::theme::all()[0],
             config: &config,
             copy_flash: None,
             trail: None,

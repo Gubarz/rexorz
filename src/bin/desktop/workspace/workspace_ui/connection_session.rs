@@ -1,26 +1,25 @@
 //! Session state shared by the active host and hosts running in the background.
 
-use super::tab_groups;
+use super::{WindowRole, tab_groups};
 use crate::{
     config::preferences::Preferences,
     workspace::{
+        selection::{Focus, Scope},
         workspace_keys::WorkspaceKeymap,
         workspace_worker::{WorkspaceCommands, WorkspaceWorker},
     },
 };
 use gpui::Task;
-use rex_api::workspace::{FocusTarget, WorkspaceAction, WorkspaceState, keymap::KeymapLayer};
+use rex_api::workspace::{WorkspaceAction, WorkspaceState, WorkspaceWindow, keymap::KeymapLayer};
 use rex_config::preferences::KeybindPreset;
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct ConnectionSession {
     pub(super) tab_selection: tab_groups::Selection,
     pub(super) state: Option<Arc<WorkspaceState>>,
-    pub(super) pending_focus: PendingFocus,
-    pub(super) observer_tab: Option<String>,
-    pub(super) observer_pane: Option<String>,
+    pub(super) focus: Focus,
     pub(super) focused: Option<String>,
     pub(super) worker: Option<WorkspaceWorker>,
     pub(super) commands: Option<WorkspaceCommands>,
@@ -32,52 +31,26 @@ pub(super) struct ConnectionSession {
     pub(super) update_task: Option<Task<()>>,
 }
 
-#[derive(Default)]
-pub(super) struct PendingFocus {
-    pub(super) tab: Option<String>,
-    pub(super) pane: Option<String>,
-    request: u64,
-}
-
-impl PendingFocus {
-    pub(super) fn enqueue(
-        &mut self,
-        target: FocusTarget,
-        send: impl FnOnce(FocusTarget, u64) -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
-        let request = self.request.wrapping_add(1);
-        send(target.clone(), request)?;
-        self.request = request;
-        match target {
-            FocusTarget::Tab(id) => {
-                self.tab = Some(id);
-                self.pane = None;
-            }
-            FocusTarget::Pane(id) => self.pane = Some(id),
-        }
-        Ok(())
-    }
-
-    fn clear(&mut self) {
-        self.tab = None;
-        self.pane = None;
-    }
-
-    pub(super) fn settle(&mut self, request: u64) -> bool {
-        if request != self.request {
-            return false;
-        }
-        self.clear();
-        true
-    }
-}
-
 pub(super) struct SnapshotChange {
     pub(super) session_changed: bool,
     pub(super) keymap_changed: bool,
 }
 
 impl ConnectionSession {
+    pub(super) fn selected_tab<T>(
+        &self,
+        role: &WindowRole,
+        detached: &HashMap<String, T>,
+    ) -> Option<&WorkspaceWindow> {
+        let view = self.state.as_ref()?.view.as_ref()?;
+        let scope = if role.is_workspace() {
+            Scope::Workspace
+        } else {
+            Scope::Pinned(role.selected_tab())
+        };
+        self.focus.tab(view, scope, detached)
+    }
+
     pub(super) fn complete_connection(
         &mut self,
         commands: WorkspaceCommands,
@@ -114,9 +87,7 @@ impl ConnectionSession {
         let session_changed =
             previous.map(|v| &v.session_id) != state.view.as_ref().map(|v| &v.session_id);
         if session_changed {
-            self.observer_tab = None;
-            self.observer_pane = None;
-            self.pending_focus.clear();
+            self.focus.session_changed();
             self.tab_selection.clear();
         }
         self.tab_selection.prune(&state);
@@ -130,7 +101,7 @@ impl ConnectionSession {
         self.commands = None;
         self.state = None;
         self.tab_selection.clear();
-        self.pending_focus.clear();
+        self.focus.clear_pending();
         self.notice = Some(message);
     }
 
@@ -170,9 +141,9 @@ impl ConnectionSession {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnectionSession, FocusTarget, PendingFocus, WorkspaceState};
-    use rex_api::workspace::{SessionView, keymap::ClientKeymap};
-    use std::sync::Arc;
+    use super::{ConnectionSession, WindowRole, WorkspaceState};
+    use rex_api::workspace::{FocusTarget, SessionView, keymap::ClientKeymap};
+    use std::{collections::HashMap, sync::Arc};
 
     fn snapshot(id: &str, revision: u64) -> Arc<WorkspaceState> {
         let mut state = WorkspaceState::default();
@@ -180,57 +151,42 @@ mod tests {
             session_id: id.into(),
             revision,
             label: String::new(),
-            active_window_id: None,
-            windows: Vec::new(),
+            active_window_id: Some("server".into()),
+            windows: ["server", "observer", "next"]
+                .map(|id| {
+                    serde_json::from_value(serde_json::json!({"window_id":id,"layers":[]})).unwrap()
+                })
+                .into(),
         });
         state.keymap = Some(Arc::new(ClientKeymap::default()));
         Arc::new(state)
     }
 
+    fn tab(session: &ConnectionSession) -> Option<&str> {
+        session
+            .selected_tab(&WindowRole::Workspace, &HashMap::<String, ()>::new())
+            .map(|t| t.window_id.as_str())
+    }
+
     #[test]
-    fn session_switch_clears_local_focus_but_a_new_revision_keeps_it() {
+    fn session_switch_clears_local_focus_but_a_new_revision_keeps_it() -> anyhow::Result<()> {
         let mut session = ConnectionSession::default();
         assert!(session.apply_snapshot(snapshot("one", 1)).keymap_changed);
-        session.observer_tab = Some("tab".into());
-        session.observer_pane = Some("pane".into());
-        session.pending_focus.tab = Some("next".into());
+        session.focus.observe(FocusTarget::Tab("observer".into()));
+        session
+            .focus
+            .enqueue(FocusTarget::Tab("next".into()), |_, _| Ok(()))?;
 
         let change = session.apply_snapshot(snapshot("one", 2));
         assert!(!change.session_changed);
         assert!(!change.keymap_changed);
-        assert_eq!(session.observer_tab.as_deref(), Some("tab"));
-        assert_eq!(session.observer_pane.as_deref(), Some("pane"));
-        assert_eq!(session.pending_focus.tab.as_deref(), Some("next"));
+        assert_eq!(session.focus.warm_tab(None), Some("observer"));
+        assert_eq!(tab(&session), Some("next"));
 
         let change = session.apply_snapshot(snapshot("two", 2));
         assert!(change.session_changed);
-        assert!(session.observer_tab.is_none());
-        assert!(session.observer_pane.is_none());
-        assert!(session.pending_focus.tab.is_none());
-    }
-
-    #[test]
-    fn only_the_latest_successful_focus_request_can_clear_the_pending_target() -> anyhow::Result<()>
-    {
-        let mut pending = PendingFocus::default();
-        pending.enqueue(FocusTarget::Tab("t".into()), |_, id| {
-            assert_eq!(id, 1);
-            Ok(())
-        })?;
-        pending.enqueue(FocusTarget::Pane("p".into()), |_, id| {
-            assert_eq!(id, 2);
-            Ok(())
-        })?;
-        assert!(!pending.settle(1));
-        let failed = pending.enqueue(FocusTarget::Tab("other".into()), |_, _| {
-            anyhow::bail!("connection closed")
-        });
-        assert!(failed.is_err());
-        assert_eq!(pending.tab.as_deref(), Some("t"));
-        assert_eq!(pending.pane.as_deref(), Some("p"));
-        assert!(pending.settle(2));
-        assert!(pending.tab.is_none());
-        assert!(pending.pane.is_none());
+        assert_eq!(session.focus.warm_tab(None), None);
+        assert_eq!(tab(&session), Some("server"));
         Ok(())
     }
 
@@ -239,17 +195,18 @@ mod tests {
         let mut session = ConnectionSession::default();
         session.apply_snapshot(snapshot("first", 1));
         session
-            .pending_focus
-            .enqueue(FocusTarget::Tab("old".into()), |_, _| Ok(()))?;
+            .focus
+            .enqueue(FocusTarget::Tab("next".into()), |_, _| Ok(()))?;
         session.disconnected("lost connection".into());
         assert!(session.state.is_none());
-        assert!(session.pending_focus.tab.is_none());
         assert_eq!(session.notice.as_deref(), Some("lost connection"));
+        session.state = Some(snapshot("first", 2));
+        assert_eq!(tab(&session), Some("server"));
         session
-            .pending_focus
-            .enqueue(FocusTarget::Tab("new".into()), |_, _| Ok(()))?;
-        assert!(!session.pending_focus.settle(1));
-        assert_eq!(session.pending_focus.tab.as_deref(), Some("new"));
+            .focus
+            .enqueue(FocusTarget::Tab("next".into()), |_, _| Ok(()))?;
+        assert!(!session.focus.settle(1));
+        assert_eq!(tab(&session), Some("next"));
         Ok(())
     }
 }

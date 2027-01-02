@@ -41,6 +41,13 @@ macro_rules! settings {
             $($field,)*
         }
 
+        impl Field {
+            /// Both the variants and their specs are emitted in declaration order.
+            pub const fn spec(self) -> &'static Spec {
+                &FIELDS[self as usize]
+            }
+        }
+
         pub const FIELDS: &[Spec] = &[$(Spec {
             id: concat!("client.setting.", $id),
             title: $title,
@@ -138,7 +145,7 @@ impl Spec {
         }
     }
 
-    fn step(&self) -> Option<f64> {
+    pub fn step(&self) -> Option<f64> {
         if let Some(field) = self.field {
             return match field {
                 Field::CursorInterval => Some(50.),
@@ -255,13 +262,17 @@ impl Spec {
             }
         };
         let result = number + (steps("increase")? - steps("decrease")?) * step;
-        Ok(Some(match self.kind {
+        self.clamp_number(result).map(Some)
+    }
+
+    pub fn clamp_number(&self, value: f64) -> Result<Value> {
+        Ok(match self.kind {
             Kind::Integer(min, max, _) => {
-                json!(result.round().clamp(min as f64, max as f64) as i64)
+                json!(value.round().clamp(min as f64, max as f64) as i64)
             }
-            Kind::Number(min, max, _) => json!(result.clamp(min, max)),
+            Kind::Number(min, max, _) => json!(value.clamp(min, max)),
             _ => anyhow::bail!("Expected a numeric setting"),
-        }))
+        })
     }
 
     pub fn schema(&self) -> Value {
@@ -497,6 +508,9 @@ mod tests {
         let mut ids = HashSet::new();
         for spec in all() {
             assert!(ids.insert(spec.id), "duplicated control {}", spec.id);
+            if let Some(field) = spec.field {
+                assert_eq!(field.spec(), spec);
+            }
             assert_eq!(find(spec.id).map(|s| s.field), Some(spec.field));
             assert_eq!(
                 find_generic(spec.id).is_some(),

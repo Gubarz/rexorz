@@ -722,55 +722,12 @@ async fn follow_workspace(
     let first_snapshot = Arc::new(tokio::sync::Notify::new());
     let last = Arc::new(workspace.state().clone());
     let remote = launch.remote;
-    let initial_tab = launch.pinned_tab.as_ref().map(|pin| match pin {
-        PinnedTab::Detached(id) | PinnedTab::QuickTerminal(id) => id.as_str(),
-    });
     let mut streams = Streams::default();
-    if remote {
-        streams.prefetch(workspace, initial_tab);
-    }
     let mut registering = remote && !read_only;
-    let target = streams.prefetched_key().filter(|_| registering).cloned();
-    let claim = target
-        .as_ref()
-        .map(|(session, block)| workspace.preclaim_terminal(session, block))
-        .transpose()?;
-    let mut startup_claim = startup::Claim::new(target);
-    let initial_claim = async move {
-        if let Some(claim) = claim {
-            claim.await?;
-        }
-        Ok::<_, ApiError>(())
-    };
-    tokio::pin!(initial_claim);
-    let registered = if registering {
-        workspace.begin_focus_history()?
-    } else {
-        None
-    };
-    let initial_focus = async move {
-        if let Some(registered) = registered {
-            registered.await?;
-        }
-        Ok::<_, ApiError>(())
-    };
-    tokio::pin!(initial_focus);
-    let has_view = last.view.is_some();
-    let startup_timeout = time::sleep(match (remote, has_view) {
-        (true, true) => Duration::from_millis(500),
-        (false, true) => Duration::from_millis(100),
-        (_, false) => Duration::ZERO,
-    });
-    let startup = async {
-        tokio::select! {
-            _ = first_snapshot.notified() => (),
-            _ = startup_timeout => (),
-        }
-        if remote && has_view {
-            time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    tokio::pin!(startup);
+    let (mut startup_claim, initial_claim, initial_focus) =
+        startup::begin(workspace, &mut streams, launch, registering)?;
+    let startup = startup::wait_for_snapshot(&first_snapshot, remote, last.view.is_some());
+    tokio::pin!(initial_claim, initial_focus, startup);
     let mut setup = Some(peer);
     *preferred_session = last.view.as_ref().map(|view| view.session_id.clone());
     let (performed, mut performances) = workspace.enable_perform()?;
@@ -850,9 +807,7 @@ async fn follow_workspace(
                 }
                 result = &mut initial_focus, if registering => {
                     registering = false;
-                    if let Err(error) = result && error.rejection().is_none() {
-                        return Err(error.into());
-                    }
+                    result?;
                     continue;
                 }
                 Some(name) = yielded.recv() => {
@@ -889,16 +844,7 @@ async fn follow_workspace(
                         true
                     }
                     Command::CustomActionCaptured(captured) => {
-                        let custom_actions::Captured { completion, text } = *captured;
-                        if draining {
-                            completion.discard(workspace);
-                            false
-                        } else {
-                            let result = completion.finish(workspace, Some(text)).await;
-                            report_custom_completion(result, updates).await;
-                            workspace.refresh().await?;
-                            true
-                        }
+                        captured.deliver(workspace, draining, updates).await?
                     }
                     Command::TearOutPane {
                         session,
@@ -1100,15 +1046,7 @@ async fn follow_workspace(
                         false
                     }
                     Command::StartupClaim(result) => {
-                        let accepted = result.is_ok();
-                        if let Some(key) = startup_claim.finish(result)? {
-                            if accepted {
-                                workspace.accept_preclaim(&key.0, &key.1);
-                            }
-                            if !streams.reserves(&key) {
-                                workspace.release_terminal(&key.0, &key.1).await?;
-                            }
-                        }
+                        startup_claim.settle(result, workspace, &streams).await?;
                         false
                     }
                     Command::Input(session, block, input, reply) => {
@@ -1149,19 +1087,7 @@ async fn follow_workspace(
                 changed
             } else {
                 if initialize && let Some(peer) = setup.take() {
-                    workspace.complete_bootstrap(peer).await?;
-                    crate::platform::perf_trace::mark("t_workspace_metadata_ready");
-                    if !read_only {
-                        if workspace.state().server.same_account_server_peer {
-                            tokio::task::spawn_blocking(
-                                crate::platform::shell_integration::prepare,
-                            )
-                            .await?;
-                        }
-                        if !remote {
-                            workspace.enable_focus_history().await?;
-                        }
-                    }
+                    startup::complete(workspace, peer, remote, read_only).await?;
                 } else {
                     workspace.refresh().await?;
                 }
@@ -1172,27 +1098,9 @@ async fn follow_workspace(
             if !changed {
                 continue;
             }
-            let terminal_exits = workspace.take_terminal_exits();
-            let mut finished_action = false;
-            for exit in terminal_exits {
-                if let Some(completion) = custom.finished(exit) {
-                    if draining {
-                        completion.discard(workspace);
-                        continue;
-                    }
-                    if completion.needs_file(workspace.state()) {
-                        custom.capture(socket.to_owned(), completion, actor.clone());
-                        continue;
-                    }
-                    finished_action = true;
-                    let result = completion.finish(workspace, None).await;
-                    report_custom_completion(result, updates).await;
-                }
-            }
-            if finished_action {
-                workspace.refresh().await?;
-            }
-            custom.reconcile(workspace);
+            custom
+                .reconcile(workspace, draining, socket, &actor, updates)
+                .await?;
             publication
                 .publish(
                     workspace.take_notifications(),
@@ -1245,18 +1153,6 @@ async fn follow_workspace(
         std::future::pending::<()>().await
     };
     tokio::select! { result = process => result, _ = forward => unreachable!(), _ = forward_perform => unreachable!() }
-}
-
-async fn report_custom_completion(
-    result: Result<Option<String>>,
-    updates: &async_channel::Sender<WorkspaceUpdate>,
-) {
-    let update = match result {
-        Ok(Some(target)) => WorkspaceUpdate::CustomActionDelivered(target),
-        Ok(None) => return,
-        Err(error) => WorkspaceUpdate::Error(format!("{error:#}")),
-    };
-    let _ = updates.send(update).await;
 }
 
 async fn report_action(

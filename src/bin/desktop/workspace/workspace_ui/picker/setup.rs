@@ -6,7 +6,6 @@ use super::{
 use crate::workspace::workspace_ui::activity_hosts::SidebarHostAction;
 use gpui::{App, Context, Window};
 use rex_api::workspace::LayoutAction;
-use rex_commands::Builtin;
 use rex_config::options::general::{DEVELOPER, QUICK_SWITCHER};
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -155,7 +154,7 @@ impl WorkspaceUi {
                     if self.connection.identity.id != host {
                         return;
                     }
-                } else if !self.can(Builtin::SessionSelect.id(), &Value::Null) {
+                } else if !self.can_session_navigation() {
                     return;
                 }
                 self.send(WorkspaceAction::SelectSession(id), cx);

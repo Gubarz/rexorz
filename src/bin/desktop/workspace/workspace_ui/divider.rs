@@ -44,16 +44,87 @@ struct ActiveSnap {
     cross_end: f32,
 }
 
-pub(super) struct Drag {
-    divider: Divider,
+struct Projection {
     window_id: String,
     layer_id: String,
-    origin: Point<Pixels>,
+    split_id: String,
+    transpose: Option<TransposeArm>,
     ratio: f32,
+}
+
+struct Drag {
+    projection: Projection,
+    initial: f32,
+    horizontal: bool,
+    rect: [f32; 4],
+    origin: Point<Pixels>,
     snap_targets: Vec<SnapTarget>,
     snapped: Option<ActiveSnap>,
     last_sent: Option<(Instant, f32)>,
     in_flight: Option<u64>,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    active: Option<Drag>,
+    // Keep releases in order so overlapping parent and child edits compose.
+    pending: Vec<(u64, Projection)>,
+}
+
+impl State {
+    pub(super) fn dragging(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub(super) fn settle(&mut self, request: u64) {
+        if let Some(drag) = &mut self.active
+            && drag.in_flight == Some(request)
+        {
+            drag.in_flight = None;
+        }
+        self.pending.retain(|(id, _)| *id != request);
+    }
+
+    fn sent_resize(&mut self, drag: &mut Drag) {
+        let edit = &drag.projection;
+        // The worker can coalesce a prior release into the gesture's first write.
+        if drag.last_sent.is_none() {
+            self.pending.retain(|(_, previous)| {
+                previous.window_id != edit.window_id || previous.split_id != edit.split_id
+            });
+        }
+        drag.last_sent = Some((Instant::now(), edit.ratio));
+    }
+
+    fn record(&mut self, drag: Drag, done: bool) {
+        if !done {
+            self.active = Some(drag);
+        } else if let Some(request) = drag.in_flight {
+            self.pending.push((request, drag.projection));
+        }
+    }
+
+    pub(super) fn project(
+        &mut self,
+        windows: &[WorkspaceWindow],
+        current: Option<&WorkspaceWindow>,
+        preview: &mut Option<WorkspaceWindow>,
+    ) {
+        self.pending
+            .retain(|(_, edit)| windows.iter().any(|tab| edit.target(tab).is_some()));
+        let _ = self.active.take_if(|drag| {
+            current
+                .and_then(|tab| drag.projection.target(tab))
+                .is_none()
+        });
+        let Some(tab) = current else { return };
+        let released = self.pending.iter().map(|(_, edit)| edit);
+        for edit in released.chain(self.active.iter().map(|drag| &drag.projection)) {
+            if edit.window_id == tab.window_id {
+                edit.apply(preview.get_or_insert_with(|| tab.clone()));
+            }
+        }
+    }
 }
 
 /// Layout nodes use absolute, normalized window coordinates, even in floating layers.
@@ -256,7 +327,7 @@ fn collect_snap_targets(layout: Option<&LayoutNode>, target: &Divider) -> Vec<Sn
     out
 }
 
-impl Drag {
+impl Projection {
     fn target<'a>(&self, tab: &'a WorkspaceWindow) -> Option<&'a rex_api::workspace::LayoutSplit> {
         fn find<'a>(node: &'a LayoutNode, id: &str) -> Option<&'a rex_api::workspace::LayoutSplit> {
             let split = node.split.as_deref()?;
@@ -272,34 +343,61 @@ impl Drag {
         let layer = tab.layers.iter().find(|layer| {
             layer.layer_id == self.layer_id && layer.state.as_deref() != Some("minimized")
         })?;
-        find(layer.layout.as_ref()?, &self.divider.split_id)
+        find(layer.layout.as_ref()?, &self.split_id)
     }
 
     fn apply(&self, tab: &mut WorkspaceWindow) {
-        if self.window_id == tab.window_id
-            && let Some(root) = tab
-                .layers
-                .iter_mut()
-                .find(|layer| layer.layer_id == self.layer_id)
-                .and_then(|layer| layer.layout.as_mut())
+        if let Some(root) = tab
+            .layers
+            .iter_mut()
+            .find(|layer| layer.layer_id == self.layer_id)
+            .and_then(|layer| layer.layout.as_mut())
         {
-            if let Some(arm) = self.divider.transpose {
-                apply_transpose(root, &self.divider.split_id, arm, self.ratio);
+            if let Some(arm) = self.transpose {
+                apply_transpose(root, &self.split_id, arm, self.ratio);
             } else {
-                apply_ratio(root, &self.divider.split_id, self.ratio);
+                apply_ratio(root, &self.split_id, self.ratio);
             }
+        }
+    }
+}
+
+impl Drag {
+    fn new(
+        divider: Divider,
+        window_id: String,
+        layer_id: String,
+        origin: Point<Pixels>,
+        snap_targets: Vec<SnapTarget>,
+    ) -> Self {
+        Self {
+            projection: Projection {
+                window_id,
+                layer_id,
+                split_id: divider.split_id,
+                transpose: divider.transpose,
+                ratio: divider.ratio,
+            },
+            initial: divider.ratio,
+            horizontal: divider.horizontal,
+            rect: divider.rect,
+            origin,
+            snap_targets,
+            snapped: None,
+            last_sent: None,
+            in_flight: None,
         }
     }
 
     fn pointer_ratio(&self, location: Point<Pixels>, bounds: Bounds<Pixels>) -> Option<f32> {
-        let [_, _, width, height] = self.divider.rect;
+        let [_, _, width, height] = self.rect;
         // Preserve where the pointer grabbed the seven-pixel divider hit area.
-        let delta = if self.divider.horizontal {
+        let delta = if self.horizontal {
             (location.x - self.origin.x) / (bounds.size.width * width)
         } else {
             (location.y - self.origin.y) / (bounds.size.height * height)
         };
-        let initial = self.divider.ratio;
+        let initial = self.initial;
         delta
             .is_finite()
             .then(|| (initial + delta).clamp(initial.min(0.03), initial.max(0.97)))
@@ -314,12 +412,12 @@ impl Drag {
         if disable_snap {
             return (raw_ratio, None);
         }
-        let axis = usize::from(!self.divider.horizontal);
+        let axis = usize::from(!self.horizontal);
         let cross = 1 - axis;
-        let span_px = if self.divider.horizontal {
-            f32::from(bounds.size.width) * self.divider.rect[2]
+        let span_px = if self.horizontal {
+            f32::from(bounds.size.width) * self.rect[2]
         } else {
-            f32::from(bounds.size.height) * self.divider.rect[3]
+            f32::from(bounds.size.height) * self.rect[3]
         };
         if !span_px.is_finite() || span_px <= 1.0 {
             return (raw_ratio, None);
@@ -349,19 +447,19 @@ impl Drag {
         let Some((_, chosen)) = best else {
             return (raw_ratio, None);
         };
-        let mut cross_start = self.divider.rect[cross];
-        let mut cross_end = cross_start + self.divider.rect[cross + 2];
+        let mut cross_start = self.rect[cross];
+        let mut cross_end = cross_start + self.rect[cross + 2];
         for &target in &self.snap_targets {
             if ((target.ratio - chosen.ratio) * span_px).abs() <= 1.0 {
                 cross_start = cross_start.min(target.cross_start);
                 cross_end = cross_end.max(target.cross_end);
             }
         }
-        let axis_pos = self.divider.rect[axis] + self.divider.rect[axis + 2] * chosen.ratio;
+        let axis_pos = self.rect[axis] + self.rect[axis + 2] * chosen.ratio;
         (
             chosen.ratio,
             Some(ActiveSnap {
-                horizontal: self.divider.horizontal,
+                horizontal: self.horizontal,
                 axis_pos,
                 cross_start,
                 cross_end,
@@ -490,18 +588,13 @@ impl WorkspaceUi {
                                 } else {
                                     (d.clone(), arm_targets.clone())
                                 };
-                            let ratio = divider.ratio;
-                            ui.divider_drag = Some(Drag {
+                            ui.divider.active = Some(Drag::new(
                                 divider,
-                                window_id: tab.clone(),
-                                layer_id: layer_id.clone(),
-                                origin: event.position,
-                                ratio,
+                                tab.clone(),
+                                layer_id.clone(),
+                                event.position,
                                 snap_targets,
-                                snapped: None,
-                                last_sent: None,
-                                in_flight: None,
-                            });
+                            ));
                             cx.stop_propagation();
                             cx.notify();
                         }),
@@ -512,7 +605,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn divider_snap_guide(&self, c: Chrome) -> gpui::AnyElement {
-        let Some(snap) = self.divider_drag.as_ref().and_then(|drag| drag.snapped) else {
+        let Some(snap) = self.divider.active.as_ref().and_then(|drag| drag.snapped) else {
             return div().into_any_element();
         };
         let color = gpui::rgba((c.accent << 8) | 0xc8);
@@ -545,7 +638,7 @@ impl WorkspaceUi {
                 let moved = view.clone();
                 window.on_mouse_event(
                     move |event: &MouseMoveEvent, phase: DispatchPhase, window, cx| {
-                        if phase.capture() && moved.read(cx).divider_drag.is_some() {
+                        if phase.capture() && moved.read(cx).divider.dragging() {
                             moved.update(cx, |ui, cx| {
                                 ui.resize_divider(
                                     event.position,
@@ -563,7 +656,7 @@ impl WorkspaceUi {
                 window.on_mouse_event(move |event: &MouseUpEvent, phase: DispatchPhase, _, cx| {
                     if phase.capture()
                         && event.button == MouseButton::Left
-                        && view.read(cx).divider_drag.is_some()
+                        && view.read(cx).divider.dragging()
                     {
                         view.update(cx, |ui, cx| {
                             ui.resize_divider(event.position, bounds, event.modifiers.alt, true, cx)
@@ -585,18 +678,13 @@ impl WorkspaceUi {
         layer_id: String,
         cx: &mut Context<Self>,
     ) {
-        let initial = divider.ratio;
-        self.divider_drag = Some(Drag {
+        self.divider.active = Some(Drag::new(
             divider,
             window_id,
             layer_id,
-            origin: gpui::point(px(0.), px(0.)),
-            ratio: initial,
-            snap_targets: Vec::new(),
-            snapped: None,
-            last_sent: None,
-            in_flight: None,
-        });
+            gpui::point(px(0.), px(0.)),
+            Vec::new(),
+        ));
         self.update_divider(0.5, None, true, cx);
     }
 
@@ -608,18 +696,18 @@ impl WorkspaceUi {
         done: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(drag) = &self.divider_drag {
+        if let Some(drag) = &self.divider.active {
             let (ratio, snapped) = match drag.pointer_ratio(location, bounds) {
                 Some(raw) => drag.snapped_ratio(raw, bounds, disable_snap),
-                None => (drag.ratio, drag.snapped),
+                None => (drag.projection.ratio, drag.snapped),
             };
             self.update_divider(ratio, if done { None } else { snapped }, done, cx);
         }
     }
 
     pub(super) fn finish_divider(&mut self, cx: &mut Context<Self>) {
-        if let Some(drag) = &self.divider_drag {
-            self.update_divider(drag.ratio, None, true, cx);
+        if let Some(drag) = &self.divider.active {
+            self.update_divider(drag.projection.ratio, None, true, cx);
         }
     }
 
@@ -630,39 +718,36 @@ impl WorkspaceUi {
         done: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut drag) = self.divider_drag.take() else {
+        let Some(mut drag) = self.divider.active.take() else {
             return;
         };
-        let Some(split) = self.tab().and_then(|tab| drag.target(tab)) else {
+        let Some(split) = self.tab().and_then(|tab| drag.projection.target(tab)) else {
             cx.notify();
             return;
         };
-        let changed = drag.ratio != ratio || drag.snapped != snapped;
-        drag.ratio = ratio;
+        let changed = drag.projection.ratio != ratio || drag.snapped != snapped;
+        drag.projection.ratio = ratio;
         drag.snapped = snapped;
-        let d = &drag.divider;
-        if let Some(arm) = d.transpose {
+        let edit = &drag.projection;
+        if let Some(arm) = edit.transpose {
             // Preview the transposed 2×2 split locally during the drag, then commit
             // the two `session.move_block` RPCs atomically on release.
-            if done && (ratio - d.ratio).abs() > f32::EPSILON {
+            if done && (ratio - drag.initial).abs() > f32::EPSILON {
                 drag.in_flight = self.send_drag_geometry(
                     WorkspaceAction::Layout(LayoutAction::TransposeSplit {
-                        window_id: drag.window_id.clone(),
-                        layer_id: drag.layer_id.clone(),
-                        split_id: d.split_id.clone(),
+                        window_id: edit.window_id.clone(),
+                        layer_id: edit.layer_id.clone(),
+                        split_id: edit.split_id.clone(),
                         after_arm: arm.after_arm,
                         ratio,
                     }),
                     cx,
                 );
-                if drag.in_flight.is_some() {
-                    drag.last_sent = Some((Instant::now(), ratio));
-                }
             }
         } else {
             let (unsent, due) = match drag.last_sent {
                 Some((at, last)) => (last != ratio, at.elapsed() >= Duration::from_millis(45)),
-                None => (ratio != d.ratio, true),
+                None => (ratio != drag.initial, true),
             };
             if unsent
                 && (done || (due && drag.in_flight.is_none()))
@@ -673,7 +758,7 @@ impl WorkspaceUi {
                     WorkspaceAction::ResizeSplit {
                         before: before.to_owned(),
                         after: after.to_owned(),
-                        direction: if d.horizontal {
+                        direction: if drag.horizontal {
                             Direction::Right
                         } else {
                             Direction::Down
@@ -683,82 +768,133 @@ impl WorkspaceUi {
                     cx,
                 );
                 if drag.in_flight.is_some() {
-                    // The worker can collapse a previous release into the new gesture's first write.
-                    if drag.last_sent.is_none() {
-                        self.pending_dividers.retain(|(_, previous)| {
-                            previous.window_id != drag.window_id
-                                || previous.divider.split_id != d.split_id
-                        });
-                    }
                     self.connection
                         .pane_registry
                         .manual_splits
-                        .insert(d.split_id.clone());
-                    drag.last_sent = Some((Instant::now(), ratio));
+                        .insert(edit.split_id.clone());
+                    self.divider.sent_resize(&mut drag);
                 }
             }
         }
-        if done {
-            if let Some(request) = drag.in_flight {
-                self.pending_dividers.push((request, drag));
-            }
-        } else {
-            self.divider_drag = Some(drag);
-        }
+        self.divider.record(drag, done);
         if changed || done {
             cx.notify();
         }
-    }
-
-    pub(super) fn preview_divider(&self, tab: &mut WorkspaceWindow) {
-        for (_, pending) in &self.pending_dividers {
-            pending.apply(tab);
-        }
-        if let Some(active) = &self.divider_drag {
-            active.apply(tab);
-        }
-    }
-
-    pub(super) fn divider_preview_active(&self, tab: &WorkspaceWindow) -> bool {
-        self.divider_drag
-            .iter()
-            .chain(self.pending_dividers.iter().map(|(_, drag)| drag))
-            .any(|drag| drag.target(tab).is_some())
-    }
-
-    pub(super) fn retain_divider(&mut self) {
-        if self
-            .divider_drag
-            .as_ref()
-            .is_some_and(|drag| self.tab().and_then(|tab| drag.target(tab)).is_none())
-        {
-            self.divider_drag = None;
-        }
-        let view = self
-            .connection
-            .session
-            .state
-            .as_ref()
-            .and_then(|state| state.view.as_ref());
-        self.pending_dividers.retain(|(_, drag)| {
-            view.is_some_and(|view| view.windows.iter().any(|tab| drag.target(tab).is_some()))
-        });
-    }
-
-    pub(super) fn settle_divider(&mut self, request: u64) {
-        if let Some(drag) = &mut self.divider_drag
-            && drag.in_flight == Some(request)
-        {
-            drag.in_flight = None;
-        }
-        self.pending_dividers.retain(|(id, _)| *id != request);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use gpui::{point, size};
+    use super::{
+        ActiveSnap, Divider, Drag, State, apply_ratio, apply_transpose, collect_snap_targets,
+        dividers,
+    };
+    use gpui::{Bounds, point, px, size};
+    use rex_api::workspace::{LayoutNode, WorkspaceWindow};
+    use serde_json::json;
+
+    fn window(id: &str) -> WorkspaceWindow {
+        serde_json::from_value(json!({
+            "window_id": id, "layers": [{
+                "layer_id": "tiles", "kind": "tiled", "blocks": [],
+                "bounds": [0,0,1,1], "layout": {"rect": [0,0,1,1], "split": {
+                    "split_id": "split", "direction": "horizontal", "ratio": 0.5,
+                    "before": {"block_id": "a", "rect": [0,0,0.5,1]},
+                    "after": {"block_id": "b", "rect": [0.5,0,0.5,1]}
+                }}
+            }]
+        }))
+        .unwrap()
+    }
+
+    fn drag(ratio: f32, request: Option<u64>) -> Drag {
+        let mut divider = Vec::new();
+        dividers(
+            window("one").layers[0].layout.as_ref().unwrap(),
+            &mut divider,
+        );
+        let mut drag = Drag::new(
+            divider.pop().unwrap(),
+            "one".into(),
+            "tiles".into(),
+            point(px(0.), px(0.)),
+            Vec::new(),
+        );
+        drag.projection.ratio = ratio;
+        drag.in_flight = request;
+        drag
+    }
+
+    #[test]
+    fn active_split_wins_until_the_release_settles() {
+        let tabs = [window("one"), window("two")];
+        let mut state = State::default();
+        state.record(drag(0.25, Some(1)), true);
+        let mut preview = None;
+        state.project(&tabs, Some(&tabs[1]), &mut preview);
+        assert!(preview.is_none());
+        assert_eq!(state.pending.len(), 1);
+
+        state.record(drag(0.75, None), false);
+        state.project(&tabs, Some(&tabs[0]), &mut preview);
+        let tab = preview.take().unwrap();
+        let split = tab.layers[0]
+            .layout
+            .as_ref()
+            .unwrap()
+            .split
+            .as_ref()
+            .unwrap();
+        assert_eq!(split.before.rect, [0., 0., 0.75, 1.]);
+        assert_eq!(tabs[0], window("one"));
+
+        let mut next = state.active.take().unwrap();
+        next.in_flight = Some(2);
+        state.sent_resize(&mut next);
+        state.record(next, true);
+        assert_eq!(state.pending.len(), 1);
+        state.settle(1);
+        state.project(&tabs, Some(&tabs[0]), &mut preview);
+        assert_eq!(preview.take(), Some(tab));
+        state.settle(2);
+        state.project(&tabs, Some(&tabs[0]), &mut preview);
+        assert!(preview.is_none());
+    }
+
+    #[test]
+    fn removed_split_cancels_active_and_pending_edits() {
+        let mut tabs = [window("one")];
+        tabs[0].layers[0].layout = None;
+        let mut state = State::default();
+        state.record(drag(0.25, Some(1)), true);
+        state.record(drag(0.75, None), false);
+        let mut preview = None;
+        state.project(&tabs, Some(&tabs[0]), &mut preview);
+        assert!(preview.is_none());
+        assert!(!state.dragging());
+        assert!(state.pending.is_empty());
+    }
+
+    #[test]
+    fn settling_an_active_split_keeps_another_splits_release() {
+        let mut state = State::default();
+        state.record(drag(0.25, Some(1)), true);
+        let mut next = drag(0.75, Some(2));
+        next.projection.split_id = "other".into();
+        state.sent_resize(&mut next);
+        state.record(next, false);
+
+        state.settle(0);
+        assert_eq!(state.active.as_ref().unwrap().in_flight, Some(2));
+        state.settle(2);
+        let settled = state.active.take().unwrap();
+        assert_eq!(settled.in_flight, None);
+        state.record(settled, true);
+        assert_eq!(state.pending.len(), 1);
+        assert_eq!(state.pending[0].1.split_id, "split");
+        state.settle(1);
+        assert!(state.pending.is_empty());
+    }
 
     #[test]
     fn nested_split_preview_reflows_only_its_subtree_inside_a_floating_layer() {
@@ -792,8 +928,8 @@ mod tests {
 
     #[test]
     fn pointer_delta_preserves_grab_offset_and_scales_to_nested_split() {
-        let drag = Drag {
-            divider: Divider {
+        let drag = Drag::new(
+            Divider {
                 split_id: "split".into(),
                 horizontal: true,
                 rect: [0.25, 0.25, 0.5, 0.75],
@@ -801,15 +937,11 @@ mod tests {
                 ratio: 0.5,
                 transpose: None,
             },
-            window_id: "tab".into(),
-            layer_id: "layer".into(),
-            origin: point(px(603.), px(170.)),
-            ratio: 0.5,
-            snap_targets: Vec::new(),
-            snapped: None,
-            last_sent: None,
-            in_flight: None,
-        };
+            "tab".into(),
+            "layer".into(),
+            point(px(603.), px(170.)),
+            Vec::new(),
+        );
         let bounds = Bounds::new(point(px(100.), px(40.)), size(px(1000.), px(700.)));
         assert_eq!(drag.pointer_ratio(drag.origin, bounds), Some(0.5));
         assert_eq!(
@@ -857,17 +989,14 @@ mod tests {
             ratio: 0.62,
             transpose: None,
         };
-        let drag = Drag {
-            snap_targets: collect_snap_targets(Some(&layout), &right),
-            divider: right,
-            window_id: "tab".into(),
-            layer_id: "tiled".into(),
-            origin: point(px(750.), px(620.)),
-            ratio: 0.62,
-            snapped: None,
-            last_sent: None,
-            in_flight: None,
-        };
+        let targets = collect_snap_targets(Some(&layout), &right);
+        let drag = Drag::new(
+            right,
+            "tab".into(),
+            "tiled".into(),
+            point(px(750.), px(620.)),
+            targets,
+        );
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(1000.)));
 
         // Within 7 px of 50% center -> snaps to exact 0.5, highlighting right half only.

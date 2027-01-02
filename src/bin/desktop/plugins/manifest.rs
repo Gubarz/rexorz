@@ -573,6 +573,24 @@ mod tests {
     }
 
     #[test]
+    fn reserves_builtin_id_and_denies_bar_actions_by_default() -> anyhow::Result<()> {
+        let mut manifest: PluginManifest =
+            serde_json::from_str(r#"{"id":"status","name":"Status","command":["status"]}"#)?;
+        manifest.validate()?;
+        for action in [
+            "client.sidebar.toggle",
+            "client.palette.toggle",
+            "client.tab.goto",
+            "rexorz.plugins.inspector",
+        ] {
+            assert!(!manifest.permissions.allows_action(action));
+        }
+        manifest.id = "__builtin".into();
+        assert!(manifest.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn rejects_block_renderer_without_creator() {
         let raw = r#"{
             "id": "bad",

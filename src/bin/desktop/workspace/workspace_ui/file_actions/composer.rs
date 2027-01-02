@@ -3,7 +3,7 @@ use crate::auxiliary::{self, TITLEBAR_HEIGHT};
 use crate::config::preferences::Preferences;
 use crate::settings::{Colors, text_field::TextField};
 use crate::workspace::workspace_ui::{
-    blend, hint, line_icon, window_corner_radius, window_resize_handles,
+    hint, line_icon, window_corner_radius, window_resize_handles,
 };
 use anyhow::Result;
 use gpui::{
@@ -12,6 +12,7 @@ use gpui::{
     size,
 };
 use rex_config::options::terminal;
+use rex_config::theme::blend;
 use std::path::PathBuf;
 
 const TITLE: &str = "Compose Input";

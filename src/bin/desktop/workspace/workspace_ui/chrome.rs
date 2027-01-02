@@ -4,6 +4,7 @@ use ghostty_vt::terminal::ProgressState;
 use gpui::SharedString;
 use gpui::{App, fill, img, point, size};
 use rex_config::options::appearance as opt;
+use rex_config::theme::{appearance::Colors, blend};
 use rex_terminal_model::TerminalProgress;
 use std::sync::{Arc, OnceLock};
 
@@ -49,11 +50,7 @@ impl Chrome {
         );
         let terminal_bg = theme.background_color();
         let terminal_fg = theme.foreground_color();
-        let colors = crate::config::theme::appearance::Colors::resolve(
-            &theme,
-            prefs.flag(opt::TINT),
-            prefs.text(opt::STYLE),
-        );
+        let colors = Colors::resolve(&theme, prefs.flag(opt::TINT), prefs.text(opt::STYLE));
         Self {
             dark,
             active_window,
@@ -147,15 +144,6 @@ fn progress_bar(progress: TerminalProgress, c: Chrome, top: bool, inset: Pixels)
                     .bg(color),
             )
         })
-}
-
-pub(crate) fn blend(a: u32, b: u32, weight: f32) -> u32 {
-    let channel = |shift: usize| {
-        let from = ((a >> shift) & 255) as f32;
-        let to = ((b >> shift) & 255) as f32;
-        (from + (to - from) * weight.clamp(0., 1.)).round() as u32
-    };
-    (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
 pub(super) fn sidebar_text_size(prefs: &Preferences) -> f32 {
@@ -1065,7 +1053,7 @@ impl WorkspaceUi {
             .min_w_0()
             .overflow_hidden()
             .when(
-                !self.connection.pane_registry.terminals.contains_key(&id),
+                self.connection.pane_registry.terminals.get(&id).is_none(),
                 |body| {
                     body.rounded_t(body_top_radius)
                         .rounded_b(body_bottom_radius)
@@ -1200,9 +1188,9 @@ impl WorkspaceUi {
             let message = self
                 .connection
                 .pane_registry
-                .pane_errors
-                .get(&id)
-                .cloned()
+                .terminals
+                .error(&id)
+                .map(str::to_owned)
                 .unwrap_or_else(|| format!("Unsupported block · {}", block.creator_name));
             body = body.child(div().p_2().text_color(rgb(c.muted)).child(message));
         }
@@ -1285,8 +1273,8 @@ impl WorkspaceUi {
                             && window.is_window_active()
                             && ui.picker.is_none()
                             && ui.prompt.is_none()
-                            && ui.divider_drag.is_none()
-                            && ui.floating_drag.is_none()
+                            && !ui.divider.dragging()
+                            && !ui.floating.dragging()
                             && super::pane_drag::PaneDrag::active(cx).is_none()
                         {
                             ui.choose_pane(hover_id.clone(), &mut Caller::Local, window, cx);

@@ -14,9 +14,9 @@ mod workbench;
 
 use api::{RouteTable, Routes, WindowRoutes};
 pub(super) use cli::{PluginArgs, run as run_cli};
-use gpui::{App, BorrowAppContext, Global, Window, WindowHandle};
+use gpui::{AnyWindowHandle, App, BorrowAppContext, Global, Window, WindowHandle};
 use manifest::Slot;
-use protocol::{BlockTarget, SurfaceControlAction, UiNode};
+use protocol::{BlockTarget, UiNode};
 use render::PluginWindow;
 use serde_json::Value;
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::Arc};
@@ -55,7 +55,7 @@ pub(crate) struct Plugins {
 impl Global for Plugins {}
 
 impl Plugins {
-    pub(crate) fn start(cx: &mut App) {
+    pub(crate) fn start(cx: &mut App, apply_effect: fn(&HostEffect, &mut App)) {
         let (handle, supervisor) = Supervisor::pair();
         cx.defer(move |_| {
             if let Some(dir) = manifest::config_dir()
@@ -129,9 +129,14 @@ impl Plugins {
             }
         })
         .detach();
+        cx.observe_new::<PluginWindow>(move |_, _, cx| {
+            let view = cx.entity();
+            App::subscribe(cx, &view, move |_, effect, cx| apply_effect(effect, cx)).detach();
+        })
+        .detach();
         cx.spawn(async move |cx| {
             while let Ok(effect) = effects.recv().await {
-                if cx.update(|cx| apply_host_effect(effect, cx)).is_err() {
+                if cx.update(|cx| apply_effect(&effect, cx)).is_err() {
                     break;
                 }
             }
@@ -178,18 +183,11 @@ impl Plugins {
         });
     }
 
-    pub(crate) fn workspace(
-        cx: &App,
-    ) -> Option<WindowHandle<crate::workspace::workspace_ui::WorkspaceUi>> {
-        cx.active_window()
-            .and_then(|handle| handle.downcast())
-            .or_else(|| {
-                let owner = cx.global::<Self>().window_routes.borrow().owner()?;
-                cx.windows()
-                    .into_iter()
-                    .find(|handle| handle.window_id().as_u64() == owner)?
-                    .downcast()
-            })
+    pub(crate) fn owner_window(&self, cx: &App) -> Option<AnyWindowHandle> {
+        let owner = self.window_routes.borrow().owner()?;
+        cx.windows()
+            .into_iter()
+            .find(|handle| handle.window_id().as_u64() == owner)
     }
 
     pub(crate) fn send_ui_event(
@@ -235,29 +233,6 @@ impl Plugins {
             .is_some_and(|plugin| {
                 plugin.manifest.enabled && plugin.manifest.permissions.allows_action(action)
             })
-    }
-
-    fn run_workspace_action(plugin_id: &str, action: &str, args: &Value, cx: &mut App) {
-        if !cx.global::<Self>().allows_action(plugin_id, action) {
-            return;
-        }
-        if let Some(workspace) = Self::workspace(cx) {
-            let _ = workspace.update(cx, |ui, window, cx| ui.act(action, args, window, cx));
-        } else if matches!(action, "rexorz.terminal.paste" | "rexorz.source.open_split")
-            && let Some(active) = cx.active_window()
-        {
-            cx.defer(move |cx| {
-                let _ = active.update(cx, |_, window, cx| {
-                    drop(window.prompt(
-                        gpui::PromptLevel::Info,
-                        "Focus a terminal pane first",
-                        None,
-                        &["OK"],
-                        cx,
-                    ));
-                });
-            });
-        }
     }
 
     fn record_window_transition(&self, plugin: &str, surface: &str) {
@@ -423,40 +398,5 @@ impl Plugins {
             }
         }
         out
-    }
-}
-
-fn apply_host_effect(effect: HostEffect, cx: &mut App) {
-    match effect {
-        HostEffect::RexAction {
-            plugin_id,
-            action,
-            args,
-        } => Plugins::run_workspace_action(&plugin_id, &action, &args, cx),
-        HostEffect::SurfaceControl {
-            plugin_id,
-            surface_id,
-            action,
-        } => match action {
-            SurfaceControlAction::Open | SurfaceControlAction::Focus => {
-                Plugins::open_window(&plugin_id, &surface_id, cx);
-            }
-            SurfaceControlAction::Close => {
-                Plugins::close_window(&plugin_id, &surface_id, cx);
-            }
-            SurfaceControlAction::SetTitle => {}
-        },
-        HostEffect::Notify { title, body } => {
-            let notice = if body.is_empty() {
-                title
-            } else {
-                format!("{title}: {body}")
-            };
-            if let Some(workspace) = Plugins::workspace(cx) {
-                let _ = workspace.update(cx, |ui, _, cx| {
-                    ui.connection_notice(Some(notice), cx);
-                });
-            }
-        }
     }
 }

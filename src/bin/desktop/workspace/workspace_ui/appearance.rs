@@ -4,32 +4,33 @@ use gpui::{
     ScrollDelta, ScrollWheelEvent, TouchPhase, WindowBackgroundAppearance,
 };
 use rex_config::options::appearance as opt;
+use rex_config::theme::{
+    ColorEdit, Theme,
+    appearance::{Colors, Interface},
+};
 use std::time::{Duration, Instant};
 
 async fn apply_theme_color(
     args: &Value,
     cx: &mut gpui::AsyncWindowContext,
 ) -> anyhow::Result<Value> {
+    use crate::config::theme;
     use anyhow::Context as _;
     use serde::Deserialize;
 
     // Resolve the active theme after the preceding color edit has been published.
     static EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let edit = crate::config::theme::ColorEdit::deserialize(args)?;
+    let edit = ColorEdit::deserialize(args)?;
     let _guard = EDIT.lock().await;
     let theme = cx.update(|window, cx| {
-        let mut theme = crate::config::theme::current(window, cx).editable_copy();
+        let mut theme = theme::editable_copy(&theme::current(window, cx));
         let prefs = cx.global::<Preferences>();
-        let colors = crate::config::theme::appearance::Colors::resolve(
-            &theme,
-            prefs.flag(opt::TINT),
-            prefs.text(opt::STYLE),
-        );
+        let colors = Colors::resolve(&theme, prefs.flag(opt::TINT), prefs.text(opt::STYLE));
         theme.set_color(edit.slot, edit.color, colors);
         theme
     })?;
     let saved = cx
-        .background_spawn(async move { crate::config::theme::import::save_edited(theme) })
+        .background_spawn(async move { theme::import::save_edited(theme) })
         .await?;
     let receipt = cx.update(|_, cx| {
         let prefs = cx.global::<Preferences>();
@@ -58,7 +59,7 @@ async fn import_theme(args: Value, cx: &mut gpui::AsyncWindowContext) -> anyhow:
     use crate::config::theme::import;
     use anyhow::{Context as _, ensure};
 
-    let interface: Option<crate::config::theme::appearance::Interface> = args
+    let interface: Option<Interface> = args
         .get("interface")
         .cloned()
         .map(serde_json::from_value)
@@ -116,12 +117,7 @@ async fn import_theme(args: Value, cx: &mut gpui::AsyncWindowContext) -> anyhow:
     cx.update(|window, cx| theme_result(&saved, &previous, window, cx))
 }
 
-fn theme_result(
-    theme: &crate::config::theme::Theme,
-    previous: &crate::config::theme::Theme,
-    window: &Window,
-    cx: &App,
-) -> Value {
+fn theme_result(theme: &Theme, previous: &Theme, window: &Window, cx: &App) -> Value {
     let prefs = cx.global::<Preferences>();
     let ui = super::chrome::Chrome::appearance(window, cx);
     let active_theme = crate::config::theme::current(window, cx);
@@ -402,91 +398,7 @@ pub(super) fn uncovered_bounds(
     visible
 }
 
-fn collect_split_ids<'a>(layout: &'a rex_api::workspace::LayoutNode, live: &mut HashSet<&'a str>) {
-    if let Some(split) = &layout.split {
-        live.insert(&split.split_id);
-        collect_split_ids(&split.before, live);
-        collect_split_ids(&split.after, live);
-    }
-}
-
 impl WorkspaceUi {
-    pub(super) fn prune_manual_splits(&mut self, state: &WorkspaceState) {
-        if self.connection.pane_registry.manual_splits.is_empty() {
-            return;
-        }
-        let mut live = HashSet::new();
-        for layout in state
-            .sessions
-            .iter()
-            .filter_map(|session| state.session_view(&session.session_id))
-            .flat_map(|view| &view.windows)
-            .flat_map(|window| &window.layers)
-            .filter_map(|layer| layer.layout.as_ref())
-        {
-            collect_split_ids(layout, &mut live);
-        }
-        self.connection
-            .pane_registry
-            .manual_splits
-            .retain(|id| live.contains(id.as_str()));
-    }
-
-    pub(super) fn autobalance_changed_layout(&self, next: &WorkspaceState, cx: &Context<Self>) {
-        if self.connection.identity.read_only || !cx.global::<Preferences>().flag(opt::AUTOBALANCE)
-        {
-            return;
-        }
-        let Some(previous) = self
-            .connection
-            .session
-            .state
-            .as_ref()
-            .and_then(|s| s.view.as_ref())
-        else {
-            return;
-        };
-        let Some(view) = &next.view else {
-            return;
-        };
-        if previous.session_id != view.session_id {
-            return;
-        }
-        for tab in &view.windows {
-            let count = |tab: &WorkspaceWindow| {
-                tab.layers
-                    .iter()
-                    .filter(|l| l.kind == "tiled")
-                    .map(|l| l.blocks.len())
-                    .sum::<usize>()
-            };
-            if let Some(old_tab) = previous
-                .windows
-                .iter()
-                .find(|t| t.window_id == tab.window_id)
-                && count(old_tab) != count(tab)
-                && count(tab) > 1
-                && let Some(commands) = &self.connection.session.commands
-            {
-                let mut old_ids = HashSet::new();
-                for root in old_tab
-                    .layers
-                    .iter()
-                    .filter_map(|layer| layer.layout.as_ref())
-                {
-                    collect_split_ids(root, &mut old_ids);
-                }
-                let _ = commands.send(WorkspaceAction::Layout(
-                    rex_api::workspace::LayoutAction::AutoBalance {
-                        previous_splits: old_ids.into_iter().map(str::to_owned).collect(),
-                        window_id: tab.window_id.clone(),
-                        preserved: self.connection.pane_registry.manual_splits.clone(),
-                    },
-                ));
-            }
-        }
-    }
-
     pub(super) fn apply_window_appearance(&mut self, window: &mut Window, cx: &Context<Self>) {
         let p = cx.global::<Preferences>();
         crate::config::theme::appearance::apply_backdrop_color(window, p);
@@ -999,7 +911,7 @@ impl WorkspaceUi {
         match event.phase {
             TouchPhase::Started => {
                 self.appearance.pinch_target = self.tab().and_then(|tab| {
-                    Self::blocks(tab)
+                    selection::blocks(tab)
                         .into_iter()
                         .rev()
                         .find(|(_, r)| {

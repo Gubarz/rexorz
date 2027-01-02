@@ -3,8 +3,8 @@ use super::chrome::{ACTION_INSET, ACTION_WIDTH};
 use super::host_connection::HostIdentity;
 use super::tab_order::{Hints, Scope, TabOrder};
 use super::{
-    Caller, Chrome, HostConnection, HostId, PerformReply, Sheet, WindowRole, WorkspaceUi, blend,
-    hint, label,
+    Caller, Chrome, HostConnection, HostId, PerformReply, Sheet, WindowRole, WorkspaceUi, hint,
+    label,
 };
 use crate::config::preferences::{Change, Preferences};
 use crate::platform::notifications;
@@ -14,9 +14,11 @@ use gpui::{
     canvas, div, prelude::FluentBuilder, px, rgb,
 };
 use rex_api::workspace::{
-    DesktopNotification, ProgramStatus, WorkspaceAction, WorkspaceState, WorkspaceWindow,
+    DesktopNotification, FocusTarget, ProgramStatus, WorkspaceAction, WorkspaceState,
+    WorkspaceWindow,
 };
 use rex_config::options::activity as opt;
+use rex_config::theme::blend;
 use serde_json::Value;
 use std::{
     cmp::Reverse,
@@ -1014,7 +1016,10 @@ impl WorkspaceUi {
                 cx,
             );
         } else if !target.block.is_empty() {
-            self.connection.session.observer_pane = Some(target.block);
+            self.connection
+                .session
+                .focus
+                .observe(FocusTarget::Pane(target.block));
             self.reconcile(window, cx);
         }
     }
@@ -1104,15 +1109,10 @@ impl WorkspaceUi {
         sidebar: Option<&[&'a HostConnection]>,
         prefs: &Preferences,
     ) -> Option<Hints<'a>> {
-        let display = if sidebar.is_some() {
-            Scope::Sidebar
-        } else {
-            Scope::Session
-        };
-        self.navigation_scope(prefs).hints(
-            display,
+        self.appearance.tab_strip.hints(
+            self.navigation_scope(prefs),
+            sidebar.is_some(),
             prefs.flag(rex_config::options::appearance::HIDE_SINGLE_TAB),
-            &self.tab_hints,
             |scope| self.tab_order(scope, sidebar.unwrap_or_default(), false),
         )
     }
@@ -1397,7 +1397,7 @@ impl WorkspaceUi {
                                 .items_center()
                                 .gap(px(6.))
                                 .when(current_session, |row| {
-                                    row.bg(rgb(super::chrome::blend(c.panel, c.accent, 0.18)))
+                                    row.bg(rgb(blend(c.panel, c.accent, 0.18)))
                                 })
                                 .when(!current_session, |row| {
                                     row.hover(move |r| r.bg(rgb(c.hover)))

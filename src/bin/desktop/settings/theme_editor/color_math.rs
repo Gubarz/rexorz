@@ -1,7 +1,7 @@
 //! Color conversions, WCAG contrast math, and human-readable metadata for every theme slot.
-use crate::config::theme::ColorSlot;
-use crate::config::theme::appearance::AppColor;
 use anyhow::{Result, ensure};
+use rex_config::theme::ColorSlot;
+use rex_config::theme::appearance::AppColor;
 
 pub(super) const TERMINAL_COLORS: [(ColorSlot, &str); 6] = [
     (ColorSlot::Foreground, "Foreground"),

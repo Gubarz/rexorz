@@ -27,7 +27,7 @@ impl Scope {
         self,
         display: Self,
         hide_single: bool,
-        labels: &'a HashMap<i64, String>,
+        labels: Option<&'a HashMap<i64, String>>,
         order: impl Fn(Self) -> TabOrder<'a>,
     ) -> Option<Hints<'a>> {
         let displayed = hide_single.then(|| order(display));
@@ -38,9 +38,9 @@ impl Scope {
             return None;
         }
         let mut hints = Hints::new();
-        if labels.is_empty() {
+        let Some(labels) = labels else {
             return Some(hints);
-        }
+        };
         let tabs = displayed
             .filter(|_| display == self)
             .unwrap_or_else(|| order(self));
@@ -183,10 +183,16 @@ mod tests {
             Scope::navigation(true, true, false),
             Scope::navigation(true, false, true),
         ] {
-            let hints = scope.hints(Scope::Sidebar, true, &labels, order).unwrap();
+            let hints = scope
+                .hints(Scope::Sidebar, true, Some(&labels), order)
+                .unwrap();
             assert_eq!(hints.len(), 1);
             assert_eq!(hints[&(HostId(0), "s", "a")], "first");
-            assert!(scope.hints(Scope::Session, true, &labels, order).is_none());
+            assert!(
+                scope
+                    .hints(Scope::Session, true, Some(&labels), order)
+                    .is_none()
+            );
         }
     }
 
@@ -203,21 +209,24 @@ mod tests {
             }
         };
         let scope = Scope::navigation(true, false, false);
-        let empty = HashMap::new();
         let aliases = HashMap::from([(1, "first".to_owned()), (-1, "last".to_owned())]);
         let numbered = HashMap::from([(2, "second".to_owned()), (-1, "last".to_owned())]);
         assert!(
             scope
-                .hints(Scope::Sidebar, false, &empty, order)
+                .hints(Scope::Sidebar, false, None, order)
                 .unwrap()
                 .is_empty()
         );
         assert_eq!(calls.get(), 0);
-        let hints = scope.hints(Scope::Sidebar, true, &aliases, order).unwrap();
+        let hints = scope
+            .hints(Scope::Sidebar, true, Some(&aliases), order)
+            .unwrap();
         assert_eq!(calls.get(), 1);
         assert_eq!(hints[&first], "first");
         assert_eq!(hints[&last], "last");
-        let hints = scope.hints(Scope::Sidebar, true, &numbered, order).unwrap();
+        let hints = scope
+            .hints(Scope::Sidebar, true, Some(&numbered), order)
+            .unwrap();
         assert_eq!(hints[&last], "second");
     }
 }

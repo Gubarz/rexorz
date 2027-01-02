@@ -1,11 +1,51 @@
 use super::*;
 use gpui::{Bounds, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, canvas, point, relative};
 use rex_config::options::{
-    Spec,
+    Kind, Spec,
     activity::VOLUME,
     appearance::{BORDER_OPACITY, PANE_OPACITY, WINDOW_OPACITY},
 };
 use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Copy)]
+pub(super) struct Number {
+    pub spec: &'static Spec,
+    pub current: f64,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+}
+
+impl Number {
+    pub(super) fn read(spec: &'static Spec, prefs: &Preferences) -> Option<Self> {
+        let (min, max, current) = match spec.kind {
+            Kind::Integer(min, max, default) => (
+                min as f64,
+                max as f64,
+                prefs.setting(spec).as_i64().unwrap_or(default) as f64,
+            ),
+            Kind::Number(min, max, default) => {
+                (min, max, prefs.setting(spec).as_f64().unwrap_or(default))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            spec,
+            current,
+            min,
+            max,
+            step: spec.step().unwrap_or(1.),
+        })
+    }
+
+    pub(super) fn stepped(self, increase: bool) -> f64 {
+        self.current + if increase { self.step } else { -self.step }
+    }
+
+    pub(super) fn change(self, value: f64, system: gpui::WindowAppearance) -> Result<Change> {
+        Change::from_setting(self.spec, &self.spec.clamp_number(value)?, system)
+    }
+}
 
 pub(super) struct SliderDrag {
     bounds: Bounds<Pixels>,
@@ -36,6 +76,16 @@ pub(super) fn material_enabled(option: &str, style: &str) -> bool {
 }
 
 impl Settings {
+    pub(super) fn set_number(&mut self, number: Number, value: f64, cx: &mut Context<Self>) {
+        match number.change(value, cx.window_appearance()) {
+            Ok(change) => self.change(change, cx),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn position_preference_row(
         &self,
         row_id: impl Into<SharedString>,

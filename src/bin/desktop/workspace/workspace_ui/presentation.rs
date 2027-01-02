@@ -1,4 +1,5 @@
 use super::{HostId, WorkspaceUi};
+use crate::workspace::selection;
 use gpui::{Context, Pixels, Size, Window};
 use std::time::{Duration, Instant};
 
@@ -64,30 +65,18 @@ impl WorkspaceUi {
             || !window.is_window_active()
             || !window.can_hold_presentation()
             || cx.has_active_drag()
-            || self.divider_drag.is_some()
-            || self.floating_drag.is_some()
+            || self.divider.dragging()
+            || self.floating.dragging()
             || self.picker.is_some()
             || self.prompt.is_some()
             || tab.is_none_or(|tab| {
-                Self::blocks(tab).into_iter().all(|(block, _)| {
+                selection::blocks(tab).into_iter().all(|(block, _)| {
                     !block.is_terminal()
                         || self
                             .connection
                             .pane_registry
-                            .pane_errors
-                            .contains_key(&block.block_id)
-                        || self
-                            .connection
-                            .pane_registry
                             .terminals
-                            .get(&block.block_id)
-                            .is_some_and(|pane| pane.read(cx).displayed_frame().is_some())
-                        || self
-                            .connection
-                            .pane_registry
-                            .saved_screens
-                            .iter()
-                            .any(|(id, _)| id == &block.block_id)
+                            .presentable(&block.block_id, cx)
                 })
             });
         let now = Instant::now();
