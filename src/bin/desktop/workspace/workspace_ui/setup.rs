@@ -248,31 +248,6 @@ impl WorkspaceUi {
         }
     }
 
-    // A quick terminal follows exactly one tab. Detached workspaces can
-    // switch sessions and fall back to another local tab after a close.
-    pub(super) fn reconcile_tab_selection(&mut self) -> bool {
-        let Some(state) = &self.connection.session.state else {
-            return true;
-        };
-        let Some(group) = &self.connection.pane_registry.detached_from else {
-            return self.pinned_tab.is_none() || self.tab().is_some();
-        };
-        let Some(view) = &state.view else { return true };
-        if self
-            .local_tabs(view)
-            .any(|t| Some(&t.window_id) == self.pinned_tab.as_ref())
-        {
-            return true;
-        }
-        let next = self
-            .local_tabs(view)
-            .find(|t| Some(&t.window_id) == view.active_window_id.as_ref())
-            .or_else(|| self.local_tabs(view).next())
-            .map(|t| t.window_id.clone());
-        self.pinned_tab = next;
-        self.pinned_tab.is_some() || view.session_id != group.session
-    }
-
     pub(super) fn detach_tab_by_id(
         &mut self,
         id: &str,
@@ -288,46 +263,40 @@ impl WorkspaceUi {
         else {
             return;
         };
-        let group = self.connection.pane_registry.detached_from.as_ref();
         if self.connection.identity.read_only
-            || self.pinned_tab.is_some() && group.is_none_or(|g| g.tabs.contains(id))
             || self.connection.pane_registry.detached.contains_key(id)
             || !view.windows.iter().any(|tab| tab.window_id == id)
         {
             return;
         }
-        let id = id.to_owned();
-        let session = view.session_id.clone();
-        let Some(current) = window.window_handle().downcast::<Self>() else {
-            return;
+        let (original, origin) = match &self.role {
+            WindowRole::Workspace => {
+                let Some(current) = window.window_handle().downcast::<Self>() else {
+                    return;
+                };
+                (current, self.connection.identity.id)
+            }
+            WindowRole::Detached(group) if !group.tabs.contains(id) => (group.parent, group.origin),
+            _ => return,
         };
-        let (original, origin) = group.map_or((current, self.connection.identity.id), |g| {
-            (g.parent, g.origin)
-        });
+        let role = WindowRole::detached(original, origin, view.session_id.clone(), id);
         match crate::workspace_window(
             self.connection.identity.socket.clone(),
             Some(view.session_id.clone()),
             self.connection.identity.read_only,
-            Some(id.clone()),
+            role,
             cx,
         ) {
             Ok(child) => {
-                if let Some(group) = group {
-                    group.register(&id, child, cx);
+                if let WindowRole::Detached(group) = &self.role {
+                    group.register(id, child, cx);
                 } else {
                     self.connection
                         .pane_registry
                         .detached
-                        .insert(id.clone(), child);
+                        .insert(id.to_owned(), child);
                 }
-                let _ = child.update(cx, move |ui, _, cx| {
-                    ui.connection.pane_registry.detached_from =
-                        Some(host_connection::DetachedTabs {
-                            parent: original,
-                            origin,
-                            session,
-                            tabs: HashSet::from([id]),
-                        });
+                let _ = child.update(cx, move |_, _, cx| {
                     cx.on_release(move |_, cx| {
                         cx.defer(move |cx| {
                             let _ = original.update(cx, |ui, window, cx| {
@@ -359,7 +328,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(group) = &mut self.connection.pane_registry.detached_from else {
+        let WindowRole::Detached(group) = &mut self.role else {
             return;
         };
         let Some(child) = window.window_handle().downcast::<Self>() else {

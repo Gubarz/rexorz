@@ -127,7 +127,7 @@ impl WorkspaceUi {
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if self.pinned_tab.is_some()
+        if !self.role.is_workspace()
             || self.connection.identity.read_only
             || !cx
                 .global::<Preferences>()
@@ -225,7 +225,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn navigation_destination(&self, forward: bool) -> Option<(usize, &Place)> {
-        if self.pinned_tab.is_some() || self.connection.identity.read_only {
+        if !self.role.is_workspace() || self.connection.identity.read_only {
             return None;
         }
         self.navigation_history

@@ -53,30 +53,8 @@ impl HostIdentity {
     }
 }
 
-pub(super) struct DetachedTabs {
-    pub(super) parent: gpui::WindowHandle<WorkspaceUi>,
-    pub(super) origin: HostId,
-    pub(super) session: String,
-    pub(super) tabs: HashSet<String>,
-}
-
-impl DetachedTabs {
-    pub(super) fn register(&self, id: &str, child: gpui::WindowHandle<WorkspaceUi>, cx: &mut App) {
-        let _ = self.parent.update(cx, |ui, window, cx| {
-            if let Some(host) = ui.host_connection_mut(self.origin) {
-                host.pane_registry.detached.insert(id.to_owned(), child);
-            }
-            if ui.connection.identity.id == self.origin {
-                ui.reconcile(window, cx);
-            }
-            cx.notify();
-        });
-    }
-}
-
 #[derive(Default)]
 pub(super) struct PaneRegistry {
-    pub(super) detached_from: Option<DetachedTabs>,
     pub(super) detached: HashMap<String, gpui::WindowHandle<WorkspaceUi>>,
     pub(super) terminals: HashMap<String, Entity<TerminalPane>>,
     pub(super) output_watches:
@@ -290,7 +268,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        if new_window || self.pinned_tab.is_some() {
+        if new_window || !self.role.is_workspace() {
             return crate::open_workspace_window(socket, session, read_only, cx);
         }
         let lease = cx.global::<RemoteHosts>().lease(&socket);
@@ -425,7 +403,7 @@ impl WorkspaceUi {
             let local = rex_api::endpoint::local_socket(None)
                 .ok()
                 .filter(|socket| *socket != self.connection.identity.socket);
-            let Some(local) = local.filter(|_| self.pinned_tab.is_none()) else {
+            let Some(local) = local.filter(|_| self.role.is_workspace()) else {
                 window.remove_window();
                 return Ok(());
             };
@@ -500,7 +478,7 @@ impl WorkspaceUi {
             return;
         }
         if let WorkspaceUpdate::Snapshot(next) = &update
-            && self.pinned_tab.is_none()
+            && self.role.is_workspace()
             && cx
                 .global::<Preferences>()
                 .text(rex_config::options::appearance::LAST_TAB)

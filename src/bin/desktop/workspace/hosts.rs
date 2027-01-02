@@ -311,13 +311,13 @@ impl HostOperation {
         window: &mut Window,
         cx: &mut Context<WorkspaceUi>,
     ) -> Result<()> {
-        let pinned = ui.pinned_tab.is_some();
+        let workspace = ui.role.is_workspace();
         let session = match self {
             Self::Link(link) => Some(link.session.clone()),
             _ => None,
         };
         ui.open_host_here(socket, session, mode.0, mode.1, window, cx)?;
-        if !pinned && let Self::Link(link) = self {
+        if workspace && let Self::Link(link) = self {
             ui.open_targets(vec![Target::Session(link.clone())], window, cx);
         }
         Ok(())

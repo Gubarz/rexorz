@@ -551,7 +551,7 @@ impl WorkspaceUi {
         if let (Some(state), Some(view)) = (&host.session.state, view) {
             let active = current_session.then(|| self.tab()).flatten();
             for (i, tab) in view.windows.iter().enumerate() {
-                if current_host && !self.shows_tab(&view.session_id, &tab.window_id) {
+                if current_host && !self.role.shows_tab(&view.session_id, &tab.window_id) {
                     continue;
                 }
                 let selected = active.is_some_and(|t| t.window_id == tab.window_id);
@@ -839,7 +839,7 @@ impl WorkspaceUi {
             && let Some(index) = view
                 .windows
                 .iter()
-                .filter(|t| self.shows_tab(&view.session_id, &t.window_id))
+                .filter(|t| self.role.shows_tab(&view.session_id, &t.window_id))
                 .position(|t| t.window_id == tab.window_id)
         {
             let indicator = usize::from(

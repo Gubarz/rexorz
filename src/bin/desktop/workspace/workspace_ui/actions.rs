@@ -239,7 +239,7 @@ impl WorkspaceUi {
             }
             "client.tab.goto" | "client.tab.previous" | "client.tab.next" => tab,
             "client.tab.rename" => editable && tab,
-            "client.scratchpad.toggle" => editable && tab && self.pinned_tab.is_none(),
+            "client.scratchpad.toggle" => editable && tab && self.role.is_workspace(),
             "rexorz.quick_scratchpad.toggle" => editable && tab,
             "client.zoom.in" | "client.zoom.out" | "client.zoom.reset" => true,
             "pane.copy_id" | "pane.focus_next" | "pane.focus_previous" => pane,

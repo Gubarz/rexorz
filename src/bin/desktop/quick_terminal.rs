@@ -1,7 +1,7 @@
 use crate::{
     Preferences, WorkspaceLaunch, WorkspaceWorker,
     hosts::{self, RemoteHosts},
-    workspace_ui::WorkspaceUi,
+    workspace_ui::{WindowRole, WorkspaceUi},
 };
 use anyhow::{Context as _, Result};
 use gpui::{
@@ -211,6 +211,7 @@ fn open_panel(
             WindowBounds::Windowed(panel_bounds(area, prefs))
         },
     );
+    let role = WindowRole::QuickTerminal(tab);
     let work = WorkspaceWorker::start(
         socket.clone(),
         Some(session),
@@ -218,9 +219,7 @@ fn open_panel(
         WorkspaceLaunch {
             preset: prefs.client.keybind_preset,
             remote: cx.global::<RemoteHosts>().lease(&socket).is_some(),
-            pinned_tab: Some(crate::workspace_worker::PinnedTab::QuickTerminal(
-                tab.clone(),
-            )),
+            pinned_tab: role.worker_pin(),
             ..Default::default()
         },
     )?;
@@ -246,8 +245,7 @@ fn open_panel(
                 set_above_x11(window, bounds.get_bounds(), cx);
             });
             cx.new(|cx| {
-                let mut ui = WorkspaceUi::new(socket, Ok(work), false, window, cx);
-                ui.pinned_tab = Some(tab);
+                let ui = WorkspaceUi::new(socket, Ok(work), false, role, window, cx);
                 let mut was_active = window.is_window_active();
                 cx.observe_window_activation(window, move |_, window, cx| {
                     let active = window.is_window_active();

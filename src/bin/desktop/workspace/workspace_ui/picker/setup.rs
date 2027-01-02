@@ -266,7 +266,7 @@ impl WorkspaceUi {
                             if ui.connection.identity.id != host
                                 || ui.connection.session.commands.is_none()
                                 || ui.connection.identity.read_only
-                                || ui.pinned_tab.is_some()
+                                || !ui.role.is_workspace()
                             {
                                 return false;
                             }

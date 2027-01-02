@@ -522,7 +522,7 @@ impl WorkspaceUi {
                     && let Some(child) = self.connection.pane_registry.detached.remove(&id)
                 {
                     let _ = child.update(cx, |ui, window, cx| {
-                        if let Some(group) = &mut ui.connection.pane_registry.detached_from {
+                        if let super::WindowRole::Detached(group) = &mut ui.role {
                             group.tabs.remove(&id);
                             ui.reconcile(window, cx);
                             cx.notify();

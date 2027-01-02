@@ -205,7 +205,7 @@ impl WorkspaceUi {
 
     fn floating_tab_eligible(&self, drag: &Drag, tab: &WorkspaceWindow) -> bool {
         !self.connection.identity.read_only
-            && self.pinned_tab.is_none()
+            && self.role.is_workspace()
             && drag.edges == [0, 0]
             && drag.block.as_ref().is_some_and(|id| {
                 drag.placement.layer_index(tab).is_some_and(|index| {

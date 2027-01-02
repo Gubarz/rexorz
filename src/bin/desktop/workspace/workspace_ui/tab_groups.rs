@@ -71,7 +71,7 @@ impl WorkspaceUi {
         shift: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !shift || self.connection.identity.read_only || self.pinned_tab.is_some() {
+        if !shift || self.connection.identity.read_only || !self.role.is_workspace() {
             if self.connection.session.tab_selection.clear() {
                 cx.notify();
             }
@@ -243,7 +243,7 @@ impl WorkspaceUi {
         let current = self.tab()?;
         if self.connection.identity.read_only
             || self.connection.session.commands.is_none()
-            || self.pinned_tab.is_some()
+            || !self.role.is_workspace()
             || view.session_id != session
             || windows.contains(&current.window_id)
             || windows

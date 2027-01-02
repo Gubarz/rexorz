@@ -81,12 +81,14 @@ mod tabs;
 mod tunnel;
 #[cfg_attr(not(target_os = "linux"), path = "workspace_ui/updates_portable.rs")]
 pub(crate) mod updates;
+mod window_role;
 pub(crate) use chrome::Chrome;
 pub(crate) use chrome::{
     SEARCH, blend, line_icon, menu_icon, paint_window_surface, sidebar_icon, window_controls,
     window_corner_radius, window_resize_handles,
 };
 use picker::{Picker, Sheet};
+pub(crate) use window_role::WindowRole;
 
 pub(crate) struct WorkspaceUi {
     pending_targets: Vec<crate::launch_target::Target>,
@@ -95,7 +97,7 @@ pub(crate) struct WorkspaceUi {
     next_host: u64,
     last_badge: usize,
     accessibility: crate::platform::accessibility::Bridge,
-    pub(crate) pinned_tab: Option<String>,
+    pub(super) role: WindowRole,
     developer_mode: bool,
     keybind_preset: KeybindPreset,
     focus: FocusHandle,
@@ -130,7 +132,7 @@ impl WorkspaceUi {
     pub(crate) fn matches_host(&self, socket: &std::path::Path, read_only: bool) -> bool {
         self.connection.identity.socket == socket
             && self.connection.session.commands.is_some()
-            && self.pinned_tab.is_none()
+            && self.role.is_workspace()
             && self.connection.identity.read_only == read_only
     }
 
@@ -138,6 +140,7 @@ impl WorkspaceUi {
         socket: PathBuf,
         work: anyhow::Result<crate::workspace::workspace_worker::WorkspaceStartup>,
         read_only: bool,
+        role: WindowRole,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -252,7 +255,7 @@ impl WorkspaceUi {
                 .global::<Preferences>()
                 .flag("client.setting.developer.mode.enabled"),
             keybind_preset: cx.global::<Preferences>().client.keybind_preset,
-            pinned_tab: None,
+            role,
             focus,
             tab_hint_timer: None,
             tab_hints: Default::default(),
@@ -480,20 +483,13 @@ impl WorkspaceUi {
     }
 
     fn tab(&self) -> Option<&WorkspaceWindow> {
-        Self::tab_in(&self.connection, self.pinned_tab.as_deref())
-    }
-
-    fn shows_tab(&self, session: &str, id: &str) -> bool {
-        if let Some(group) = &self.connection.pane_registry.detached_from {
-            return group.session != session || group.tabs.contains(id);
-        }
-        self.pinned_tab.as_deref().is_none_or(|pinned| pinned == id)
+        Self::tab_in(&self.connection, &self.role)
     }
 
     fn local_tabs<'a>(&self, view: &'a SessionView) -> impl Iterator<Item = &'a WorkspaceWindow> {
         view.windows
             .iter()
-            .filter(|tab| self.shows_tab(&view.session_id, &tab.window_id))
+            .filter(|tab| self.role.shows_tab(&view.session_id, &tab.window_id))
             .filter(|tab| {
                 !self
                     .connection
@@ -505,10 +501,11 @@ impl WorkspaceUi {
 
     fn tab_in<'a>(
         connection: &'a HostConnection,
-        pinned_tab: Option<&str>,
+        role: &WindowRole,
     ) -> Option<&'a WorkspaceWindow> {
         let view = connection.session.state.as_ref()?.view.as_ref()?;
-        if let Some(id) = pinned_tab {
+        if !role.is_workspace() {
+            let id = role.selected_tab()?;
             return view.windows.iter().find(|w| w.window_id == id);
         }
         connection
@@ -636,7 +633,12 @@ impl WorkspaceUi {
     }
 
     fn reconcile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.reconcile_tab_selection() {
+        if let Some(state) = &self.connection.session.state
+            && !self.role.reconcile_tab_selection(
+                state.view.as_ref(),
+                &self.connection.pane_registry.detached,
+            )
+        {
             window.remove_window();
             return;
         }
@@ -1077,8 +1079,8 @@ impl WorkspaceUi {
             });
             return;
         }
-        if self.connection.pane_registry.detached_from.is_some() {
-            self.pinned_tab = Some(id);
+        if let WindowRole::Detached(group) = &mut self.role {
+            group.selected = Some(id);
             self.reconcile(window, cx);
             self.focus_terminal(window, cx);
             cx.notify();
@@ -1347,7 +1349,7 @@ impl Render for WorkspaceUi {
         let now = std::time::Instant::now();
         let tab = preview
             .as_ref()
-            .or_else(|| Self::tab_in(&self.connection, self.pinned_tab.as_deref()));
+            .or_else(|| Self::tab_in(&self.connection, &self.role));
         let visible_blocks = tab.map(Self::blocks).unwrap_or_default();
         let dragging = preview.is_some()
             || self.divider_drag.is_some()

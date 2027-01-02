@@ -67,7 +67,7 @@ fn tab_position(direction: MoveDirection) -> TabPosition {
 
 impl WorkspaceUi {
     pub(super) fn can_transfer_tab(&self, session: &str, tab: &str) -> bool {
-        self.shows_tab(session, tab)
+        self.role.shows_tab(session, tab)
             && !self.connection.identity.read_only
             && self.connection.session.commands.is_some()
             && !self.connection.pane_registry.detached.contains_key(tab)
@@ -481,7 +481,7 @@ impl WorkspaceUi {
             }
             LayoutCommand::Onboarding | LayoutCommand::ShortcutsEdit => true,
             LayoutCommand::SessionUndoClose => {
-                self.pinned_tab.is_none()
+                self.role.is_workspace()
                     && state.is_some_and(|state| state.server.supports_undo_close())
             }
             LayoutCommand::SessionClose | LayoutCommand::PaneGoTo => view.is_some(),
@@ -490,7 +490,7 @@ impl WorkspaceUi {
                     self.can_transfer_tabs(session, &self.transfer_tabs_for_action(session, tab))
                 })
             }
-            LayoutCommand::TabMoveToNewWindow => self.pinned_tab.is_none() && self.tab().is_some(),
+            LayoutCommand::TabMoveToNewWindow => self.role.is_workspace() && self.tab().is_some(),
             LayoutCommand::TabClose => self.tab().is_some(),
             LayoutCommand::TabMove(direction) => {
                 if self.external_call.is_none()
@@ -646,7 +646,7 @@ impl WorkspaceUi {
             }
             LayoutCommand::TabCloseOthers => {
                 let Some(tab) = self.tab() else { return };
-                if self.pinned_tab.is_some() || !self.connection.pane_registry.detached.is_empty() {
+                if !self.role.is_workspace() || !self.connection.pane_registry.detached.is_empty() {
                     let Some(view) = self
                         .connection
                         .session

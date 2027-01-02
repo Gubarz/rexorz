@@ -1,5 +1,8 @@
 //! Native launcher activation, status item, window visibility and desktop permissions.
-use crate::{config::preferences::Preferences, workspace::workspace_ui::WorkspaceUi};
+use crate::{
+    config::preferences::Preferences,
+    workspace::workspace_ui::{WindowRole, WorkspaceUi},
+};
 use gpui::{AnyWindowHandle, App, Context, Global, Window, prelude::*};
 use rex_config::options::desktop::{ICON_SELECTION, ICON_VISIBILITY, SHOW_WINDOW};
 use std::{
@@ -354,7 +357,7 @@ fn activate(request: Request, cx: &mut App) {
                 cx.global::<Presence>().socket.clone(),
                 None,
                 false,
-                None,
+                WindowRole::Workspace,
                 cx,
             )
         };
@@ -430,7 +433,9 @@ fn activate(request: Request, cx: &mut App) {
                 restore_session: None,
             },
         );
-        if let Err(error) = crate::open_started_workspace(socket, false, None, work, None, cx) {
+        if let Err(error) =
+            crate::open_started_workspace(socket, false, WindowRole::Workspace, work, None, cx)
+        {
             eprintln!("rexorz: {error:#}");
         }
     }

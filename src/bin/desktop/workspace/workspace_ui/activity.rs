@@ -2,7 +2,7 @@
 use super::chrome::{ACTION_INSET, ACTION_WIDTH};
 use super::host_connection::HostIdentity;
 use super::tab_order::{Hints, Scope, TabOrder};
-use super::{Chrome, HostConnection, HostId, Sheet, WorkspaceUi, blend, hint, label};
+use super::{Chrome, HostConnection, HostId, Sheet, WindowRole, WorkspaceUi, blend, hint, label};
 use crate::config::preferences::{Change, Preferences};
 use crate::platform::notifications;
 use gpui::{
@@ -81,10 +81,7 @@ pub(crate) fn open_notification(note: NotificationTarget, cx: &mut App) {
         .find(|handle| {
             handle.read(cx).is_ok_and(|ui| {
                 ui.attached_host(&tab.socket, read_only).is_some()
-                    && ui
-                        .pinned_tab
-                        .as_ref()
-                        .is_none_or(|pinned| pinned == &tab.window)
+                    && ui.role.accepts_notification(&tab.window)
             })
         })
         .or_else(|| {
@@ -100,7 +97,7 @@ pub(crate) fn open_notification(note: NotificationTarget, cx: &mut App) {
                 tab.socket.clone(),
                 Some(tab.session.clone()),
                 read_only,
-                None,
+                WindowRole::Workspace,
                 cx,
             )
             .ok()
@@ -575,7 +572,7 @@ impl WorkspaceUi {
             .filter_map(|handle| handle.downcast::<Self>())
             .filter_map(|handle| {
                 let other = handle.read(cx).ok()?;
-                (other.connection.session.commands.is_some() && other.pinned_tab.is_none())
+                (other.connection.session.commands.is_some() && other.role.is_workspace())
                     .then_some((handle, other))
             })
             .collect();
@@ -1047,7 +1044,7 @@ impl WorkspaceUi {
     fn navigation_scope(&self, prefs: &Preferences) -> Scope {
         Scope::navigation(
             self.sidebar,
-            self.pinned_tab.is_some(),
+            !self.role.is_workspace(),
             prefs.flag(rex_config::options::appearance::GO_TO_TAB_CURRENT_SESSION),
         )
     }
@@ -1061,7 +1058,7 @@ impl WorkspaceUi {
                     .state
                     .as_ref()
                     .and_then(|s| s.view.as_ref()),
-                |session, tab| self.shows_tab(session, tab),
+                |session, tab| self.role.shows_tab(session, tab),
             ),
             Scope::Sidebar => TabOrder::expanded(hosts.iter().filter_map(|host| {
                 let id = host.identity.id;
@@ -1317,7 +1314,7 @@ impl WorkspaceUi {
                 std::rc::Rc::new(std::cell::RefCell::new(HashMap::<String, Pixels>::new()));
             let can_reorder = !self.connection.identity.read_only
                 && self.connection.session.commands.is_some()
-                && self.pinned_tab.is_none()
+                && self.role.is_workspace()
                 && self
                     .connection
                     .session
