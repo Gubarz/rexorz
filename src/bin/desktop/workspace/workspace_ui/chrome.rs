@@ -989,7 +989,6 @@ impl WorkspaceUi {
     ) -> gpui::AnyElement {
         let prefs = cx.global::<Preferences>();
         let rect = visual.rect;
-        let (padding_x, padding_y) = (f32::from(prefs.padding_x), f32::from(prefs.padding_y));
         let show_buttons =
             (selected || prefs.inactive_pane_buttons) && !self.connection.identity.read_only;
         let compact = crate::quick_terminal::compact(window, cx);
@@ -1030,7 +1029,6 @@ impl WorkspaceUi {
         let content_tint = crate::config::theme::appearance::alpha(
             (100 - prefs.integer(opt::INACTIVE_CONTENT_OPACITY)) as u8,
         );
-        let fill = prefs.text(opt::PADDING_COLOR);
         let pane = self
             .connection
             .pane_registry
@@ -1039,24 +1037,19 @@ impl WorkspaceUi {
             .map(|p| p.read(cx));
         let frame = pane.and_then(TerminalPane::displayed_frame);
         let progress = pane.and_then(TerminalPane::progress);
-        let colors = frame.and_then(|frame| frame.program_edge_colors(fill));
-        let terminal_background = frame
-            .filter(|_| fill != "off")
-            .map_or(c.terminal_bg, |frame| frame.background);
-        let edges = colors.unwrap_or([terminal_background; 4]).map(|color| {
+        let surface_color = |color| {
             if fade_surface {
                 blend(color, c.panel, 1. - surface_opacity)
             } else {
                 color
             }
-        });
-        let header_color = if prefs.flag(opt::PROGRAM_HEADER) && colors.is_some() {
-            edges[2]
-        } else if fade_surface {
-            blend(c.terminal_bg, c.panel, 1. - surface_opacity)
-        } else {
-            c.terminal_bg
         };
+        // Scrolling changes the program's top row. Only the header should follow it.
+        let content_color = surface_color(c.terminal_bg);
+        let header_color = frame
+            .and_then(|frame| frame.program_header_color(prefs))
+            .map(surface_color)
+            .unwrap_or(content_color);
         let id = block.block_id.clone();
         let hover_id = id.clone();
         let title = self
@@ -1286,6 +1279,26 @@ impl WorkspaceUi {
             body = body.child(browser.clone());
         } else if let Some(pane) = self.connection.pane_registry.terminals.get(&id) {
             let defer = visual.moving || self.appearance.sidebar_motion.is_some();
+            let prefs = cx.global::<Preferences>();
+            let surface = crate::terminal::grid::PaneSurface {
+                padding_x: px(f32::from(prefs.padding_x)),
+                top: if dock_header {
+                    px(0.)
+                } else {
+                    px(f32::from(prefs.padding_y))
+                },
+                bottom: px(f32::from(prefs.padding_y)),
+                top_radius: body_top_radius,
+                bottom_radius: body_bottom_radius,
+                theme_background: c.terminal_bg,
+                fade: fade_surface.then_some((c.panel, 1. - surface_opacity)),
+            };
+            if pane.read(cx).surface != surface {
+                pane.update(cx, |pane, cx| {
+                    pane.surface = surface;
+                    cx.notify();
+                });
+            }
             if !pane.read(cx).file_drag.matches(block) {
                 pane.update(cx, |pane, cx| {
                     pane.file_drag.update(block);
@@ -1302,100 +1315,18 @@ impl WorkspaceUi {
             } else {
                 view.cached(gpui::StyleRefinement::default().size_full())
             };
-            let paint_padding = canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| {
-                    let x = px(padding_x).min(bounds.size.width / 2.);
-                    let top =
-                        if dock_header { px(0.) } else { px(padding_y) }.min(bounds.size.height);
-                    let bottom = px(padding_y).min(bounds.size.height - top);
-                    let middle_top = bounds.top() + top;
-                    let middle_bottom = bounds.bottom() - bottom;
-                    let rect = |left, top, right, bottom| {
-                        Bounds::from_corners(point(left, top), point(right, bottom))
-                    };
-                    let regions = [
-                        rect(bounds.left(), middle_top, bounds.left() + x, middle_bottom),
-                        rect(
-                            bounds.right() - x,
-                            middle_top,
-                            bounds.right(),
-                            middle_bottom,
-                        ),
-                        rect(bounds.left(), bounds.top(), bounds.right(), middle_top),
-                        rect(
-                            bounds.left(),
-                            middle_bottom,
-                            bounds.right(),
-                            bounds.bottom(),
-                        ),
-                    ];
-                    let radii = gpui::Corners {
-                        top_left: body_top_radius,
-                        top_right: body_top_radius,
-                        bottom_left: body_bottom_radius,
-                        bottom_right: body_bottom_radius,
-                    }
-                    .clamp_radii_for_quad_size(bounds.size);
-                    for (region, color) in regions.into_iter().zip(edges) {
-                        if !region.is_empty() {
-                            window.with_content_mask(
-                                Some(gpui::ContentMask { bounds: region }),
-                                |window| {
-                                    window.paint_quad(
-                                        gpui::fill(
-                                            bounds,
-                                            gpui::rgba((color << 8) | u32::from(pane_alpha)),
-                                        )
-                                        .corner_radii(radii),
-                                    );
-                                },
-                            );
-                        }
-                    }
-                },
-            )
-            .absolute()
-            .inset_0();
-            body = body.child(
-                div()
-                    .min_h_0()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .relative()
-                    .child(paint_padding)
-                    .when(!dock_header, |s| {
-                        s.child(div().h(px(padding_y)).flex_shrink_0())
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_h_0()
-                            .child(div().w(px(padding_x)).h_full().flex_shrink_0())
-                            .child(
-                                div()
-                                    .id("grid")
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .overflow_hidden()
-                                    .child(view)
-                                    .when(fade_content, |s| {
-                                        // Tint the finished grid once so opaque Kitty patches
-                                        // still cover older images underneath them.
-                                        s.child(div().absolute().inset_0().bg(gpui::rgba(
-                                            (header_color << 8) | u32::from(content_tint),
-                                        )))
-                                    }),
-                            ),
-                    )
-                    .child(div().h(px(padding_y)).flex_shrink_0())
-                    .overflow_hidden(),
-            );
+            body = body.child(view).when(fade_content, |body| {
+                // Tint the finished grid once so opaque Kitty patches still occlude older images.
+                body.child(
+                    div()
+                        .absolute()
+                        .top(surface.top)
+                        .bottom(surface.bottom)
+                        .left(surface.padding_x)
+                        .right(surface.padding_x)
+                        .bg(gpui::rgba((content_color << 8) | u32::from(content_tint))),
+                )
+            });
         } else if let Some(view) = self
             .connection
             .session

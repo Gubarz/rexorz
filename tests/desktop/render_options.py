@@ -245,7 +245,7 @@ def check_render_options(
         stripe = marker_rows()
         assert stripe, "stable text row missing"
         row = stripe[len(stripe) // 2]
-        selection_box = (15, min(stripe) - 4, 155, max(stripe) + 5)
+        selection_box = (15, min(stripe), 180, max(stripe) + 1)
 
         def select():
             for kind, args in [
@@ -266,12 +266,27 @@ def check_render_options(
             "drag copied actual text",
             lambda: "MMi" in read_clipboard(x) or ">=fi" in read_clipboard(x),
         )
-        for id, a, b in (
-            ("selection.foreground", "#cc5a91", "#29443d"),
-            ("selection.background", "#31ac71", "#d36928"),
-            ("selection.corners", False, True),
-        ):
-            options(terminal + id, a, b, selection_box)
+        options(terminal + "selection.foreground", "#cc5a91", "#29443d", selection_box)
+        options(terminal + "selection.background", "#31ac71", "#d36928", selection_box)
+
+        # The 3px corners should reveal the program color under the selection.
+        set_(terminal, "selection.corners", False)
+        square = before(selection_box)
+        green = (49, 172, 113)
+        edge = [x for x in range(square.width) if square.getpixel((x, 0)) == green]
+        assert edge, "missing square selection"
+
+        def rounded_selection():
+            image = grab(selection_box)
+            return all(
+                image.getpixel((edge[0], y)) == image.getpixel((edge[-1], y)) == marker
+                and image.getpixel((edge[len(edge) // 2], y)) == green
+                for y in (0, image.height - 1)
+            )
+
+        set_(terminal, "selection.corners", True)
+        until("rounded selection over the terminal marker", rounded_selection)
+        set_(terminal, "selection.corners", False)
         perform("pane.focus.right")
         until("right renderer selected", lambda: view()["focused_block_id"] == second)
         os.write(fds[1], b"\x1b]2;QA Explicit title\x07")
@@ -426,14 +441,36 @@ def check_render_options(
 
         def mixed_edge_is_clean():
             screen = grab(entire).load()
-            return any(screen[40, y] == accent for y in range(90, 599)) and all(
-                screen[12, y] != accent for y in range(90, 599)
+            # Sample the straight sides, outside the corner antialiasing.
+            rows = range(90, 590)
+            return any(screen[40, y] == accent for y in rows) and all(
+                screen[12, y] == screen[40, y] == screen[455, y] for y in rows
             )
 
         until(
-            "highlighted terminal row does not bleed into the whole side padding",
+            "both margins follow the highlighted row without tinting adjacent rows",
             mixed_edge_is_clean,
         )
+
+        # Scrolling a colored line into the header must not retint the inactive pane.
+        set_(interface, "pane_padding.program_background", True)
+        set_(interface, "active_panes.fade", "both")
+        os.write(fds[0], b"\x1b[2;1H\x1b[48;2;22;156;219m\x1b[2K\x1b[H\n")
+
+        def second_row_colored():
+            pixels = grab(entire).load()
+            return pixels[240, 105] != pixels[240, 90]
+
+        until("colored row below the top", second_row_colored)
+        initial = before(entire)
+        os.write(fds[0], b"\x1b[1S\x1b[H\n")
+        until(
+            "program header follows the new first row",
+            lambda: grab(entire).getpixel((240, 60)) != initial.getpixel((240, 60)),
+        )
+        assert before(entire).getpixel((240, 240)) == initial.getpixel(
+            (240, 240)
+        ), "the top row changed the tint of unrelated rows in the inactive pane"
     finally:
         for fd in fds:
             os.close(fd)

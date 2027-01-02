@@ -154,6 +154,14 @@ pub fn terminal_font(window: &Window, prefs: &Preferences) -> Font {
     face
 }
 
+fn display_color(color: u32, display_p3: bool) -> u32 {
+    if display_p3 {
+        colors::p3_to_srgb(color)
+    } else {
+        color
+    }
+}
+
 fn color(c: RgbColor) -> u32 {
     u32::from_be_bytes([0, c.r, c.g, c.b])
 }
@@ -906,6 +914,184 @@ pub(crate) struct AccessibleRow {
     pub columns: Vec<u16>,
 }
 
+/// Geometry supplied by the pane card. Standalone terminals use zero insets.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct PaneSurface {
+    pub padding_x: Pixels,
+    pub top: Pixels,
+    pub bottom: Pixels,
+    pub top_radius: Pixels,
+    pub bottom_radius: Pixels,
+    pub theme_background: u32,
+    pub fade: Option<(u32, f32)>,
+}
+
+impl PaneSurface {
+    pub fn viewport(self, body: Bounds<Pixels>) -> Bounds<Pixels> {
+        let x = self.padding_x.min(body.size.width / 2.);
+        let top = self.top.min(body.size.height);
+        let bottom = self.bottom.min(body.size.height - top);
+        Bounds::from_corners(
+            point(body.left() + x, body.top() + top),
+            point(body.right() - x, body.bottom() - bottom),
+        )
+    }
+
+    fn empty_area(self, body: Bounds<Pixels>) -> BackgroundArea {
+        BackgroundArea {
+            body,
+            viewport: self.viewport(body),
+            cells: Bounds::default(),
+            extend: false,
+            fade: self.fade,
+            padding_color: None,
+            corners: gpui::Corners {
+                top_left: self.top_radius,
+                top_right: self.top_radius,
+                bottom_left: self.bottom_radius,
+                bottom_right: self.bottom_radius,
+            }
+            .clamp_radii_for_quad_size(body.size),
+        }
+    }
+
+    pub(super) fn paint_empty(self, body: Bounds<Pixels>, window: &mut Window, cx: &App) {
+        let area = self.empty_area(body);
+        let color = display_color(
+            crate::config::theme::current(window, cx).background_color(),
+            cx.global::<Preferences>().flag(settings::DISPLAY_P3),
+        );
+        area.base_quads(color, pane_alpha(window, cx), |quad| {
+            area.quad(window, quad)
+        });
+    }
+}
+
+fn pane_alpha(window: &Window, cx: &App) -> u8 {
+    crate::config::theme::appearance::alpha(crate::quick_terminal::opacity(window, true, cx))
+}
+
+struct PaintRow<'a> {
+    row: &'a GridRow,
+    y: i32,
+    row_number: u16,
+    cursor_on_row: bool,
+    row_has_marks: bool,
+    copied: Option<(GridPoint, GridPoint)>,
+    columns: usize,
+}
+
+impl PaintRow<'_> {
+    fn selected_at(&self, p: GridPoint, selection: Option<(GridPoint, GridPoint)>) -> bool {
+        self.row
+            .selection
+            .is_some_and(|(a, b)| (a..=b).contains(&p.col))
+            || selection.is_some_and(|(a, b)| (a..=b).contains(&p))
+            || self.copied.is_some_and(|(a, b)| (a..=b).contains(&p))
+    }
+}
+
+struct BackgroundArea {
+    body: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
+    cells: Bounds<Pixels>,
+    corners: gpui::Corners<Pixels>,
+    extend: bool,
+    fade: Option<(u32, f32)>,
+    padding_color: Option<u32>,
+}
+
+impl BackgroundArea {
+    fn base_quads(&self, color: u32, alpha: u8, mut emit: impl FnMut(gpui::PaintQuad)) {
+        if alpha == 255 || self.cells.is_empty() {
+            self.fill(self.body, color, alpha, emit);
+        } else if !self.extend {
+            // Glass rows supply their own background. Only fill the uncovered margins.
+            paint_outside(self.body, self.cells, |rect| {
+                self.fill(rect, color, alpha, &mut emit)
+            });
+        }
+    }
+
+    fn fill(
+        &self,
+        rect: Bounds<Pixels>,
+        color: u32,
+        alpha: u8,
+        mut emit: impl FnMut(gpui::PaintQuad),
+    ) {
+        let draw =
+            |rect: Bounds<Pixels>, color| fill(rect, gpui::rgba((color << 8) | u32::from(alpha)));
+        if self.fade.is_none() && self.padding_color.is_none() {
+            emit(draw(rect, color));
+            return;
+        }
+        let inner = rect.intersect(&self.viewport);
+        if inner != rect {
+            let mut padding = self.padding_color.unwrap_or(color);
+            if let Some((panel, weight)) = self.fade {
+                padding = crate::workspace::workspace_ui::blend_surface(padding, panel, weight);
+            }
+            paint_outside(rect, self.viewport, |part| emit(draw(part, padding)));
+            if !inner.is_empty() {
+                emit(draw(inner, color));
+            }
+        } else {
+            emit(draw(rect, color));
+        }
+    }
+
+    fn corner_mask(&self, quad: &mut gpui::PaintQuad) -> Option<ContentMask<Pixels>> {
+        let r = quad.bounds;
+        let top = self.corners.top_left;
+        let bottom = self.corners.bottom_left;
+        let near_side =
+            |radius| r.left() < self.body.left() + radius || r.right() > self.body.right() - radius;
+        if (r.top() < self.body.top() + top && near_side(top))
+            || (r.bottom() > self.body.bottom() - bottom && near_side(bottom))
+        {
+            // A selection or block cursor already has its own rounded outline.
+            if quad.corner_radii != gpui::Corners::default() {
+                return None;
+            }
+            // Clip a single pane-sized radius to the run, even for a partial
+            // scroll row shorter than the radius.
+            quad.bounds = self.body;
+            quad.corner_radii = self.corners;
+            Some(ContentMask { bounds: r })
+        } else {
+            None
+        }
+    }
+
+    fn quad(&self, window: &mut Window, mut quad: gpui::PaintQuad) {
+        let mask = self.corner_mask(&mut quad);
+        window.with_content_mask(mask, |window| window.paint_quad(quad));
+    }
+}
+
+// Disjoint fills keep translucent surfaces at a single layer of opacity.
+fn paint_outside(
+    outer: Bounds<Pixels>,
+    inner: Bounds<Pixels>,
+    mut paint: impl FnMut(Bounds<Pixels>),
+) {
+    let middle = outer.intersect(&inner);
+    if middle.is_empty() {
+        paint(outer);
+        return;
+    }
+    let mut strip = |left, top, right, bottom| {
+        if left < right && top < bottom {
+            paint(Bounds::from_corners(point(left, top), point(right, bottom)));
+        }
+    };
+    strip(outer.left(), outer.top(), outer.right(), middle.top());
+    strip(outer.left(), middle.bottom(), outer.right(), outer.bottom());
+    strip(outer.left(), middle.top(), middle.left(), middle.bottom());
+    strip(middle.right(), middle.top(), outer.right(), middle.bottom());
+}
+
 #[derive(Clone, Copy)]
 pub struct Overlay<'a> {
     pub font: &'a Font,
@@ -919,6 +1105,7 @@ pub struct Overlay<'a> {
     pub trail: Option<(GridPoint, f32)>,
     pub moving_cursor: Option<(GridPoint, f32)>,
     pub vertical_offset: Pixels,
+    pub(crate) surface: PaneSurface,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1103,83 +1290,53 @@ impl GridFrame {
         }
         crate::terminal::preview::links_at(&line, i)
     }
-    pub(crate) fn edge_colors(&self) -> [u32; 4] {
-        let sample = |row: usize, col: usize| {
-            self.lines
-                .get(row)
-                .and_then(|row| row.cells.get(col))
-                .map_or(self.background, |cell| cell.style.background)
-        };
-        let bottom = usize::from(self.rows.saturating_sub(1));
-        let right = usize::from(self.cols.saturating_sub(1));
-        // A solid padding strip can extend a uniform edge. Mixed rows use the
-        // terminal background so a highlighted row cannot color the entire side.
-        let side_color = |col| {
-            let color = sample(0, col);
-            if color != self.background && (1..=bottom).all(|row| sample(row, col) == color) {
-                color
-            } else {
-                self.background
-            }
-        };
-        [
-            side_color(0),
-            side_color(right),
-            sample(0, right / 2),
-            sample(bottom, right / 2),
-        ]
+    fn extends_background(&self, mode: &str) -> bool {
+        mode == "always" || (mode == "automatic" && self.alternate_screen)
     }
 
-    pub(crate) fn program_edge_colors(&self, mode: &str) -> Option<[u32; 4]> {
-        (mode == "always" || (mode == "automatic" && self.alternate_screen))
-            .then(|| self.edge_colors())
+    pub(crate) fn program_header_color(&self, prefs: &Preferences) -> Option<u32> {
+        use crate::settings::options::appearance::{PADDING_COLOR, PROGRAM_HEADER};
+        if !prefs.flag(PROGRAM_HEADER) || !self.extends_background(prefs.text(PADDING_COLOR)) {
+            return None;
+        }
+        let color = self
+            .lines
+            .first()?
+            .cells
+            .get(usize::from(self.cols.saturating_sub(1)) / 2)?
+            .style
+            .background;
+        Some(display_color(color, prefs.flag(settings::DISPLAY_P3)))
     }
 
-    fn paint_program_margins(
+    fn background_area(
         &self,
-        viewport: Bounds<Pixels>,
-        grid_origin: Point<Pixels>,
+        body: Bounds<Pixels>,
+        surface: PaneSurface,
         metrics: CellMetrics,
-        colors: [u32; 4],
-        alpha: u8,
-        window: &mut Window,
-    ) {
-        let [_, right, top, bottom] = colors;
-        let overscan = self.overscan.is_some();
-        let first =
-            grid_origin.y - metrics.height * usize::from(overscan && self.scroll_fraction < 0.);
-        let last = grid_origin.y
-            + metrics.height
-                * (usize::from(self.rows) + usize::from(overscan && self.scroll_fraction > 0.));
-        let end = (grid_origin.x + metrics.width * usize::from(self.cols)).min(viewport.right());
-
-        // Fractional cell space belongs to the same terminal surface as the padding.
-        let mut strip = |origin, width: Pixels, height: Pixels, color| {
-            if width > px(0.) && height > px(0.) {
-                window.paint_quad(fill(
-                    Bounds::new(origin, size(width, height)),
-                    gpui::rgba((color << 8) | u32::from(alpha)),
-                ));
-            }
-        };
-        strip(
-            point(end, viewport.top()),
-            viewport.right() - end,
-            viewport.size.height,
-            right,
-        );
-        strip(
-            viewport.origin,
-            end - viewport.left(),
-            first - viewport.top(),
-            top,
-        );
-        strip(
-            point(viewport.left(), last),
-            end - viewport.left(),
-            viewport.bottom() - last,
-            bottom,
-        );
+        vertical_offset: Pixels,
+        config: &RenderConfig,
+    ) -> BackgroundArea {
+        let mut area = surface.empty_area(body);
+        let viewport = area.viewport;
+        let origin = viewport.top() + vertical_offset;
+        let before = usize::from(self.overscan.is_some() && self.scroll_fraction < 0.);
+        let after = usize::from(self.overscan.is_some() && self.scroll_fraction > 0.);
+        area.cells = Bounds::from_corners(
+            point(viewport.left(), origin - metrics.height * before),
+            point(
+                viewport.left() + metrics.width * usize::from(self.cols),
+                origin + metrics.height * (self.lines.len() + after),
+            ),
+        )
+        .intersect(&viewport);
+        let mode = config.padding_color.as_str();
+        area.extend = self.extends_background(mode);
+        // Matching padding can share the grid's already converted base fill.
+        if mode == "off" && surface.theme_background != self.background {
+            area.padding_color = Some(display_color(surface.theme_background, config.display_p3));
+        }
+        area
     }
 
     fn cell_at(&self, pos: GridPoint) -> Option<&Cell> {
@@ -1268,6 +1425,286 @@ impl GridFrame {
         result
     }
 
+    fn paint_rows(
+        &self,
+        viewport: Bounds<Pixels>,
+        metrics: CellMetrics,
+        overlay: Overlay<'_>,
+        full_row: bool,
+    ) -> impl Iterator<Item = PaintRow<'_>> {
+        let before = self.overscan.as_ref().filter(|_| self.scroll_fraction < 0.);
+        let after = self.overscan.as_ref().filter(|_| self.scroll_fraction > 0.);
+        let has_marks = overlay.selection.is_some()
+            || !self.copy_rows.is_empty()
+            || !self.find.visible.is_empty()
+            || self.find.selected.is_some();
+        let block_cursor = self.cursor.filter(|_| {
+            self.cursor_visible
+                && overlay.cursor_on
+                && overlay.forced_cursor.unwrap_or(self.cursor_style) == CursorVisualStyle::Block
+        });
+        let block_at_cell = block_cursor.is_some() && overlay.moving_cursor.is_none();
+        // A fractional scroll can expose one more row of the old frame during resize.
+        let visible_rows =
+            ((viewport.size.height - overlay.vertical_offset) / metrics.height).ceil() as usize;
+        let visible_cols = (viewport.size.width / metrics.width).ceil() as usize;
+        before
+            .into_iter()
+            .chain(self.lines.iter().chain(after).take(visible_rows))
+            .enumerate()
+            .map(move |(index, row)| {
+                let y = index as i32 - i32::from(before.is_some());
+                let row_number = u16::try_from(y).unwrap_or(u16::MAX);
+                let cursor_on_row =
+                    block_at_cell && self.cursor.is_some_and(|cursor| i32::from(cursor.row) == y);
+                let row_has_marks = has_marks || row.selection.is_some() || cursor_on_row;
+                let copied = if self.copy_rows.is_empty() {
+                    None
+                } else {
+                    self.copy_rows
+                        .binary_search_by_key(&row_number, |(a, _)| a.row)
+                        .ok()
+                        .map(|index| self.copy_rows[index])
+                };
+                let mut columns = row.cells.len().min(visible_cols);
+                if !full_row && !has_marks && row.selection.is_none() {
+                    let cursor_end = block_cursor
+                        .filter(|p| i32::from(p.row) == y)
+                        .map_or(0, |p| usize::from(p.col) + 1);
+                    columns = columns.min(row.painted_columns.max(cursor_end));
+                }
+                PaintRow {
+                    columns,
+                    row,
+                    y,
+                    row_number,
+                    cursor_on_row,
+                    row_has_marks,
+                    copied,
+                }
+            })
+    }
+
+    fn selection_colors(&self, overlay: Overlay<'_>) -> (Option<u32>, Option<u32>) {
+        let (bg, fg) = if self.background == overlay.theme.background_color() {
+            overlay.theme.selection()
+        } else {
+            (self.foreground, self.background)
+        };
+        (
+            overlay.config.selection_bg.override_for(bg),
+            overlay.config.selection_fg.override_for(fg),
+        )
+    }
+
+    // Pass 1: merge by background only. The caller submits the quads directly
+    // to one GPUI layer; no row scan or buffer is needed for the margins.
+    fn background_quads(
+        &self,
+        area: &BackgroundArea,
+        metrics: CellMetrics,
+        overlay: Overlay<'_>,
+        background_alpha: u8,
+        mut emit: impl FnMut(gpui::PaintQuad),
+    ) {
+        let origin_y = area.viewport.top() + overlay.vertical_offset;
+        let device = |color| display_color(color, overlay.config.display_p3);
+        let (selection_bg, selection_fg) = self.selection_colors(overlay);
+        let device_selection_bg = selection_bg.map(device);
+        let device_cursor_color = device(self.cursor_color);
+        let selection = overlay.selection.map(|(a, b)| self.endpoints(a, b));
+        let has_find = !self.find.visible.is_empty() || self.find.selected.is_some();
+        let rounded = overlay.config.rounded;
+        let background = device(self.background);
+        let translucent = background_alpha < 255;
+        for entry in self.paint_rows(area.viewport, metrics, overlay, translucent) {
+            let row = entry.row;
+            if !translucent && !entry.row_has_marks && !row.has_background {
+                continue;
+            }
+            let columns = entry.columns;
+            if columns == 0 {
+                continue;
+            }
+            // Use the same two row boundaries for adjacent runs, even
+            // at fractional line heights and during smooth scrolling.
+            let row_y = |y: i32| origin_y + metrics.height * y as f32;
+            let top = row_y(entry.y).max(area.cells.top());
+            let bottom = row_y(entry.y + 1).min(area.cells.bottom());
+            if top >= bottom {
+                continue;
+            }
+            // Expand only raw runs touching a physical edge, never the last
+            // non-blank column of a row shortened by the opaque fast path.
+            let run = |col: usize, end: usize, extend: bool| {
+                let x = |n| (area.viewport.left() + metrics.width * n).min(area.cells.right());
+                let left = if extend && col == 0 {
+                    area.body.left()
+                } else {
+                    x(col)
+                };
+                // The viewport can shrink before the replacement frame arrives.
+                let right = x(end);
+                let right = if extend && right == area.cells.right() {
+                    area.body.right()
+                } else {
+                    right
+                };
+                let y0 = if extend && top == area.cells.top() {
+                    area.body.top()
+                } else {
+                    top
+                };
+                let y1 = if extend && bottom == area.cells.bottom() {
+                    area.body.bottom()
+                } else {
+                    bottom
+                };
+                Bounds::from_corners(point(left, y0), point(right, y1))
+            };
+            if translucent && !entry.row_has_marks && !row.has_background {
+                area.fill(
+                    run(0, columns, area.extend),
+                    background,
+                    background_alpha,
+                    &mut emit,
+                );
+                continue;
+            }
+            let row_number = entry.row_number;
+            let bg_at = |col: usize| {
+                let p = GridPoint {
+                    col: col as u16,
+                    row: row_number,
+                };
+                let raw_bg = row.cells[col].style.background;
+                let mut bg = device(raw_bg);
+                let mut marked = false;
+                let mut is_selected = false;
+                let is_cursor = entry.cursor_on_row && self.cursor == Some(p);
+                if entry.row_has_marks {
+                    if entry.selected_at(p, selection) {
+                        marked = true;
+                        is_selected = true;
+                        bg = if let Some(progress) = overlay.copy_flash {
+                            let distance =
+                                (col as f32 / f32::from(self.cols.max(1)) - progress).abs();
+                            device(colors::blend(
+                                selection_bg.unwrap_or(raw_bg),
+                                selection_fg.unwrap_or(row.cells[col].style.foreground),
+                                (1. - distance * 4.).clamp(0., 1.) * 0.55,
+                            ))
+                        } else {
+                            device_selection_bg.unwrap_or(bg)
+                        };
+                    } else if has_find && let Some(found) = self.find.color_at(p) {
+                        marked = true;
+                        bg = device(found);
+                    }
+                    if is_cursor {
+                        marked = true;
+                        bg = device_cursor_color;
+                    }
+                }
+                (bg, is_selected, is_cursor, marked.then_some(raw_bg))
+            };
+            let mut col = 0;
+            let mut next_bg = None;
+            while col < columns {
+                let cell = &row.cells[col];
+                if cell.wide == CellWide::SpacerTail {
+                    col += 1;
+                    continue;
+                }
+                let mut span = if cell.wide == CellWide::Wide { 2 } else { 1 };
+                let current = next_bg.take().unwrap_or_else(|| bg_at(col));
+                let (bg, is_selected, is_cursor, underlay) = current;
+                let can_merge = !is_cursor && !(is_selected && overlay.copy_flash.is_some());
+                if can_merge {
+                    while col + span < columns {
+                        let next_cell = &row.cells[col + span];
+                        if next_cell.wide == CellWide::SpacerTail {
+                            span += 1;
+                            continue;
+                        }
+                        let next = bg_at(col + span);
+                        if next != current {
+                            next_bg = Some(next);
+                            break;
+                        }
+                        span += if next_cell.wide == CellWide::Wide {
+                            2
+                        } else {
+                            1
+                        };
+                    }
+                }
+                if let Some(raw) = underlay {
+                    let rect = run(col, col + span, false);
+                    let mut quad = fill(rect, rgb(bg));
+                    if is_cursor && overlay.config.cursor_rounded {
+                        quad.corner_radii = px(2.).into();
+                    } else if rounded && is_selected {
+                        let p = GridPoint {
+                            row: row_number,
+                            col: col as u16,
+                        };
+                        let left = if col == 0
+                            || !entry.selected_at(
+                                GridPoint {
+                                    col: (col - 1) as u16,
+                                    ..p
+                                },
+                                selection,
+                            ) {
+                            px(3.)
+                        } else {
+                            px(0.)
+                        };
+                        let right = if col + span >= columns
+                            || !entry.selected_at(
+                                GridPoint {
+                                    col: (col + span) as u16,
+                                    ..p
+                                },
+                                selection,
+                            ) {
+                            px(3.)
+                        } else {
+                            px(0.)
+                        };
+                        quad.corner_radii = gpui::Corners {
+                            top_left: left,
+                            bottom_left: left,
+                            top_right: right,
+                            bottom_right: right,
+                        };
+                    }
+                    if translucent || raw != self.background {
+                        let expanded = run(col, col + span, area.extend);
+                        if quad.corner_radii != gpui::Corners::default() {
+                            // Rounded overlays leave the cell background visible at their corners.
+                            area.fill(expanded, device(raw), background_alpha, &mut emit);
+                        } else if expanded != rect {
+                            paint_outside(expanded, rect, |margin| {
+                                area.fill(margin, device(raw), background_alpha, &mut emit);
+                            });
+                        }
+                    }
+                    emit(quad);
+                } else if translucent || bg != background {
+                    area.fill(
+                        run(col, col + span, area.extend),
+                        bg,
+                        background_alpha,
+                        &mut emit,
+                    );
+                }
+                col = (col + span).min(row.cells.len());
+            }
+        }
+    }
+
     pub fn paint(
         &self,
         bounds: Bounds<Pixels>,
@@ -1280,329 +1717,74 @@ impl GridFrame {
         let preedit = overlay.preedit;
         let cursor_style = overlay.forced_cursor.unwrap_or(self.cursor_style);
         let cursor_visible = self.cursor_visible && overlay.cursor_on;
-        let block_at_cell = cursor_visible
-            && cursor_style == CursorVisualStyle::Block
-            && overlay.moving_cursor.is_none();
         let bright = if overlay.theme.dark {
             overlay.config.bold_bright_dark
         } else {
             overlay.config.bold_bright_light
         };
         let using_local_theme = self.background == overlay.theme.background_color();
-        let (selection_bg, selection_fg) = if using_local_theme {
-            overlay.theme.selection()
-        } else {
-            (self.foreground, self.background)
-        };
+        let (selection_bg, selection_fg) = self.selection_colors(overlay);
         let RenderConfig {
             prefer_palette,
             contrast,
             display_p3,
-            rounded,
             ligatures,
             antialias,
             synthesize,
             bold,
             italic,
             ref shader,
-            ref padding_color,
             ..
         } = *overlay.config;
-        let selection_bg = overlay.config.selection_bg.override_for(selection_bg);
-        let selection_fg = overlay.config.selection_fg.override_for(selection_fg);
-        let device = |color| {
-            if display_p3 {
-                colors::p3_to_srgb(color)
-            } else {
-                color
-            }
-        };
-        let viewport = bounds;
+        let device = |color| display_color(color, display_p3);
+        let area = self.background_area(
+            bounds,
+            overlay.surface,
+            metrics,
+            overlay.vertical_offset,
+            overlay.config,
+        );
+        let viewport = area.viewport;
         let bounds = Bounds::new(
-            point(bounds.origin.x, bounds.origin.y + overlay.vertical_offset),
-            bounds.size,
+            point(
+                viewport.origin.x,
+                viewport.origin.y + overlay.vertical_offset,
+            ),
+            viewport.size,
         );
-        let visible_rows = (bounds.size.height / metrics.height).ceil() as usize;
-        let visible_cols = (bounds.size.width / metrics.width).ceil() as usize;
         let scale = window.scale_factor();
-        let has_marks = selection.is_some()
-            || !self.copy_rows.is_empty()
-            || !self.find.visible.is_empty()
-            || self.find.selected.is_some();
         let background = device(self.background);
-        let background_alpha = crate::config::theme::appearance::alpha(
-            crate::quick_terminal::opacity(window, true, cx),
-        );
-        let translucent = background_alpha < 255;
-        let margins = self.program_edge_colors(padding_color);
+        let background_alpha = pane_alpha(window, cx);
+        let image_origin = bounds.origin;
+        window.paint_clipped_group(area.body, |window| {
+            area.base_quads(background, background_alpha, |quad| area.quad(window, quad));
+            window.with_content_mask(Some(ContentMask { bounds: viewport }), |window| {
+                self.images
+                    .paint(ImageLayer::BelowBackground, image_origin, metrics, window);
+            });
+            window.paint_layer(area.body, |window| {
+                self.background_quads(&area, metrics, overlay, background_alpha, |quad| {
+                    area.quad(window, quad)
+                });
+            });
+        });
+
         window.paint_clipped_group(viewport, |window| {
-            if !translucent {
-                window.paint_quad(fill(viewport, rgb(background)));
-            }
-            if translucent || margins.is_some() {
-                self.paint_program_margins(
-                    viewport,
-                    bounds.origin,
-                    metrics,
-                    margins
-                        .map(|colors| colors.map(device))
-                        .unwrap_or([background; 4]),
-                    background_alpha,
-                    window,
-                );
-            }
-            let image_origin = bounds.origin;
-            self.images
-                .paint(ImageLayer::BelowBackground, image_origin, metrics, window);
-            let before = self.overscan.as_ref().filter(|_| self.scroll_fraction < 0.);
-            let after = self.overscan.as_ref().filter(|_| self.scroll_fraction > 0.);
             let font_revision = window.text_system().font_database_revision();
             let mut faces = [None, None, None, None];
             let has_find = !self.find.visible.is_empty() || self.find.selected.is_some();
             let device_cursor_color = device(self.cursor_color);
             let device_selection_bg = selection_bg.map(device);
             let device_selection_fg = selection_fg.map(device);
-            let block_cursor = self
-                .cursor
-                .filter(|_| cursor_visible && cursor_style == CursorVisualStyle::Block);
-            struct PaintRow<'a> {
-                row: &'a GridRow,
-                y: i32,
-                row_number: u16,
-                cursor_on_row: bool,
-                row_has_marks: bool,
-                copied: Option<(GridPoint, GridPoint)>,
-            }
-            impl PaintRow<'_> {
-                fn selected_at(
-                    &self,
-                    p: GridPoint,
-                    selection: Option<(GridPoint, GridPoint)>,
-                ) -> bool {
-                    self.row
-                        .selection
-                        .is_some_and(|(a, b)| (a..=b).contains(&p.col))
-                        || selection.is_some_and(|(a, b)| (a..=b).contains(&p))
-                        || self.copied.is_some_and(|(a, b)| (a..=b).contains(&p))
-                }
-
-                fn columns(
-                    &self,
-                    visible_cols: usize,
-                    full_row: bool,
-                    block_cursor: Option<GridPoint>,
-                    has_marks: bool,
-                ) -> usize {
-                    let mut columns = self.row.cells.len().min(visible_cols);
-                    if !full_row && !has_marks && self.row.selection.is_none() {
-                        let cursor_end = block_cursor
-                            .filter(|p| i32::from(p.row) == self.y)
-                            .map_or(0, |p| usize::from(p.col) + 1);
-                        columns = columns.min(self.row.painted_columns.max(cursor_end));
-                    }
-                    columns
-                }
-            }
-            let paint_rows = || {
-                before
-                    .into_iter()
-                    .chain(self.lines.iter().take(visible_rows))
-                    .chain(after)
-                    .enumerate()
-                    .map(|(index, row)| {
-                        let y = index as i32 - i32::from(before.is_some());
-                        let row_number = u16::try_from(y).unwrap_or(u16::MAX);
-                        let cursor_on_row = block_at_cell
-                            && self.cursor.is_some_and(|cursor| i32::from(cursor.row) == y);
-                        let row_has_marks = has_marks || row.selection.is_some() || cursor_on_row;
-                        let copied = if self.copy_rows.is_empty() {
-                            None
-                        } else {
-                            self.copy_rows
-                                .binary_search_by_key(&row_number, |(a, _)| a.row)
-                                .ok()
-                                .map(|index| self.copy_rows[index])
-                        };
-                        PaintRow {
-                            row,
-                            y,
-                            row_number,
-                            cursor_on_row,
-                            row_has_marks,
-                            copied,
-                        }
-                    })
-            };
-
-            // Pass 1: cell backgrounds. Merge contiguous cells by background attributes only so
-            // foreground syntax highlighting never fragments background quads.
-            window.paint_layer(viewport, |window| {
-                for entry in paint_rows() {
-                    let row = entry.row;
-                    if !translucent && !entry.row_has_marks && !row.has_background {
-                        continue;
-                    }
-                    let columns = entry.columns(visible_cols, translucent, block_cursor, has_marks);
-                    if columns == 0 {
-                        continue;
-                    }
-                    let row_y = bounds.origin.y + metrics.height * entry.y as f32;
-                    if translucent && !entry.row_has_marks && !row.has_background {
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(bounds.origin.x, row_y),
-                                size(metrics.width * columns, metrics.height),
-                            ),
-                            gpui::rgba((background << 8) | u32::from(background_alpha)),
-                        ));
-                        continue;
-                    }
-                    let row_number = entry.row_number;
-                    let bg_at = |col: usize| {
-                        let p = GridPoint {
-                            col: col as u16,
-                            row: row_number,
-                        };
-                        let raw_bg = row.cells[col].style.background;
-                        let mut bg = device(raw_bg);
-                        let mut cell_alpha = background_alpha;
-                        let mut is_selected = false;
-                        let is_cursor = entry.cursor_on_row && self.cursor == Some(p);
-                        if entry.row_has_marks {
-                            if entry.selected_at(p, selection) {
-                                cell_alpha = 255;
-                                is_selected = true;
-                                bg = if let Some(progress) = overlay.copy_flash {
-                                    let distance =
-                                        (col as f32 / f32::from(self.cols.max(1)) - progress).abs();
-                                    device(colors::blend(
-                                        selection_bg.unwrap_or(raw_bg),
-                                        selection_fg.unwrap_or(row.cells[col].style.foreground),
-                                        (1. - distance * 4.).clamp(0., 1.) * 0.55,
-                                    ))
-                                } else {
-                                    device_selection_bg.unwrap_or(bg)
-                                };
-                            } else if has_find && let Some(found) = self.find.color_at(p) {
-                                cell_alpha = 255;
-                                bg = device(found);
-                            }
-                            if is_cursor {
-                                cell_alpha = 255;
-                                bg = device_cursor_color;
-                            }
-                        }
-                        let cell_background = if translucent && rounded && is_selected {
-                            device(raw_bg)
-                        } else {
-                            0
-                        };
-                        (bg, cell_alpha, is_selected, is_cursor, cell_background)
-                    };
-                    let mut col = 0;
-                    let mut next_bg = None;
-                    while col < columns {
-                        let cell = &row.cells[col];
-                        if cell.wide == CellWide::SpacerTail {
-                            col += 1;
-                            continue;
-                        }
-                        let mut span = if cell.wide == CellWide::Wide { 2 } else { 1 };
-                        let current = next_bg.take().unwrap_or_else(|| bg_at(col));
-                        let (bg, cell_alpha, is_selected, is_cursor, cell_background) = current;
-                        let can_merge =
-                            !is_cursor && !(is_selected && overlay.copy_flash.is_some());
-                        if can_merge {
-                            while col + span < columns {
-                                let next_cell = &row.cells[col + span];
-                                if next_cell.wide == CellWide::SpacerTail {
-                                    span += 1;
-                                    continue;
-                                }
-                                let next = bg_at(col + span);
-                                if next != current {
-                                    next_bg = Some(next);
-                                    break;
-                                }
-                                span += if next_cell.wide == CellWide::Wide {
-                                    2
-                                } else {
-                                    1
-                                };
-                            }
-                        }
-                        if translucent || bg != background {
-                            let rect = Bounds::new(
-                                point(
-                                    bounds.origin.x + metrics.width * f32::from(col as u16),
-                                    row_y,
-                                ),
-                                size(metrics.width * span, metrics.height),
-                            );
-                            if translucent && rounded && is_selected {
-                                window.paint_quad(fill(
-                                    rect,
-                                    gpui::rgba(
-                                        (cell_background << 8) | u32::from(background_alpha),
-                                    ),
-                                ));
-                            }
-                            let mut quad =
-                                fill(rect, gpui::rgba((bg << 8) | u32::from(cell_alpha)));
-                            if is_cursor && overlay.config.cursor_rounded {
-                                quad.corner_radii = px(2.).into();
-                            } else if rounded && is_selected {
-                                let p = GridPoint {
-                                    row: row_number,
-                                    col: col as u16,
-                                };
-                                let left = if col == 0
-                                    || !entry.selected_at(
-                                        GridPoint {
-                                            col: (col - 1) as u16,
-                                            ..p
-                                        },
-                                        selection,
-                                    ) {
-                                    px(3.)
-                                } else {
-                                    px(0.)
-                                };
-                                let right = if col + span >= columns
-                                    || !entry.selected_at(
-                                        GridPoint {
-                                            col: (col + span) as u16,
-                                            ..p
-                                        },
-                                        selection,
-                                    ) {
-                                    px(3.)
-                                } else {
-                                    px(0.)
-                                };
-                                quad.corner_radii = gpui::Corners {
-                                    top_left: left,
-                                    bottom_left: left,
-                                    top_right: right,
-                                    bottom_right: right,
-                                };
-                            }
-                            window.paint_quad(quad);
-                        }
-                        col = (col + span).min(row.cells.len());
-                    }
-                }
-            });
-
             self.images
                 .paint(ImageLayer::BelowText, image_origin, metrics, window);
 
             // Pass 2: glyphs, underlines, overlines, and block-drawing graphics.
             window.with_glyph_rasterization(antialias, false, |window| {
                 window.paint_layer(viewport, |window| {
-                    for entry in paint_rows() {
+                    for entry in self.paint_rows(viewport, metrics, overlay, false) {
                         let row = entry.row;
-                        let columns = entry.columns(visible_cols, false, block_cursor, has_marks);
+                        let columns = entry.columns;
                         if columns == 0 {
                             continue;
                         }
@@ -2272,6 +2454,350 @@ mod tests {
         let selected = renderer.capture(&term)?;
         assert!(!Arc::ptr_eq(&recolored.lines[1], &selected.lines[1]));
         assert!(selected.lines[1].selection.is_some());
+        Ok(())
+    }
+
+    fn edge_frame(bytes: &[u8]) -> Result<GridFrame> {
+        let mut term = Terminal::new(Options {
+            cols: 5,
+            rows: 3,
+            ..Default::default()
+        })?;
+        term.vt_write(bytes);
+        GridRenderer::new()?.capture(&term)
+    }
+
+    fn rect(left: f32, top: f32, right: f32, bottom: f32) -> Bounds<Pixels> {
+        Bounds::from_corners(point(px(left), px(top)), point(px(right), px(bottom)))
+    }
+
+    const EDGE_METRICS: CellMetrics = CellMetrics {
+        width: px(8.),
+        height: px(16.),
+        font_size: DEFAULT_FONT_SIZE,
+        monospaced: true,
+    };
+
+    // Five 8px columns and three 16px rows, with 5px and 2px of slack.
+    fn backgrounds(
+        frame: &GridFrame,
+        mode: &str,
+        alpha: u8,
+        configure: impl FnOnce(&mut Overlay<'_>),
+    ) -> Vec<gpui::PaintQuad> {
+        let metrics = EDGE_METRICS;
+        let mut config = RenderConfig::read(&Preferences::default());
+        config.padding_color = mode.to_owned();
+        config.display_p3 = false;
+        config.rounded = true;
+        config.cursor_rounded = true;
+        let mut overlay = Overlay {
+            font: &font("monospace"),
+            cursor_on: false,
+            forced_cursor: Some(CursorVisualStyle::Block),
+            selection: None,
+            preedit: "",
+            theme: &crate::config::theme::all()[0],
+            config: &config,
+            copy_flash: None,
+            trail: None,
+            moving_cursor: None,
+            vertical_offset: -metrics.height * frame.scroll_fraction,
+            surface: PaneSurface {
+                padding_x: px(10.),
+                top: px(6.),
+                bottom: px(6.),
+                ..Default::default()
+            },
+        };
+        configure(&mut overlay);
+        let area = frame.background_area(
+            rect(0., 0., 65., 62.),
+            overlay.surface,
+            metrics,
+            overlay.vertical_offset,
+            overlay.config,
+        );
+        let mut quads = vec![];
+        frame.background_quads(&area, metrics, overlay, alpha, |q| quads.push(q));
+        quads
+    }
+
+    #[test]
+    fn connecting_pane_paints_the_whole_body_once_even_on_glass() {
+        let body = rect(10., 20., 75., 82.);
+        let surface = PaneSurface {
+            padding_x: px(10.),
+            bottom: px(6.),
+            bottom_radius: px(9.),
+            ..Default::default()
+        };
+        let area = surface.empty_area(body);
+        for alpha in [128, 255] {
+            let mut quads = vec![];
+            area.base_quads(0x123456, alpha, |quad| quads.push(quad));
+            assert_eq!(quads.len(), 1);
+            let quad = &mut quads[0];
+            assert_eq!(area.corner_mask(quad).unwrap().bounds, body);
+            assert_eq!(quad.bounds, body);
+            assert_eq!(quad.corner_radii.top_left, px(0.));
+            assert_eq!(quad.corner_radii.bottom_right, px(9.));
+            assert_eq!(
+                quad.background,
+                gpui::Background::from(gpui::rgba(0x12345600 | u32::from(alpha)))
+            );
+        }
+    }
+
+    #[test]
+    fn rounded_marks_keep_their_shape_and_underlay_near_pane_corners() -> Result<()> {
+        let mut frame = edge_frame(b"\x1b[41m\x1b[2J")?;
+        let surface = PaneSurface {
+            padding_x: px(4.),
+            top: px(6.),
+            bottom: px(6.),
+            top_radius: px(9.),
+            bottom_radius: px(9.),
+            ..Default::default()
+        };
+        let area = surface.empty_area(rect(0., 0., 65., 62.));
+        for (row, top, cursor, radius) in [(0, 6., true, 2.), (2, 38., false, 3.)] {
+            let pos = GridPoint { row, col: 0 };
+            frame.cursor = Some(pos);
+            frame.cursor_visible = true;
+            for alpha in [128, 255] {
+                let quads = backgrounds(&frame, "always", alpha, |o| {
+                    o.surface = surface;
+                    o.cursor_on = cursor;
+                    o.selection = (!cursor).then_some((pos, pos));
+                });
+                let cell = rect(4., top, 12., top + 16.);
+                let mut layers = quads
+                    .into_iter()
+                    .filter(|q| q.bounds.contains(&cell.center()));
+                let mut underlay = layers.next().unwrap();
+                let mut mark = layers.next().unwrap();
+                assert!(layers.next().is_none());
+                assert_eq!(
+                    underlay.background,
+                    gpui::Background::from(gpui::rgba((frame.palette[1] << 8) | u32::from(alpha)))
+                );
+                assert!(area.corner_mask(&mut underlay).is_some());
+                assert!(area.corner_mask(&mut mark).is_none());
+                assert_eq!(mark.bounds, cell);
+                assert_eq!(mark.corner_radii, gpui::Corners::all(px(radius)));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_rows_expand_only_edge_runs_and_keep_plain_row_fast_path() -> Result<()> {
+        let frame = edge_frame(b"\x1b[2;1H\x1b[41m\x1b[2K\x1b[3;1H\x1b[42mA\x1b[0m   \x1b[44mB")?;
+        let quads = backgrounds(&frame, "always", 255, |_| {});
+        assert_eq!(quads.len(), 3);
+        assert_eq!(quads[0].bounds, rect(0., 22., 65., 38.));
+        assert_eq!(quads[1].bounds, rect(0., 38., 18., 62.));
+        assert_eq!(quads[2].bounds, rect(42., 38., 65., 62.));
+        for (q, index) in quads.iter().zip([1, 2, 4]) {
+            assert_eq!(
+                q.background,
+                gpui::Background::from(rgb(frame.palette[index]))
+            );
+        }
+        let glass = backgrounds(&frame, "always", 128, |_| {});
+        assert_eq!(glass.len(), 5);
+        assert_eq!(glass[0].bounds, rect(0., 0., 65., 22.));
+        assert_eq!(
+            glass[0].background,
+            gpui::Background::from(gpui::rgba((frame.background << 8) | 128))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn shrink_extends_the_visible_edge_instead_of_the_old_frame_width() -> Result<()> {
+        let frame = edge_frame(b"\x1b[2;3H\x1b[41mA\x1b[42mB\x1b[3;1H\x1b[44mC")?;
+        // The viewport now ends seven pixels into column three of five.
+        for alpha in [128, 255] {
+            let quads = backgrounds(&frame, "always", alpha, |o| o.surface.padding_x = px(21.));
+            let edge = quads
+                .iter()
+                .find(|q| q.bounds.left() == px(37.) && q.bounds.top() == px(22.))
+                .unwrap();
+            assert_eq!(edge.bounds, rect(37., 22., 65., 38.));
+            assert_eq!(
+                edge.background,
+                gpui::Background::from(gpui::rgba((frame.palette[1] << 8) | u32::from(alpha)))
+            );
+            // A shorter opaque run followed by default cells must stop at its real end.
+            assert!(quads.iter().any(|q| q.bounds == rect(0., 38., 29., 62.)));
+            if alpha < 255 {
+                assert_eq!(quads[0].bounds, rect(0., 0., 65., 22.));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shrink_while_scrolling_keeps_the_last_visible_row_before_overscan() -> Result<()> {
+        let mut frame = edge_frame(b"\x1b[3;1H\x1b[41m\x1b[2K")?;
+        let edge = edge_frame(b"\x1b[42m\x1b[2J")?.lines[0].clone();
+        frame.add_scroll_edge(Some(edge), 0.5);
+        let quads = backgrounds(&frame, "always", 128, |o| {
+            o.surface.top = px(15.);
+            o.surface.bottom = px(15.);
+        });
+        assert_eq!(quads.len(), 3);
+        assert_eq!(quads[2].bounds, rect(0., 39., 65., 62.));
+        assert_eq!(
+            quads[2].background,
+            gpui::Background::from(gpui::rgba((frame.palette[1] << 8) | 128))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn short_frame_fills_through_the_bottom_padding() -> Result<()> {
+        let mut frame = edge_frame(b"\x1b[2;1H\x1b[41m\x1b[2K")?;
+        frame.lines = frame.lines[..2].into();
+        let quads = backgrounds(&frame, "always", 128, |_| {});
+        assert_eq!(quads[1].bounds, rect(0., 22., 65., 62.));
+        Ok(())
+    }
+
+    #[test]
+    fn disabled_program_colors_use_the_grid_color_space_for_theme_padding() -> Result<()> {
+        let mut frame = edge_frame(b"")?;
+        frame.background = 0x506b92;
+        let mut config = RenderConfig::read(&Preferences::default());
+        config.padding_color = "off".into();
+        for display_p3 in [true, false] {
+            config.display_p3 = display_p3;
+            let grid = display_color(frame.background, display_p3);
+            for theme_background in [frame.background, 0xa04938] {
+                let surface = PaneSurface {
+                    padding_x: px(10.),
+                    theme_background,
+                    ..Default::default()
+                };
+                let area = frame.background_area(
+                    rect(0., 0., 65., 48.),
+                    surface,
+                    EDGE_METRICS,
+                    px(0.),
+                    &config,
+                );
+                for alpha in [128, 255] {
+                    let mut quads = vec![];
+                    area.base_quads(grid, alpha, |quad| quads.push(quad));
+                    // Compare fractional cell slack and padding on either side of the inset.
+                    let padding = display_color(theme_background, display_p3);
+                    for (x, color) in [(54., grid), (56., padding)] {
+                        let p = point(px(x), px(20.));
+                        let quad = quads.iter().find(|q| q.bounds.contains(&p)).unwrap();
+                        assert_eq!(
+                            quad.background,
+                            gpui::Background::from(gpui::rgba((color << 8) | u32::from(alpha)))
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn padding_modes_respect_the_screen_and_docked_header() -> Result<()> {
+        let mut frame = edge_frame(b"\x1b[41m\x1b[2J")?;
+        for alt in [false, true] {
+            frame.alternate_screen = alt;
+            for (mode, extends) in [("off", false), ("automatic", alt), ("always", true)] {
+                let quads = backgrounds(&frame, mode, 255, |o| o.surface.top = px(0.));
+                let expected = if extends {
+                    rect(0., 0., 65., 16.)
+                } else {
+                    rect(10., 0., 50., 16.)
+                };
+                assert_eq!(quads[0].bounds, expected, "{mode} alt={alt}");
+                assert_eq!(
+                    quads[2].bounds.bottom(),
+                    px(if extends { 62. } else { 48. })
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn edge_marks_do_not_replace_the_program_color_in_the_padding() -> Result<()> {
+        for col in [0, 4] {
+            let pos = GridPoint { row: 1, col };
+            let x = 10. + f32::from(col) * 8.;
+            for mark in ["selection", "copy", "find", "cursor"] {
+                let mut frame = edge_frame(b"\x1b[2;1H\x1b[41m\x1b[2K")?;
+                frame.cursor = Some(pos);
+                frame.cursor_visible = true;
+                if mark == "find" {
+                    frame.find.selected = Some((pos, pos));
+                }
+                let quads = backgrounds(&frame, "always", 255, |o| {
+                    o.cursor_on = mark == "cursor";
+                    if mark == "selection" || mark == "copy" {
+                        o.selection = Some((pos, pos));
+                        o.copy_flash = (mark == "copy").then_some(0.5);
+                    }
+                });
+                let cell = rect(x, 22., x + 8., 38.);
+                let margin = point(px(if col == 0 { 2. } else { 63. }), px(27.));
+                let outside = quads
+                    .iter()
+                    .rev()
+                    .find(|q| q.bounds.contains(&margin))
+                    .unwrap();
+                assert_eq!(
+                    outside.background,
+                    gpui::Background::from(rgb(frame.palette[1])),
+                    "{col} {mark}"
+                );
+                let inside = quads
+                    .iter()
+                    .rev()
+                    .find(|q| q.bounds.contains(&cell.center()))
+                    .unwrap();
+                assert_eq!(inside.bounds, cell, "{col} {mark}");
+                assert_ne!(inside.background, outside.background, "{col} {mark}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn smooth_scroll_extends_the_visible_overscan_row_at_either_edge() -> Result<()> {
+        let mut frame = edge_frame(b"\x1b[41m\x1b[2J")?;
+        let edge = edge_frame(b"\x1b[42m\x1b[2J")?.lines[0].clone();
+        for (fraction, index, expected) in [
+            (-0.25, 0, rect(0., 0., 65., 10.)),
+            (0.5, 3, rect(0., 46., 65., 62.)),
+        ] {
+            frame.add_scroll_edge(Some(edge.clone()), fraction);
+            let quads = backgrounds(&frame, "always", 128, |_| {});
+            assert_eq!(quads.len(), 4);
+            assert_eq!(quads[index].bounds, expected);
+            assert_eq!(
+                quads[index].background,
+                gpui::Background::from(gpui::rgba((frame.palette[2] << 8) | 128))
+            );
+            assert!(
+                quads
+                    .windows(2)
+                    .all(|pair| pair[0].bounds.bottom() == pair[1].bounds.top())
+            );
+        }
+        frame.add_scroll_edge(None, 0.);
+        let anchored = backgrounds(&frame, "always", 255, |o| o.vertical_offset = px(2.));
+        assert_eq!(anchored[0].bounds, rect(0., 0., 65., 24.));
+        assert_eq!(anchored[2].bounds, rect(0., 40., 65., 62.));
         Ok(())
     }
 
