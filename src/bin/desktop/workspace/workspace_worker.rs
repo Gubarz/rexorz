@@ -1,5 +1,6 @@
 mod client_scripts;
 mod custom_actions;
+mod startup;
 use crate::workspace::workspace_keys::keymap_request;
 use anyhow::{Context, Result};
 pub(crate) use custom_actions::Run as CustomActionRun;
@@ -805,15 +806,15 @@ async fn follow_workspace(
         .then(|| Preopened::start(workspace, initial_tab))
         .flatten();
     let mut registering = remote && !read_only;
-    let mut claiming = if registering {
-        prefetched.as_ref().map(|pane| pane.key.clone())
-    } else {
-        None
-    };
-    let claim = claiming
+    let target = prefetched
+        .as_ref()
+        .filter(|_| registering)
+        .map(|pane| pane.key.clone());
+    let claim = target
         .as_ref()
         .map(|(session, block)| workspace.preclaim_terminal(session, block))
         .transpose()?;
+    let mut startup_claim = startup::Claim::new(target);
     let initial_claim = async move {
         if let Some(claim) = claim {
             claim.await?;
@@ -888,7 +889,6 @@ async fn follow_workspace(
         let mut draining = false;
         let mut deferred = None;
         let mut geometry_receipts = Vec::new();
-        let mut startup_geometry = VecDeque::new();
         let mut streams = HashMap::<(String, String), VecDeque<DataReply>>::new();
         let mut openings = JoinSet::new();
         loop {
@@ -905,8 +905,7 @@ async fn follow_workspace(
                 && streams.is_empty()
                 && input_replies.is_empty()
                 && focus_replies.is_empty()
-                && claiming.is_none()
-                && startup_geometry.is_empty()
+                && startup_claim.is_idle()
             {
                 actions.close();
             }
@@ -931,7 +930,7 @@ async fn follow_workspace(
                     result?;
                     continue;
                 }
-                result = &mut initial_claim, if claiming.is_some() => {
+                result = &mut initial_claim, if startup_claim.pending() => {
                     Some(Command::StartupClaim(result))
                 }
                 result = &mut initial_focus, if registering => {
@@ -948,7 +947,7 @@ async fn follow_workspace(
                     continue;
                 }
                 command = async {
-                    if claiming.is_none() && let Some(command) = startup_geometry.pop_front() {
+                    if let Some(command) = startup_claim.next_ready() {
                         return Some(command);
                     }
                     next_workspace_command(&mut actions, &mut deferred, &mut geometry_receipts).await
@@ -1330,47 +1329,26 @@ async fn follow_workspace(
                         false
                     }
                     Command::StartupClaim(result) => {
-                        if let Some((session, block)) = claiming.take() {
-                            match result {
-                                Ok(()) => workspace.accept_preclaim(&session, &block),
-                                Err(error) => {
-                                    let Some(rejected) = error.rejection() else {
-                                        return Err(error.into());
-                                    };
-                                    for command in startup_geometry.drain(..) {
-                                        if let Command::Input(_, _, _, reply) = command {
-                                            let _ = reply.send(Err(rejected.clone().into()));
-                                        }
-                                    }
-                                }
+                        let accepted = result.is_ok();
+                        if let Some(key) = startup_claim.finish(result)? {
+                            if accepted {
+                                workspace.accept_preclaim(&key.0, &key.1);
                             }
-                            let key = (session.clone(), block.clone());
                             if !streams.contains_key(&key)
                                 && prefetched.as_ref().is_none_or(|pane| pane.key != key)
                             {
-                                workspace.release_terminal(&session, &block).await?;
+                                workspace.release_terminal(&key.0, &key.1).await?;
                             }
                         }
                         false
                     }
                     Command::Input(session, block, input, reply) => {
-                        if claiming
-                            .as_ref()
-                            .is_some_and(|(s, b)| s == &session && b == &block)
-                            && matches!(&input, Input::Resize { .. } | Input::Theme(_))
-                        {
-                            if startup_geometry.len() < MAX_PENDING_INPUTS {
-                                startup_geometry
-                                    .push_back(Command::Input(session, block, input, reply));
-                            } else {
-                                let _ = reply.send(Err(ApiError::Protocol(
-                                    "Too many pending terminal layout requests".into(),
-                                )));
-                            }
-                        } else if read_only {
+                        if read_only {
                             let _ = reply
                                 .send(Err(ApiError::Protocol("This window is read-only".into())));
-                        } else {
+                        } else if let Some((session, block, input, reply)) =
+                            startup_claim.admit((session, block, input, reply))
+                        {
                             match workspace
                                 .begin_terminal_input(&session, &block, input)
                                 .await
