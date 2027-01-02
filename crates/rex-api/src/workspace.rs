@@ -1,5 +1,6 @@
 //! A local Rex workspace and its server-ordered sessions, windows and layers.
 
+pub mod action;
 pub mod chord;
 pub mod client;
 pub mod keymap;

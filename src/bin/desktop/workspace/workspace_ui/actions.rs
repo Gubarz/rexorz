@@ -2,7 +2,7 @@
 use super::*;
 use crate::workspace::hosts::open_ssh_workspace;
 use anyhow::{Context as _, Result};
-use rex_api::workspace::keymap::ActionDecl;
+use rex_api::workspace::{action::ActionOrigin, keymap::ActionDecl};
 
 pub(super) fn browser_split(block_id: String, address: &str) -> anyhow::Result<WorkspaceAction> {
     let address = address.trim();
@@ -347,14 +347,14 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.perform(action, args, "palette", window, cx);
+        self.perform(action, args, ActionOrigin::Palette, window, cx);
     }
 
     pub(super) fn perform(
         &mut self,
         action: &str,
         args: &Value,
-        origin: &str,
+        origin: ActionOrigin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -465,7 +465,7 @@ impl WorkspaceUi {
             }
             "client.browser.open" => {
                 let address = args["url"].as_str();
-                if address.is_none() && origin != "api" {
+                if address.is_none() && origin != ActionOrigin::Api {
                     self.open_sheet(Sheet::BrowserAddress, String::new(), window, cx);
                     return;
                 }
@@ -505,7 +505,7 @@ impl WorkspaceUi {
                 return;
             }
             "pane.send_key" => {
-                if origin == "palette" && args.is_null() {
+                if origin == ActionOrigin::Palette && args.is_null() {
                     self.open_sheet(Sheet::SendKey, String::new(), window, cx);
                     return;
                 }
@@ -636,7 +636,7 @@ impl WorkspaceUi {
                         let target = activity::Target::tab(session.to_owned(), id.to_owned());
                         self.select_attached_host(host, window, cx);
                         self.open_activity_target(target, window, cx);
-                    } else if matches!(origin, "key" | "palette") {
+                    } else if matches!(origin, ActionOrigin::Key | ActionOrigin::Palette) {
                         self.choose_tab_from_input(id.to_owned(), window, cx);
                     } else {
                         self.choose_tab(id.to_owned(), window, cx);
@@ -976,10 +976,10 @@ impl WorkspaceUi {
                 window.toggle_fullscreen();
                 return;
             }
-            _ if origin != "api" => WorkspaceAction::PerformServer {
+            _ if origin != ActionOrigin::Api => WorkspaceAction::PerformServer {
                 action: action.to_owned(),
                 args: args.clone(),
-                origin: origin.to_owned(),
+                origin,
                 // Rex reserves dotted server action names for creator actions and methods.
                 block_id: action.contains('.').then_some(pane_id),
             },

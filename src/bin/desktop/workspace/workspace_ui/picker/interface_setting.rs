@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::preferences::MAX_PADDING;
+use rex_api::workspace::action::ActionOrigin;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::workspace::workspace_ui) enum InterfaceSetting {
@@ -107,7 +108,7 @@ impl WorkspaceUi {
         self.perform(
             setting.action(),
             &json!({"value":points}),
-            "palette",
+            ActionOrigin::Palette,
             window,
             cx,
         );

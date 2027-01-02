@@ -1,6 +1,6 @@
 //! Workspace messages, snapshots, and action types.
 
-use super::{LayoutAction, ScratchpadRequest, SessionLayoutSpec};
+use super::{LayoutAction, ScratchpadRequest, SessionLayoutSpec, action::ActionOrigin};
 use crate::{connection::revision, history::HistoryAction};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -309,7 +309,7 @@ pub enum WorkspaceAction {
     PerformServer {
         action: String,
         args: Value,
-        origin: String,
+        origin: ActionOrigin,
         block_id: Option<String>,
     },
     Refresh,

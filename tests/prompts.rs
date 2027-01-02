@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use common::Server;
 use rex_api::{
     prompt::{PromptAnswer, PromptEvent, PromptKind, PromptRequest},
-    workspace::{Workspace, WorkspaceAction},
+    workspace::{Workspace, WorkspaceAction, action::ActionOrigin},
 };
 use serde_json::Value;
 use std::{fs, time::Duration};
@@ -35,22 +35,18 @@ end }
         label: "Lab".into(),
         socket: target.socket.clone(),
     };
-    let call = |workspace: &mut Workspace, origin: &str| {
+    let call = |workspace: &mut Workspace, origin: ActionOrigin| {
         workspace.begin_routed_action("routed", &Value::Null, origin, None, vec![host.clone()])
     };
-    let (_, result) = call(&mut workspace, "palette")?;
-    let result = timeout(Duration::from_secs(6), result).await???;
-    assert_eq!(
-        result["result"]["pid"].as_u64(),
-        target_workspace.state().server.pid
-    );
-    assert_ne!(
-        result["result"]["pid"].as_u64(),
-        workspace.state().server.pid
-    );
+    let (_, result) = call(&mut workspace, ActionOrigin::Palette)?;
+    let reply = timeout(Duration::from_secs(6), result).await??;
+    assert!(reply.client_actions.is_empty());
+    let pid = reply.result["pid"].as_u64();
+    assert_eq!(pid, target_workspace.state().server.pid);
+    assert_ne!(pid, workspace.state().server.pid);
     assert!(target.rex(&["ls", "--json"])?.contains("routed-target"));
-    let (_, result) = call(&mut workspace, "api")?;
-    assert!(timeout(Duration::from_secs(3), result).await??.is_err());
+    let (_, result) = call(&mut workspace, ActionOrigin::Api)?;
+    assert!(timeout(Duration::from_secs(3), result).await?.is_err());
     Ok(())
 }
 
@@ -103,7 +99,7 @@ end }
             .apply(WorkspaceAction::PerformServer {
                 action: "ask".into(),
                 args: Value::Null,
-                origin: "palette".into(),
+                origin: ActionOrigin::Palette,
                 block_id: None,
             })
             .await?;

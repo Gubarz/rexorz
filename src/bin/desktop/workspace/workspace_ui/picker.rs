@@ -1,5 +1,6 @@
 //! Searchable session and command pickers and their native text input.
 use super::*;
+use rex_api::workspace::action::ActionOrigin;
 use rex_client::remote::{
     hosts::{SavedHost, saved_hosts},
     operations::SessionForward,
@@ -1709,7 +1710,7 @@ impl WorkspaceUi {
                 |action, _| matches!(action, "client.find.next" | "client.find.previous"),
             );
             if let Some(Shortcut::Perform { action, args }) = shortcut {
-                self.perform(&action, &args, "key", window, cx);
+                self.perform(&action, &args, ActionOrigin::Key, window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1733,7 +1734,7 @@ impl WorkspaceUi {
             )
         {
             if let Shortcut::Perform { action, args } = shortcut {
-                self.perform(&action, &args, "key", window, cx);
+                self.perform(&action, &args, ActionOrigin::Key, window, cx);
             }
             cx.stop_propagation();
             return;

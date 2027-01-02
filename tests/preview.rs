@@ -6,7 +6,7 @@ use common::Server;
 use rex_api::{
     connection::Input,
     prompt::{PromptAnswer, PromptEvent, PromptKind},
-    workspace::{Workspace, keymap::KeymapRequest},
+    workspace::{Workspace, action::ActionOrigin, keymap::KeymapRequest},
 };
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
@@ -126,11 +126,11 @@ async fn live_shortcuts_follow_the_filter_and_hidden_toggle() -> Result<()> {
         let (_, action) = workspace.begin_routed_action(
             &format!("com.superlogical.fs.{method}"),
             &args,
-            "palette",
+            ActionOrigin::Palette,
             Some(&block),
             vec![],
         )?;
-        workspace.finish_server_action(action.await??).await?;
+        workspace.finish_server_action(action.await?).await?;
     }
     let after = workspace.begin_block_shortcuts(&session, &block)?.await?;
     assert!(
@@ -190,7 +190,7 @@ async fn menu_targets_the_clicked_row_and_prompts_on_the_same_connection() -> Re
     let (_, action) = workspace.begin_routed_action(
         "com.superlogical.fs.rename",
         &json!({"path": paths[1]}),
-        "palette",
+        ActionOrigin::Palette,
         Some(&block),
         vec![],
     )?;
@@ -202,7 +202,7 @@ async fn menu_targets_the_clicked_row_and_prompts_on_the_same_connection() -> Re
         assert!(matches!(request.kind, PromptKind::Input { value } if value == name.to_string_lossy()));
         replies.reply(request.call_id.clone(), PromptAnswer::Cancel)?;
         assert!(matches!(prompts.recv().await, Some(PromptEvent::Ended { call_id, .. }) if call_id == request.call_id));
-        workspace.finish_server_action(action.await??).await?;
+        workspace.finish_server_action(action.await?).await?;
         anyhow::Ok(())
     }).await.context("waiting for the block's rename prompt and reply")??;
     workspace.close().await?;

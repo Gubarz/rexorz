@@ -82,6 +82,7 @@ fn optional_entries<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     Ok(
         Option::<Vec<Value>>::deserialize(deserializer)?.map(|rows| {
             rows.into_iter()
+                .filter(Value::is_object)
                 .filter_map(|row| serde_json::from_value(row).ok())
                 .collect()
         }),

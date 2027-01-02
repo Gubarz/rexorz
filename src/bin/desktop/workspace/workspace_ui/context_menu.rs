@@ -6,7 +6,7 @@ use gpui::{
     Bounds, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
     SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
-use rex_api::workspace::{Direction, WorkspaceAction, queries::MenuItem};
+use rex_api::workspace::{Direction, WorkspaceAction, action::ActionOrigin, queries::MenuItem};
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
 
@@ -515,7 +515,7 @@ impl WorkspaceUi {
                         WorkspaceAction::PerformServer {
                             action: action.clone(),
                             args: item.args.clone(),
-                            origin: "palette".into(),
+                            origin: ActionOrigin::Palette,
                             block_id: Some(id),
                         },
                         cx,

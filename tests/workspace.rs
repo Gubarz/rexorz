@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use common::Server;
 use rex_api::workspace::{
     Direction, Workspace, WorkspaceAction, WorkspaceState,
+    action::ActionOrigin,
     keymap::{ActionDecl, KeymapRequest},
 };
 use serde_json::Value;
@@ -282,11 +283,11 @@ async fn creator_actions_use_the_displayed_block_when_another_window_is_active()
     let (_, written) = workspace.begin_routed_action(
         "com.superlogical.terminal.write",
         &args,
-        "key",
+        ActionOrigin::Key,
         Some(&other),
         Vec::new(),
     )?;
-    written.await??;
+    written.await?;
     tokio::time::timeout(Duration::from_secs(3), async {
         while !capture(&other)?.contains(marker) {
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -301,7 +302,7 @@ async fn creator_actions_use_the_displayed_block_when_another_window_is_active()
         .apply(WorkspaceAction::PerformServer {
             action: "com.superlogical.terminal.clear".into(),
             args: Value::Null,
-            origin: "palette".into(),
+            origin: ActionOrigin::Palette,
             block_id: Some(other.clone()),
         })
         .await?;

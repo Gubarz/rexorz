@@ -15,6 +15,7 @@ use rex_api::{
     workspace::{
         ActionPane, BlockEvent, DesktopNotification, FocusTarget, Workspace, WorkspaceAction,
         WorkspaceState,
+        action::{ActionReply, ClientInvocation},
         keymap::KeymapRequest,
         queries::{
             BlockMenu, BlockShortcuts, QueryReceipt, ServerDiagnostics, TargetCompletions,
@@ -115,7 +116,7 @@ enum Command {
     ScriptFinished {
         id: u64,
         call_id: Option<String>,
-        result: ApiResult<serde_json::Value>,
+        result: ApiResult<ActionReply>,
     },
     Open(String, String, DataReply),
     Opened {
@@ -407,7 +408,7 @@ pub enum WorkspaceUpdate {
         call_id: String,
         outcome: Result<(), String>,
     },
-    ClientActions(Vec<(String, serde_json::Value)>),
+    ClientActions(Vec<ClientInvocation>),
     Prompt(PromptEvent),
     Perform(PerformRequest),
     Connecting(String),
@@ -1145,7 +1146,7 @@ async fn follow_workspace(
                             let (id, reply) = workspace.begin_routed_action(
                                 &action,
                                 &args,
-                                &origin,
+                                origin,
                                 block_id.as_deref(),
                                 hosts,
                             )?;
@@ -1157,14 +1158,10 @@ async fn follow_workspace(
                                 deadline: time::Instant::now() + Duration::from_secs(35),
                             });
                             scripts.push(async move {
-                                let result = reply
-                                    .await
-                                    .map_err(ApiError::from)
-                                    .and_then(|result| result);
                                 Command::ScriptFinished {
                                     id,
                                     call_id,
-                                    result,
+                                    result: reply.await,
                                 }
                             });
                             continue;
@@ -2108,7 +2105,7 @@ mod tests {
         let yielded = next_script(&mut scripts, None);
         tokio::pin!(yielded);
         assert!(time::timeout(Duration::ZERO, &mut yielded).await.is_err());
-        respond.send(serde_json::Value::Null).unwrap();
+        respond.send(ActionReply::default()).unwrap();
         assert!(matches!(
             yielded.await?,
             Some(super::Command::ScriptFinished {
@@ -2122,6 +2119,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn lua_prompt_yields_ordered_requests_on_the_same_window() -> Result<()> {
+        use rex_api::workspace::action::ActionOrigin;
         use rex_client::terminal::TerminalMirror;
         use serde_json::Value;
         if Command::new("rex")
@@ -2167,7 +2165,7 @@ end }
         let script = |name: &str| WorkspaceAction::PerformServer {
             action: name.into(),
             args: Value::Null,
-            origin: "palette".into(),
+            origin: ActionOrigin::Palette,
             block_id: None,
         };
         commands.send(script("asking"))?;
@@ -2205,7 +2203,7 @@ end }
             WorkspaceUpdate::ClientActions(actions) => Some(
                 actions
                     .into_iter()
-                    .map(|(action, _)| action)
+                    .map(|invocation| invocation.action)
                     .collect::<Vec<_>>(),
             ),
             _ => None,

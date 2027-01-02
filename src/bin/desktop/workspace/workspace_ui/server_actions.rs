@@ -1,5 +1,6 @@
 use super::*;
 use rex_api::prompt::PerformRequest;
+use rex_api::workspace::action::ActionOrigin;
 
 impl WorkspaceUi {
     pub(super) fn perform_external(
@@ -60,7 +61,7 @@ impl WorkspaceUi {
         let action = request.action.clone();
         let args = request.args.clone();
         self.external_call = Some(request);
-        self.perform(&action, &args, "api", window, cx);
+        self.perform(&action, &args, ActionOrigin::Api, window, cx);
         if let Some(done) = self.external_call.take() {
             let _ = commands.reply_perform(done.call_id, Ok(Value::Null));
         }

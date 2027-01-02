@@ -3,6 +3,7 @@
 use super::{
     BlockEvent, DesktopNotification, Direction, FocusTarget, ProgramResumeSummary, ServerIdentity,
     SessionView, TerminalDirectorySource, WorkspaceAction, WorkspaceState,
+    action::{self, ActionOrigin, ActionReply, ClientInvocation},
     keymap::KeymapRequest,
     program_resume, session_layout,
     sessions::{same_account_rex_server, sessions, terminal_layout},
@@ -46,7 +47,7 @@ pub struct Workspace {
     resume_at: HashMap<String, u64>,
     resume_available: bool,
     pub(super) split_ratio_overridden: bool,
-    client_actions: Vec<(String, Value)>,
+    client_actions: Vec<ClientInvocation>,
     requested_ownership: HashSet<String>,
     focused_terminal: Option<String>,
     undo_close_seconds: u64,
@@ -461,7 +462,7 @@ impl Workspace {
     }
 
     /// Actions Rex Lua queued for this client, in reply order.
-    pub fn take_client_actions(&mut self) -> Vec<(String, Value)> {
+    pub fn take_client_actions(&mut self) -> Vec<ClientInvocation> {
         std::mem::take(&mut self.client_actions)
     }
 
@@ -1030,57 +1031,28 @@ impl Workspace {
         self.resume_at.insert(id, seq);
     }
 
-    fn server_action_args(
-        &self,
-        action: &str,
-        args: &Value,
-        origin: &str,
-        block_id: Option<&str>,
-    ) -> Value {
-        let mut request = json!({"action":action, "origin":origin});
-        if !args.is_null() {
-            request["args"] = args.clone();
-        }
-        if let Some(view) = &self.state.view {
-            request["session_id"] = json!(view.session_id);
-            if let Some(block) = block_id.or_else(|| {
-                view.windows
-                    .iter()
-                    .find(|w| Some(&w.window_id) == view.active_window_id.as_ref())
-                    .and_then(|w| w.focused_block_id.as_deref())
-            }) {
-                request["block_id"] = json!(block);
-            }
-        }
-        request
-    }
-
     pub fn begin_routed_action(
         &mut self,
         action: &str,
         args: &Value,
-        origin: &str,
+        origin: ActionOrigin,
         block_id: Option<&str>,
         mut hosts: Vec<crate::connection::ScriptHost>,
-    ) -> Result<(u64, tokio::sync::oneshot::Receiver<Result<Value>>)> {
+    ) -> Result<(u64, impl Future<Output = Result<ActionReply>> + use<>)> {
         if !self.state.server.same_account_server_peer
-            || !matches!(origin, "key" | "palette")
+            || !matches!(origin, ActionOrigin::Key | ActionOrigin::Palette)
             || action.contains('.')
         {
             hosts.clear();
         }
         let id = self.request_id()?;
-        let request = self.server_action_args(action, args, origin, block_id);
-        Ok((id, self.socket.start_script(id, request, hosts)?))
+        let request = action::request(self.state.view.as_ref(), action, args, origin, block_id)?;
+        let receipt = self.socket.start_script(id, request, hosts)?;
+        Ok((id, async move { ActionReply::decode(receipt.await??) }))
     }
 
-    pub async fn finish_server_action(&mut self, reply: Value) -> Result<()> {
-        if let Some(actions) = reply["client_actions"].as_array() {
-            self.client_actions
-                .extend(actions.iter().filter_map(|item| {
-                    Some((item["action"].as_str()?.to_owned(), item["args"].clone()))
-                }));
-        }
+    pub async fn finish_server_action(&mut self, reply: ActionReply) -> Result<()> {
+        self.client_actions.extend(reply.client_actions);
         self.reconcile(true, true).await
     }
 
@@ -1331,9 +1303,15 @@ impl Workspace {
                 origin,
                 block_id,
             } => {
-                let request = self.server_action_args(&action, &args, &origin, block_id.as_deref());
+                let request = action::request(
+                    self.state.view.as_ref(),
+                    &action,
+                    &args,
+                    origin,
+                    block_id.as_deref(),
+                )?;
                 let (_, reply) = self.rpc("client.action", request).await?;
-                return self.finish_server_action(reply).await;
+                return self.finish_server_action(ActionReply::decode(reply)?).await;
             }
             Refresh => return self.reconcile(true, true).await,
             SetFloatingGroup { layers, minimized } => {

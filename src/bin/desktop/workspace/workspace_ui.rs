@@ -12,7 +12,7 @@ use gpui::{
 };
 use rex_api::workspace::{
     Direction, FocusTarget, LayoutNode, SessionView, WorkspaceAction, WorkspaceBlock,
-    WorkspaceState, WorkspaceWindow,
+    WorkspaceState, WorkspaceWindow, action::ActionOrigin,
 };
 use serde_json::{Value, json};
 use std::{
@@ -398,8 +398,8 @@ impl WorkspaceUi {
                 self.connection.session.notice = outcome.err();
             }
             WorkspaceUpdate::ClientActions(actions) => {
-                for (action, args) in actions {
-                    self.perform(&action, &args, "api", window, cx);
+                for invocation in actions {
+                    self.perform(&invocation.action, &invocation.args, ActionOrigin::Api, window, cx);
                 }
             }
             WorkspaceUpdate::Perform(req) => self.perform_external(req, window, cx),
@@ -1293,7 +1293,7 @@ impl WorkspaceUi {
         }
         match shortcut {
             Some(Shortcut::Perform { action, args }) => {
-                self.perform(&action, &args, "key", window, cx)
+                self.perform(&action, &args, ActionOrigin::Key, window, cx)
             }
             Some(Shortcut::Forward { prefix }) => {
                 if let Some(pane) = self
@@ -1352,7 +1352,7 @@ impl WorkspaceUi {
                     self.perform(
                         "pane.send_key",
                         &serde_json::json!({"key": "/"}),
-                        "key",
+                        ActionOrigin::Key,
                         window,
                         cx,
                     );
