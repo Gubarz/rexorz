@@ -1,11 +1,23 @@
 //! Commands that create, forward to, pair with or restart the selected host.
-use super::*;
-use crate::workspace::hosts::{RemoteHosts, connect_workspace_endpoint, ssh_agent, try_endpoints};
+use super::{
+    PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi,
+    actions::workspace_direction,
+    picker::{HostDialog, HostList, PortDialog},
+    run_file_task,
+};
+use crate::{
+    config::preferences::{Change, Preferences},
+    workspace::hosts::{self, RemoteHosts, connect_workspace_endpoint, ssh_agent, try_endpoints},
+};
 use anyhow::{Context as _, Result, anyhow};
-use rex_api::{prompt::PerformRequest, workspace::LayoutAction};
-use rex_client::remote::{hosts::SavedHost, operations};
+use gpui::{AppContext, Context, Window};
+use rex_api::workspace::{LayoutAction, WorkspaceAction};
+use rex_client::remote::operations;
+use rex_commands::host::{ForwardCommand, HostCommand, HostTarget, OpenMode};
+use rex_config::hosts::SavedHost;
+use serde_json::{Value, json};
 
-type Pending = Option<(WorkspaceCommands, PerformRequest)>;
+type Pending = Option<(WorkspaceCommands, PerformReceipt)>;
 
 pub(super) fn reply<T>(request: Pending, result: &Result<T>, success: Value) {
     if let Some((commands, request)) = request {
@@ -22,71 +34,116 @@ pub(super) fn reply<T>(request: Pending, result: &Result<T>, success: Value) {
 }
 
 impl WorkspaceUi {
-    pub(super) fn can_host_action(&self, action: &str, _args: &Value) -> Option<bool> {
-        let writable =
-            !self.connection.identity.read_only && self.connection.session.commands.is_some();
-        Some(match action {
-            "client.server.restart" => {
+    pub(super) fn can_host_action(&self, command: &HostCommand) -> bool {
+        if self.connection.identity.read_only && !command.allowed_in_read_only() {
+            return false;
+        }
+        let connected = self.connection.session.commands.is_some();
+        let state = self.connection.session.state.as_ref();
+        match command {
+            HostCommand::RestartServer => {
                 cfg!(target_os = "linux")
-                    && writable
+                    && connected
                     && self.connection.identity.is_local()
-                    && self.connection.session.state.as_ref()?.server.pid.is_some()
+                    && state.is_some_and(|s| s.server.pid.is_some())
             }
-            "client.pair_device" => {
-                writable
-                    && self
-                        .connection
-                        .session
-                        .state
-                        .as_ref()?
-                        .server
-                        .supports_device_pairing()
+            HostCommand::PairDevice => {
+                connected && state.is_some_and(|s| s.server.supports_device_pairing())
             }
-            "client.host.forward_port" => {
-                writable && self.connection.session.state.as_ref()?.view.is_some()
-            }
-            "pane.split.on_host" => {
-                writable
+            HostCommand::Forward(_) => connected && state.is_some_and(|s| s.view.is_some()),
+            HostCommand::Split { .. } => {
+                connected
                     && self.active_id().is_some()
-                    && self.connection.session.state.as_ref()?.server.api_revision >= 45
+                    && state.is_some_and(|s| s.server.api_revision >= 45)
             }
-            "client.host.close_port_forward" => true,
-            "client.host.listening_ports" => self.listening_ports_available(None),
-            "client.host.disconnect" => self
+            HostCommand::ListeningPorts => self.connection.listening_ports_available(None),
+            HostCommand::Disconnect { .. } | HostCommand::ChooseDisconnect => self
                 .host_connections()
                 .any(|host| !host.identity.is_local()),
-            "session.new.on_host" => !self.connection.identity.read_only,
-            _ => return None,
-        })
+            HostCommand::NewSession { .. }
+            | HostCommand::ChooseSessionHost
+            | HostCommand::Add
+            | HostCommand::Discover
+            | HostCommand::Edit
+            | HostCommand::Move { .. }
+            | HostCommand::Remove(_)
+            | HostCommand::Open { .. }
+            | HostCommand::ClosePortForward => true,
+        }
+    }
+
+    fn take_host_request(&mut self) -> Pending {
+        let request = self.external_call.take()?;
+        Some((self.connection.session.commands.clone()?, request))
     }
 
     pub(super) fn perform_host_action(
         &mut self,
-        action: &str,
-        args: &Value,
+        command: HostCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        match action {
-            "client.host.disconnect" => {
-                if args.get("host_id").is_none() && args.get("host").is_none() {
-                    self.open_sheet(Sheet::DisconnectHost, String::new(), window, cx);
-                    return true;
-                }
-                let address = args["host"].as_str();
+    ) {
+        match command {
+            HostCommand::Add => self.open_sheet(
+                Sheet::Host(HostDialog::address(false)),
+                String::new(),
+                window,
+                cx,
+            ),
+            HostCommand::Discover => self.open_sheet(
+                Sheet::Host(HostDialog::address(true)),
+                String::new(),
+                window,
+                cx,
+            ),
+            HostCommand::Edit => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::Edit)),
+                String::new(),
+                window,
+                cx,
+            ),
+            HostCommand::Move { down } => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::Move(down))),
+                String::new(),
+                window,
+                cx,
+            ),
+            HostCommand::Remove(Some(address)) => {
+                self.save_preference(Change::ForgetHost(address), cx)
+            }
+            HostCommand::Remove(None) => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::Remove)),
+                String::new(),
+                window,
+                cx,
+            ),
+            HostCommand::Open {
+                mode,
+                target,
+                read_only,
+            } => self.open_selected_host(
+                mode,
+                target,
+                read_only.unwrap_or(self.connection.identity.read_only),
+                window,
+                cx,
+            ),
+            HostCommand::ChooseDisconnect => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::Disconnect)),
+                String::new(),
+                window,
+                cx,
+            ),
+            HostCommand::Disconnect { host_id, host } => {
+                let address = host.as_deref();
                 let key = address
                     .and_then(|value| rex_client::remote::hosts::desktop_address(value).ok());
-                let pending = self
-                    .connection
-                    .session
-                    .commands
-                    .clone()
-                    .zip(self.external_call.take());
+                let pending = self.take_host_request();
                 let target = self
                     .host_connections()
                     .find(|host| {
                         !host.identity.is_local()
-                            && (args["host_id"].as_u64() == Some(host.identity.id.0)
+                            && (host_id == Some(host.identity.id.0)
                                 || address == Some(host.identity.name.as_str())
                                 || key.as_ref() == Some(&host.identity.canonical_key))
                     })
@@ -98,175 +155,183 @@ impl WorkspaceUi {
                     self.connection_notice(Some(error.to_string()), cx);
                 }
             }
-            "session.new.on_host"
-                if args.get("host").is_none()
-                    && args.get("saved_host").is_none()
-                    && args["local"] != true =>
-            {
-                self.open_sheet(Sheet::NewSessionHost, String::new(), window, cx)
+            HostCommand::ChooseSessionHost => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::NewSession)),
+                String::new(),
+                window,
+                cx,
+            ),
+            HostCommand::NewSession { target, layout } => {
+                self.new_host_session(target, layout, window, cx)
             }
-            "session.new.on_host" => self.new_host_session(args, window, cx),
-            "pane.split.on_host" => {
-                if let Some(host) = args["host"].as_str() {
-                    let Some(block) = self.active_id().map(str::to_owned) else {
-                        return true;
-                    };
-                    let direction = match args["direction"].as_str() {
-                        Some("left") => Direction::Left,
-                        Some("up") => Direction::Up,
-                        Some("down") => Direction::Down,
-                        _ => Direction::Right,
-                    };
-                    self.send(
-                        WorkspaceAction::Layout(LayoutAction::SplitOnHost {
-                            block,
-                            host: host.to_owned(),
-                            direction,
-                        }),
-                        cx,
-                    );
-                } else {
-                    self.open_sheet(Sheet::SplitHost, String::new(), window, cx);
-                }
+            HostCommand::Split { host: None, .. } => self.open_sheet(
+                Sheet::Host(HostDialog::list(HostList::Split)),
+                String::new(),
+                window,
+                cx,
+            ),
+            HostCommand::Split {
+                host: Some(host),
+                direction,
+            } => {
+                let Some(block) = self.active_id().map(str::to_owned) else {
+                    return;
+                };
+                self.send(
+                    WorkspaceAction::Layout(LayoutAction::SplitOnHost {
+                        block,
+                        host,
+                        direction: workspace_direction(direction),
+                    }),
+                    cx,
+                );
             }
-            "client.host.close_port_forward" => {
-                self.open_sheet(Sheet::CloseForwards, String::new(), window, cx)
+            HostCommand::ClosePortForward => {
+                self.open_sheet(Sheet::Ports(PortDialog::Close), String::new(), window, cx)
             }
-            "client.host.listening_ports" => self.show_listening_ports(None, window, cx),
-            "client.host.forward_port" if args["new"] == true => {
-                self.open_sheet(Sheet::ForwardTarget, String::new(), window, cx)
-            }
-            "client.host.forward_port"
-                if args.get("close").is_some() || args.get("target").is_some() =>
-            {
-                self.forward_port(args, window, cx)
-            }
-            "client.host.forward_port" => {
-                self.connection
-                    .port_forwards
-                    .update(cx, |forwards, _| forwards.prune());
-                self.open_sheet(Sheet::ForwardPort, String::new(), window, cx)
-            }
-            "client.pair_device" => {
+            HostCommand::ListeningPorts => self.show_listening_ports(None, window, cx),
+            HostCommand::Forward(forward) => self.forward_port(forward, window, cx),
+            HostCommand::PairDevice => {
                 let result =
                     crate::workspace::pairing::open(self.connection.identity.socket.clone(), cx);
-                reply(
-                    self.connection
-                        .session
-                        .commands
-                        .clone()
-                        .zip(self.external_call.take()),
-                    &result,
-                    Value::Null,
-                );
+                reply(self.take_host_request(), &result, Value::Null);
                 if let Err(error) = result {
                     self.connection_notice(Some(format!("{error:#}")), cx);
                 }
             }
-            "client.server.restart" => {
-                let Some(state) = self.connection.session.state.as_ref() else {
-                    return true;
-                };
-                let Some(pid) = state.server.pid else {
-                    return true;
-                };
-                let socket = self.connection.identity.socket.clone();
-                let mut detail =
-                    "Restarting stops terminal programs.\nSaved sessions restore if enabled."
-                        .to_owned();
-                if state.server.supports_program_resume() {
-                    let (ready, blocked) = state.resume_counts();
-                    let count = if ready == 1 {
-                        "1 pane is ready to resume.".to_owned()
-                    } else {
-                        format!("{ready} panes are ready to resume.")
-                    };
-                    detail.push_str(&format!(
-                        "\n\nWith session restore enabled:\n{count}\nOther panes reopen as shells\nin their saved directories."
-                    ));
-                    if blocked == 1 {
-                        detail.push_str("\n1 pane is not eligible to resume.");
-                    } else if blocked > 1 {
-                        detail.push_str(&format!("\n{blocked} panes are not eligible to resume."));
-                    }
-                }
-                let confirm = window.prompt(
-                    gpui::PromptLevel::Warning,
-                    "Restart the local Rex server?",
-                    Some(&detail),
-                    &["Cancel", "Restart Server"],
-                    cx,
-                );
-                cx.spawn_in(window, async move |view, cx| {
-                    if confirm.await != Ok(1) {
-                        return;
-                    }
-                    let result = cx
-                        .background_spawn(async move { operations::restart_local(&socket, pid) })
-                        .await;
-                    let _ = view.update_in(cx, |ui, _, cx| {
-                        ui.connection_notice(
-                            Some(match result {
-                                Ok(()) => "Rex server restarted".into(),
-                                Err(error) => format!("{error:#}"),
-                            }),
-                            cx,
-                        )
-                    });
-                })
-                .detach();
-            }
-            _ => return false,
+            HostCommand::RestartServer => self.confirm_server_restart(window, cx),
         }
-        true
     }
 
-    fn new_host_session(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let request = self
-            .connection
-            .session
-            .commands
-            .clone()
-            .zip(self.external_call.take());
-        let local = args["local"] == true;
+    fn open_selected_host(
+        &mut self,
+        mode: OpenMode,
+        target: Option<HostTarget>,
+        read_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new_window = mode == OpenMode::NewWindow;
+        match target {
+            None => {
+                let sheet = Sheet::Host(HostDialog::list(HostList::Open(mode)));
+                self.open_sheet(sheet, String::new(), window, cx);
+            }
+            Some(HostTarget::Local) => {
+                let pending = self.take_host_request();
+                let socket = self
+                    .host_connections()
+                    .find(|host| host.identity.is_local())
+                    .map(|host| host.identity.socket.clone())
+                    .map_or_else(|| Ok(rex_api::endpoint::local_socket(None)?), Ok);
+                let opened = socket.and_then(|socket| {
+                    self.open_host_here(socket, None, read_only, new_window, window, cx)
+                });
+                reply(pending, &opened, Value::Null);
+                if let Err(error) = opened {
+                    self.connection_notice(Some(format!("{error:#}")), cx);
+                }
+            }
+            Some(HostTarget::Saved(host)) => {
+                hosts::open_saved_host(*host, read_only, new_window, window, cx)
+            }
+            Some(HostTarget::Address(address)) => {
+                if let Some(host) = cx.global::<RemoteHosts>().saved_host(&address).cloned() {
+                    hosts::open_saved_host(host, read_only, new_window, window, cx);
+                } else {
+                    hosts::open_ssh_workspace(&address, read_only, new_window, window, cx);
+                }
+            }
+        }
+    }
+
+    fn confirm_server_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.connection.session.state.as_ref() else {
+            return;
+        };
+        let Some(pid) = state.server.pid else {
+            return;
+        };
+        let socket = self.connection.identity.socket.clone();
+        let mut detail =
+            "Restarting stops terminal programs.\nSaved sessions restore if enabled.".to_owned();
+        if state.server.supports_program_resume() {
+            let (ready, blocked) = state.resume_counts();
+            let count = if ready == 1 {
+                "1 pane is ready to resume.".to_owned()
+            } else {
+                format!("{ready} panes are ready to resume.")
+            };
+            detail.push_str(&format!(
+                "\n\nWith session restore enabled:\n{count}\nOther panes reopen as shells\nin their saved directories."
+            ));
+            if blocked == 1 {
+                detail.push_str("\n1 pane is not eligible to resume.");
+            } else if blocked > 1 {
+                detail.push_str(&format!("\n{blocked} panes are not eligible to resume."));
+            }
+        }
+        let confirm = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Restart the local Rex server?",
+            Some(&detail),
+            &["Cancel", "Restart Server"],
+            cx,
+        );
+        cx.spawn_in(window, async move |view, cx| {
+            if confirm.await != Ok(1) {
+                return;
+            }
+            let result = cx
+                .background_spawn(async move { operations::restart_local(&socket, pid) })
+                .await;
+            let _ = view.update_in(cx, |ui, _, cx| {
+                ui.connection_notice(
+                    Some(match result {
+                        Ok(()) => "Rex server restarted".into(),
+                        Err(error) => format!("{error:#}"),
+                    }),
+                    cx,
+                )
+            });
+        })
+        .detach();
+    }
+
+    fn new_host_session(
+        &mut self,
+        target: Result<HostTarget, String>,
+        layout: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request = self.take_host_request();
+        let target = match target {
+            Ok(target) => target,
+            Err(message) => {
+                let error = anyhow::Error::msg(message);
+                self.connection_notice(Some(format!("{error:#}")), cx);
+                reply(request, &Err::<(), _>(error), Value::Null);
+                return;
+            }
+        };
+        let local = matches!(target, HostTarget::Local);
         let local_socket = self
             .host_connections()
             .find(|host| host.identity.is_local())
             .map(|host| host.identity.socket.clone());
         let startup = cx.global::<Preferences>().startup_command();
         let preferences = cx.global::<Preferences>().clone();
-        let layout = args["layout"].as_str().map(str::to_owned);
         let cwd = self.layout_cwd();
         let source = self.connection.identity.canonical_key.clone();
         let source_local = self.connection.identity.is_local();
-        let endpoint = (|| -> Result<(String, Vec<String>)> {
-            if local {
-                return Ok(("Local".into(), Vec::new()));
-            }
-            let catalog = cx.global::<RemoteHosts>();
-            let saved = if let Some(value) = args.get("saved_host") {
-                Some(serde_json::from_value::<SavedHost>(value.clone())?)
-            } else {
-                let input = args["host"].as_str().context("Choose a remote host")?;
-                if let Some(host) = catalog.saved_host(input) {
-                    Some(host.clone())
-                } else {
-                    return Ok((input.to_owned(), vec![input.to_owned()]));
-                }
-            };
-            let host = saved.context("Choose a remote host")?;
-            Ok((
-                host.label.clone(),
-                host.desktop_endpoints().cloned().collect(),
-            ))
-        })();
-        let (label, candidates) = match endpoint {
-            Ok(host) => host,
-            Err(error) => {
-                self.connection_notice(Some(format!("{error:#}")), cx);
-                reply(request, &Err::<(), _>(error), Value::Null);
-                return;
-            }
+        let (label, candidates) = match target {
+            HostTarget::Local => ("Local".into(), Vec::new()),
+            HostTarget::Saved(host) => session_endpoints(&host),
+            HostTarget::Address(address) => match cx.global::<RemoteHosts>().saved_host(&address) {
+                Some(host) => session_endpoints(host),
+                None => (address.clone(), vec![address]),
+            },
         };
         let lease = cx.global::<RemoteHosts>().find_endpoint(&candidates);
         let connection = lease.as_ref().map(|lease| {
@@ -323,7 +388,7 @@ impl WorkspaceUi {
                 &label,
                 &endpoint,
                 inherited,
-                preferences.text(crate::settings::options::terminal::DEFAULT_FOLDER),
+                preferences.text(rex_config::options::terminal::DEFAULT_FOLDER),
             )?;
             let default = if local && startup.is_none() {
                 crate::platform::shell_integration::prepare();
@@ -427,32 +492,47 @@ impl WorkspaceUi {
         });
     }
 
-    fn forward_port(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let request = self
-            .connection
-            .session
-            .commands
-            .clone()
-            .zip(self.external_call.take());
-        if let Some(close) = args.get("close") {
-            let Some(forward) = close.as_str().and_then(|url| {
+    fn forward_port(
+        &mut self,
+        forward: ForwardCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (target, port) = match forward {
+            ForwardCommand::New => {
+                self.open_sheet(Sheet::Ports(PortDialog::Target), String::new(), window, cx);
+                return;
+            }
+            ForwardCommand::Picker => {
                 self.connection
                     .port_forwards
-                    .update(cx, |forwards, _| forwards.remove(url))
-            }) else {
-                let result: Result<()> =
-                    Err(anyhow!("This window does not own that port forward."));
-                reply(request, &result, Value::Null);
+                    .update(cx, |forwards, _| forwards.prune());
+                self.open_sheet(Sheet::Ports(PortDialog::Forward), String::new(), window, cx);
                 return;
-            };
-            let task = crate::workspace::forwards::close_entries(vec![forward], cx);
-            cx.spawn_in(window, async move |_, _| {
-                task.await;
-                reply(request, &Ok(()), Value::Null)
-            })
-            .detach();
-            return;
-        }
+            }
+            ForwardCommand::Close(close) => {
+                let request = self.take_host_request();
+                let Some(forward) = close.as_deref().and_then(|url| {
+                    self.connection
+                        .port_forwards
+                        .update(cx, |forwards, _| forwards.remove(url))
+                }) else {
+                    let result: Result<()> =
+                        Err(anyhow!("This window does not own that port forward."));
+                    reply(request, &result, Value::Null);
+                    return;
+                };
+                let task = crate::workspace::forwards::close_entries(vec![forward], cx);
+                cx.spawn_in(window, async move |_, _| {
+                    task.await;
+                    reply(request, &Ok(()), Value::Null)
+                })
+                .detach();
+                return;
+            }
+            ForwardCommand::Open { target, local_port } => (target, local_port),
+        };
+        let request = self.take_host_request();
         let session = self
             .connection
             .session
@@ -463,25 +543,13 @@ impl WorkspaceUi {
         let forwards = self.connection.port_forwards.downgrade();
         let origin = self.connection.identity.id;
         let endpoint = self.connection.port_forwards.read(cx).endpoint.clone();
-        let target = args
-            .get("target")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let port = args
-            .get("local_port")
-            .map(|v| {
-                v.as_u64()
-                    .and_then(|p| u16::try_from(p).ok())
-                    .context("Local port must be between 0 and 65535")
-            })
-            .transpose();
         let task = cx.background_spawn(async move {
             let session = session.context("Select a session for the forward")?;
             let target = target.context("Choose a target port or host:port")?;
             endpoint.open(
                 session,
                 &target,
-                crate::workspace::forwards::LocalBind::Port(port?),
+                crate::workspace::forwards::LocalBind::Port(port.map_err(anyhow::Error::msg)?),
             )
         });
         let handle = window.window_handle();
@@ -521,6 +589,13 @@ impl WorkspaceUi {
         })
         .detach();
     }
+}
+
+fn session_endpoints(host: &SavedHost) -> (String, Vec<String>) {
+    (
+        host.label.clone(),
+        host.desktop_endpoints().cloned().collect(),
+    )
 }
 
 fn same_layout_host(left: &str, right: &str) -> bool {

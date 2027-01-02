@@ -7,9 +7,10 @@ use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AppContext, BorrowAppContext, Context, Global, Window};
 use rex_client::remote::{
     SshPromptMode,
-    hosts::{SavedHost, add_desktop_host, desktop_address, is_network_address, remove_saved_host},
+    hosts::{add_desktop_host, desktop_address, remove_saved_host},
     reconnect::WorkspaceTunnel,
 };
+use rex_config::hosts::{SavedHost, is_network_address};
 #[cfg(unix)]
 use std::process::Command;
 use std::{
@@ -21,7 +22,7 @@ use std::{
 
 #[cfg(unix)]
 pub(crate) fn ssh_agent(prefs: &Preferences) -> Result<Option<PathBuf>> {
-    use crate::settings::options::hosts::{AGENT, CUSTOM};
+    use rex_config::options::hosts::{AGENT, CUSTOM};
     let home = || {
         std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -503,7 +504,7 @@ pub(crate) fn remove_host(host: SavedHost, window: &mut Window, cx: &mut Context
         let _ = view.update_in(cx, |ui, _, cx| {
             let result = result.and_then(|host| {
                 let prefs = cx.global::<Preferences>();
-                for address in &prefs.remote_hosts {
+                for address in &prefs.history.remote_hosts {
                     if desktop_address(address)
                         .is_ok_and(|address| host.endpoints.contains(&address))
                     {
@@ -520,7 +521,7 @@ pub(crate) fn remove_host(host: SavedHost, window: &mut Window, cx: &mut Context
 }
 
 pub(crate) fn update_saved_hosts(mut saved: Vec<SavedHost>, cx: &mut App) {
-    let order = &cx.global::<Preferences>().host_order;
+    let order = &cx.global::<Preferences>().history.host_order;
     saved.sort_by_key(|host| {
         order
             .iter()

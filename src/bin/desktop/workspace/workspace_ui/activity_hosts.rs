@@ -3,7 +3,7 @@ use super::*;
 use crate::workspace::hosts::RemoteHosts;
 use gpui::Div;
 use rex_api::workspace::action::ActionOrigin;
-use rex_client::remote::hosts::SavedHost;
+use rex_config::hosts::SavedHost;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum SidebarHostAction {
@@ -325,7 +325,7 @@ impl WorkspaceUi {
             }
             named.extend(keys);
         }
-        for address in &cx.global::<Preferences>().remote_hosts {
+        for address in &cx.global::<Preferences>().history.remote_hosts {
             if let Ok(key) = rex_client::remote::hosts::desktop_address(address)
                 && !self
                     .host_connections()
@@ -475,7 +475,12 @@ fn saved_host_actions(
             host_button("saved-host-edit", pencil, "Edit Host", c).on_click(cx.listener(
                 move |ui, _, window, cx| {
                     cx.stop_propagation();
-                    ui.edit_saved_host(edit.clone(), window, cx);
+                    ui.open_sheet(
+                        Sheet::Host(picker::HostDialog::edit(edit.clone())),
+                        String::new(),
+                        window,
+                        cx,
+                    );
                 },
             )),
         );

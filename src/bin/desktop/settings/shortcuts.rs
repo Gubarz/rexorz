@@ -1,12 +1,10 @@
 use super::*;
 use crate::{
-    config::shortcuts::{self as bindings, KeymapSnapshot, RecordOutcome},
-    workspace::workspace_keys::Chord,
+    config::shortcuts::{self as bindings, KeymapSnapshot},
+    platform::keyboard,
 };
-use rex_api::workspace::{
-    chord::same_chord,
-    keymap::{KeymapLayer, shortcut_args},
-};
+use rex_api::workspace::keymap::{KeymapLayer, shortcut_args};
+use rex_keys::{KeyChord, recording::RecordOutcome, same_chord};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -102,7 +100,7 @@ impl ShortcutAction {
 
 fn key_label(keys: &[String]) -> String {
     keys.iter()
-        .map(|key| Chord::parse(key).to_string())
+        .map(|key| KeyChord::parse(key).to_string())
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -112,7 +110,7 @@ fn override_layer(cx: &App) -> Option<&KeymapLayer> {
 }
 
 pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> Vec<ShortcutAction> {
-    let keymap = KeymapSnapshot::current(owner, prefs.keybind_preset, cx);
+    let keymap = KeymapSnapshot::current(owner, prefs.client.keybind_preset, cx);
     let declarations = bindings::action_declarations(&keymap);
     let mut rows = BTreeMap::new();
     for (id, action) in &declarations {
@@ -240,7 +238,7 @@ impl Record {
         prefs: &Preferences,
         cx: &App,
     ) -> Option<String> {
-        let keymap = KeymapSnapshot::current(owner, prefs.keybind_preset, cx);
+        let keymap = KeymapSnapshot::current(owner, prefs.client.keybind_preset, cx);
         if let Some(original) = &self.action.copy {
             let conflict = bindings::copy_conflicts(original, &self.keys, &keymap, cx)
                 .into_iter()
@@ -449,7 +447,7 @@ impl Settings {
     fn copy_shortcut_config_path(&mut self, cx: &mut Context<Self>) {
         let keymap = KeymapSnapshot::current(
             self.server.target.source,
-            cx.global::<Preferences>().keybind_preset,
+            cx.global::<Preferences>().client.keybind_preset,
             cx,
         );
         self.error = match keymap
@@ -652,11 +650,14 @@ impl Settings {
         {
             return false;
         }
-        let outcome = bindings::record_in_scope(
-            event,
-            &mut record.keys,
+        let outcome = keyboard::event(
+            stroke,
             window.modifiers().shift,
             cx.keyboard_layout().name() == "English (US)",
+        )
+        .record(
+            &mut record.keys,
+            event.is_held,
             record.action.copy.is_some(),
         );
         match outcome {
@@ -695,7 +696,7 @@ impl Settings {
     ) -> bool {
         let keymap = KeymapSnapshot::current(
             self.server.target.source,
-            cx.global::<Preferences>().keybind_preset,
+            cx.global::<Preferences>().client.keybind_preset,
             cx,
         );
         match bindings::prepare_edit(
@@ -777,7 +778,7 @@ impl Settings {
                                             .py(px(3.))
                                             .rounded(px(5.))
                                             .bg(rgb(c.hover))
-                                            .child(Chord::parse(key).to_string())
+                                            .child(KeyChord::parse(key).to_string())
                                     }),
                                 )
                             }),

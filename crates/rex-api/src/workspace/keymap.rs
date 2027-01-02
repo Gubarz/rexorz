@@ -1,6 +1,7 @@
 //! Client keymap declarations and resolved bindings in Rex priority order.
 
-use super::{chord::same_chord, null_vec, queries::entries};
+use super::{null_vec, queries::entries};
+use rex_keys::same_chord;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;

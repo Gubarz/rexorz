@@ -1,5 +1,6 @@
 use super::*;
-use rex_client::server_install::releases::{self, Channel, Installation, Release};
+use rex_client::server_install::releases::{self, Installation, Release};
+use rex_config::release::Channel;
 
 #[derive(Default)]
 pub(super) struct ServerReleases {
@@ -115,7 +116,7 @@ impl Settings {
     }
 
     pub(super) fn sync_server_release_catalog(&mut self, cx: &mut Context<Self>) {
-        let channel = cx.global::<Preferences>().server_release_channel;
+        let channel = cx.global::<Preferences>().client.server_release_channel;
         if self.page != Page::ServerVersions
             || !self.can_choose_server_release_channel()
             || self.server.releases.catalog(channel).is_some()
@@ -381,7 +382,7 @@ impl Settings {
             versions =
                 versions.child(self.preference_row(Edit::ServerReleaseChannel, prefs, c, cx));
         }
-        let channel = prefs.server_release_channel;
+        let channel = prefs.client.server_release_channel;
         for (label, control) in self.server_version_controls(channel) {
             let action = control.clone();
             let caption = match &control {

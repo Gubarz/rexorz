@@ -1,8 +1,8 @@
 //! Translate GPUI events into ordered Rex input and local terminal selection.
 use super::{PaneUpload, TerminalPane};
-use crate::terminal::{
-    grid::{GridFrame, GridPoint},
-    worker::Command,
+use crate::{
+    platform::keyboard,
+    terminal::{grid::GridFrame, worker::Command},
 };
 use gpui::{
     AppContext, Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, KeyUpEvent,
@@ -13,10 +13,12 @@ use rex_api::connection::{
     Input, KeyAction, KeyInput, MouseAction, MouseButton as RexMouseButton, MouseInput,
     PixelPosition, WheelDeltaMode, WheelInput,
 };
+use rex_keys::{
+    KeyChord,
+    code::{is_shifted, key_code, physical_key, single_char, us_base, us_shifted},
+};
+use rex_terminal_model::selection::{GridPoint, MouseSelectionUnit};
 use std::{collections::HashMap, ops::Range};
-
-const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
-const BASE: &str = "`1234567890-=[]\\;',./";
 
 #[derive(Default)]
 pub(crate) struct InputState {
@@ -66,26 +68,6 @@ impl InputState {
     }
 }
 
-fn modifiers(mods: Modifiers, caps: bool) -> String {
-    [
-        (mods.shift, "shift"),
-        (mods.control, "ctrl"),
-        (mods.alt, "alt"),
-        (mods.platform, "super"),
-        (caps, "caps_lock"),
-    ]
-    .into_iter()
-    .filter_map(|(held, name)| held.then_some(name))
-    .collect::<Vec<_>>()
-    .join("+")
-}
-
-fn single_char(s: &str) -> Option<char> {
-    let mut chars = s.chars();
-    let ch = chars.next()?;
-    chars.next().is_none().then_some(ch)
-}
-
 fn trim_single_line_paste(text: &mut String) {
     let command = text.trim_end_matches([' ', '\t', '\n', '\r']);
     if !command.contains(['\r', '\n']) {
@@ -97,155 +79,6 @@ fn paste_needs_confirmation(text: &str) -> bool {
     text.chars().any(|ch| ch != '\t' && ch.is_control())
 }
 
-pub(crate) fn us_base(ch: char) -> char {
-    SHIFTED
-        .find(ch)
-        .map_or(ch.to_ascii_lowercase(), |i| char::from(BASE.as_bytes()[i]))
-}
-
-const PHYSICAL_ONLY_KEYS: &str = "backquote backslash bracket_left bracket_right comma equal intl_backslash intl_ro intl_yen minus
-    period quote semicolon slash alt_left alt_right control_left control_right meta_left meta_right
-    shift_left shift_right";
-
-const NONPRINTING_KEYS: &str =
-    "backspace caps_lock context_menu enter space tab convert kana_mode non_convert delete end help
-    home insert page_down page_up arrow_down arrow_left arrow_right arrow_up num_lock numpad_add
-    numpad_backspace numpad_clear numpad_clear_entry numpad_comma numpad_decimal numpad_divide
-    numpad_enter numpad_equal numpad_memory_add numpad_memory_clear numpad_memory_recall
-    numpad_memory_store numpad_memory_subtract numpad_multiply numpad_paren_left numpad_paren_right
-    numpad_subtract numpad_separator numpad_up numpad_down numpad_right numpad_left numpad_begin
-    numpad_home numpad_end numpad_insert numpad_delete numpad_page_up numpad_page_down escape fn
-    fn_lock print_screen scroll_lock pause browser_back browser_favorites browser_forward
-    browser_home browser_refresh browser_search browser_stop eject launch_app_1 launch_app_2
-    launch_mail media_play_pause media_select media_stop media_track_next media_track_previous power
-    sleep audio_volume_down audio_volume_mute audio_volume_up wake_up copy cut paste";
-
-pub(crate) fn nonprinting_key(key: &str) -> bool {
-    key.strip_prefix("numpad_")
-        .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
-        || NONPRINTING_KEYS
-            .split_ascii_whitespace()
-            .any(|code| code == key)
-}
-
-pub(crate) fn event_key_code(stroke: &Keystroke, us: bool) -> String {
-    if stroke.is_keypad {
-        let key = match stroke.key.as_str() {
-            "pageup" => "page_up",
-            "pagedown" => "page_down",
-            "clear" | "begin" => "begin",
-            "return" => "enter",
-            "+" => "add",
-            "-" => "subtract",
-            "*" => "multiply",
-            "/" => "divide",
-            "." => "decimal",
-            "=" => "equal",
-            "," => "comma",
-            key => key,
-        };
-        let code = format!("numpad_{key}");
-        if nonprinting_key(&code) {
-            return code;
-        }
-    }
-    if let Some(name) = stroke.xkb_key_name {
-        let row: &[u8] = match &name[..2] {
-            b"AE" => b"1234567890-=",
-            b"AD" => b"qwertyuiop[]",
-            b"AC" => b"asdfghjkl;'",
-            b"AB" => b"zxcvbnm,./",
-            _ => b"",
-        };
-        if name[2].is_ascii_digit() && name[3].is_ascii_digit() {
-            let index = usize::from((name[2] - b'0') * 10 + name[3] - b'0');
-            if let Some(ch) = index.checked_sub(1).and_then(|index| row.get(index)) {
-                return key_code(&char::from(*ch).to_string(), true);
-            }
-        }
-        match &name {
-            b"TLDE" => return "backquote".into(),
-            b"BKSL" => return "backslash".into(),
-            b"LSGT" => return "intl_backslash".into(),
-            b"AB11" => return "intl_ro".into(),
-            b"AE13" => return "intl_yen".into(),
-            _ => {}
-        }
-    }
-    key_code(&stroke.key, us)
-}
-
-pub(crate) fn key_code(key: &str, us: bool) -> String {
-    let named = match key {
-        "enter" | "backspace" | "delete" | "tab" | "insert" | "home" | "end" | "escape"
-        | "space" | "pause" | "help" | "copy" | "cut" | "paste" => key,
-        "up" => "arrow_up",
-        "down" => "arrow_down",
-        "left" => "arrow_left",
-        "right" => "arrow_right",
-        "pageup" => "page_up",
-        "pagedown" => "page_down",
-        "xf86audioplay" | "xf86audiopause" => "media_play_pause",
-        "xf86audionext" => "media_track_next",
-        "xf86audioprev" => "media_track_previous",
-        "xf86audiostop" => "media_stop",
-        "xf86audioraisevolume" => "audio_volume_up",
-        "xf86audiolowervolume" => "audio_volume_down",
-        "xf86audiomute" => "audio_volume_mute",
-        "xf86favorites" => "browser_favorites",
-        "xf86homepage" => "browser_home",
-        "xf86refresh" => "browser_refresh",
-        "xf86search" => "browser_search",
-        "xf86stop" => "browser_stop",
-        "back" => "browser_back",
-        "forward" => "browser_forward",
-        "print" => "print_screen",
-        "menu" => "context_menu",
-        "scroll_lock" | "num_lock" => key,
-        "add" => "numpad_add",
-        "subtract" => "numpad_subtract",
-        "multiply" => "numpad_multiply",
-        "divide" => "numpad_divide",
-        "decimal" => "numpad_decimal",
-        "separator" => "numpad_separator",
-        key if key
-            .strip_prefix('f')
-            .and_then(|n| n.parse::<u8>().ok())
-            .is_some_and(|n| (1..=25).contains(&n)) =>
-        {
-            key
-        }
-        key if key.len() > 1 && nonprinting_key(key) => key,
-        _ => {
-            if let Some(ch) = single_char(key).filter(|_| us).map(us_base) {
-                if ch.is_ascii_alphabetic() {
-                    return format!("key_{ch}");
-                }
-                if ch.is_ascii_digit() {
-                    return format!("digit_{ch}");
-                }
-                match ch {
-                    '`' => "backquote",
-                    '\\' => "backslash",
-                    '[' => "bracket_left",
-                    ']' => "bracket_right",
-                    ',' => "comma",
-                    '=' => "equal",
-                    '-' => "minus",
-                    '.' => "period",
-                    '\'' => "quote",
-                    ';' => "semicolon",
-                    '/' => "slash",
-                    _ => "unidentified",
-                }
-            } else {
-                "unidentified"
-            }
-        }
-    };
-    named.into()
-}
-
 fn key_event(
     stroke: &Keystroke,
     mods: Modifiers,
@@ -253,7 +86,7 @@ fn key_event(
     us: bool,
     action: KeyAction,
 ) -> KeyInput {
-    let code = event_key_code(stroke, us);
+    let code = keyboard::event(stroke, false, us).code();
     // Rex needs the printable base to encode Ctrl+C and its peers when the
     // physical key is unavailable. GPUI filters control bytes from key_char.
     let text = match stroke.key_char.as_deref() {
@@ -280,7 +113,7 @@ fn key_event(
     };
     KeyInput {
         key: code,
-        mods: modifiers(mods, caps),
+        mods: keyboard::modifiers(mods).wire(caps),
         consumed_mods: if mods.shift && stroke.key_char.is_some() {
             "shift"
         } else {
@@ -349,13 +182,12 @@ fn option_key_event(
 /// Translate one Rex binding spelling into the same key payload the terminal
 /// receives from its keyboard. The server encodes it using the live PTY modes.
 pub(crate) fn chord_event(chord: &str) -> anyhow::Result<KeyInput> {
-    use crate::workspace::workspace_keys::Chord;
     use anyhow::{Context as _, ensure};
 
-    let Chord {
+    let KeyChord {
         modifiers: mods,
         key,
-    } = Chord::parse(chord.trim());
+    } = KeyChord::parse(chord.trim());
     let (code, base) =
         if let Some(physical) = key.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             physical_key(physical).context("Unknown physical key code")?
@@ -376,24 +208,20 @@ pub(crate) fn chord_event(chord: &str) -> anyhow::Result<KeyInput> {
                 "Expected one key, such as ctrl+l or shift+[ArrowLeft]"
             );
             ensure!(
-                base.is_none_or(|ch| !SHIFTED.contains(ch)),
+                base.is_none_or(|ch| !is_shifted(ch)),
                 "Use shift and the unshifted key"
             );
             (code, base)
         };
     let text = base.map(|ch| {
         if mods.shift {
-            if let Some(i) = BASE.find(ch) {
-                char::from(SHIFTED.as_bytes()[i]).to_string()
-            } else {
-                ch.to_uppercase().collect()
-            }
+            us_shifted(ch)
         } else {
             ch.to_string()
         }
     });
     Ok(KeyInput {
-        mods: modifiers(mods, false),
+        mods: mods.wire(false),
         consumed_mods: if mods.shift && text.is_some() {
             "shift"
         } else {
@@ -404,48 +232,6 @@ pub(crate) fn chord_event(chord: &str) -> anyhow::Result<KeyInput> {
         text: text.unwrap_or_default(),
         ..KeyInput::press(code)
     })
-}
-
-fn physical_key(name: &str) -> Option<(String, Option<char>)> {
-    if let Some(ch) = name
-        .strip_prefix("key")
-        .and_then(single_char)
-        .filter(char::is_ascii_lowercase)
-        .or_else(|| {
-            name.strip_prefix("digit")
-                .and_then(single_char)
-                .filter(char::is_ascii_digit)
-        })
-    {
-        return Some((key_code(&ch.to_string(), true), Some(ch)));
-    }
-    if let Some(digit) = name
-        .strip_prefix("numpad")
-        .and_then(single_char)
-        .filter(char::is_ascii_digit)
-    {
-        return Some((format!("numpad_{digit}"), None));
-    }
-    if name
-        .strip_prefix('f')
-        .and_then(|n| n.parse::<u8>().ok())
-        .is_some_and(|n| (1..=25).contains(&n) && name == format!("f{n}"))
-    {
-        return Some((name.to_owned(), None));
-    }
-    // W3C codes and Rex wire names differ only in casing and underscores.
-    let code = NONPRINTING_KEYS
-        .split_ascii_whitespace()
-        .chain(PHYSICAL_ONLY_KEYS.split_ascii_whitespace())
-        .find(|candidate| candidate.bytes().filter(|b| *b != b'_').eq(name.bytes()))?;
-    let base = if code == "space" {
-        Some(' ')
-    } else {
-        BASE.chars()
-            .filter(|ch| !ch.is_ascii_digit())
-            .find(|ch| key_code(&ch.to_string(), true) == code)
-    };
-    Some((code.to_owned(), base))
 }
 
 fn rex_mouse_button(button: MouseButton) -> RexMouseButton {
@@ -612,7 +398,7 @@ impl TerminalPane {
         }
         let policy = cx
             .global::<crate::Preferences>()
-            .text(crate::settings::options::terminal::CLIPBOARD_READ);
+            .text(rex_config::options::terminal::CLIPBOARD_READ);
         let allow = policy == "allow";
         let choice = (policy == "ask").then(|| {
             window.prompt(
@@ -672,7 +458,7 @@ impl TerminalPane {
     fn paste_text(&mut self, mut text: String, window: &mut Window, cx: &mut Context<Self>) {
         use super::paste::{PASTE, PASTE_AND_DISABLE, PastePrompt};
         use crate::config::preferences::Change;
-        use crate::settings::options::terminal::{TRIM_PASTE, WARN_BEFORE_PASTING};
+        use rex_config::options::terminal::{TRIM_PASTE, WARN_BEFORE_PASTING};
 
         let prefs = cx.global::<crate::Preferences>();
         if prefs.flag(TRIM_PASTE) {
@@ -773,7 +559,7 @@ impl TerminalPane {
             action,
             window.alt_keys(),
             cx.global::<crate::Preferences>()
-                .text(crate::settings::options::terminal::OPTION),
+                .text(rex_config::options::terminal::OPTION),
         );
         let key = match prefix {
             _ if direct => Input::DirectKey(event),
@@ -805,7 +591,7 @@ impl TerminalPane {
                 KeyAction::Release,
                 window.alt_keys(),
                 cx.global::<crate::Preferences>()
-                    .text(crate::settings::options::terminal::OPTION),
+                    .text(rex_config::options::terminal::OPTION),
             );
             self.send(
                 if direct {
@@ -885,7 +671,7 @@ impl TerminalPane {
                 action,
                 button: button.map_or(RexMouseButton::Unknown, rex_mouse_button),
                 buttons: Some(buttons),
-                mods: modifiers(mods, window.capslock().on),
+                mods: keyboard::modifiers(mods).wire(window.capslock().on),
                 x: cell.col,
                 y: cell.row,
                 pixel: self.block_pixel(position, window),
@@ -983,7 +769,7 @@ impl TerminalPane {
             );
         } else if event.button == MouseButton::Left {
             let unit = if event.modifiers.alt {
-                Some(crate::terminal::grid::MouseSelectionUnit::Rectangle)
+                Some(MouseSelectionUnit::Rectangle)
             } else {
                 self.frame
                     .as_ref()
@@ -1001,7 +787,7 @@ impl TerminalPane {
         } else if event.button == MouseButton::Middle {
             match cx
                 .global::<crate::Preferences>()
-                .text(crate::settings::options::terminal::MIDDLE_PASTE)
+                .text(rex_config::options::terminal::MIDDLE_PASTE)
             {
                 "clipboard" => self.paste_clipboard(window, cx),
                 "primary" => self.paste_primary(window, cx),
@@ -1026,7 +812,7 @@ impl TerminalPane {
     pub(crate) fn copy_mouse_selection(&mut self, text: String, cx: &mut Context<Self>) {
         if cx
             .global::<crate::Preferences>()
-            .flag(crate::settings::options::terminal::COPY_ON_SELECT)
+            .flag(rex_config::options::terminal::COPY_ON_SELECT)
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             self.copied_at = Some(std::time::Instant::now());
@@ -1262,7 +1048,7 @@ impl TerminalPane {
         if event.modifiers.control
             && cx
                 .global::<crate::config::preferences::Preferences>()
-                .flag(crate::settings::options::terminal::CTRL_SCROLL_FONT)
+                .flag(rex_config::options::terminal::CTRL_SCROLL_FONT)
         {
             let rows = scroll_delta_rows(
                 event.delta,
@@ -1293,7 +1079,7 @@ impl TerminalPane {
             self.clear_all_selection(cx);
             self.send(
                 Input::Wheel(WheelInput {
-                    mods: modifiers(event.modifiers, window.capslock().on),
+                    mods: keyboard::modifiers(event.modifiers).wire(window.capslock().on),
                     delta_x: dx,
                     delta_y: dy,
                     delta_z: 0.,
@@ -1331,7 +1117,7 @@ impl TerminalPane {
             }
             if cx
                 .global::<crate::Preferences>()
-                .flag(crate::settings::options::terminal::SMOOTH_SCROLL)
+                .flag(rex_config::options::terminal::SMOOTH_SCROLL)
             {
                 self.enqueue(
                     crate::terminal::worker::Command::ScrollPixels {
@@ -1362,7 +1148,7 @@ fn scroll_delta_rows(delta: ScrollDelta, cell_height: gpui::Pixels, remainder: &
 }
 
 fn key_id(stroke: &Keystroke, us: bool) -> String {
-    let code = event_key_code(stroke, us);
+    let code = keyboard::event(stroke, false, us).code();
     if code == "unidentified" {
         stroke.key.to_lowercase()
     } else {
@@ -1579,7 +1365,7 @@ mod tests {
             key_char: Some("a".into()),
             ..Keystroke::default()
         };
-        assert_eq!(event_key_code(&stroke, false), "key_q");
+        assert_eq!(keyboard::event(&stroke, false, false).code(), "key_q");
         let event = key_event(
             &stroke,
             Modifiers::default(),

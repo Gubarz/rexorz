@@ -18,13 +18,13 @@ const MAX_PINS: usize = 64;
 pub(crate) const SCAN_LIMIT: usize = 256;
 pub(crate) const DISCOVERY_LIMIT: usize = 96;
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Catalog {
     hosts: BTreeMap<String, Projects>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Projects {
     pub(crate) roots: BTreeSet<String>,

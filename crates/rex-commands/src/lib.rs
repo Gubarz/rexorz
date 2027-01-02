@@ -4,12 +4,14 @@ pub mod copy;
 pub mod direction;
 pub mod files;
 pub mod floating;
+pub mod host;
 pub mod layout;
 mod schema;
 pub mod terminal;
 
 use files::FileCommand;
 use floating::FloatCommand;
+use host::HostCommand;
 use layout::LayoutCommand;
 use serde_json::Value;
 use terminal::{InvalidScrollCount, TerminalCommand};
@@ -20,6 +22,7 @@ pub enum Command {
     File(FileCommand),
     Float(FloatCommand),
     Layout(LayoutCommand),
+    Host(HostCommand),
 }
 
 impl Command {
@@ -33,6 +36,9 @@ impl Command {
         }
         if let Some(layout) = LayoutCommand::decode(builtin, args) {
             return Ok(Some(Self::Layout(layout)));
+        }
+        if let Some(host) = HostCommand::decode(builtin, args) {
+            return Ok(Some(Self::Host(host)));
         }
         Ok(TerminalCommand::decode(builtin, args)?.map(Self::Terminal))
     }

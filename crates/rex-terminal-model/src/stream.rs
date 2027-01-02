@@ -188,7 +188,8 @@ impl StreamParser {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{StreamEvent, StreamParser, Theme};
+    use anyhow::Result;
 
     #[derive(Debug, PartialEq)]
     enum Seen {

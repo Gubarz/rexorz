@@ -1,5 +1,9 @@
+mod actions;
 mod client_scripts;
 mod custom_actions;
+mod publication;
+mod startup;
+mod streams;
 use crate::workspace::workspace_keys::keymap_request;
 use anyhow::{Context, Result};
 pub(crate) use custom_actions::Run as CustomActionRun;
@@ -23,8 +27,8 @@ use rex_api::{
         },
     },
 };
+use rex_config::preferences::KeybindPreset;
 use std::{
-    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{
         Arc,
@@ -32,40 +36,29 @@ use std::{
     },
     time::Duration,
 };
+use streams::{DataReply, Streams};
 use tokio::{
     sync::{mpsc, oneshot, watch},
-    task::JoinSet,
     time,
 };
 
-type DataReply = oneshot::Sender<ApiResult<Delivery>>;
 pub(crate) const MAX_PENDING_INPUTS: usize = 64;
-struct Delivery {
-    data: Option<TerminalData>,
-    release: Option<(String, String)>,
-    actor: mpsc::WeakUnboundedSender<Command>,
-}
-
-impl Drop for Delivery {
-    fn drop(&mut self) {
-        // A pane may close after a send succeeds and before it picks up the reply.
-        if let Some(data) = self.data.take()
-            && let Some(sender) = self.actor.upgrade()
-        {
-            let command = match self.release.take() {
-                Some(target) => Command::Release {
-                    target,
-                    abandoned: Some(Box::new(data)),
-                    reply: None,
-                },
-                None => Command::CloseData(Box::new(data)),
-            };
-            let _ = sender.send(command);
-        }
-    }
-}
 
 type QueryReply<T> = oneshot::Sender<ApiResult<QueryReceipt<T>>>;
+
+/// What remains of an authorized external action until the worker accepts it.
+pub(super) struct PerformReceipt {
+    pub(super) call_id: String,
+    pub(super) session_id: Option<String>,
+}
+
+impl PerformReceipt {
+    fn matches_session(&self, active: Option<&str>) -> bool {
+        self.session_id
+            .as_deref()
+            .is_none_or(|id| Some(id) == active)
+    }
+}
 
 enum Command {
     BlockShortcuts {
@@ -86,12 +79,7 @@ enum Command {
     SetClientLabel(String),
     SetClientScripts(Vec<(String, String)>, oneshot::Sender<Result<()>>),
     SetUndoCloseSeconds(u64),
-    Action(
-        WorkspaceAction,
-        Option<Box<PerformRequest>>,
-        Vec<ScriptHost>,
-        Option<u64>,
-    ),
+    Action(actions::Request),
     DragGeometry {
         action: WorkspaceAction,
         request: u64,
@@ -119,12 +107,7 @@ enum Command {
         result: ApiResult<ActionReply>,
     },
     Open(String, String, DataReply),
-    Opened {
-        key: (String, String),
-        reply: DataReply,
-        result: ApiResult<Box<TerminalData>>,
-        prefetched: bool,
-    },
+    Opened(streams::Opened),
     Replace(String, String, DataReply),
     CheckControl(oneshot::Sender<ApiResult<()>>),
     CloseData(Box<TerminalData>),
@@ -172,9 +155,16 @@ impl WorkspaceCommands {
     }
 
     fn enqueue(&self, command: Command) -> Result<()> {
-        self.0
-            .send(command)
-            .map_err(|_| anyhow::anyhow!("Rex workspace connection closed"))
+        self.0.send(command).map_err(|error| {
+            if let Command::Action(actions::Request {
+                receipt: Some(receipt),
+                ..
+            }) = error.0
+            {
+                let _ = self.reply_perform(receipt.call_id, Err(("refused", "Rex disconnected")));
+            }
+            anyhow::anyhow!("Rex workspace connection closed")
+        })
     }
 
     pub fn reply_prompt(&self, call_id: String, answer: PromptAnswer) -> Result<()> {
@@ -183,6 +173,10 @@ impl WorkspaceCommands {
             .as_ref()
             .context("This window cannot answer prompts")?
             .reply(call_id, answer)?)
+    }
+
+    pub(super) fn perform_responder(&self) -> PromptResponder {
+        self.2.clone()
     }
 
     pub fn reply_perform(
@@ -204,34 +198,43 @@ impl WorkspaceCommands {
         self.0.is_closed()
     }
 
-    pub fn perform_action(&self, request: PerformRequest, action: WorkspaceAction) -> Result<()> {
-        self.enqueue(Command::Action(
+    pub(super) fn perform_action(
+        &self,
+        receipt: PerformReceipt,
+        action: WorkspaceAction,
+    ) -> Result<()> {
+        self.enqueue(Command::Action(actions::Request {
             action,
-            Some(Box::new(request)),
-            Vec::new(),
-            None,
-        ))
+            receipt: Some(receipt),
+            hosts: Vec::new(),
+            navigation: None,
+        }))
     }
     pub fn send(&self, action: WorkspaceAction) -> Result<()> {
         self.send_with_hosts(action, Vec::new())
     }
 
     pub fn send_with_hosts(&self, action: WorkspaceAction, hosts: Vec<ScriptHost>) -> Result<()> {
-        self.enqueue(Command::Action(action, None, hosts, None))
+        self.enqueue(Command::Action(actions::Request {
+            action,
+            receipt: None,
+            hosts,
+            navigation: None,
+        }))
     }
 
-    pub fn restore_navigation(
+    pub(super) fn restore_navigation(
         &self,
         action: WorkspaceAction,
-        request: Option<PerformRequest>,
+        receipt: Option<PerformReceipt>,
         token: u64,
     ) -> Result<()> {
-        self.enqueue(Command::Action(
+        self.enqueue(Command::Action(actions::Request {
             action,
-            request.map(Box::new),
-            Vec::new(),
-            Some(token),
-        ))
+            receipt,
+            hosts: Vec::new(),
+            navigation: Some(token),
+        }))
     }
 
     pub fn tear_out_pane(&self, session: String, window: String, block: String) -> Result<()> {
@@ -291,17 +294,13 @@ impl WorkspaceCommands {
     pub async fn open_terminal(&self, session: String, block: String) -> ApiResult<TerminalData> {
         self.request(|reply| Command::Open(session, block, reply))
             .await?
-            .data
-            .take()
-            .ok_or_else(|| ApiError::Protocol("terminal stream already received".into()))
+            .into_data()
     }
 
     pub async fn replace_terminal(&self, session: &str, block: &str) -> ApiResult<TerminalData> {
         self.request(|reply| Command::Replace(session.into(), block.into(), reply))
             .await?
-            .data
-            .take()
-            .ok_or_else(|| ApiError::Protocol("terminal stream already received".into()))
+            .into_data()
     }
 
     pub async fn block_shortcuts(
@@ -430,7 +429,7 @@ pub(crate) enum PinnedTab {
 
 #[derive(Default)]
 pub(crate) struct WorkspaceLaunch {
-    pub preset: crate::config::preferences::KeybindPreset,
+    pub preset: KeybindPreset,
     pub autostart: bool,
     pub remote: bool,
     pub pinned_tab: Option<PinnedTab>,
@@ -494,7 +493,7 @@ impl Drop for WorkspaceWorker {
 }
 
 async fn load_keymap(
-    preset: crate::config::preferences::KeybindPreset,
+    preset: KeybindPreset,
     updates: &async_channel::Sender<WorkspaceUpdate>,
 ) -> Result<KeymapRequest, tokio::task::JoinError> {
     let mut keymap = keymap_request(preset);
@@ -559,7 +558,7 @@ async fn maintain(
                             crate::config::preferences::Preferences::load,
                         )
                         .await?
-                        .map_or(launch.preset, |prefs| prefs.keybind_preset);
+                        .map_or(launch.preset, |prefs| prefs.client.keybind_preset);
                         workspace
                             .configure_keys(load_keymap(launch.preset, updates).await?)
                             .await?;
@@ -703,55 +702,6 @@ async fn next_workspace_command(
     Some(command)
 }
 
-struct Preopened {
-    key: (String, String),
-    task: oneshot::Receiver<ApiResult<TerminalData>>,
-}
-
-impl Preopened {
-    fn start(workspace: &mut Workspace, pinned_tab: Option<&str>) -> Option<Self> {
-        let view = workspace.state().view.as_ref()?;
-        let id = pinned_tab.or(view.active_window_id.as_deref())?;
-        let tab = view.windows.iter().find(|tab| tab.window_id == id)?;
-        let key = (view.session_id.clone(), tab.focused_block_id.clone()?);
-        let request = workspace.begin_open_terminal(&key.0, &key.1).ok()?;
-        let (ready, task) = oneshot::channel();
-        tokio::spawn(async move {
-            if let Err(Ok(mut data)) = ready.send(request.await) {
-                let _ = data.close().await;
-            }
-        });
-        Some(Self { key, task })
-    }
-
-    fn take_for(pending: &mut Option<Self>, key: &(String, String)) -> Option<Self> {
-        if pending.as_ref().is_some_and(|pane| &pane.key == key) {
-            pending.take()
-        } else {
-            None
-        }
-    }
-
-    fn unused_data(&mut self) -> Option<TerminalData> {
-        self.task.close();
-        self.task.try_recv().ok().and_then(ApiResult::ok)
-    }
-
-    async fn finish(mut self) -> ApiResult<TerminalData> {
-        (&mut self.task).await?
-    }
-}
-
-impl Drop for Preopened {
-    fn drop(&mut self) {
-        if let Some(mut data) = self.unused_data() {
-            tokio::spawn(async move {
-                let _ = data.close().await;
-            });
-        }
-    }
-}
-
 struct OrderedScript {
     id: u64,
     action: String,
@@ -795,24 +745,22 @@ async fn follow_workspace(
     let (commands, mut actions) = mpsc::unbounded_channel();
     let actor = commands.downgrade();
     let first_snapshot = Arc::new(tokio::sync::Notify::new());
-    let mut last = Arc::new(workspace.state().clone());
+    let last = Arc::new(workspace.state().clone());
     let remote = launch.remote;
     let initial_tab = launch.pinned_tab.as_ref().map(|pin| match pin {
         PinnedTab::Detached(id) | PinnedTab::QuickTerminal(id) => id.as_str(),
     });
-    let mut prefetched = remote
-        .then(|| Preopened::start(workspace, initial_tab))
-        .flatten();
+    let mut streams = Streams::default();
+    if remote {
+        streams.prefetch(workspace, initial_tab);
+    }
     let mut registering = remote && !read_only;
-    let mut claiming = if registering {
-        prefetched.as_ref().map(|pane| pane.key.clone())
-    } else {
-        None
-    };
-    let claim = claiming
+    let target = streams.prefetched_key().filter(|_| registering).cloned();
+    let claim = target
         .as_ref()
         .map(|(session, block)| workspace.preclaim_terminal(session, block))
         .transpose()?;
+    let mut startup_claim = startup::Claim::new(target);
     let initial_claim = async move {
         if let Some(claim) = claim {
             claim.await?;
@@ -886,32 +834,25 @@ async fn follow_workspace(
         let mut ordered_script = None;
         let mut draining = false;
         let mut deferred = None;
-        let mut geometry_receipts = Vec::new();
-        let mut startup_geometry = VecDeque::new();
-        let mut streams = HashMap::<(String, String), VecDeque<DataReply>>::new();
-        let mut openings = JoinSet::new();
+        let mut publication = publication::Publication::new(last);
         loop {
             // Data sockets opened on this runtime may still be read by pane workers.
             // Finish their pending input, close handshakes and disown requests before
             // shutting down the reactor they use.
-            if draining && let Some(mut pane) = prefetched.take() {
-                if let Some(mut data) = pane.unused_data() {
-                    let _ = data.close().await;
-                }
-                workspace.release_terminal(&pane.key.0, &pane.key.1).await?;
+            if draining {
+                streams.release_prefetch(workspace).await?;
             }
             if draining
                 && streams.is_empty()
                 && input_replies.is_empty()
                 && focus_replies.is_empty()
-                && claiming.is_none()
-                && startup_geometry.is_empty()
+                && startup_claim.is_idle()
             {
                 actions.close();
             }
             let mut initialize = false;
             let command = tokio::select! {
-                _ = &mut startup, if !draining && setup.is_some() && ordered_script.is_none() && focus_replies.is_empty() && openings.is_empty() => {
+                _ = &mut startup, if !draining && setup.is_some() && ordered_script.is_none() && focus_replies.is_empty() && streams.openings.is_empty() => {
                     initialize = true;
                     None
                 }
@@ -920,7 +861,7 @@ async fn follow_workspace(
                     continue;
                 }
                 script = next_script(&mut scripts, ordered_script.as_ref()), if !scripts.is_empty() => script?,
-                Some(opened) = openings.join_next(), if !openings.is_empty() => Some(opened?),
+                Some(opened) = streams.openings.join_next(), if !streams.openings.is_empty() => Some(Command::Opened(opened?)),
                 Some(capture) = custom.captures.join_next(), if !custom.captures.is_empty() => {
                     capture?;
                     continue;
@@ -930,7 +871,7 @@ async fn follow_workspace(
                     result?;
                     continue;
                 }
-                result = &mut initial_claim, if claiming.is_some() => {
+                result = &mut initial_claim, if startup_claim.pending() => {
                     Some(Command::StartupClaim(result))
                 }
                 result = &mut initial_focus, if registering => {
@@ -947,10 +888,10 @@ async fn follow_workspace(
                     continue;
                 }
                 command = async {
-                    if claiming.is_none() && let Some(command) = startup_geometry.pop_front() {
+                    if let Some(command) = startup_claim.next_ready() {
                         return Some(command);
                     }
-                    next_workspace_command(&mut actions, &mut deferred, &mut geometry_receipts).await
+                    next_workspace_command(&mut actions, &mut deferred, &mut publication.geometry).await
                 }, if (ordered_script.is_none() || draining) && input_replies.len() + focus_replies.len() < MAX_PENDING_INPUTS => {
                     let Some(command) = command else { return Ok(()) };
                     Some(command)
@@ -961,9 +902,6 @@ async fn follow_workspace(
                 }
             };
             let mut config_reply = None;
-            let mut settled_focus = None;
-            let mut settled_navigation = None;
-            let mut tab_update = None;
             let changed = if let Some(command) = command {
                 let changed = match command {
                     Command::CustomAction(run, reply) => {
@@ -999,7 +937,7 @@ async fn follow_workspace(
                             continue;
                         }
                         match workspace.tear_out_pane(&session, &window, &block).await {
-                            Ok(id) => tab_update = Some(WorkspaceUpdate::PaneTornOut(id)),
+                            Ok(id) => publication.tab = Some(WorkspaceUpdate::PaneTornOut(id)),
                             Err(error) => {
                                 report_action(Err(error), None, &performed, updates).await?
                             }
@@ -1031,7 +969,7 @@ async fn follow_workspace(
                         request,
                     } => {
                         if read_only {
-                            settled_focus = Some(request);
+                            publication.focus = Some(request);
                             true
                         } else {
                             let sent = workspace.begin_focus(&session, &target);
@@ -1051,7 +989,7 @@ async fn follow_workspace(
                             continue;
                         }
                         workspace.refresh_active_view().await?;
-                        settled_focus = Some(request);
+                        publication.focus = Some(request);
                         true
                     }
                     Command::Disown(session, block) => {
@@ -1080,115 +1018,46 @@ async fn follow_workspace(
                         workspace.set_undo_close_seconds(seconds);
                         false
                     }
-                    Command::Action(action, request, hosts, navigation) => {
+                    Command::Action(request) => {
                         // A layout edit or Lua action can derive its target from server
                         // focus. The view request follows previously written focus events.
                         if !focus_replies.is_empty() {
                             workspace.refresh_active_view().await?;
                         }
-                        if let Some(request) = &request
-                            && let Some(sid) = request.session_id.as_deref()
-                            && workspace
-                                .state()
-                                .view
-                                .as_ref()
-                                .is_none_or(|view| view.session_id != sid)
-                        {
-                            performed.performed(
-                                request.call_id.clone(),
-                                Err(("refused", "The requested session is no longer active")),
-                            )?;
-                            if let Some(token) = navigation {
-                                let _ = updates
-                                    .send(WorkspaceUpdate::NavigationSettled {
-                                        token,
-                                        restored: false,
-                                    })
-                                    .await;
-                            }
-                            continue;
-                        }
-                        let call_id = request.map(|r| r.call_id);
-                        if read_only
-                            && !matches!(
-                                action,
-                                WorkspaceAction::SelectSession(_)
-                                    | WorkspaceAction::Refresh
-                                    | WorkspaceAction::Layout(
-                                        rex_api::workspace::LayoutAction::ApplyKeymapDefaults(_)
-                                    )
+                        match request
+                            .dispatch(
+                                workspace,
+                                read_only,
+                                launch.pinned_tab.as_ref(),
+                                &performed,
+                                updates,
+                                &mut publication,
                             )
+                            .await?
                         {
-                            if let Some(id) = call_id {
-                                performed
-                                    .performed(id, Err(("refused", "This window is read-only")))?;
+                            actions::Settlement::Refused => continue,
+                            actions::Settlement::Routed {
+                                ordered,
+                                call_id,
+                                reply,
+                            } => {
+                                // Block later commands until Rex finishes or prompts.
+                                let id = ordered.id;
+                                ordered_script = Some(ordered);
+                                scripts.push(async move {
+                                    Command::ScriptFinished {
+                                        id,
+                                        call_id,
+                                        result: reply.await,
+                                    }
+                                });
+                                continue;
                             }
-                            let _ = updates
-                                .send(WorkspaceUpdate::Error("This window is read-only".into()))
-                                .await;
-                            if let Some(token) = navigation {
-                                let _ = updates
-                                    .send(WorkspaceUpdate::NavigationSettled {
-                                        token,
-                                        restored: false,
-                                    })
-                                    .await;
+                            actions::Settlement::Reconcile { reload } => {
+                                config_reply = reload;
+                                true
                             }
-                            continue;
                         }
-                        if let WorkspaceAction::PerformServer {
-                            action,
-                            args,
-                            origin,
-                            block_id,
-                        } = action
-                        {
-                            let (id, reply) = workspace.begin_routed_action(
-                                &action,
-                                &args,
-                                origin,
-                                block_id.as_deref(),
-                                hosts,
-                            )?;
-                            // Preserve normal ordering until this action ends or Rex shows its
-                            // prompt. A yielded action can finish after later command replies.
-                            ordered_script = Some(OrderedScript {
-                                id,
-                                action,
-                                deadline: time::Instant::now() + Duration::from_secs(35),
-                            });
-                            scripts.push(async move {
-                                Command::ScriptFinished {
-                                    id,
-                                    call_id,
-                                    result: reply.await,
-                                }
-                            });
-                            continue;
-                        }
-                        let reload = matches!(action, WorkspaceAction::ReloadConfig);
-                        let outcome = if matches!(launch.pinned_tab, Some(PinnedTab::Detached(_))) {
-                            workspace
-                                .apply_with_local_tabs(action)
-                                .await
-                                .map(|created| {
-                                    tab_update = created.map(WorkspaceUpdate::LocalTabCreated);
-                                })
-                        } else {
-                            workspace.apply(action).await
-                        };
-                        settled_navigation = navigation.map(|token| (token, outcome.is_ok()));
-                        if let (true, Some(id)) = (reload, call_id.as_ref()) {
-                            let outcome = match outcome {
-                                Ok(()) => Ok(()),
-                                Err(error) if error.rejection().is_some() => Err(error.to_string()),
-                                Err(error) => return Err(error.into()),
-                            };
-                            config_reply = Some((id.clone(), outcome));
-                        } else {
-                            report_action(outcome, call_id, &performed, updates).await?;
-                        }
-                        true
                     }
                     Command::ScriptFinished {
                         id,
@@ -1212,64 +1081,17 @@ async fn follow_workspace(
                         if reply.is_closed() {
                             continue;
                         }
-                        let key = (session, block);
-                        // Rex allows a single live data socket per viewer and block. A rapid
-                        // tab switch can request a new pane before the previous one releases it.
-                        if let Some(waiting) = streams.get_mut(&key) {
-                            waiting.retain(|request| !request.is_closed());
-                            waiting.push_back(reply);
-                        } else {
-                            let mut waiting = VecDeque::from([reply]);
-                            let pending = Preopened::take_for(&mut prefetched, &key);
-                            if open_next(workspace, &mut openings, &key, &mut waiting, pending)? {
-                                streams.insert(key, waiting);
-                            }
-                        }
+                        streams.open(workspace, (session, block), reply)?;
                         false
                     }
-                    Command::Opened {
-                        key,
-                        reply,
-                        result,
-                        prefetched,
-                    } => {
-                        let opened = result.is_ok();
-                        if prefetched && !opened {
-                            workspace.release_terminal(&key.0, &key.1).await?;
-                        }
-                        let delivery = result.map(|data| Delivery {
-                            data: Some(*data),
-                            release: Some(key.clone()),
-                            actor: actor.clone(),
-                        });
-                        acknowledge(reply, delivery)?;
-                        if !opened
-                            && let Some(mut waiting) = streams.remove(&key)
-                            && open_next(workspace, &mut openings, &key, &mut waiting, None)?
-                        {
-                            streams.insert(key, waiting);
-                        }
+                    Command::Opened(opened) => {
+                        streams.opened(workspace, &actor, opened).await?;
                         false
                     }
                     Command::Replace(session, block, reply) => {
-                        if !reply.is_closed() {
-                            let target = (session, block);
-                            if streams.contains_key(&target) {
-                                let replacement = workspace
-                                    .open_terminal(&target.0, &target.1)
-                                    .await
-                                    .map(|data| Delivery {
-                                        data: Some(data),
-                                        release: None,
-                                        actor: actor.clone(),
-                                    });
-                                acknowledge(reply, replacement)?;
-                            } else {
-                                let _ = reply.send(Err(ApiError::Protocol(
-                                    "pane no longer owns its data stream".into(),
-                                )));
-                            }
-                        }
+                        streams
+                            .replace(workspace, &actor, (session, block), reply)
+                            .await?;
                         false
                     }
                     Command::BlockShortcuts {
@@ -1329,47 +1151,24 @@ async fn follow_workspace(
                         false
                     }
                     Command::StartupClaim(result) => {
-                        if let Some((session, block)) = claiming.take() {
-                            match result {
-                                Ok(()) => workspace.accept_preclaim(&session, &block),
-                                Err(error) => {
-                                    let Some(rejected) = error.rejection() else {
-                                        return Err(error.into());
-                                    };
-                                    for command in startup_geometry.drain(..) {
-                                        if let Command::Input(_, _, _, reply) = command {
-                                            let _ = reply.send(Err(rejected.clone().into()));
-                                        }
-                                    }
-                                }
+                        let accepted = result.is_ok();
+                        if let Some(key) = startup_claim.finish(result)? {
+                            if accepted {
+                                workspace.accept_preclaim(&key.0, &key.1);
                             }
-                            let key = (session.clone(), block.clone());
-                            if !streams.contains_key(&key)
-                                && prefetched.as_ref().is_none_or(|pane| pane.key != key)
-                            {
-                                workspace.release_terminal(&session, &block).await?;
+                            if !streams.reserves(&key) {
+                                workspace.release_terminal(&key.0, &key.1).await?;
                             }
                         }
                         false
                     }
                     Command::Input(session, block, input, reply) => {
-                        if claiming
-                            .as_ref()
-                            .is_some_and(|(s, b)| s == &session && b == &block)
-                            && matches!(&input, Input::Resize { .. } | Input::Theme(_))
-                        {
-                            if startup_geometry.len() < MAX_PENDING_INPUTS {
-                                startup_geometry
-                                    .push_back(Command::Input(session, block, input, reply));
-                            } else {
-                                let _ = reply.send(Err(ApiError::Protocol(
-                                    "Too many pending terminal layout requests".into(),
-                                )));
-                            }
-                        } else if read_only {
+                        if read_only {
                             let _ = reply
                                 .send(Err(ApiError::Protocol("This window is read-only".into())));
-                        } else {
+                        } else if let Some((session, block, input, reply)) =
+                            startup_claim.admit((session, block, input, reply))
+                        {
                             match workspace
                                 .begin_terminal_input(&session, &block, input)
                                 .await
@@ -1387,22 +1186,7 @@ async fn follow_workspace(
                         abandoned,
                         reply,
                     } => {
-                        if let Some(mut data) = abandoned {
-                            let _ = data.close().await;
-                        }
-                        if let Some(mut waiting) = streams.remove(&key) {
-                            let released = workspace.release_terminal(&key.0, &key.1).await;
-                            if let Some(reply) = reply {
-                                acknowledge(reply, released)?;
-                            } else {
-                                released?;
-                            }
-                            if open_next(workspace, &mut openings, &key, &mut waiting, None)? {
-                                streams.insert(key, waiting);
-                            }
-                        } else if let Some(reply) = reply {
-                            let _ = reply.send(Ok(()));
-                        }
+                        streams.release(workspace, key, abandoned, reply).await?;
                         false
                     }
                 };
@@ -1460,53 +1244,16 @@ async fn follow_workspace(
                 workspace.refresh().await?;
             }
             custom.reconcile(workspace);
-            let state = workspace.state();
-            let state_changed = state != last.as_ref();
-            if state_changed {
-                *preferred_session = state.view.as_ref().map(|view| view.session_id.clone());
-                last = Arc::new(state.clone());
-            }
-            // Even a refused drag needs the authoritative geometry before its receipt.
-            if !draining && (state_changed || !geometry_receipts.is_empty()) {
-                let _ = updates.send(WorkspaceUpdate::Snapshot(last.clone())).await;
-            }
-            // The tab must be present in the UI's snapshot before it can be pinned.
-            if let Some(update) = tab_update {
-                let _ = updates.send(update).await;
-            }
-            let notifications = workspace.take_notifications();
-            if !draining && !notifications.is_empty() {
-                let _ = updates
-                    .send(WorkspaceUpdate::Notifications(notifications))
-                    .await;
-            }
-            let block_events = workspace.take_block_events();
-            if !draining && !block_events.is_empty() {
-                let _ = updates
-                    .send(WorkspaceUpdate::BlockEvents(block_events))
-                    .await;
-            }
-            for request in geometry_receipts.drain(..) {
-                if !draining {
-                    let _ = updates
-                        .send(WorkspaceUpdate::GeometrySettled { request })
-                        .await;
-                }
-            }
-            if let Some(request) = settled_focus
-                && !draining
-            {
-                let _ = updates
-                    .send(WorkspaceUpdate::FocusSettled { request })
-                    .await;
-            }
-            if let Some((token, restored)) = settled_navigation
-                && !draining
-            {
-                let _ = updates
-                    .send(WorkspaceUpdate::NavigationSettled { token, restored })
-                    .await;
-            }
+            publication
+                .publish(
+                    workspace.take_notifications(),
+                    workspace.take_block_events(),
+                    workspace.state(),
+                    preferred_session,
+                    draining,
+                    updates,
+                )
+                .await;
             // The GPUI receiver processes the snapshot before this reply. A caller
             // can use a newly configured shortcut as soon as `rex do` returns.
             if let Some((call_id, outcome)) = config_reply {
@@ -1588,43 +1335,6 @@ async fn report_action(
     Ok(())
 }
 
-fn open_next(
-    workspace: &mut Workspace,
-    openings: &mut JoinSet<Command>,
-    key: &(String, String),
-    waiting: &mut VecDeque<DataReply>,
-    mut preopened: Option<Preopened>,
-) -> Result<bool> {
-    while let Some(reply) = waiting.pop_front() {
-        let prefetched = preopened.is_some();
-        if reply.is_closed() && !prefetched {
-            continue;
-        }
-        let request = if let Some(pane) = preopened.take() {
-            Either::Left(pane.finish())
-        } else {
-            match workspace.begin_open_terminal(&key.0, &key.1) {
-                Ok(request) => Either::Right(request),
-                Err(error) => {
-                    acknowledge(reply, Err(error))?;
-                    continue;
-                }
-            }
-        };
-        let key = key.clone();
-        openings.spawn(async move {
-            Command::Opened {
-                key,
-                reply,
-                result: request.await.map(Box::new),
-                prefetched,
-            }
-        });
-        return Ok(true);
-    }
-    Ok(false)
-}
-
 fn acknowledge<T>(reply: oneshot::Sender<ApiResult<T>>, result: ApiResult<T>) -> Result<()> {
     let fatal = result
         .as_ref()
@@ -1649,6 +1359,151 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink, process::Command};
     use test_server::Server;
+
+    #[test]
+    fn only_explicit_perform_targets_depend_on_the_active_session() {
+        let mut receipt = PerformReceipt {
+            call_id: "call".into(),
+            session_id: Some("original".into()),
+        };
+        assert!(receipt.matches_session(Some("original")));
+        assert!(!receipt.matches_session(Some("other")));
+        assert!(!receipt.matches_session(None));
+        receipt.session_id = None;
+        assert!(receipt.matches_session(Some("other")));
+        assert!(receipt.matches_session(None));
+    }
+
+    struct PendingRefresh {
+        _worker: WorkspaceWorker,
+        _server: Arc<Server>,
+        updates: async_channel::Receiver<WorkspaceUpdate>,
+        commands: WorkspaceCommands,
+        receipt: PerformReceipt,
+        caller: tokio::task::JoinHandle<Result<String>>,
+    }
+
+    async fn pending_refresh() -> Result<PendingRefresh> {
+        let server = Arc::new(Server::start()?);
+        server.rex(&["new", "--shell=none", "receipt", "--", "/bin/cat"])?;
+        let (worker, updates) = WorkspaceWorker::start(
+            server.socket.clone(),
+            None,
+            false,
+            WorkspaceLaunch::default(),
+        )?;
+        let (state, commands) = next_update(&updates, connected).await?;
+        let client = state.client_id.as_ref().context("missing client id")?;
+        let session = &state.view.as_ref().context("missing session")?.session_id;
+        let caller = tokio::task::spawn_blocking({
+            let server = server.clone();
+            let client = client.clone();
+            let session = session.clone();
+            move || server.rex(&["-C", &client, "do", "-s", &session, "session.refresh"])
+        });
+        let receipt = next_update(&updates, |update| match update {
+            WorkspaceUpdate::Perform(request) => Some(PerformReceipt {
+                call_id: request.call_id,
+                session_id: request.session_id,
+            }),
+            _ => None,
+        })
+        .await?;
+        Ok(PendingRefresh {
+            _worker: worker,
+            _server: server,
+            updates,
+            commands,
+            receipt,
+            caller,
+        })
+    }
+
+    #[tokio::test]
+    async fn rejected_command_replies_on_the_originating_connection() -> Result<()> {
+        let pending = pending_refresh().await?;
+        // Lose just the actor queue while the original control socket can still reply.
+        let mut closed = pending.commands.clone();
+        closed.0 = mpsc::unbounded_channel().0;
+        assert!(
+            closed
+                .perform_action(pending.receipt, WorkspaceAction::Refresh)
+                .is_err()
+        );
+        let error = time::timeout(Duration::from_secs(5), pending.caller)
+            .await??
+            .unwrap_err();
+        assert!(error.to_string().contains("Rex disconnected"), "{error:#}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queued_session_change_refuses_the_old_receipt_and_settles_navigation() -> Result<()> {
+        let pending = pending_refresh().await?;
+        pending.commands.send(WorkspaceAction::NewSession)?;
+        pending
+            .commands
+            .restore_navigation(WorkspaceAction::Refresh, Some(pending.receipt), 41)?;
+        let restored = next_update(&pending.updates, |update| match update {
+            WorkspaceUpdate::NavigationSettled {
+                token: 41,
+                restored,
+            } => Some(restored),
+            _ => None,
+        })
+        .await?;
+        assert!(!restored);
+        let error = time::timeout(Duration::from_secs(5), pending.caller)
+            .await??
+            .unwrap_err();
+        assert!(error.to_string().contains("no longer active"), "{error:#}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn config_reload_publishes_new_bindings_before_the_reply() -> Result<()> {
+        let server = Server::start()?;
+        let (_worker, updates) = WorkspaceWorker::start(
+            server.socket.clone(),
+            None,
+            false,
+            WorkspaceLaunch::default(),
+        )?;
+        let (_, commands) = next_update(&updates, connected).await?;
+        fs::write(
+            server.socket.with_file_name("empty.lua"),
+            "rex.bind('ctrl+f7', 'client.tab.new')\n",
+        )?;
+        commands.perform_action(
+            PerformReceipt {
+                call_id: "reload".into(),
+                session_id: None,
+            },
+            WorkspaceAction::ReloadConfig,
+        )?;
+        next_update(&updates, |update| match update {
+            WorkspaceUpdate::Snapshot(state)
+                if state.keymap.as_ref().is_some_and(|map| {
+                    map.bindings
+                        .iter()
+                        .any(|b| b.keys == ["ctrl+f7"] && b.action == "client.tab.new")
+                }) =>
+            {
+                Some(())
+            }
+            WorkspaceUpdate::ConfigReloadFinished { .. } => panic!("reply preceded the new keymap"),
+            _ => None,
+        })
+        .await?;
+        let (id, outcome) = next_update(&updates, |update| match update {
+            WorkspaceUpdate::ConfigReloadFinished { call_id, outcome } => Some((call_id, outcome)),
+            _ => None,
+        })
+        .await?;
+        assert_eq!(id, "reload");
+        assert_eq!(outcome, Ok(()));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn connected_client_label_can_be_changed_and_cleared() -> Result<()> {
@@ -1723,7 +1578,12 @@ mod tests {
                 reply,
             ),
             layer("a", 3),
-            Action(api_action.clone(), None, Vec::new(), None),
+            Action(actions::Request {
+                action: api_action.clone(),
+                receipt: None,
+                hosts: Vec::new(),
+                navigation: None,
+            }),
             layer("a", 4),
             layer("b", 5),
             split("two", 6),
@@ -1745,7 +1605,12 @@ mod tests {
                     order.push(Geometry(std::mem::take(&mut receipts)));
                 }
                 SendInput(_, _, Input::Paste(text), _) if text == "typed" => order.push(Paste),
-                Action(action, None, _, None) if action == api_action => order.push(ApiResize),
+                Action(actions::Request {
+                    action,
+                    receipt: None,
+                    navigation: None,
+                    ..
+                }) if action == api_action => order.push(ApiResize),
                 _ => panic!("unexpected command"),
             }
         }
@@ -1893,7 +1758,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn pane_streams_share_control_and_release_the_last_size_claim() -> Result<()> {
-        use rex_client::terminal::TerminalMirror;
+        use rex_terminal_model::TerminalMirror;
         use serde_json::{Value, json};
         if let Err(error) = Command::new("rex").arg("version").output() {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -2120,7 +1985,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn lua_prompt_yields_ordered_requests_on_the_same_window() -> Result<()> {
         use rex_api::workspace::action::ActionOrigin;
-        use rex_client::terminal::TerminalMirror;
+        use rex_terminal_model::TerminalMirror;
         use serde_json::Value;
         if Command::new("rex")
             .arg("version")
@@ -2263,25 +2128,5 @@ end }
         new_commands.send(WorkspaceAction::NewSession)?;
         assert_ne!(next_update(&changes, created).await?, initial_id);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod prefetch_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn another_pane_does_not_consume_the_focused_prefetch() {
-        let (ready, task) = oneshot::channel();
-        let focused = ("session".into(), "focused".into());
-        let other = ("session".into(), "other".into());
-        let mut pending = Some(Preopened {
-            key: focused.clone(),
-            task,
-        });
-        assert!(Preopened::take_for(&mut pending, &other).is_none());
-        assert!(!ready.is_closed());
-        assert!(Preopened::take_for(&mut pending, &focused).is_some());
-        assert!(ready.is_closed());
     }
 }

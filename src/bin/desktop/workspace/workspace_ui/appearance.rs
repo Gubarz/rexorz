@@ -1,9 +1,9 @@
 use super::*;
-use crate::settings::options::appearance as opt;
 use gpui::{
     App, DispatchPhase, HitboxBehavior, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     ScrollDelta, ScrollWheelEvent, TouchPhase, WindowBackgroundAppearance,
 };
+use rex_config::options::appearance as opt;
 use std::time::{Duration, Instant};
 
 async fn apply_theme_color(
@@ -33,7 +33,7 @@ async fn apply_theme_color(
         .await?;
     let receipt = cx.update(|_, cx| {
         let prefs = cx.global::<Preferences>();
-        if prefs.theme(saved.dark) == Some(saved.id.as_str()) {
+        if prefs.themes.theme(saved.dark) == Some(saved.id.as_str()) {
             cx.update_global::<Preferences, _>(|_, _| ());
             Ok(None)
         } else {
@@ -98,7 +98,7 @@ async fn import_theme(args: Value, cx: &mut gpui::AsyncWindowContext) -> anyhow:
         .await?;
     let previous = cx.update(|_, cx| {
         let prefs = cx.global::<Preferences>();
-        import::selected(prefs.theme(saved.dark), saved.dark)
+        import::selected(prefs.themes.theme(saved.dark), saved.dark)
     })?;
     let change = if picker {
         Change::ImportedTheme {
@@ -134,7 +134,7 @@ fn theme_result(
     });
     json!({
         "id":theme.id,"name":theme.name,"dark":theme.dark,"colors":theme.colors(),
-        "saved":true,"appearance":prefs.appearance,
+        "saved":true,"appearance":prefs.themes.appearance,
         "active":active_theme.id == theme.id,
         "previous_theme":{"id":previous.id,"name":previous.name},
         "theme_interface":theme.interface,
@@ -247,11 +247,11 @@ struct SidebarDrag {
     plugin_limit: Option<f32>,
 }
 
-const MIN_SIDEBAR_WIDTH: f32 = crate::config::preferences::MIN_SIDEBAR_WIDTH as f32;
-const MAX_SIDEBAR_WIDTH: f32 = crate::config::preferences::MAX_SIDEBAR_WIDTH as f32;
+const MIN_SIDEBAR_WIDTH: f32 = rex_config::options::MIN_SIDEBAR_WIDTH as f32;
+const MAX_SIDEBAR_WIDTH: f32 = rex_config::options::MAX_SIDEBAR_WIDTH as f32;
 
 fn preferred_sidebar_width(p: &Preferences) -> f32 {
-    f32::from(p.sidebar_width).clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+    f32::from(p.window.sidebar_width).clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
 }
 
 fn fit_sidebar(width: f32, window: &Window) -> f32 {
@@ -508,9 +508,12 @@ impl WorkspaceUi {
         if self.appearance.material.replace(material) != Some(material) {
             window.set_background_appearance(material);
         }
-        let vertical = matches!(p.toolbar_layout, ToolbarLayout::Left | ToolbarLayout::Right);
-        let right = p.toolbar_layout == ToolbarLayout::Right;
-        let shown = p.sidebar_visible || self.connection.activity.open;
+        let vertical = matches!(
+            p.window.toolbar_layout,
+            ToolbarLayout::Left | ToolbarLayout::Right
+        );
+        let right = p.window.toolbar_layout == ToolbarLayout::Right;
+        let shown = p.window.sidebar_visible || self.connection.activity.open;
         if let Some(before) = self.appearance.sidebar_shown.replace(shown) {
             if before != shown {
                 let previous = self.sidebar_width(before, window, cx);
@@ -610,7 +613,7 @@ impl WorkspaceUi {
             .as_ref()
             .filter(|drag| drag.plugin_limit.is_some())
             .map_or_else(
-                || f32::from(cx.global::<Preferences>().plugin_sidebar_width),
+                || f32::from(cx.global::<Preferences>().window.plugin_sidebar_width),
                 |drag| drag.width,
             );
         width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH).min(limit)
@@ -779,7 +782,7 @@ impl WorkspaceUi {
             return;
         }
         let viewport = window.viewport_size();
-        let distance = match cx.global::<Preferences>().toolbar_layout {
+        let distance = match cx.global::<Preferences>().window.toolbar_layout {
             ToolbarLayout::Top => event.position.y,
             ToolbarLayout::Bottom => viewport.height - event.position.y,
             ToolbarLayout::Left => event.position.x,
@@ -1047,7 +1050,7 @@ impl WorkspaceUi {
             event,
             p.flag(opt::GESTURES),
             p.text(opt::SIDEBAR_SWIPE),
-            p.toolbar_layout,
+            p.window.toolbar_layout,
         );
         if let SwipeOutcome::Show(visible) = outcome
             && visible != self.sidebar_visible

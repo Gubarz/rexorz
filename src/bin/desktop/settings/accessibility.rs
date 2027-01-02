@@ -1,11 +1,11 @@
 use super::*;
 use crate::platform::accessibility::{Event, ROOT, node_id};
 use crate::plugins::{Plugins, manifest::SettingKind};
-use crate::settings::options::{self, Spec};
 use accesskit::{Action, ActionData, Node, NodeId, Role, Toggled};
 use dialog::Draft;
 use interface::{Row, TOOLBAR_LAYOUTS};
 use plugins::PluginEdit;
+use rex_config::options::{self, Spec};
 
 enum Target {
     Page(Page),
@@ -393,7 +393,7 @@ impl Settings {
                     for row in section {
                         match row {
                             Row::Option(id) => nodes.extend(
-                                options::find(id)
+                                options::find_generic(id)
                                     .map(|spec| Self::accessible_option(prefs, spec, colors, cx)),
                             ),
                             Row::Edit(edit) => {
@@ -417,7 +417,7 @@ impl Settings {
                                 nodes.extend(TOOLBAR_LAYOUTS.map(|(label, layout)| {
                                     let mut node = Node::new(Role::RadioButton);
                                     node.set_label(label);
-                                    node.set_toggled(if prefs.toolbar_layout == layout {
+                                    node.set_toggled(if prefs.window.toolbar_layout == layout {
                                         Toggled::True
                                     } else {
                                         Toggled::False
@@ -443,7 +443,9 @@ impl Settings {
                         cx,
                     ));
                 }
-                for (label, control) in self.server_version_controls(prefs.server_release_channel) {
+                for (label, control) in
+                    self.server_version_controls(prefs.client.server_release_channel)
+                {
                     let mut button = Node::new(Role::Button);
                     button.set_label(&label);
                     button.add_action(Action::Click);
@@ -492,7 +494,7 @@ impl Settings {
                 }
                 let group = self.page.navigation_group();
                 nodes.extend(
-                    crate::settings::options::all()
+                    options::generic()
                         .filter(|spec| spec.group() == group && prefs.shows_option(spec))
                         .map(|spec| Self::accessible_option(prefs, spec, colors, cx)),
                 );
@@ -985,15 +987,12 @@ impl Settings {
             }
             _ => Self::accessible_editor(prefs, Edit::Option(spec), spec.id, cx),
         };
-        if !controls::material_enabled(
-            spec.id,
-            prefs.text(crate::settings::options::appearance::STYLE),
-        ) || (spec.id == crate::settings::options::appearance::TINT && !colors.tint_enabled)
-            || (spec.id == crate::settings::options::appearance::BLUR && !colors.blur_supported)
+        if !controls::material_enabled(spec.id, prefs.text(options::appearance::STYLE))
+            || (spec.id == options::appearance::TINT && !colors.tint_enabled)
+            || (spec.id == options::appearance::BLUR && !colors.blur_supported)
             || (matches!(
                 spec.id,
-                crate::settings::options::appearance::BRIGHTNESS
-                    | crate::settings::options::appearance::SATURATION
+                options::appearance::BRIGHTNESS | options::appearance::SATURATION
             ) && !colors.backdrop_color_supported)
         {
             node.set_disabled();

@@ -1,9 +1,10 @@
 //! All-session activity from Rex program-status records and terminal notification events.
 use super::chrome::{ACTION_INSET, ACTION_WIDTH};
 use super::{picker::Choice, *};
-use crate::{platform::notifications, settings::options::activity as opt};
+use crate::platform::notifications;
 use gpui::{AnyWindowHandle, App, Global, WindowHandle};
 use rex_api::workspace::ProgramStatus;
+use rex_config::options::activity as opt;
 use std::{cmp::Reverse, process::Stdio};
 use time::OffsetDateTime;
 
@@ -294,7 +295,7 @@ impl Activity {
             if active && unseen && record.state != "working" {
                 effects.seen.push((ledger_key, record.updated_at.clone()));
             }
-            if enabled && !prefs.muted_tabs.contains(&row.target.tab) {
+            if enabled && !prefs.activity.muted_tabs.contains(&row.target.tab) {
                 if !active
                     && (unseen || self.manual_unread.contains(&row.target.tab))
                     && matches!(record.state.as_str(), "blocked" | "error" | "done")
@@ -305,13 +306,13 @@ impl Activity {
                     if !active
                         && prefs.flag(opt::NATIVE)
                         && status_option(&record.state)
-                            .is_some_and(|id| prefs.activity_channel(id, "system"))
+                            .is_some_and(|id| prefs.activity.activity_channel(id, "system"))
                     {
                         effects.alerts.push(row.clone());
                     }
                     if prefs.flag(opt::SOUND)
                         && status_option(&record.state)
-                            .is_some_and(|id| prefs.activity_channel(id, "sound"))
+                            .is_some_and(|id| prefs.activity.activity_channel(id, "sound"))
                         && matches!(record.state.as_str(), "blocked" | "error" | "done")
                     {
                         effects.sounds.push(row.clone());
@@ -562,7 +563,7 @@ impl WorkspaceUi {
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.navigation_history.cancel_step();
         let prefs = cx.global::<Preferences>();
-        let show = !(prefs.sidebar_visible || self.connection.activity.open);
+        let show = !(prefs.window.sidebar_visible || self.connection.activity.open);
         self.connection.activity.open = false;
         self.save_preference(Change::SidebarVisible(show), cx);
         self.record_navigation();
@@ -575,7 +576,7 @@ impl WorkspaceUi {
         self.connection.activity.pane = None;
         let prefs = cx.global::<Preferences>();
         self.connection.activity.open = false;
-        if !prefs.sidebar_visible {
+        if !prefs.window.sidebar_visible {
             self.save_preference(Change::SidebarVisible(true), cx);
         }
         self.record_navigation();
@@ -725,7 +726,7 @@ impl WorkspaceUi {
         cx: &App,
     ) -> Option<(gpui::AnyElement, Option<gpui::AnyElement>)> {
         let prefs = cx.global::<Preferences>();
-        if prefs.muted_tabs.contains(&tab.window_id) {
+        if prefs.activity.muted_tabs.contains(&tab.window_id) {
             return Some((
                 div()
                     .flex_shrink_0()
@@ -749,8 +750,9 @@ impl WorkspaceUi {
             .flat_map(|l| &l.blocks)
             .flat_map(|b| state.pane_activity(&b.block_id))
             .filter(|r| {
-                status_option(&r.state)
-                    .is_some_and(|key| prefs.flag(key) && prefs.activity_channel(key, "tabs"))
+                status_option(&r.state).is_some_and(|key| {
+                    prefs.flag(key) && prefs.activity.activity_channel(key, "tabs")
+                })
             })
             .min_by_key(|r| priority(&r.state))?;
         let color = status_color(&record.state, c);
@@ -788,7 +790,7 @@ impl WorkspaceUi {
         });
         let prefer_generated = cx
             .global::<Preferences>()
-            .flag(crate::settings::options::terminal::PREFER_GENERATED);
+            .flag(rex_config::options::terminal::PREFER_GENERATED);
         let entries = rows(state, prefer_generated);
         if self.connection.activity.capture(&entries) || !self.connection.activity.initialized {
             cx.update_global::<ActivityChanged, _>(|_, _| ());
@@ -895,7 +897,7 @@ impl WorkspaceUi {
                             host.activity.unread.contains(&row.target.tab)
                                 && matches!(row.record.state.as_str(), "blocked" | "error" | "done")
                                 && status_option(&row.record.state).is_some_and(|id| {
-                                    prefs.flag(id) && prefs.activity_channel(id, "badge")
+                                    prefs.flag(id) && prefs.activity.activity_channel(id, "badge")
                                 })
                         })
                         .map(|row| &row.target.tab)
@@ -960,7 +962,7 @@ impl WorkspaceUi {
                 })
             });
             if let Some(tab) = target
-                && !prefs.muted_tabs.contains(&tab.window_id)
+                && !prefs.activity.muted_tabs.contains(&tab.window_id)
             {
                 alerts.push((
                     label(&event.title, "Rexorz"),
@@ -1067,7 +1069,7 @@ impl WorkspaceUi {
         };
         let prefer_generated = cx
             .global::<Preferences>()
-            .flag(crate::settings::options::terminal::PREFER_GENERATED);
+            .flag(rex_config::options::terminal::PREFER_GENERATED);
         for (i, session) in state.sessions.iter().enumerate() {
             let Some(view) = state.session_view(&session.session_id) else {
                 continue;
@@ -1193,7 +1195,7 @@ impl WorkspaceUi {
         current: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let inset = px(if cx.global::<Preferences>().sidebar_width < 160 {
+        let inset = px(if cx.global::<Preferences>().window.sidebar_width < 160 {
             4.
         } else {
             8.
@@ -1283,7 +1285,7 @@ impl WorkspaceUi {
                     .map(move |(row, waiting)| (row, waiting, host, destination))
             });
             let mut entries: Vec<_> = own.chain(remote).collect();
-            if prefs.activity_by_priority {
+            if prefs.activity.activity_by_priority {
                 entries.sort_by_key(|(row, waiting, _, _)| {
                     (priority(&row.record.state), Reverse(*waiting))
                 });
@@ -1299,7 +1301,7 @@ impl WorkspaceUi {
                 );
             }
             for (i, (row, waiting, host, destination)) in entries.into_iter().enumerate() {
-                let header = if prefs.activity_by_priority {
+                let header = if prefs.activity.activity_by_priority {
                     row.record.state.clone()
                 } else if show_host {
                     format!("{host} · {}", row.session_name)
@@ -1317,7 +1319,7 @@ impl WorkspaceUi {
                     );
                 }
                 let message = row.summary();
-                let location = prefs.activity_by_priority.then(|| {
+                let location = prefs.activity.activity_by_priority.then(|| {
                     if show_host {
                         format!("{host} · {}", row.session_name)
                     } else {

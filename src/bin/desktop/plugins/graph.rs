@@ -511,8 +511,9 @@ impl Render for GraphView {
         self.update_camera(window);
         let palette = Palette::new(
             cx.global::<crate::config::preferences::Preferences>()
+                .themes
                 .appearance
-                .is_dark(window.appearance()),
+                .is_dark(crate::config::theme::system_dark(window.appearance())),
         );
         let bounds = self.bounds.clone();
         let labels = self.labels.clone();

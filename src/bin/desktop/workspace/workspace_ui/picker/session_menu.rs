@@ -36,7 +36,7 @@ impl WorkspaceUi {
             .get()
             .unwrap_or_else(|| Bounds::new(position, gpui::size(px(0.), px(0.))));
         let offset = px(5.);
-        let (corner, position) = match cx.global::<Preferences>().toolbar_layout {
+        let (corner, position) = match cx.global::<Preferences>().window.toolbar_layout {
             ToolbarLayout::Bottom => (
                 Corner::BottomLeft,
                 point(bounds.origin.x, bounds.origin.y - offset),
@@ -54,13 +54,18 @@ impl WorkspaceUi {
                 point(bounds.origin.x, bounds.bottom() + offset),
             ),
         };
-        self.open_sheet(Sheet::SessionMenu, String::new(), window, cx);
+        self.open_sheet(
+            Sheet::SessionMenu(Default::default()),
+            String::new(),
+            window,
+            cx,
+        );
         let selected = self
             .choices(cx)
             .iter()
             .position(|choice| choice.args["current"] == true);
         if let Some(picker) = &mut self.picker
-            && picker.kind == Sheet::SessionMenu
+            && matches!(picker.kind, Sheet::SessionMenu(_))
         {
             picker.session_menu_anchor = Some(Anchor {
                 corner,

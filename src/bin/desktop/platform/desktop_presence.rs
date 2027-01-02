@@ -1,10 +1,7 @@
 //! Native launcher activation, status item, window visibility and desktop permissions.
-use crate::{
-    config::preferences::Preferences,
-    settings::options::desktop::{ICON_SELECTION, ICON_VISIBILITY, SHOW_WINDOW},
-    workspace::workspace_ui::WorkspaceUi,
-};
+use crate::{config::preferences::Preferences, workspace::workspace_ui::WorkspaceUi};
 use gpui::{AnyWindowHandle, App, Context, Global, Window, prelude::*};
+use rex_config::options::desktop::{ICON_SELECTION, ICON_VISIBILITY, SHOW_WINDOW};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
@@ -423,7 +420,7 @@ fn activate(request: Request, cx: &mut App) {
             None,
             false,
             crate::WorkspaceLaunch {
-                preset: cx.global::<Preferences>().keybind_preset,
+                preset: cx.global::<Preferences>().client.keybind_preset,
                 autostart,
                 remote: cx
                     .global::<crate::workspace::hosts::RemoteHosts>()

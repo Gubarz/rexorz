@@ -1,9 +1,12 @@
-use super::{Kind::*, Spec};
+use super::{
+    Kind::{Bool, Choice, Integer},
+    Spec,
+};
 
 macro_rules! appearance_settings {
     ($( $key:ident, $path:literal, $title:literal, $kind:expr; )*) => {
-        $(pub(crate) const $key: &str = concat!("client.setting.interface.", $path);)*
-        pub(crate) const SPECS: &[Spec] = &[$(Spec::new($key, $title, $kind)),*];
+        $(pub const $key: &str = concat!("client.setting.interface.", $path);)*
+        pub(super) const SPECS: &[Spec] = &[$(Spec::new($key, $title, $kind)),*];
     };
 }
 
@@ -31,7 +34,7 @@ appearance_settings! {
     CONFIRM_PANES, "confirm_close.panes", "Ask Before Closing Active Panes and Tabs", Bool(true);
     CONFIRM_SESSION, "confirm_close.session", "Ask Before Closing a Session", Bool(true);
     UNDO_CLOSE_ENABLED, "undo_close.enabled", "Enable Undo Close", Bool(true);
-    UNDO_CLOSE_SECONDS, "undo_close.seconds", "Undo Close Time Limit (seconds)", Integer(1, rex_api::workspace::MAX_UNDO_CLOSE_SECS as i64, rex_api::workspace::DEFAULT_UNDO_CLOSE_SECS as i64);
+    UNDO_CLOSE_SECONDS, "undo_close.seconds", "Undo Close Time Limit (seconds)", Integer(1, 600, 60);
     ICON_COUNT, "tabs.count", "Show Tab Icons", Integer(0, 5, 3);
     DENSITY, "panes.density", "Pane Style", Choice(&["comfortable", "compact"], "comfortable");
     HEADERS, "panes.headers", "Pane Header Behavior", Choice(&["always", "onHover", "onHeaderHover", "never"], "always");

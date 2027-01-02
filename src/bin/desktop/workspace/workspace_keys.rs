@@ -1,30 +1,24 @@
 //! Resolve the workspace's server-merged Rex shortcuts before terminal input.
 
-use crate::{
-    config::preferences::KeybindPreset,
-    terminal::terminal_pane::input::{event_key_code, nonprinting_key, us_base},
-};
+use crate::platform::keyboard;
 use gpui::{KeyDownEvent, Keystroke, Modifiers};
-use rex_api::workspace::{
-    chord::KeyChord,
-    keymap::{
-        ActionDecl, ClientKeymap, KeyBinding, KeyMode, KeymapLayer, KeymapRequest, shortcut_args,
-    },
+use rex_api::workspace::keymap::{
+    ActionDecl, ClientKeymap, KeyBinding, KeyMode, KeymapLayer, KeymapRequest, shortcut_args,
 };
 use rex_commands::{Builtin, Command};
+use rex_config::{options, preferences::KeybindPreset};
+use rex_keys::{KeyChord, Stroke, press_id};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    fmt,
     sync::{Arc, OnceLock},
 };
 
 mod presets;
 
 fn additional_actions() -> impl Iterator<Item = (&'static str, &'static str)> {
-    crate::settings::options::all()
+    options::all()
         .map(|s| (s.id, s.title))
-        .chain(crate::config::preferences::controls::all().map(|s| (s.spec.id, s.spec.title)))
         .chain(
             crate::workspace::workspace_ui::settings_actions::ACTIONS
                 .iter()
@@ -155,9 +149,7 @@ fn build_actions() -> Vec<ActionDecl> {
     }
     for (name, title) in additional_actions() {
         let mut action = ActionDecl::client(name, title);
-        if let Some(spec) = crate::settings::options::find(name).or_else(|| {
-            crate::config::preferences::controls::find(name).map(|setting| &setting.spec)
-        }) {
+        if let Some(spec) = options::find(name) {
             action.args = spec.schema();
             action.description = Some(spec.action_description().into());
         } else if let Some(schema) = crate::workspace::workspace_ui::settings_actions::schema(name)
@@ -179,7 +171,7 @@ fn theme_import_schema() -> Value {
         clippy::expect_used,
         reason = "The appearance settings catalog defines this ID"
     )]
-    let border = crate::settings::options::find(crate::settings::options::appearance::BORDER_COLOR)
+    let border = options::find(options::appearance::BORDER_COLOR)
         .expect("pane border color setting")
         .schema()["properties"]["value"]
         .clone();
@@ -305,8 +297,8 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
         "rexorz.settings.custom_actions",
         "client.host.open_in_new_window",
     ]);
-    documented.insert(crate::settings::options::hosts::WARM_BACKGROUND_PANES);
-    documented.insert(crate::settings::options::hosts::SUPERLOGICAL_NETWORKING);
+    documented.insert(options::hosts::WARM_BACKGROUND_PANES);
+    documented.insert(options::hosts::SUPERLOGICAL_NETWORKING);
     documented.insert("session.new.with_layout");
     documented.insert("session.layout.save_current");
     documented.insert("client.scratchpad.toggle");
@@ -316,16 +308,16 @@ fn advertised_actions_match_the_linux_column_in_the_mac_inventory() {
     documented.insert("client.url.open");
     documented.insert("rexorz.browser.split");
     documented.insert("rexorz.block.split");
-    documented.insert(crate::settings::options::appearance::SIDEBAR_STATE);
-    documented.insert(crate::settings::options::appearance::UNDO_CLOSE_ENABLED);
-    documented.insert(crate::settings::options::appearance::UNDO_CLOSE_SECONDS);
-    documented.insert(crate::settings::options::general::AGENT_SKILL_ENABLED);
+    documented.insert(options::appearance::SIDEBAR_STATE);
+    documented.insert(options::appearance::UNDO_CLOSE_ENABLED);
+    documented.insert(options::appearance::UNDO_CLOSE_SECONDS);
+    documented.insert(options::general::AGENT_SKILL_ENABLED);
     documented.extend(
         crate::config::agent_skills::ACTIONS
             .iter()
             .map(|(id, _, _)| *id),
     );
-    documented.extend(crate::config::preferences::controls::all().map(|setting| setting.spec.id));
+    documented.extend(options::FIELDS.iter().map(|spec| spec.id));
     documented.extend(
         crate::workspace::workspace_ui::settings_actions::ACTIONS
             .iter()
@@ -445,158 +437,8 @@ fn copy_bindings() -> Vec<KeyBinding> {
     result
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Chord {
-    pub(crate) modifiers: Modifiers,
-    pub(crate) key: String,
-}
-
-impl Chord {
-    pub(crate) fn parse(key: &str) -> Self {
-        let chord = KeyChord::parse(key);
-        Self {
-            modifiers: Modifiers {
-                platform: chord.platform,
-                control: chord.control,
-                alt: chord.alt,
-                shift: chord.shift,
-                ..Default::default()
-            },
-            key: chord.key,
-        }
-    }
-}
-
-fn modifier_labels(modifiers: Modifiers) -> impl Iterator<Item = &'static str> {
-    [
-        (modifiers.control, "Ctrl"),
-        (modifiers.alt, "Alt"),
-        (modifiers.shift, "Shift"),
-        (modifiers.platform, "Super"),
-    ]
-    .into_iter()
-    .filter_map(|(pressed, name)| pressed.then_some(name))
-}
-
-impl fmt::Display for Chord {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for name in modifier_labels(self.modifiers) {
-            write!(f, "{name}+")?;
-        }
-        let physical = self
-            .key
-            .strip_prefix('[')
-            .and_then(|key| key.strip_suffix(']'));
-        let key = physical.map_or(self.key.as_str(), |key| {
-            key.strip_prefix("key")
-                .or_else(|| key.strip_prefix("digit"))
-                .filter(|suffix| suffix.len() == 1)
-                .unwrap_or(key)
-        });
-        let name = match key {
-            "esc" | "escape" => "Esc",
-            "enter" | "return" => "Enter",
-            "pgup" | "pageup" => "Page Up",
-            "pgdown" | "pagedown" => "Page Down",
-            "arrowleft" => "Left",
-            "arrowright" => "Right",
-            "arrowup" => "Up",
-            "arrowdown" => "Down",
-            "," | "comma" => "Comma",
-            "+" => "Plus",
-            _ => {
-                let mut chars = key.chars();
-                if let Some(first) = chars.next() {
-                    write!(f, "{}", first.to_uppercase())?;
-                    return f.write_str(chars.as_str());
-                }
-                return Ok(());
-            }
-        };
-        f.write_str(name)
-    }
-}
-
-#[derive(Clone, Debug)]
-struct Stroke {
-    modifiers: Modifiers,
-    logical: String,
-    physical: String,
-}
-
-impl Stroke {
-    fn new(event: &Keystroke, shift: bool, us: bool) -> Self {
-        let mut modifiers = event.modifiers;
-        modifiers.shift |= shift;
-        let physical = event_key_code(event, us);
-        let logical = match event.key.as_str() {
-            _ if event.is_keypad => physical.clone(),
-            "escape" => "esc".to_owned(),
-            text if us && text.len() == 1 => us_base(char::from(text.as_bytes()[0])).to_string(),
-            text => text.to_lowercase(),
-        };
-        Self {
-            modifiers,
-            logical,
-            physical,
-        }
-    }
-
-    fn matches(&self, chord: &Chord) -> bool {
-        if self.modifiers != chord.modifiers {
-            return false;
-        }
-        if let Some(key) = chord
-            .key
-            .strip_prefix('[')
-            .and_then(|k| k.strip_suffix(']'))
-        {
-            return key != "unidentified"
-                && self.physical.bytes().filter(|b| *b != b'_').eq(key.bytes());
-        }
-        let logical = match chord.key.as_str() {
-            "escape" => "esc",
-            "return" => "enter",
-            "pgup" => "pageup",
-            "pgdown" => "pagedown",
-            key => key,
-        };
-        logical == self.logical || (logical == self.physical && nonprinting_key(logical))
-    }
-
-    fn matches_block_key(&self, chords: &[Chord], spelling: &[String], event: &Keystroke) -> bool {
-        let ([chord], [key]) = (chords, spelling) else {
-            return false;
-        };
-        // Block bindings use the character as typed, including case and punctuation.
-        // Named and physical keys still use the ordinary modifier rules.
-        if chord.key.chars().count() != 1 {
-            return self.matches(chord);
-        }
-        let Some(ch) = key.chars().next_back() else {
-            return false;
-        };
-        let mods = self.modifiers;
-        let mut expected = chord.modifiers;
-        if let Some(text) = event.key_char.as_deref().filter(|s| !s.is_empty()) {
-            // The typed character includes implicit Shift. Explicit Shift is still required.
-            if text.chars().eq([ch]) {
-                expected.shift |= mods.shift;
-                return mods == expected;
-            }
-            if !mods.control && !mods.alt && !mods.platform && !expected.shift {
-                return false;
-            }
-        }
-        // Ctrl may yield a control byte and Alt may compose an unrelated glyph.
-        let base = us_base(ch);
-        expected.shift |= ch.is_uppercase() || base != ch;
-        mods == expected && (self.logical == chord.key || self.logical.chars().eq([base]))
-    }
-}
-
 enum ShortcutLabel<'a> {
-    Chords(&'a [Chord]),
+    Chords(&'a [KeyChord]),
     Block(&'a str),
 }
 
@@ -605,17 +447,7 @@ pub(crate) struct CommandShortcuts<'a>(HashMap<(&'a str, &'a Value), ShortcutLab
 impl CommandShortcuts<'_> {
     pub(crate) fn label(&self, action: &str, args: &Value) -> Option<String> {
         Some(match self.0.get(&(action, shortcut_args(args)))? {
-            ShortcutLabel::Block(key) => {
-                let chord = Chord::parse(key);
-                // Ordinary chord labels capitalize letters. In a block, g and G differ.
-                if chord.key.chars().count() == 1 && chord.key.starts_with(char::is_alphabetic) {
-                    let mut labels: Vec<_> = modifier_labels(chord.modifiers).collect();
-                    labels.push(key.rsplit('+').next()?);
-                    labels.join("+")
-                } else {
-                    chord.to_string()
-                }
-            }
+            ShortcutLabel::Block(key) => KeyChord::block_label(key),
             ShortcutLabel::Chords(keys) => keys
                 .iter()
                 .map(ToString::to_string)
@@ -672,7 +504,7 @@ impl<'a> ShortcutCandidate<'a> {
 // desktop caches parsed chords in that order and a fast repeat lookup.
 struct CompiledKeymap {
     source: Arc<ClientKeymap>,
-    chords: Vec<Vec<Chord>>,
+    chords: Vec<Vec<KeyChord>>,
     repeating_actions: HashSet<String>,
 }
 
@@ -683,7 +515,7 @@ impl CompiledKeymap {
         })
     }
 
-    fn bindings(&self) -> impl Iterator<Item = (&KeyBinding, &[Chord])> {
+    fn bindings(&self) -> impl Iterator<Item = (&KeyBinding, &[KeyChord])> {
         self.source
             .bindings
             .iter()
@@ -730,6 +562,7 @@ impl WorkspaceKeymap {
     }
 
     pub(crate) fn tab_shortcuts(&self, held: Modifiers) -> HashMap<i64, String> {
+        let held = keyboard::modifiers(held);
         let mut labels = HashMap::new();
         let Some(keymap) = &self.keymap else {
             return labels;
@@ -741,9 +574,7 @@ impl WorkspaceKeymap {
                 && chord.modifiers == held
                 && let Some(index) = binding.args["index"].as_i64()
             {
-                let mut key = chord.clone();
-                key.modifiers = Modifiers::default();
-                labels.entry(index).or_insert_with(|| key.to_string());
+                labels.entry(index).or_insert_with(|| chord.key_label());
             }
         }
         labels
@@ -859,7 +690,13 @@ impl WorkspaceKeymap {
             chords: source
                 .bindings
                 .iter()
-                .map(|binding| binding.keys.iter().map(|key| Chord::parse(key)).collect())
+                .map(|binding| {
+                    binding
+                        .keys
+                        .iter()
+                        .map(|key| KeyChord::parse(key))
+                        .collect()
+                })
                 .collect(),
             repeating_actions: source
                 .actions
@@ -887,7 +724,7 @@ impl WorkspaceKeymap {
     }
 
     pub(crate) fn release(&mut self, key: &Keystroke) {
-        self.held.remove(&press_id(key));
+        self.held.remove(&press_id(&key.key));
     }
 
     pub(crate) fn list_binding(
@@ -898,8 +735,8 @@ impl WorkspaceKeymap {
         us: bool,
     ) -> Option<Shortcut> {
         let keymap = self.keymap.as_ref()?;
-        let stroke = Stroke::new(&event.keystroke, shift, us);
-        if stroke.logical == "esc" && !self.prefix.is_empty() {
+        let stroke = keyboard::event(&event.keystroke, shift, us).stroke();
+        if stroke.logical() == "esc" && !self.prefix.is_empty() {
             self.reset();
             return Some(Shortcut::Consumed);
         }
@@ -970,14 +807,14 @@ impl WorkspaceKeymap {
         available: impl Fn(&ShortcutCandidate<'_>) -> bool,
     ) -> Option<Shortcut> {
         let keymap = self.keymap.as_ref()?;
-        let id = press_id(&event.keystroke);
+        let id = press_id(&event.keystroke.key);
         let repeating =
             event.is_held || (self.held.contains(&id) && crate::compositor_name() == "X11");
         if repeating && !self.prefix.is_empty() {
             return Some(Shortcut::Consumed);
         }
-        let key = Stroke::new(&event.keystroke, shift, us);
-        let escape = key.logical == "esc" && key.modifiers == Modifiers::default();
+        let key = keyboard::event(&event.keystroke, shift, us).stroke();
+        let escape = key.logical() == "esc" && key.modifiers == rex_keys::Modifiers::default();
         if escape && !self.prefix.is_empty() {
             self.prefix.clear();
             return Some(Shortcut::Consumed);
@@ -996,7 +833,11 @@ impl WorkspaceKeymap {
                 let matches = if let Some(owner) = binding.block_type.as_deref() {
                     Some(owner) == creator
                         && self.prefix.len() == 1
-                        && self.prefix[0].matches_block_key(chords, &binding.keys, &event.keystroke)
+                        && self.prefix[0].matches_block_key(
+                            chords,
+                            &binding.keys,
+                            event.keystroke.key_char.as_deref(),
+                        )
                 } else {
                     chords.len() >= self.prefix.len()
                         && self.prefix.iter().zip(chords).all(|(s, k)| s.matches(k))
@@ -1034,7 +875,7 @@ impl WorkspaceKeymap {
                                         .prefix
                                         .iter()
                                         .zip(keys)
-                                        .all(|(s, k)| s.matches(&Chord::parse(k)))
+                                        .all(|(s, k)| s.matches(&KeyChord::parse(k)))
                             })
                     })
                 {
@@ -1125,14 +966,6 @@ impl WorkspaceKeymap {
             _ => candidate.into_shortcut(),
         };
         Some(result)
-    }
-}
-
-fn press_id(stroke: &Keystroke) -> String {
-    if stroke.key.len() == 1 && stroke.key.is_ascii() {
-        us_base(char::from(stroke.key.as_bytes()[0])).to_string()
-    } else {
-        stroke.key.to_lowercase()
     }
 }
 
@@ -1429,6 +1262,32 @@ mod tests {
     }
 
     #[test]
+    fn malformed_host_binding_reports_the_error_only_in_a_writable_window() {
+        use rex_commands::host::HostCommand;
+        let mut map = WorkspaceKeymap::default();
+        map.update(&keymap(json!({"bindings":[
+            {"keys":["ctrl+f"],"action":"session.new.on_host","args":{"host":null}},
+            {"keys":["ctrl+f"],"action":"client.find.open"}
+        ]})));
+        let event = key("ctrl-f");
+        let read_only = map.resolve(&event, false, true, |candidate| match candidate {
+            ShortcutCandidate::Command(Command::Host(command)) => command.allowed_in_read_only(),
+            _ => true,
+        });
+        assert_eq!(
+            read_only,
+            Some(Shortcut::Command(Terminal(TerminalCommand::FindOpen)))
+        );
+        map.release(&event.keystroke);
+        assert!(matches!(
+            press(&mut map, &event),
+            Some(Shortcut::Command(Command::Host(HostCommand::NewSession {
+                target: Err(message), ..
+            }))) if message == "Choose a remote host"
+        ));
+    }
+
+    #[test]
     fn invalid_scroll_counts_do_not_shadow_valid_bindings() {
         let mut map = WorkspaceKeymap::default();
         map.update(&keymap(json!({"bindings":[
@@ -1465,41 +1324,6 @@ mod tests {
             map.list_binding("palette", &key("l"), false, true),
             Some(Shortcut::Command(Terminal(TerminalCommand::ScrollLines(2))))
         );
-    }
-
-    #[test]
-    fn nonprinting_bindings_match_native_key_names_and_positions() {
-        for (native, logical, position) in [
-            ("back", "browser_back", "[BrowserBack]"),
-            ("xf86audioplay", "media_play_pause", "[MediaPlayPause]"),
-            ("up", "numpad_up", "[NumpadUp]"),
-        ] {
-            let stroke = Stroke::new(
-                &Keystroke {
-                    xkb_key_name: None,
-                    is_keypad: native == "up",
-                    key: native.into(),
-                    ..Default::default()
-                },
-                false,
-                true,
-            );
-            assert!(stroke.matches(&Chord::parse(logical)));
-            assert!(stroke.matches(&Chord::parse(position)));
-            if native == "up" {
-                assert!(!stroke.matches(&Chord::parse("up")));
-            }
-        }
-        let letter = Stroke::new(
-            &Keystroke {
-                key: "q".into(),
-                ..Default::default()
-            },
-            false,
-            true,
-        );
-        assert!(!letter.matches(&Chord::parse("key_q")));
-        assert!(letter.matches(&Chord::parse("[KeyQ]")));
     }
 
     #[test]

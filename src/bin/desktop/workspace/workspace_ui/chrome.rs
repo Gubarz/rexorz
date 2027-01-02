@@ -1,10 +1,10 @@
 //! Workspace toolbar, tab strip, and pane cards.
 use super::*;
-use crate::settings::options::appearance as opt;
 use ghostty_vt::terminal::ProgressState;
 use gpui::SharedString;
 use gpui::{App, fill, img, point, size};
-use rex_client::terminal::TerminalProgress;
+use rex_config::options::appearance as opt;
+use rex_terminal_model::TerminalProgress;
 use std::sync::{Arc, OnceLock};
 
 pub(super) const TOOLBAR_SIZE: f32 = 42.;
@@ -450,9 +450,9 @@ impl WorkspaceUi {
                     chrome_glyph(if zoomed { "ui-restore" } else { "ui-zoom" }, c)
                 }
                 "pane.close" => chrome_glyph("ui-close", c),
-                "client.sidebar.toggle" => {
-                    sidebar_icon(cx.global::<Preferences>().toolbar_layout == ToolbarLayout::Right)
-                }
+                "client.sidebar.toggle" => sidebar_icon(
+                    cx.global::<Preferences>().window.toolbar_layout == ToolbarLayout::Right,
+                ),
                 "client.palette.toggle" => menu_icon(),
                 "client.tab.new" | "session.new" => chrome_glyph("ui-plus", c),
                 "client.sidebar.filter.focus" => line_icon(SEARCH),
@@ -491,7 +491,7 @@ impl WorkspaceUi {
             self.tab_destinations(across, cx)
         });
         let fill = !vertical && prefs.flag(opt::FILL);
-        let prefer_generated = prefs.flag(crate::settings::options::terminal::PREFER_GENERATED);
+        let prefer_generated = prefs.flag(rex_config::options::terminal::PREFER_GENERATED);
         let host_id = host.identity.id;
         let current_host = host_id == self.connection.identity.id;
         let current_session = current_host
@@ -504,8 +504,8 @@ impl WorkspaceUi {
                 )
                 .is_some_and(|(displayed, active)| displayed.session_id == active.session_id);
         let can_close = host.session.commands.is_some() && !host.identity.read_only;
-        let reserve_status = vertical && prefs.flag(crate::settings::options::activity::TABS);
-        let narrow = vertical && prefs.sidebar_width < 160;
+        let reserve_status = vertical && prefs.flag(rex_config::options::activity::TABS);
+        let narrow = vertical && prefs.window.sidebar_width < 160;
         let mut icons = TabIcons::new(prefs, vertical);
         if narrow {
             icons.count = icons.count.min(1);
@@ -841,7 +841,7 @@ impl WorkspaceUi {
             .map(|v| label(&v.label, "Session"))
             .unwrap_or_else(|| "Sessions".into());
         let prefs = cx.global::<Preferences>();
-        let toolbar_layout = prefs.toolbar_layout;
+        let toolbar_layout = prefs.window.toolbar_layout;
         let top = toolbar_layout == ToolbarLayout::Top;
         let tabs_fill = !self.sidebar && prefs.flag(opt::FILL);
         if !self.sidebar
@@ -997,14 +997,14 @@ impl WorkspaceUi {
         let prefs = cx.global::<Preferences>();
         let rect = visual.rect;
         let show_buttons =
-            (selected || prefs.inactive_pane_buttons) && !self.connection.identity.read_only;
+            (selected || prefs.window.inactive_pane_buttons) && !self.connection.identity.read_only;
         let compact = crate::quick_terminal::compact(window, cx);
         let pane_radius = super::appearance::pane_radius(compact);
         let inner_radius = pane_radius - px(1.);
         let header_height = px(if compact { 24. } else { 34. });
         let header_mode = prefs.text(
             if crate::quick_terminal::is_window(window.window_handle(), cx) {
-                crate::options::desktop::QUICK_HEADER
+                rex_config::options::desktop::QUICK_HEADER
             } else {
                 opt::HEADERS
             },
@@ -1021,7 +1021,7 @@ impl WorkspaceUi {
             window, true, cx,
         ));
         let header_alpha = if glass {
-            if prefs.options.contains_key(opt::PANE_OPACITY) {
+            if prefs.client.options.contains_key(opt::PANE_OPACITY) {
                 pane_alpha
             } else {
                 0xc5
@@ -1067,7 +1067,7 @@ impl WorkspaceUi {
                 self.connection.session.state.as_ref().map(|s| {
                     s.display_title(
                         block,
-                        prefs.flag(crate::settings::options::terminal::PREFER_GENERATED),
+                        prefs.flag(rex_config::options::terminal::PREFER_GENERATED),
                     )
                 })
             })
@@ -1292,13 +1292,13 @@ impl WorkspaceUi {
             let defer = visual.moving || self.appearance.sidebar_motion.is_some();
             let prefs = cx.global::<Preferences>();
             let surface = crate::terminal::grid::PaneSurface {
-                padding_x: px(f32::from(prefs.padding_x)),
+                padding_x: px(f32::from(prefs.window.padding_x)),
                 top: if dock_header {
                     px(0.)
                 } else {
-                    px(f32::from(prefs.padding_y))
+                    px(f32::from(prefs.window.padding_y))
                 },
-                bottom: px(f32::from(prefs.padding_y)),
+                bottom: px(f32::from(prefs.window.padding_y)),
                 top_radius: body_top_radius,
                 bottom_radius: body_bottom_radius,
                 theme_background: c.terminal_bg,
@@ -1467,7 +1467,7 @@ impl WorkspaceUi {
                     .occlude()
                     .on_hover(cx.listener(move |ui, inside, window, cx| {
                         if *inside
-                            && cx.global::<Preferences>().focus_follows_mouse
+                            && cx.global::<Preferences>().window.focus_follows_mouse
                             && ui.active_id() != Some(hover_id.as_str())
                             && window.is_window_active()
                             && ui.picker.is_none()

@@ -8,6 +8,7 @@ use rex_api::{
     prompt::{PromptAnswer, PromptEvent, PromptKind},
     workspace::{Workspace, action::ActionOrigin, keymap::KeymapRequest},
 };
+use rex_terminal_model::TerminalMirror;
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
 
@@ -146,7 +147,7 @@ async fn live_shortcuts_follow_the_filter_and_hidden_toggle() -> Result<()> {
             .any(|a| a.action.as_deref() == Some("toggle_hidden") && a.checked)
     );
     let mut data = workspace.open_terminal(&session, &block).await?;
-    let mut mirror = rex_client::terminal::TerminalMirror::new(data.channel_nonce());
+    let mut mirror = TerminalMirror::new(data.channel_nonce());
     tokio::time::timeout(Duration::from_secs(5), async {
         while !mirror.is_ready() {
             mirror.push(&data.next_chunk().await?.context("file browser closed")?)?;

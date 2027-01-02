@@ -2,11 +2,11 @@
 mod composer;
 use super::{HostId, Sheet, WorkspaceCommands, WorkspaceUi, picker::Choice};
 use crate::config::preferences::{Change, Preferences};
-use crate::settings::options::desktop::RECENTS;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AppContext, Context, Window};
 use rex_api::files;
 use rex_commands::files::{FileCommand, FileOperation};
+use rex_config::options::desktop::RECENTS;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -761,7 +761,7 @@ impl WorkspaceUi {
         let prefs = cx.global::<Preferences>();
         if b.operation == FileOperation::InsertPath
             && prefs.flag(RECENTS)
-            && let Some(recent) = prefs.recent_paths.get(&b.target.host)
+            && let Some(recent) = prefs.history.recent_paths.get(&b.target.host)
         {
             for path in recent {
                 rows.push(row(format!("Recent · {path}"), "choose", path));

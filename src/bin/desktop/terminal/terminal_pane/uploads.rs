@@ -1,6 +1,7 @@
 use super::*;
 use crate::settings::{Colors, list_action_button};
 use rex_api::files;
+use rex_config::options;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) struct Transfer {

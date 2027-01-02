@@ -13,7 +13,7 @@ use std::{path::PathBuf, time::Duration};
 pub(crate) fn open(socket: PathBuf, cx: &mut App) -> Result<()> {
     let token_pairing = cx
         .global::<crate::config::preferences::Preferences>()
-        .flag(crate::settings::options::hosts::SUPERLOGICAL_NETWORKING);
+        .flag(rex_config::options::hosts::SUPERLOGICAL_NETWORKING);
     open_panel(socket, token_pairing, cx)
 }
 
@@ -126,7 +126,7 @@ impl Pairing {
                 let url = host
                     .endpoints
                     .iter()
-                    .find(|e| rex_client::remote::hosts::is_web_address(e))
+                    .find(|e| rex_config::hosts::is_web_address(e))
                     .and_then(|e| rex_client::remote::hosts::desktop_address(e).ok());
                 let socket = catalog
                     .find_endpoint(&host.endpoints)

@@ -3,7 +3,8 @@ use clap::{Parser, Subcommand};
 use rex_api::{connection::Attachment, endpoint::local_socket};
 #[cfg(unix)]
 use rex_client::remote::{SshPromptMode, reconnect::WorkspaceTunnel};
-use rex_client::{remote::reconnect, terminal::TerminalMirror, workflow};
+use rex_client::{remote::reconnect, workflow};
+use rex_terminal_model::TerminalMirror;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;

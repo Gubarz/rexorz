@@ -1,9 +1,10 @@
-use super::{Command, GridFrame, Preferences, TerminalPane, options};
+use super::{Command, GridFrame, Preferences, TerminalPane};
 use ghostty_vt::terminal::Scrollbar;
 use gpui::{
     App, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Window, canvas, div,
     fill, point, prelude::*, px, rgba, size,
 };
+use rex_config::options;
 
 const WIDTH: f32 = 10.;
 

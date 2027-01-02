@@ -9,7 +9,7 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(commands) = self.connection.session.commands.clone() else {
+        let Some(commands) = self.connection.session.commands.as_ref() else {
             return;
         };
         let action = &request.action;
@@ -56,20 +56,38 @@ impl WorkspaceUi {
             return;
         }
 
+        let responder = commands.perform_responder();
+        if action == "client.url.open" {
+            self.open_requested_url(
+                &request.args,
+                super::open_url::UrlSource::External {
+                    session: request.session_id.as_deref(),
+                    block: request.block_id.as_deref(),
+                    same_user: cfg!(unix) && same_user_request(&request, effective_uid),
+                    responder,
+                    call_id: request.call_id,
+                },
+                window,
+                cx,
+            );
+            return;
+        }
+
         // A workspace mutation is acknowledged by the actor after Rex accepts it.
         // Synchronous window actions complete in this dispatch.
-        let action = request.action.clone();
-        let args = request.args.clone();
-        self.external_call = Some(request);
-        self.perform(&action, &args, ActionOrigin::Api, window, cx);
+        self.external_call = Some(PerformReceipt {
+            call_id: request.call_id,
+            session_id: request.session_id,
+        });
+        self.perform(action, &request.args, ActionOrigin::Api, window, cx);
         if let Some(done) = self.external_call.take() {
-            let _ = commands.reply_perform(done.call_id, Ok(Value::Null));
+            let _ = responder.performed(done.call_id, Ok(Value::Null));
         }
     }
 }
 
 fn remote_control_refusal(request: &PerformRequest, prefs: &Preferences) -> Option<&'static str> {
-    use crate::settings::options::general::REMOTE_CONTROL;
+    use rex_config::options::general::REMOTE_CONTROL;
     if !prefs.flag(REMOTE_CONTROL) {
         return Some("Remote Control is disabled in General settings");
     }
@@ -165,7 +183,7 @@ fn external_permission(
     }
 }
 
-pub(super) fn same_user_request(request: &PerformRequest, effective_uid: u32) -> bool {
+fn same_user_request(request: &PerformRequest, effective_uid: u32) -> bool {
     matches!(request.requester.principal, Principal::UnixPeer { uid } if uid == u64::from(effective_uid))
 }
 
@@ -190,7 +208,7 @@ mod tests {
 
     #[test]
     fn remote_control_precedes_url_and_settings_dispatch() {
-        use crate::settings::options::general::REMOTE_CONTROL;
+        use rex_config::options::general::REMOTE_CONTROL;
         let mut prefs = Preferences::default();
         let url = requested("client.url.open");
         assert!(remote_control_refusal(&url, &prefs).is_none());
@@ -199,6 +217,7 @@ mod tests {
         assert!(remote_control_refusal(&bulk, &prefs).is_some());
         assert!(remote_control_refusal(&requested(REMOTE_CONTROL), &prefs).is_some());
         prefs
+            .client
             .options
             .insert(REMOTE_CONTROL.to_owned(), json!(false));
         assert!(remote_control_refusal(&url, &prefs).is_some());
@@ -244,6 +263,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn url_open_can_target_another_session_without_trusting_the_claimed_origin() {
+        let mut request = requested("client.url.open");
+        request.origin = "key".into();
+        assert!(external_permission(&request, Some("other"), Some("else"), false, 1001).is_none());
+        assert!(!same_user_request(&request, 1001));
     }
 
     #[test]

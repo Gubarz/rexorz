@@ -3,8 +3,8 @@
 //! Each preset is sent as an additional `defaults` layer stacked above Rex's
 //! standard Super/Cmd defaults and beneath `~/.config/rex/init.lua` and user-recorded
 //! shortcut overrides.
-use crate::config::preferences::KeybindPreset;
 use rex_api::workspace::keymap::{KeyBinding, KeymapLayer};
+use rex_config::preferences::KeybindPreset;
 use serde_json::{Value, json};
 
 pub(super) const TMUX_LAYER: &str = "tmux";

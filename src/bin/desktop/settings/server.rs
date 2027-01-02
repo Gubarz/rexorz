@@ -180,7 +180,7 @@ impl Settings {
                 rows.push(RestoreRow::new(PANE_RESUME_STATUS, summary));
                 let generated = cx
                     .global::<Preferences>()
-                    .flag(crate::settings::options::terminal::PREFER_GENERATED);
+                    .flag(options::terminal::PREFER_GENERATED);
                 for view in state
                     .sessions
                     .iter()

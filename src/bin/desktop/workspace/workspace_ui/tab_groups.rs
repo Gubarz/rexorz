@@ -169,7 +169,7 @@ impl WorkspaceUi {
     pub(super) fn mute_tabs(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         let muted = !ids
             .iter()
-            .all(|id| cx.global::<Preferences>().muted_tabs.contains(id));
+            .all(|id| cx.global::<Preferences>().activity.muted_tabs.contains(id));
         let receipt = cx.global::<Preferences>().set_persisted(Change::TabMute {
             ids: ids.clone(),
             muted,

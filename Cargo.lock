@@ -4921,6 +4921,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "percent-encoding",
+ "rex-keys",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -4938,7 +4939,39 @@ dependencies = [
 name = "rex-commands"
 version = "0.1.0"
 dependencies = [
+ "rex-config",
+ "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rex-config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "rex-keys"
+version = "0.1.0"
+
+[[package]]
+name = "rex-terminal-model"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ghostty-vt",
+ "image",
+ "memchr",
+ "rex-commands",
+ "serde",
+ "serde_json",
+ "tokio",
+ "vte",
 ]
 
 [[package]]
@@ -4969,6 +5002,9 @@ dependencies = [
  "raw-window-handle",
  "rex-api",
  "rex-commands",
+ "rex-config",
+ "rex-keys",
+ "rex-terminal-model",
  "ring",
  "rustix 1.1.6",
  "rustls-native-certs",
@@ -4985,7 +5021,6 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
- "vte",
  "windows-sys 0.61.2",
  "x11rb",
  "zbus 6.5.0",

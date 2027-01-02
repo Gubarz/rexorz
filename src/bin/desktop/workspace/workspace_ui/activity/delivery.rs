@@ -157,11 +157,9 @@ pub(super) fn claim_delivery(key: DeliveryKey) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        settings::options::activity as opt,
-        workspace::workspace_ui::{Preferences, activity::Activity},
-    };
+    use crate::workspace::workspace_ui::{Preferences, activity::Activity};
     use rex_api::workspace::ProgramStatus;
+    use rex_config::options::activity as opt;
     use serde_json::json;
     use std::collections::HashSet;
 
@@ -252,7 +250,7 @@ mod tests {
             }))
             .unwrap();
             if case.muted {
-                prefs.muted_tabs.insert(row.target.tab.clone());
+                prefs.activity.muted_tabs.insert(row.target.tab.clone());
             }
             if case.initialized {
                 activity.observe(&[], &tabs, None, &prefs);

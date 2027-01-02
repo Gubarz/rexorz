@@ -1,7 +1,7 @@
 //! Local workspace chrome, session navigation and pane placement.
 use super::workspace_keys::{Shortcut, ShortcutCandidate};
-use super::workspace_worker::{WorkspaceCommands, WorkspaceUpdate};
-use crate::config::preferences::{Appearance, Change, KeybindPreset, Preferences, ToolbarLayout};
+use super::workspace_worker::{PerformReceipt, WorkspaceCommands, WorkspaceUpdate};
+use crate::config::preferences::{Change, Preferences};
 use crate::terminal::terminal_pane::{
     FilesDropped, PaneEndpoint, TerminalPane, input::utf16_range,
 };
@@ -15,6 +15,10 @@ use rex_api::workspace::{
     WorkspaceState, WorkspaceWindow, action::ActionOrigin,
 };
 use rex_commands::{Command, terminal::TerminalCommand};
+use rex_config::{
+    preferences::{KeybindPreset, ToolbarLayout},
+    theme::Appearance,
+};
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -41,6 +45,7 @@ mod browser;
 mod chrome;
 pub(crate) use chrome::{blend as blend_surface, hint};
 pub(crate) mod connection_notice;
+mod connection_session;
 mod context_menu;
 mod copy_keys;
 mod custom_actions;
@@ -97,8 +102,8 @@ pub(crate) struct WorkspaceUi {
     last_tab_present: Option<Instant>,
     tab_presentation: presentation::TabPresentation,
     last_drag_present: Option<Instant>,
-    // Read-only viewers navigate locally, keeping the owner's active window and focus intact.
-    external_call: Option<rex_api::prompt::PerformRequest>,
+    // Present until an external action hands off responsibility for replying.
+    external_call: Option<PerformReceipt>,
     picker: Option<Picker>,
     downloads: file_actions::PendingDownloads,
     pub(crate) first_launch: bool,
@@ -151,7 +156,7 @@ impl WorkspaceUi {
         cx.on_release(move |_, cx| crate::config::shortcuts::KeymapSnapshot::remove(owner, cx))
             .detach();
         focus.focus(window);
-        use crate::settings::options::general::CLIENT_LABEL;
+        use rex_config::options::general::CLIENT_LABEL;
         let mut label = cx.global::<Preferences>().text(CLIENT_LABEL).to_owned();
         let mut undo_seconds = cx.global::<Preferences>().undo_close_seconds();
         cx.observe_global_in::<Preferences>(window, move |ui, window, cx| {
@@ -176,7 +181,7 @@ impl WorkspaceUi {
                     }
                 }
             }
-            let preset = prefs.keybind_preset;
+            let preset = prefs.client.keybind_preset;
             if ui.keybind_preset != preset {
                 ui.keybind_preset = preset;
                 for host in std::iter::once(&mut ui.connection).chain(&mut ui.hosts) {
@@ -186,12 +191,12 @@ impl WorkspaceUi {
             cx.notify()
         })
         .detach();
-        let mut system_dark = Appearance::System.is_dark(window.appearance());
+        let mut system_dark = crate::config::theme::system_dark(window.appearance());
         cx.observe_window_appearance(window, move |_, window, cx| {
-            let dark = Appearance::System.is_dark(window.appearance());
+            let dark = crate::config::theme::system_dark(window.appearance());
             let prefs = cx.global::<Preferences>();
             if std::mem::replace(&mut system_dark, dark) != dark
-                && prefs.appearance == Appearance::System
+                && prefs.themes.appearance == Appearance::System
                 && let Err(error) = prefs.set(Change::SystemAppearance(dark))
             {
                 eprintln!("Could not apply theme appearance: {error:#}");
@@ -244,7 +249,7 @@ impl WorkspaceUi {
             developer_mode: cx
                 .global::<Preferences>()
                 .flag("client.setting.developer.mode.enabled"),
-            keybind_preset: cx.global::<Preferences>().keybind_preset,
+            keybind_preset: cx.global::<Preferences>().client.keybind_preset,
             pinned_tab: None,
             focus,
             tab_hint_timer: None,
@@ -298,11 +303,13 @@ impl WorkspaceUi {
                 .is_some_and(|state| state.resume_counts() != (0, 0));
         match update {
             WorkspaceUpdate::Connected { state, commands } => {
-                self.connection.session.complete_connection(commands, cx);
+                let keymap_changed = self.connection.session.complete_connection(
+                    commands,
+                    state,
+                    cx.global::<Preferences>(),
+                );
                 self.connection.activity.last_event = 0;
-                self.connection.session.notice = None;
-                self.update_keymap(&state.keymap, cx);
-                self.connection.session.state = Some(state);
+                self.update_keymap(keymap_changed, cx);
                 cx.update_global::<ActivityChanged, _>(|_, _| ());
                 self.update_activity(window, cx);
                 self.finish_activity_selection(window, cx);
@@ -317,37 +324,21 @@ impl WorkspaceUi {
             WorkspaceUpdate::Snapshot(state) => {
                 self.prune_manual_splits(&state);
                 self.autobalance_changed_layout(&state, cx);
-                self.update_keymap(&state.keymap, cx);
-                if self
-                    .connection
-                    .session
-                    .state
-                    .as_ref()
-                    .and_then(|s| s.view.as_ref())
-                    .map(|v| &v.session_id)
-                    != state.view.as_ref().map(|v| &v.session_id)
-                {
-                    self.connection.session.observer_tab = None;
-                    self.connection.session.observer_pane = None;
-                    self.connection.session.pending_focus.tab = None;
-                    self.connection.session.pending_focus.pane = None;
-                    self.connection.session.tab_selection.clear();
-                    self.clear_drag_geometry();
-                    self.connection.pane_registry.recent_panes.clear();
-                    self.connection.pane_registry.saved_screens.clear();
-                    self.connection.pane_registry.terminals.clear();
-                    self.clear_browsers(window, cx);
-                    self.connection.pane_registry.pane_errors.clear();
-                } else if !self.connection.identity.read_only {
-                    // Focusing a pane in another window can update Rex's shared
-                    // active tab. Keep our current tab until focus returns here.
+                if !self.connection.identity.read_only {
+                    // Preserve the previous tab when another window takes shared focus.
+                    // A session switch clears this override in apply_snapshot.
                     self.connection.session.observer_tab = state.view.as_ref()
                         .and_then(|v| v.active_window_id.as_ref())
                         .filter(|id| self.connection.pane_registry.detached.contains_key(*id))
                         .and_then(|_| self.tab().map(|t| t.window_id.clone()));
                 }
-                self.connection.session.tab_selection.prune(&state);
-                self.connection.session.state = Some(state);
+                let change = self.connection.apply_snapshot(state);
+                self.update_keymap(change.keymap_changed, cx);
+                if change.session_changed {
+                    self.clear_drag_geometry();
+                    self.connection.pane_registry.terminals.clear();
+                    self.clear_browsers(window, cx);
+                }
                 self.update_activity(window, cx);
                 self.finish_activity_selection(window, cx);
                 self.reconcile(window, cx);
@@ -375,9 +366,7 @@ impl WorkspaceUi {
                 }
             }
             WorkspaceUpdate::FocusSettled { request } => {
-                if request == self.connection.session.pending_focus.request {
-                    self.connection.session.pending_focus.tab = None;
-                    self.connection.session.pending_focus.pane = None;
+                if self.connection.session.pending_focus.settle(request) {
                     self.reconcile(window, cx);
                 }
             }
@@ -389,14 +378,7 @@ impl WorkspaceUi {
                 self.settle_divider(request);
             }
             WorkspaceUpdate::ConfigReloadFinished { call_id, outcome } => {
-                if let Some(commands) = &self.connection.session.commands {
-                    let reply = outcome
-                        .as_ref()
-                        .map(|()| Value::Null)
-                        .map_err(|error| ("bad_config", error.as_str()));
-                    let _ = commands.reply_perform(call_id, reply);
-                }
-                self.connection.session.notice = outcome.err();
+                self.connection.session.config_reload_finished(call_id, outcome);
             }
             WorkspaceUpdate::ClientActions(actions) => {
                 for invocation in actions {
@@ -414,28 +396,17 @@ impl WorkspaceUi {
             WorkspaceUpdate::Disconnected(message) => {
                 self.navigation_history.cancel_step();
                 crate::config::shortcuts::KeymapSnapshot::remove(cx.entity_id(), cx);
-                self.connection.session.commands = None;
+                self.connection.disconnected(message);
                 self.connection.activity.disconnected(cx);
                 self.clear_drag_geometry();
-                self.connection.session.state = None;
                 self.connection.session.focused = None;
                 self.picker = None;
                 self.copy_input = None;
                 self.connection.session.keys.set_copy_mode(false);
                 self.prompt = None;
-                self.connection.pane_registry.terminals.clear();
-                self.connection.pane_registry.output_watches.clear();
-                self.connection.session.tab_selection.clear();
                 self.clear_browsers(window, cx);
-                self.connection.pane_registry.browser_titles.clear();
-                self.connection.pane_registry.recent_panes.clear();
-                self.connection.pane_registry.saved_screens.clear();
-                self.connection.pane_registry.pane_errors.clear();
-                self.connection.session.pending_focus.tab = None;
-                self.connection.session.pending_focus.pane = None;
                 self.connection.session.keys.reset();
                 self.focus.focus(window);
-                self.connection.session.notice = Some(message);
             }
         }
         let writable = self.can_configure_server();
@@ -656,14 +627,8 @@ impl WorkspaceUi {
             .or_else(|| blocks.first().map(|(b, _)| b.block_id.as_str()))
     }
 
-    fn update_keymap(
-        &mut self,
-        keymap: &Option<std::sync::Arc<rex_api::workspace::keymap::ClientKeymap>>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.connection.session.keys.update(keymap)
-            && let Some(snapshot) = self.connection.session.keys.snapshot()
-        {
+    fn update_keymap(&self, changed: bool, cx: &mut Context<Self>) {
+        if changed && let Some(snapshot) = self.connection.session.keys.snapshot() {
             crate::config::shortcuts::KeymapSnapshot::publish(cx.entity_id(), snapshot.clone(), cx);
         }
     }
@@ -1151,38 +1116,21 @@ impl WorkspaceUi {
     }
 
     fn queue_focus(&mut self, target: FocusTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self
-            .connection
-            .session
-            .state
-            .as_ref()
-            .and_then(|s| s.view.as_ref())
-        else {
+        let session = &mut self.connection.session;
+        let Some(view) = session.state.as_ref().and_then(|s| s.view.as_ref()) else {
             return;
         };
-        let Some(commands) = &self.connection.session.commands else {
+        let Some(commands) = &session.commands else {
             return;
         };
-        let request = self
-            .connection
-            .session
-            .pending_focus
-            .request
-            .wrapping_add(1);
-        match commands.select_focus(view.session_id.clone(), target.clone(), request) {
+        match session.pending_focus.enqueue(target, |target, request| {
+            commands.select_focus(view.session_id.clone(), target, request)
+        }) {
             Ok(()) => {
-                self.connection.session.pending_focus.request = request;
-                match target {
-                    FocusTarget::Tab(id) => {
-                        self.connection.session.pending_focus.tab = Some(id);
-                        self.connection.session.pending_focus.pane = None;
-                    }
-                    FocusTarget::Pane(id) => self.connection.session.pending_focus.pane = Some(id),
-                }
-                self.connection.session.notice = None;
+                session.notice = None;
                 self.reconcile(window, cx);
             }
-            Err(error) => self.connection.session.notice = Some(error.to_string()),
+            Err(error) => session.notice = Some(error.to_string()),
         }
         cx.notify();
     }
@@ -1412,7 +1360,7 @@ impl Render for WorkspaceUi {
         self.appearance
             .track_rects(tab, &visible_blocks, preview.is_some(), active, prefs);
         let c = Chrome::appearance(window, cx);
-        let layout = prefs.toolbar_layout;
+        let layout = prefs.window.toolbar_layout;
         let corner_radius = window_corner_radius(window);
         let panel_bounds = Rc::new(Cell::new(None));
         let measure_panels = panel_bounds.clone();
@@ -1444,7 +1392,7 @@ impl Render for WorkspaceUi {
             .collect();
         let compact = cx
             .global::<Preferences>()
-            .text(crate::settings::options::appearance::DENSITY)
+            .text(rex_config::options::appearance::DENSITY)
             == "compact";
         let inset = px(if compact { 1. } else { 4. });
         let pane_radius = appearance::pane_radius(compact);
@@ -1585,7 +1533,7 @@ impl Render for WorkspaceUi {
         let hide_toolbar = snapshot.bars.hide_default_toolbar || quick_panel;
         let toolbar_behavior = cx
             .global::<Preferences>()
-            .text(crate::settings::options::appearance::TOOLBAR);
+            .text(rex_config::options::appearance::TOOLBAR);
         let hover_toolbar = !hide_toolbar && toolbar_behavior == "onHover";
         let dock_toolbar = !hide_toolbar && toolbar_behavior == "always";
         let navigation_bar = if layout != ToolbarLayout::Top && (dock_toolbar || hover_toolbar) {
@@ -1683,15 +1631,14 @@ impl Render for WorkspaceUi {
                     let prefs = cx.global::<Preferences>();
                     let held = event.modifiers;
                     if held == gpui::Modifiers::default()
-                        || !prefs.flag(crate::settings::options::appearance::TAB_HINTS)
+                        || !prefs.flag(rex_config::options::appearance::TAB_HINTS)
                     {
                         return;
                     }
                     let labels = ui.connection.session.keys.tab_shortcuts(held);
                     if !labels.is_empty() {
                         let delay = Duration::from_millis(
-                            prefs.integer(crate::settings::options::appearance::TAB_HINT_DELAY)
-                                as u64,
+                            prefs.integer(rex_config::options::appearance::TAB_HINT_DELAY) as u64,
                         );
                         ui.tab_hint_timer = Some(cx.spawn(async move |view, cx| {
                             cx.background_executor().timer(delay).await;
@@ -1838,7 +1785,7 @@ impl Render for WorkspaceUi {
         if let Some(notice) = self.connection.session.notice.clone() {
             let position = cx
                 .global::<Preferences>()
-                .text(crate::settings::options::activity::POSITION);
+                .text(rex_config::options::activity::POSITION);
             workspace = workspace.child(
                 div()
                     .absolute()
@@ -1883,7 +1830,7 @@ impl Render for WorkspaceUi {
         if self.picker.is_none() {
             let show_hints = cx
                 .global::<Preferences>()
-                .flag(crate::settings::options::terminal::SEQUENCE_HINTS);
+                .flag(rex_config::options::terminal::SEQUENCE_HINTS);
             let keys = &self.connection.session.keys;
             let sequence_hints =
                 if (show_hints || keys.hints_forced()) && keys.hint_delay().is_none() {

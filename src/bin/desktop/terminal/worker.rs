@@ -1,20 +1,23 @@
 use crate::terminal::copy_mode::CopyMode;
-use crate::terminal::grid::{FindMarks, GridFrame, GridPoint, GridRenderer, MouseSelectionUnit};
+use crate::terminal::grid::{GridFrame, GridRenderer};
 use crate::workspace::workspace_worker::{MAX_PENDING_INPUTS, WorkspaceCommands};
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, future::Either, stream::FuturesOrdered};
 use ghostty_vt::{
     Terminal,
-    screen::{GridRef, Screen, TrackedGridRef},
-    search::{Search, Status},
-    selection::{SelectLineOptions, SelectWordBetweenOptions, Selection},
-    terminal::{CursorStyle, Mode, Point, PointCoordinate, PointSpace, ScrollViewport},
+    screen::Screen,
+    search::Search,
+    terminal::{CursorStyle, Mode, ScrollViewport},
 };
 use rex_api::Result as ApiResult;
 use rex_api::connection::{Attachment, DataInterruption, Input, PaneControl, TerminalData};
-use rex_client::terminal::{TerminalMirror, TerminalProgress};
 use rex_commands::copy::CopyCommand;
+use rex_terminal_model::{
+    TerminalMirror, TerminalProgress,
+    search::{FindMarks, advance_find},
+    selection::{GridPoint, MouseSelection, MouseSelectionUnit, copy_selected, select_all},
+};
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -133,121 +136,6 @@ pub enum Update {
     Progress(Option<TerminalProgress>),
     Session(String),
     Status(Option<String>),
-}
-
-const SELECTION_SCROLL_INTERVAL: Duration = Duration::from_millis(40);
-
-struct MouseSelection {
-    anchor: TrackedGridRef,
-    screen: Screen,
-    unit: Option<MouseSelectionUnit>,
-    end: GridPoint,
-    direction: isize,
-    scroll_at: Option<time::Instant>,
-}
-
-impl MouseSelection {
-    fn new(term: &Terminal, start: GridPoint, unit: Option<MouseSelectionUnit>) -> Result<Self> {
-        Ok(Self {
-            anchor: term.track_grid_ref(Self::viewport_point(term, start)?)?,
-            screen: term.active_screen()?,
-            unit,
-            end: start,
-            direction: 0,
-            scroll_at: None,
-        })
-    }
-
-    fn viewport_point(term: &Terminal, cell: GridPoint) -> Result<Point> {
-        Ok(Point::Viewport(PointCoordinate {
-            x: cell.col.min(term.cols()?.saturating_sub(1)),
-            y: u32::from(cell.row.min(term.rows()?.saturating_sub(1))),
-        }))
-    }
-
-    fn update(&self, term: &Terminal) -> Result<()> {
-        if self.screen != term.active_screen()? {
-            return Ok(());
-        }
-        let Some(anchor) = self.anchor.snapshot(term)? else {
-            return Ok(());
-        };
-        let end = term.grid_ref(Self::viewport_point(term, self.end)?)?;
-        let coordinate = |cell| term.point_from_grid_ref(cell, PointSpace::Screen);
-        let (Some(a), Some(b)) = (coordinate(&anchor)?, coordinate(&end)?) else {
-            return Ok(());
-        };
-        let (a, b) = ((a.y, a.x), (b.y, b.x));
-        let (start, end) = if a <= b { (anchor, end) } else { (end, anchor) };
-        let range = if matches!(self.unit, Some(MouseSelectionUnit::Rectangle)) {
-            if a == b {
-                None
-            } else {
-                let point = |x, y| term.grid_ref(Point::Screen(PointCoordinate { x, y }));
-                Some(Selection::new(
-                    point(a.1.min(b.1), a.0.min(b.0))?,
-                    point(a.1.max(b.1), a.0.max(b.0))?,
-                    true,
-                ))
-            }
-        } else if let Some(unit) = self.unit {
-            let select = |cell: &GridRef<'_>, towards: &GridRef<'_>| {
-                if matches!(unit, MouseSelectionUnit::Word) {
-                    term.select_word_between(SelectWordBetweenOptions::new(
-                        cell.clone(),
-                        towards.clone(),
-                    ))
-                } else {
-                    term.select_line(SelectLineOptions::new(cell.clone()))
-                }
-            };
-            let first = select(&start, &end)?;
-            if a == b {
-                first
-            } else {
-                match (first, select(&end, &start)?) {
-                    (Some(a), Some(b)) => Some(Selection::new(a.start(), b.end(), false)),
-                    (a, b) => a.or(b),
-                }
-            }
-        } else {
-            (a != b).then(|| Selection::new(start, end, false))
-        };
-        term.set_selection(range.as_ref())?;
-        Ok(())
-    }
-
-    fn scroll(&mut self, mirror: &mut TerminalMirror) -> Result<bool> {
-        let term = mirror
-            .terminal()
-            .context("terminal missing after snapshot")?;
-        let bar = term.scrollbar()?;
-        let can_scroll = self.screen == Screen::Primary
-            && term.active_screen()? == self.screen
-            && self.anchor.has_value()
-            && if self.direction < 0 {
-                bar.offset > 0
-            } else {
-                bar.offset + bar.len < bar.total
-            };
-        if !can_scroll {
-            self.scroll_at = None;
-            return Ok(false);
-        }
-        self.end.row = if self.direction < 0 {
-            0
-        } else {
-            term.rows()?.saturating_sub(1)
-        };
-        mirror.scroll_rows(self.direction);
-        self.update(
-            mirror
-                .terminal()
-                .context("terminal missing after scrolling")?,
-        )?;
-        self.scroll_at = Some(time::Instant::now() + SELECTION_SCROLL_INTERVAL);
-        Ok(true)
-    }
 }
 
 pub enum PaneTarget {
@@ -893,7 +781,10 @@ async fn follow(
                 .context("terminal missing after snapshot")?,
         );
         let compress_at = compression.deadline();
-        let selection_scroll_at = mouse_selection.as_ref().and_then(|drag| drag.scroll_at);
+        let selection_scroll_at = mouse_selection
+            .as_ref()
+            .and_then(MouseSelection::scroll_at)
+            .map(time::Instant::from_std);
         tokio::select! {
             _ = time::sleep_until(compress_at.unwrap_or(animation_clock)), if !closing && compress_at.is_some() => {
                 compression.step(mirror.terminal_mut().context("terminal missing after snapshot")?);
@@ -1140,7 +1031,7 @@ async fn follow(
                     mouse_selection = None;
                     preserve_copy(&mut copy, &mirror, output).await?;
                     let term=mirror.terminal().context("terminal missing after snapshot")?;
-                    if let Err(error)=crate::terminal::copy_mode::select_all(term){
+                    if let Err(error) = select_all(term) {
                         output.send(Update::CopyStopped(Some(error.to_string()))).await?;
                     }
                     dirty=true;
@@ -1148,27 +1039,19 @@ async fn follow(
                 Some(Command::BeginMouseSelection { start, unit }) => {
                     preserve_copy(&mut copy, &mirror, output).await?;
                     let term = mirror.terminal().context("terminal missing after snapshot")?;
-                    let drag = MouseSelection::new(term, start, unit)?;
-                    drag.update(term)?;
-                    mouse_selection = Some(drag);
+                    mouse_selection = Some(MouseSelection::new(term, start, unit)?);
                     dirty = true;
                 }
                 Some(Command::MoveMouseSelection { end, direction, finished }) => {
                     let Some(drag) = &mut mouse_selection else { continue; };
                     let term = mirror.terminal().context("terminal missing after snapshot")?;
-                    if drag.screen != term.active_screen()? || !drag.anchor.has_value() {
+                    if !drag.move_to(term, end, direction)? {
                         mouse_selection = None;
                         continue;
                     }
-                    drag.end = end;
-                    drag.direction = direction;
-                    drag.scroll_at = (direction != 0).then(|| {
-                        drag.scroll_at.unwrap_or_else(|| time::Instant::now() + SELECTION_SCROLL_INTERVAL)
-                    });
-                    drag.update(term)?;
                     if finished {
                         mouse_selection = None;
-                        if let Some(text) = crate::terminal::copy_mode::copy_selected(term)? {
+                        if let Some(text) = copy_selected(term)? {
                             output.send(Update::MouseClipboard(text)).await?;
                         }
                     }
@@ -1184,7 +1067,7 @@ async fn follow(
                 Some(Command::CopyAll)=>{
                     compression.history_accessed();
                     let term=mirror.terminal().context("terminal missing after snapshot")?;
-                    match crate::terminal::copy_mode::copy_selected(term) {
+                    match copy_selected(term) {
                         Ok(Some(text))=>output.send(Update::Clipboard(text)).await?,
                         Ok(None)=>(),
                         Err(error)=>output.send(Update::CopyStopped(Some(error.to_string()))).await?,
@@ -1351,72 +1234,6 @@ async fn preserve_copy(
     Ok(())
 }
 
-pub(super) fn search_slice(search: &mut Search, terminal: &Terminal) -> Result<bool> {
-    let deadline = time::Instant::now() + Duration::from_millis(3);
-    loop {
-        match search.status()? {
-            Status::Complete => return Ok(true),
-            Status::Running => {
-                search.tick()?;
-            }
-            Status::FeedRequired => search.feed(terminal)?,
-        }
-        if time::Instant::now() >= deadline {
-            return Ok(false);
-        }
-    }
-}
-
-fn advance_find(search: &mut Search, terminal: &Terminal) -> Result<(FindMarks, bool)> {
-    search.feed(terminal)?;
-    search_slice(search, terminal)?;
-    let count = search.total_matches()?;
-    if count > 0 && search.selected_index()?.is_none() {
-        search.select_next(terminal)?;
-        search.feed(terminal)?;
-    }
-    let to_viewport = |selection: Selection<'_>| -> Result<Option<(GridPoint, GridPoint)>> {
-        let Some(start) = terminal.point_from_grid_ref(&selection.start(), PointSpace::Viewport)?
-        else {
-            return Ok(None);
-        };
-        let Some(end) = terminal.point_from_grid_ref(&selection.end(), PointSpace::Viewport)?
-        else {
-            return Ok(None);
-        };
-        Ok(Some((
-            GridPoint {
-                row: start.y.try_into()?,
-                col: start.x,
-            },
-            GridPoint {
-                row: end.y.try_into()?,
-                col: end.x,
-            },
-        )))
-    };
-    let mut visible = Vec::new();
-    for selection in search.viewport_matches(terminal)? {
-        if let Some(range) = to_viewport(selection)? {
-            visible.push(range);
-        }
-    }
-    visible.sort_unstable();
-    let selected = search
-        .selected_match(terminal)?
-        .map(to_viewport)
-        .transpose()?
-        .flatten();
-    Ok((
-        FindMarks {
-            count,
-            visible: visible.into(),
-            selected,
-        },
-        search.status()? != Status::Complete,
-    ))
-}
-
 #[cfg(test)]
 #[path = "../../../../tests/desktop/data_resume.rs"]
 mod data_resume;
@@ -1425,35 +1242,6 @@ mod data_resume;
 mod tests {
     use super::*;
     use std::{cell::Cell, future::pending};
-
-    #[test]
-    fn rectangular_drag_orders_rows_and_columns_independently() -> Result<()> {
-        let mut term = Terminal::new(ghostty_vt::terminal::Options {
-            cols: 10,
-            rows: 4,
-            ..Default::default()
-        })?;
-        term.vt_write(b"LabcR\r\nLdefR\r\nLghiR");
-        for (row, col) in [(0, 1), (0, 3), (2, 1), (2, 3)] {
-            let mut drag = MouseSelection::new(
-                &term,
-                GridPoint { row, col },
-                Some(MouseSelectionUnit::Rectangle),
-            )?;
-            drag.update(&term)?;
-            assert!(term.selection()?.is_none());
-            drag.end = GridPoint {
-                row: 2 - row,
-                col: 4 - col,
-            };
-            drag.update(&term)?;
-            assert_eq!(
-                crate::terminal::copy_mode::copy_selected(&term)?.as_deref(),
-                Some("abc\ndef\nghi")
-            );
-        }
-        Ok(())
-    }
 
     #[test]
     fn captures_ghostty_grid_before_the_next_synchronized_redraw() -> Result<()> {
@@ -1772,43 +1560,6 @@ mod tests {
             next.selected_text(start, end),
             cold.selected_text(start, end)
         );
-        Ok(())
-    }
-
-    #[test]
-    fn find_navigates_between_scrollback_and_the_live_screen() -> Result<()> {
-        let mut terminal = Terminal::new(ghostty_vt::terminal::Options {
-            cols: 24,
-            rows: 3,
-            ..Default::default()
-        })?;
-        terminal.vt_write("first needle\r\n2\r\n3\r\n4\r\nlast needle".as_bytes());
-        let mut search = Search::new(&terminal)?;
-        search.set_needle(&terminal, Some("needle"))?;
-        let mut renderer = GridRenderer::new()?;
-        let mut results = Vec::new();
-        for _ in 0..2 {
-            let mut search_step = advance_find(&mut search, &terminal)?;
-            while search_step.1 {
-                search_step = advance_find(&mut search, &terminal)?;
-            }
-            let marks = search_step.0;
-            assert_eq!(marks.count, 2);
-            let (start, end) = marks.selected.expect("selected match scrolled into view");
-            assert!(marks.visible.contains(&(start, end)));
-            let frame = renderer.capture(&terminal)?;
-            assert_eq!(frame.selected_text(start, end), "needle");
-            results.push(frame.selected_text(
-                GridPoint {
-                    row: start.row,
-                    col: 0,
-                },
-                end,
-            ));
-            assert!(search.select_next(&terminal)?);
-        }
-        results.sort();
-        assert_eq!(results, ["first needle", "last needle"]);
         Ok(())
     }
 }

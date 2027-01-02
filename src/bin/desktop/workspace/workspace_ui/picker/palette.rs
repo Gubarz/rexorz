@@ -1,3 +1,4 @@
+use super::projects::ProjectRow;
 use super::*;
 use crate::workspace::workspace_ui::chrome::{blend, line_icon};
 use gpui::FontWeight;
@@ -88,23 +89,23 @@ impl Section {
     }
 }
 
-pub(super) fn is_palette(kind: Sheet) -> bool {
+pub(super) fn is_palette(kind: &Sheet) -> bool {
     matches!(
         kind,
         Sheet::Commands
-            | Sheet::Sessions
-            | Sheet::SessionMenu
-            | Sheet::Navigate
+            | Sheet::Sessions(_)
+            | Sheet::SessionMenu(_)
+            | Sheet::Navigate(_)
             | Sheet::NavigateSession
             | Sheet::ActivityFilter
     )
 }
 
-pub(super) fn section(kind: Sheet, row: &Choice) -> Section {
-    if kind == Sheet::ActivityFilter {
+pub(super) fn section(kind: &Sheet, row: &Choice) -> Section {
+    if *kind == Sheet::ActivityFilter {
         return Section::Tabs;
     }
-    if kind == Sheet::Commands {
+    if *kind == Sheet::Commands {
         let action = row.action.as_str();
         if action.starts_with("client.setting.")
             || action.starts_with("client.theme.")
@@ -129,7 +130,6 @@ pub(super) fn section(kind: Sheet, row: &Choice) -> Section {
         return Section::Commands;
     }
     match row.action.as_str() {
-        "project.open" | "project.manage" => Section::Projects,
         "session.select" => Section::Sessions,
         "session.new" if row.args["menu_host"].is_object() => Section::Sessions,
         "goto" | "expand" => match row.args["display"]["status"].as_str() {
@@ -142,6 +142,36 @@ pub(super) fn section(kind: Sheet, row: &Choice) -> Section {
             None => Section::Panes,
         },
         _ => Section::Commands,
+    }
+}
+
+pub(super) enum Row {
+    Choice(Choice),
+    Project(ProjectRow),
+}
+
+impl Row {
+    fn merge(kind: &Sheet, choices: Vec<Choice>, projects: Vec<ProjectRow>) -> Vec<Self> {
+        let mut rows = Vec::with_capacity(choices.len() + projects.len());
+        let mut choices = choices.into_iter().peekable();
+        if !projects.is_empty() {
+            while let Some(choice) =
+                choices.next_if(|choice| section(kind, choice) < Section::Projects)
+            {
+                rows.push(Self::Choice(choice));
+            }
+            rows.extend(projects.into_iter().map(Self::Project));
+        }
+        rows.extend(choices.map(Self::Choice));
+        rows
+    }
+
+    pub(super) fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Choice(a), Self::Choice(b)) => a.action == b.action && a.args == b.args,
+            (Self::Project(a), Self::Project(b)) => a == b,
+            _ => false,
+        }
     }
 }
 
@@ -205,13 +235,13 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let command = picker.kind == Sheet::Commands;
-        let session_menu = picker.kind == Sheet::SessionMenu;
+        let session_menu = matches!(picker.kind, Sheet::SessionMenu(_));
         let rows = self.choices(cx);
         let selection = blend(c.panel, c.accent, if c.dark { 0.26 } else { 0.20 });
         let hint = match picker.kind {
             Sheet::Commands => "Search commands…",
-            Sheet::Sessions => "Find sessions or projects…",
-            Sheet::SessionMenu => "Find sessions…",
+            Sheet::Sessions(_) => "Find sessions or projects…",
+            Sheet::SessionMenu(_) => "Find sessions…",
             Sheet::NavigateSession => "Find tabs and panes…",
             Sheet::ActivityFilter => "Filter tabs…",
             _ => "Search sessions, tabs, panes, and activity…",
@@ -289,7 +319,7 @@ impl WorkspaceUi {
             .occlude()
             .on_mouse_down_out(cx.listener(|ui, _, window, cx| ui.close_sheet(window, cx)))
             .child(field);
-        if picker.kind == Sheet::Navigate {
+        if matches!(picker.kind, Sheet::Navigate(_)) {
             let mut filters = div()
                 .flex()
                 .flex_shrink_0()
@@ -325,17 +355,19 @@ impl WorkspaceUi {
             }
             menu = menu.child(filters);
         }
-        if let Some(notice) = self.projects_notice(picker) {
-            menu = menu.child(div().px_3().py_1().text_color(rgb(c.muted)).child(notice));
-        }
-        if Self::projects_busy(picker) {
-            menu = menu.child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .text_color(rgb(c.muted))
-                    .child("Updating projects…"),
-            );
+        if let Some(projects) = picker.kind.projects() {
+            if let Some(notice) = self.projects_notice(projects) {
+                menu = menu.child(div().px_3().py_1().text_color(rgb(c.muted)).child(notice));
+            }
+            if projects.busy {
+                menu = menu.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_color(rgb(c.muted))
+                        .child("Updating projects…"),
+                );
+            }
         }
         let list = if let Some(scroll) = picker
             .command_scroll
@@ -344,7 +376,7 @@ impl WorkspaceUi {
         {
             self.command_list(rows, scroll, c, cx)
         } else {
-            self.palette_list(picker, &rows, c, cx)
+            self.palette_list(picker, self.palette_rows(picker, rows), c, cx)
         };
         let footer = div()
             .border_t_1()
@@ -358,7 +390,7 @@ impl WorkspaceUi {
             .justify_end()
             .text_color(rgb(c.muted))
             .text_size(px(11.))
-            .when(picker.kind == Sheet::Navigate, |footer| {
+            .when(matches!(picker.kind, Sheet::Navigate(_)), |footer| {
                 footer.child(
                     div()
                         .flex()
@@ -407,10 +439,21 @@ impl WorkspaceUi {
             .into_any_element()
     }
 
+    pub(super) fn palette_rows(&self, picker: &Picker, choices: Vec<Choice>) -> Vec<Row> {
+        let projects = picker
+            .kind
+            .projects()
+            .filter(|_| picker.navigation_filter.includes(Section::Projects))
+            .map_or_else(Vec::new, |list| {
+                list.rows(self.project_sources(), &picker.query)
+            });
+        Row::merge(&picker.kind, choices, projects)
+    }
+
     fn palette_list(
         &self,
         picker: &Picker,
-        rows: &[Choice],
+        rows: Vec<Row>,
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -440,12 +483,25 @@ impl WorkspaceUi {
         }
         let shortcuts = matches!(
             picker.kind,
-            Sheet::Commands | Sheet::SessionMenu | Sheet::Sessions
+            Sheet::Commands | Sheet::SessionMenu(_) | Sheet::Sessions(_)
         )
         .then(|| self.connection.session.keys.command_shortcuts());
         let mut previous = None;
-        for (i, row) in rows.iter().enumerate() {
-            let section = section(picker.kind, row);
+        let selected = picker.chosen.min(rows.len().saturating_sub(1));
+        for (i, item) in rows.into_iter().enumerate() {
+            let row = match item {
+                Row::Project(project) => {
+                    let group = (Section::Projects, None);
+                    let heading = (previous != Some(group))
+                        .then(|| div().child(Section::Projects.label()).into_any_element());
+                    previous = Some(group);
+                    let option = project_option(project, i, selected, c, cx);
+                    list = list.child(grouped_option(i, heading, option, c));
+                    continue;
+                }
+                Row::Choice(row) => row,
+            };
+            let section = section(&picker.kind, &row);
             let host = &row.args["menu_host"];
             let group = (section, host["id"].as_u64());
             let new_section = previous != Some(group);
@@ -460,7 +516,7 @@ impl WorkspaceUi {
             let shortcut = shortcuts
                 .as_ref()
                 .and_then(|keys| keys.label(&row.action, &row.args));
-            let option = self.palette_option(picker, rows, i, c, shortcut, cx);
+            let option = self.palette_option(picker, &row, (i, selected), c, shortcut, cx);
             list = list.child(grouped_option(i, heading, option, c));
         }
 
@@ -488,10 +544,17 @@ impl WorkspaceUi {
                 let Some(picker) = &ui.picker else {
                     return div().into_any_element();
                 };
-                let group = section(Sheet::Commands, &rows[i]);
-                let heading = (i == 0 || section(Sheet::Commands, &rows[i - 1]) != group)
+                let group = section(&Sheet::Commands, &rows[i]);
+                let heading = (i == 0 || section(&Sheet::Commands, &rows[i - 1]) != group)
                     .then(|| div().child(group.label()).into_any_element());
-                let option = ui.palette_option(picker, &rows, i, c, labels[i].clone(), cx);
+                let option = ui.palette_option(
+                    picker,
+                    &rows[i],
+                    (i, picker.chosen.min(rows.len() - 1)),
+                    c,
+                    labels[i].clone(),
+                    cx,
+                );
                 grouped_option(i, heading, option, c)
                     .px(px(8.))
                     .into_any_element()
@@ -507,17 +570,14 @@ impl WorkspaceUi {
     fn palette_option(
         &self,
         picker: &Picker,
-        rows: &[Choice],
-        i: usize,
+        row: &Choice,
+        (i, selected): (usize, usize),
         c: Chrome,
         shortcut: Option<String>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let row = &rows[i];
-        let section = section(picker.kind, row);
+        let section = section(&picker.kind, row);
         let host = &row.args["menu_host"];
-        let selected = picker.chosen.min(rows.len() - 1);
-        let selection = blend(c.panel, c.accent, if c.dark { 0.26 } else { 0.20 });
         let command = picker.kind == Sheet::Commands;
         let disabled = picker.block_actions.disabled_reason(&row.action, &row.args);
         let checked = picker.block_actions.checked(&row.action, &row.args);
@@ -526,7 +586,7 @@ impl WorkspaceUi {
             row_chrome.muted = blend(c.muted, c.text, 0.42);
         }
         let is_current = row.args["current"] == true
-            || picker.kind == Sheet::Sessions
+            || matches!(picker.kind, Sheet::Sessions(_))
                 && row.action == "session.select"
                 && self
                     .connection
@@ -535,40 +595,17 @@ impl WorkspaceUi {
                     .as_ref()
                     .and_then(|state| state.view.as_ref())
                     .is_some_and(|view| row.args["session_id"] == view.session_id);
-        let project = row.action == "project.open";
         let detail = row.args["display"]["detail"].as_str().map(str::to_owned);
         let status = row.args["display"]["status"].as_str();
         let title = row.args["display"]["title"]
             .as_str()
             .unwrap_or(&row.title)
             .to_owned();
-        let mut option = div()
-            .id(("choice", i))
+        let option = option_row(i, selected, !command && detail.is_some(), c)
             .when(
                 command && (disabled.is_some() || !self.can(&row.action, &row.args)),
                 |row| row.opacity(0.5),
             )
-            .w_full()
-            .h(px(if !command && (project || detail.is_some()) {
-                43.
-            } else {
-                COMMAND_ROW_HEIGHT
-            }))
-            .rounded(px(7.))
-            .px(px(9.))
-            .flex()
-            .gap(px(8.))
-            .items_center()
-            .cursor_pointer()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .when(i == selected, |item| {
-                item.bg(rgb(selection))
-                    .border_color(rgb(blend(c.panel, c.accent, 0.53)))
-            })
-            .when(i != selected, |item| {
-                item.hover(move |item| item.bg(rgb(c.hover)))
-            })
             .when(!command, |item| {
                 let color = status.map_or(c.muted, |state| {
                     super::super::activity::status_color(state, c)
@@ -588,7 +625,7 @@ impl WorkspaceUi {
             })
             .when_some(
                 row.args["session_id"].as_str().filter(|_| {
-                    picker.kind == Sheet::Sessions
+                    matches!(picker.kind, Sheet::Sessions(_))
                         || host["id"].as_u64() == Some(self.connection.identity.id.0)
                 }),
                 |item, id| self.draggable_session(item, id, &row.title, picker.origin, cx),
@@ -600,9 +637,7 @@ impl WorkspaceUi {
                     (14, 3),
                 ]])))
             })
-            .child(if project {
-                Self::project_row(row, row_chrome)
-            } else {
+            .child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -623,9 +658,8 @@ impl WorkspaceUi {
                                 .truncate()
                                 .child(detail),
                         )
-                    })
-                    .into_any_element()
-            })
+                    }),
+            )
             .when_some(disabled, |item, reason| {
                 let reason = reason.to_owned();
                 item.child(
@@ -674,15 +708,156 @@ impl WorkspaceUi {
                         .child(badge.to_owned()),
                 )
             });
-        if let Some(context) = row.args["context"].as_str().filter(|_| project) {
-            let context = context.to_owned();
-            option = option.tooltip(move |window, cx| {
-                crate::workspace::workspace_ui::hint(context.clone(), window, cx)
-            });
-        }
         let choice = row.clone();
         option.on_click(cx.listener(move |ui, _, window, cx| {
             ui.choose_row(choice.clone(), window, cx);
         }))
+    }
+}
+
+fn option_row(i: usize, selected: usize, tall: bool, c: Chrome) -> gpui::Stateful<gpui::Div> {
+    let selection = blend(c.panel, c.accent, if c.dark { 0.26 } else { 0.20 });
+    div()
+        .id(("choice", i))
+        .w_full()
+        .h(px(if tall { 43. } else { COMMAND_ROW_HEIGHT }))
+        .rounded(px(7.))
+        .px(px(9.))
+        .flex()
+        .gap(px(8.))
+        .items_center()
+        .cursor_pointer()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .when(i == selected, |item| {
+            item.bg(rgb(selection))
+                .border_color(rgb(blend(c.panel, c.accent, 0.53)))
+        })
+        .when(i != selected, |item| {
+            item.hover(move |item| item.bg(rgb(c.hover)))
+        })
+}
+
+fn project_option(
+    row: ProjectRow,
+    i: usize,
+    selected: usize,
+    c: Chrome,
+    cx: &mut Context<WorkspaceUi>,
+) -> gpui::Stateful<gpui::Div> {
+    let muted = if i == selected {
+        blend(c.muted, c.text, 0.42)
+    } else {
+        c.muted
+    };
+    let option = option_row(i, selected, matches!(row, ProjectRow::Open { .. }), c).child(
+        div()
+            .text_color(rgb(c.muted))
+            .child(Section::Projects.icon()),
+    );
+    let option = match &row {
+        ProjectRow::Manage => option.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .truncate()
+                .child("Manage Projects…"),
+        ),
+        ProjectRow::Open {
+            dir,
+            context,
+            pinned,
+            ..
+        } => {
+            let name = crate::workspace::projects::basename(dir).to_owned();
+            let detail = if *pinned {
+                format!("Pinned · {context}")
+            } else {
+                context.clone()
+            };
+            let context = context.clone();
+            option
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(name))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(rgb(muted))
+                                .child(detail),
+                        ),
+                )
+                .tooltip(move |window, cx| hint(context.clone(), window, cx))
+        }
+    };
+    option.on_click(cx.listener(move |ui, _, window, cx| {
+        ui.choose_project_row(row.clone(), window, cx);
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Choice, ProjectRow, Row, Sheet};
+    use crate::workspace::workspace_ui::HostId;
+    use serde_json::json;
+
+    #[test]
+    fn project_discovery_preserves_switcher_order_and_selected_target() {
+        let kind = Sheet::Navigate(Default::default());
+        let choices = || {
+            vec![
+                Choice {
+                    title: "Session".into(),
+                    action: "session.select".into(),
+                    args: json!({"session_id":"s"}),
+                },
+                Choice {
+                    title: "Pane".into(),
+                    action: "goto".into(),
+                    args: json!({"window":"w"}),
+                },
+                Choice {
+                    title: "Task".into(),
+                    action: "goto".into(),
+                    args: json!({"display":{"status":"working"}}),
+                },
+            ]
+        };
+        let before = Row::merge(&kind, choices(), vec![ProjectRow::Manage]);
+        let after = Row::merge(
+            &kind,
+            choices(),
+            vec![
+                ProjectRow::Manage,
+                ProjectRow::Open {
+                    host: HostId(1),
+                    dir: "/work".into(),
+                    context: "local · /work".into(),
+                    pinned: false,
+                },
+            ],
+        );
+        assert!(matches!(
+            &after[..],
+            [
+                Row::Choice(_),
+                Row::Choice(_),
+                Row::Project(ProjectRow::Manage),
+                Row::Project(ProjectRow::Open { .. }),
+                Row::Choice(_)
+            ]
+        ));
+        assert_eq!(
+            after.iter().position(|row| row.same_target(&before[3])),
+            Some(4)
+        );
     }
 }

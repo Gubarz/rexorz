@@ -1,25 +1,29 @@
 //! Searchable session and command pickers and their native text input.
 use super::*;
 use rex_api::workspace::action::ActionOrigin;
-use rex_client::remote::{
-    hosts::{SavedHost, saved_hosts},
-    operations::SessionForward,
-};
 use rex_commands::{Command, terminal::TerminalCommand};
+use rex_config::options::{self, Kind, terminal::FONT_FACES};
 mod block_actions;
 mod detached;
 mod field;
+mod host;
 mod host_edit;
+pub(super) use host::{HostDialog, HostList};
 mod interface_setting;
 mod listening_ports;
 mod palette;
+mod ports;
+mod project_actions;
 mod projects;
+use projects::{ProjectDialog, ProjectList};
 mod session_menu;
 mod targets;
-use listening_ports::PortsPicker;
+pub(super) use ports::PortDialog;
 mod setup;
+mod shortcuts;
 use interface_setting::InterfaceSetting;
-#[derive(Clone, Copy, PartialEq)]
+use shortcuts::ShortcutDialog;
+#[derive(PartialEq)]
 pub(super) enum Sheet {
     Browser,
     BrowserAddress,
@@ -27,37 +31,18 @@ pub(super) enum Sheet {
     DownloadProgress,
     ActivityFilter,
     ActivityStatus(&'static str),
-    Sessions,
+    Sessions(ProjectList),
     Targets,
-    SessionMenu,
-    Projects,
-    ProjectPath(HostId, crate::workspace::projects::Setting),
+    SessionMenu(ProjectList),
+    Projects(ProjectDialog),
     SessionLayouts,
     Scratchpads,
-    Navigate,
+    Navigate(ProjectList),
     NavigateSession,
     NavigationHistory(bool),
-    ShortcutActions,
-    ShortcutChoices,
-    ShortcutRecord,
-    SshHost,
-    DiscoverHost,
-    HostLabel,
-    EditHost,
-    EditAddress,
-    EditIcon,
-    MoveHost(bool),
-    Hosts,
-    ConnectHost,
-    HostsNewWindow,
-    NewSessionHost,
-    ForwardPort,
-    ListeningPorts,
-    ForwardTarget,
-    CloseForwards,
-    SplitHost,
-    SocketForward { remote: bool },
-    RemoveHost,
+    Shortcuts(ShortcutDialog),
+    Host(HostDialog),
+    Ports(PortDialog),
     Prompt,
     Commands,
     Themes(bool),
@@ -68,7 +53,6 @@ pub(super) enum Sheet {
     ReattachPane,
     MovePaneToTab,
     TransferTab,
-    DisconnectHost,
     ConfirmClose,
     RenamePane,
     Find,
@@ -78,10 +62,10 @@ pub(super) enum Sheet {
 }
 
 impl Sheet {
-    pub(super) fn list_mode(self) -> Option<&'static str> {
+    pub(super) fn list_mode(&self) -> Option<&'static str> {
         match self {
             Sheet::Commands => Some("palette"),
-            Sheet::Sessions | Sheet::Navigate | Sheet::SessionMenu => Some("switcher"),
+            Sheet::Sessions(_) | Sheet::Navigate(_) | Sheet::SessionMenu(_) => Some("switcher"),
             Sheet::ActivityFilter => Some("activity"),
             _ => None,
         }
@@ -94,15 +78,11 @@ pub(super) struct Picker {
     _navigation_clock: Option<gpui::Task<()>>,
     pub(super) browser: Option<super::file_actions::Browser>,
     pub(super) download: Option<super::file_actions::Download>,
-    ports: Option<PortsPicker>,
     block_actions: block_actions::BlockActions,
     target_rows: Vec<Choice>,
     target_request: Option<gpui::Task<()>>,
     detached: Option<Vec<Choice>>,
-    projects: projects::ProjectPicker,
-    shortcut_args: Value,
     block_flavor: Option<String>,
-    recorded: Vec<String>,
     pub(super) confirmation: Option<super::layout_actions::CloseConfirmation>,
     pub(super) kind: Sheet,
     pub(super) query: String,
@@ -116,25 +96,11 @@ pub(super) struct Picker {
     target_session: Option<String>,
     target_id: Option<String>,
     field_layout: Option<field::FieldLayout>,
-    host_address: Option<String>,
-    host_edit: Option<host_edit::HostEdit>,
-    host_lookup: Option<gpui::Task<()>>,
-    host_progress: Option<String>,
-    catalog: Vec<SavedHost>,
     layouts: Vec<rex_api::workspace::SessionLayoutTemplate>,
-    loading_hosts: bool,
     dragging: bool,
     reversed: bool,
     pub(super) key_error: Option<String>,
     pending_key: Option<gpui::Task<()>>,
-}
-
-impl Picker {
-    fn pairing(&self) -> bool {
-        self.host_address
-            .as_deref()
-            .is_some_and(|address| address.starts_with("rex://pair?"))
-    }
 }
 
 #[derive(Clone)]
@@ -194,7 +160,12 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         self.open_sheet(sheet, initial, window, cx);
-        if let Some(picker) = self.picker.as_mut().filter(|picker| picker.kind == sheet) {
+        if let Some(picker) = self.picker.as_mut().filter(|p| {
+            matches!(
+                p.kind,
+                Sheet::RenameSession | Sheet::RenameTab | Sheet::RenamePane
+            )
+        }) {
             picker.target_session = Some(session);
             picker.target_id = id;
         }
@@ -202,19 +173,18 @@ impl WorkspaceUi {
 
     pub(super) fn open_option(
         &mut self,
-        spec: &'static crate::settings::options::Spec,
+        spec: &'static options::Spec,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::settings::options::Kind;
         if self.open_activity_status(spec.id, window, cx) {
             return;
         }
         let value = cx.global::<Preferences>().value(spec.id);
         let initial = match spec.kind {
-            _ if crate::settings::options::terminal::FONT_FACES.contains(&spec.id) => String::new(),
+            _ if FONT_FACES.contains(&spec.id) => String::new(),
             Kind::Bool(_) | Kind::Choice(..) => String::new(),
-            _ => crate::settings::options::display_value(&value),
+            _ => options::display_value(&value),
         };
         self.open_sheet(Sheet::Option(spec.id), initial, window, cx);
         let chosen = self
@@ -237,32 +207,18 @@ impl WorkspaceUi {
                     action: String::new(),
                     args: json!({"value":!p.flag(id)}),
                 }];
-                rows.extend(crate::settings::options::activity::CHANNELS.iter().map(
-                    |(key, label)| {
-                        let enabled = p.activity_channel(id, key);
-                        Choice {
-                            title: format!("{label} · {}", if enabled { "On" } else { "Off" }),
-                            action: String::new(),
-                            args: json!({"channel":key,"value":!enabled}),
-                        }
-                    },
-                ));
+                rows.extend(options::activity::CHANNELS.iter().map(|(key, label)| {
+                    let enabled = p.activity.activity_channel(id, key);
+                    Choice {
+                        title: format!("{label} · {}", if enabled { "On" } else { "Off" }),
+                        action: String::new(),
+                        args: json!({"channel":key,"value":!enabled}),
+                    }
+                }));
                 rows
             }
-            Sheet::EditHost | Sheet::MoveHost(_) => picker
-                .catalog
-                .iter()
-                .filter(|host| host.desktop_endpoints().next().is_some())
-                .map(|host| Choice {
-                    title: host.label.clone(),
-                    action: String::new(),
-                    args: json!({"saved_host":host}),
-                })
-                .collect(),
-            Sheet::EditIcon => host_edit::icons(picker),
             Sheet::ActivityFilter => self.activity_tab_rows(cx),
-            Sheet::Navigate | Sheet::NavigateSession => self.navigation_rows(picker, cx),
-            Sheet::Projects => self.project_settings_rows(picker),
+            Sheet::Navigate(_) | Sheet::NavigateSession => self.navigation_rows(picker, cx),
             Sheet::NavigationHistory(forward) => self.history_rows(forward, cx),
             Sheet::TransferTab => {
                 let (Some(state), Some(session), Some(tab)) = (
@@ -278,17 +234,7 @@ impl WorkspaceUi {
                     args: json!({"session_id":session,"window_id":tab,"to_session_id":other.session_id}),
                 }).collect()
             }
-            Sheet::DisconnectHost => self
-                .host_connections()
-                .filter(|host| !host.identity.is_local())
-                .map(|host| Choice {
-                    title: host.identity.name.clone(),
-                    action: "client.host.disconnect".into(),
-                    args: json!({"host_id":host.identity.id.0}),
-                })
-                .collect(),
             Sheet::Scratchpads => self.scratchpad_rows(&picker.query),
-            Sheet::ShortcutActions | Sheet::ShortcutChoices => self.shortcut_rows(picker),
             Sheet::SessionLayouts => picker
                 .layouts
                 .iter()
@@ -298,9 +244,9 @@ impl WorkspaceUi {
                     args: json!({"layout":template.id}),
                 })
                 .collect(),
-            Sheet::SessionMenu => self.session_menu_rows(),
+            Sheet::SessionMenu(_) => self.session_menu_rows(),
             Sheet::Targets => return picker.target_rows.clone(),
-            Sheet::Sessions => {
+            Sheet::Sessions(_) => {
                 let mut rows: Vec<_> = self
                     .connection
                     .session
@@ -333,205 +279,6 @@ impl WorkspaceUi {
                 });
                 rows
             }
-            Sheet::Hosts
-            | Sheet::ConnectHost
-            | Sheet::HostsNewWindow
-            | Sheet::NewSessionHost
-            | Sheet::RemoveHost => {
-                let switch = picker.kind != Sheet::RemoveHost;
-                let switch_action = match picker.kind {
-                    Sheet::NewSessionHost => "session.new.on_host",
-                    Sheet::HostsNewWindow => "client.host.open_in_new_window",
-                    Sheet::ConnectHost => "client.host.connect",
-                    _ => "client.host.switch",
-                };
-                let mut rows = Vec::new();
-                if switch
-                    && (picker.kind != Sheet::ConnectHost
-                        || !self.host_connections().any(|host| host.identity.is_local()))
-                {
-                    rows.push(Choice {
-                        title: "Local".into(),
-                        action: switch_action.into(),
-                        args: json!({"local":true}),
-                    });
-                }
-                for host in &picker.catalog {
-                    if switch && host.desktop_endpoints().next().is_none() {
-                        continue;
-                    }
-                    if picker.kind == Sheet::ConnectHost
-                        && host
-                            .desktop_endpoints()
-                            .filter_map(|endpoint| {
-                                rex_client::remote::hosts::desktop_address(endpoint).ok()
-                            })
-                            .any(|key| {
-                                self.host_connections()
-                                    .any(|host| host.identity.canonical_key == key)
-                            })
-                    {
-                        continue;
-                    }
-                    rows.push(Choice {
-                        title: host.label.clone(),
-                        action: if switch {
-                            switch_action
-                        } else {
-                            "client.host.remove"
-                        }
-                        .into(),
-                        args: json!({"saved_host":host}),
-                    });
-                }
-                for host in &cx.global::<Preferences>().remote_hosts {
-                    if rex_client::remote::hosts::desktop_address(host).is_ok_and(|canonical| {
-                        (picker.kind == Sheet::ConnectHost
-                            && self
-                                .host_connections()
-                                .any(|host| host.identity.canonical_key == canonical))
-                            || picker
-                                .catalog
-                                .iter()
-                                .any(|h| h.endpoints.contains(&canonical))
-                    }) {
-                        continue;
-                    }
-                    rows.push(Choice {
-                        title: host.clone(),
-                        action: if switch {
-                            switch_action
-                        } else {
-                            "client.host.remove"
-                        }
-                        .into(),
-                        args: json!({"host":host}),
-                    });
-                }
-                if matches!(picker.kind, Sheet::Hosts | Sheet::ConnectHost) {
-                    rows.push(Choice {
-                        title: "Add Remote Host…".into(),
-                        action: "client.host.add".into(),
-                        args: Value::Null,
-                    });
-                    rows.push(Choice {
-                        title: "Discover Rex Server…".into(),
-                        action: "client.host.discover".into(),
-                        args: Value::Null,
-                    });
-                }
-                rows
-            }
-            Sheet::ListeningPorts => picker
-                .ports
-                .as_ref()
-                .map_or_else(Vec::new, |ports| self.listening_port_choices(ports)),
-            Sheet::SplitHost => picker
-                .catalog
-                .iter()
-                .map(|host| Choice {
-                    title: host.label.clone(),
-                    action: "pane.split.on_host".into(),
-                    args: json!({"host":host.id}),
-                })
-                .collect(),
-            Sheet::CloseForwards => {
-                let mut rows = Vec::new();
-                for (label, owner) in crate::workspace::forwards::ForwardWindows::all(cx) {
-                    let id = owner.entity_id().as_u64();
-                    let registry = owner.read(cx);
-                    rows.extend(registry.iter().map(|f| Choice {
-                        title: format!("{label} · {} → {}", f.url, f.target),
-                        action: String::new(),
-                        args: json!({"owner":id,"url":f.url}),
-                    }));
-                    rows.extend(
-                        registry
-                            .session_forwards
-                            .iter()
-                            .map(|(key, (name, _))| Choice {
-                                title: format!("{label} · {name}"),
-                                action: String::new(),
-                                args: json!({"owner":id,"session_forward":key.to_string()}),
-                            }),
-                    );
-                }
-                rows.sort_by(|a, b| a.title.cmp(&b.title));
-                if rows.len() > 1 {
-                    rows.push(Choice {
-                        title: "Close All Port Forwards".into(),
-                        action: String::new(),
-                        args: json!({"all":true}),
-                    });
-                }
-                rows
-            }
-            Sheet::ForwardPort => {
-                let mut rows = vec![Choice {
-                    title: "Forward a port…".into(),
-                    action: "client.host.forward_port".into(),
-                    args: json!({"new":true}),
-                }];
-                if let Some(state) = &self.connection.session.state {
-                    let windows_server = state
-                        .server
-                        .build
-                        .as_ref()
-                        .is_some_and(|build| build.platform.starts_with("windows"));
-                    if cfg!(unix) && !windows_server && state.server.supports_ssh_agent_forwarding()
-                    {
-                        rows.push(Choice {
-                            title: "Forward SSH agent to this session".into(),
-                            action: String::new(),
-                            args: json!({"agent_forward": true}),
-                        });
-                    }
-                    if (cfg!(unix) || !windows_server) && state.server.supports_socket_forwarding()
-                    {
-                        for (title, remote) in [
-                            ("Listen on this machine (port or socket)…", false),
-                            ("Listen on the server (port or socket)…", true),
-                        ] {
-                            rows.push(Choice {
-                                title: title.into(),
-                                action: String::new(),
-                                args: json!({"socket_forward": remote}),
-                            });
-                        }
-                    }
-                }
-                rows.extend(
-                    self.connection
-                        .port_forwards
-                        .read(cx)
-                        .session_forwards
-                        .iter()
-                        .map(|(id, (label, _))| Choice {
-                            title: format!("Stop forwarding {label}"),
-                            action: String::new(),
-                            args: json!({"stop_session_forward": id.to_string()}),
-                        }),
-                );
-                if self.listening_ports_available(None) {
-                    rows.push(Choice {
-                        title: "Show Listening Ports…".into(),
-                        action: "client.host.listening_ports".into(),
-                        args: Value::Null,
-                    });
-                }
-                rows.extend(
-                    self.connection
-                        .port_forwards
-                        .read(cx)
-                        .iter()
-                        .map(|forward| Choice {
-                            title: format!("Stop forwarding {} to {}", forward.url, forward.target),
-                            action: "client.host.forward_port".into(),
-                            args: json!({"close":forward.url}),
-                        }),
-                );
-                rows
-            }
             Sheet::ReattachPane => picker.detached.clone().unwrap_or_default(),
             Sheet::MovePaneToTab => {
                 let Some(active) = self.tab() else {
@@ -555,16 +302,12 @@ impl WorkspaceUi {
             Sheet::InterfaceSetting(setting) => setting.choices(),
             Sheet::Browser => self.file_rows(cx),
             Sheet::Option(id) => {
-                use crate::settings::options::Kind;
-                let values = match crate::settings::options::find(id).map(|s| s.kind) {
-                    _ if crate::settings::options::terminal::FONT_FACES.contains(&id) => {
-                        crate::settings::options::terminal::font_styles(
-                            cx.global::<Preferences>(),
-                            id,
-                        )
-                        .into_iter()
-                        .map(|style| (style.clone(), json!(style)))
-                        .collect()
+                let values = match options::find_generic(id).map(|s| s.kind) {
+                    _ if FONT_FACES.contains(&id) => {
+                        crate::config::fonts::font_styles(cx.global::<Preferences>(), id)
+                            .into_iter()
+                            .map(|style| (style.clone(), json!(style)))
+                            .collect()
                     }
                     Some(Kind::Bool(_)) => vec![
                         ("On".to_owned(), json!(true)),
@@ -572,12 +315,7 @@ impl WorkspaceUi {
                     ],
                     Some(Kind::Choice(choices, _)) => choices
                         .iter()
-                        .map(|choice| {
-                            (
-                                crate::settings::options::choice_label(choice),
-                                json!(choice),
-                            )
-                        })
+                        .map(|choice| (options::choice_label(choice), json!(choice)))
                         .collect(),
                     _ => Vec::new(),
                 };
@@ -601,7 +339,7 @@ impl WorkspaceUi {
                 .collect(),
             Sheet::Commands => crate::workspace::workspace_keys::palette_commands()
                 .filter(|(action, _)| {
-                    crate::settings::options::find(action)
+                    options::find_generic(action)
                         .is_none_or(|spec| cx.global::<Preferences>().shows_option(spec))
                 })
                 .map(|(action, title)| Choice {
@@ -616,12 +354,6 @@ impl WorkspaceUi {
                 .collect(),
             _ => vec![],
         };
-        if matches!(
-            picker.kind,
-            Sheet::Sessions | Sheet::SessionMenu | Sheet::Navigate
-        ) {
-            self.append_projects(picker, &mut items);
-        }
         if picker.kind == Sheet::Commands && self.custom_action_available() {
             items.extend(
                 cx.global::<crate::config::custom_actions::Catalog>()
@@ -677,13 +409,11 @@ impl WorkspaceUi {
         if matches!(
             picker.kind,
             Sheet::Commands
-                | Sheet::Sessions
-                | Sheet::SessionMenu
-                | Sheet::Navigate
+                | Sheet::Sessions(_)
+                | Sheet::SessionMenu(_)
+                | Sheet::Navigate(_)
                 | Sheet::NavigateSession
-                | Sheet::Projects
                 | Sheet::ActivityFilter
-                | Sheet::ListeningPorts
         ) {
             let terms: Vec<_> = query.split_whitespace().collect();
             if !terms.is_empty() {
@@ -695,11 +425,11 @@ impl WorkspaceUi {
         } else {
             items.retain(|c| c.title.to_lowercase().contains(&query));
         }
-        if palette::is_palette(picker.kind) {
+        if palette::is_palette(&picker.kind) {
             items.retain(|row| {
                 picker
                     .navigation_filter
-                    .includes(palette::section(picker.kind, row))
+                    .includes(palette::section(&picker.kind, row))
             });
             // Keep each section together and let an exact command win over a prefix.
             let exact = |row: &Choice| {
@@ -708,9 +438,9 @@ impl WorkspaceUi {
             let first = items
                 .iter()
                 .find(|row| exact(row))
-                .map(|row| palette::section(picker.kind, row));
+                .map(|row| palette::section(&picker.kind, row));
             items.sort_by_key(|row| {
-                let section = palette::section(picker.kind, row);
+                let section = palette::section(&picker.kind, row);
                 (Some(section) != first, section, !exact(row))
             });
         }
@@ -724,10 +454,9 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kind = if kind == Sheet::Sessions && Self::new_quick_switcher(cx) {
-            Sheet::Navigate
-        } else {
-            kind
+        let kind = match kind {
+            Sheet::Sessions(list) if Self::new_quick_switcher(cx) => Sheet::Navigate(list),
+            kind => kind,
         };
         if self.prompt.is_some() && kind != Sheet::Prompt {
             if let (Some(request), Some(commands)) = (
@@ -742,6 +471,10 @@ impl WorkspaceUi {
             return;
         }
         self.connection.session.keys.reset();
+        let initial = match &kind {
+            Sheet::Host(dialog) => dialog.initial(),
+            _ => initial,
+        };
         let all = 0..initial.encode_utf16().count();
         let target_session = self
             .connection
@@ -770,10 +503,10 @@ impl WorkspaceUi {
             Ok(layouts) => (layouts, None),
             Err(error) => (Vec::new(), Some(format!("{error:#}"))),
         };
-        self.picker = Some(Picker {
+        let picker = self.picker.insert(Picker {
             id: uuid::Uuid::new_v4(),
             origin: window.window_handle().window_id(),
-            _navigation_clock: matches!(kind, Sheet::Navigate | Sheet::NavigateSession).then(
+            _navigation_clock: matches!(kind, Sheet::Navigate(_) | Sheet::NavigateSession).then(
                 || {
                     cx.spawn(async move |view, cx| {
                         loop {
@@ -787,19 +520,14 @@ impl WorkspaceUi {
             ),
             browser: None,
             download: None,
-            ports: None,
             block_actions: Default::default(),
             target_rows: Vec::new(),
             target_request: None,
             detached: None,
-            projects: Default::default(),
-            shortcut_args: Value::Null,
             block_flavor: None,
-            recorded: Vec::new(),
             confirmation: None,
             target_id,
             target_session,
-            kind,
             query: initial,
             selection: all,
             marked: None,
@@ -810,108 +538,23 @@ impl WorkspaceUi {
             command_scroll: (kind == Sheet::Commands)
                 .then(|| gpui::ListState::new(0, gpui::ListAlignment::Top, px(70.))),
             field_layout: None,
-            host_address: None,
-            host_edit: None,
-            host_lookup: None,
-            host_progress: None,
-            catalog: Vec::new(),
             layouts,
-            loading_hosts: matches!(
-                kind,
-                Sheet::Hosts
-                    | Sheet::ConnectHost
-                    | Sheet::HostsNewWindow
-                    | Sheet::NewSessionHost
-                    | Sheet::EditHost
-                    | Sheet::MoveHost(_)
-                    | Sheet::RemoveHost
-            ),
             dragging: false,
             reversed: false,
             key_error: layout_error,
             pending_key: None,
-        });
-        if matches!(
             kind,
-            Sheet::Sessions | Sheet::SessionMenu | Sheet::Navigate | Sheet::Projects
-        ) && !self.connection.identity.read_only
-        {
+        });
+        if picker.kind.projects().is_some() && !self.connection.identity.read_only {
             self.load_projects(window, cx);
-        }
-        if kind == Sheet::Commands {
+        } else if picker.kind == Sheet::Commands {
             self.sync_block_actions(cx);
-        }
-        if kind == Sheet::Targets {
+        } else if picker.kind == Sheet::Targets {
             self.lookup_target(None, window, cx);
-        }
-        if kind == Sheet::ReattachPane {
+        } else if picker.kind == Sheet::ReattachPane {
             self.load_detached_panes(cx);
-        }
-        if kind == Sheet::SplitHost {
-            let socket = self.connection.identity.socket.clone();
-            let request = self.picker.as_ref().map(|picker| picker.id);
-            let load = cx.background_spawn(async move {
-                super::file_actions::run_file_task(async {
-                    let reply =
-                        rex_api::raw::call_api(&socket, "rexorz", "hosts.list", None, json!({}))
-                            .await?;
-                    let rows = reply["hosts"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|value| serde_json::from_value::<SavedHost>(value.clone()))
-                        .collect::<std::result::Result<Vec<_>, _>>()?;
-                    Ok::<_, anyhow::Error>(rows)
-                })
-            });
-            cx.spawn_in(window, async move |view, cx| {
-                let hosts = load.await;
-                let _ = view.update_in(cx, |ui, _, cx| {
-                    if let Some(picker) = ui.picker.as_mut().filter(|p| Some(p.id) == request) {
-                        match hosts {
-                            Ok(hosts) if hosts.is_empty() => {
-                                picker.key_error = Some("This server has no saved hosts.".into())
-                            }
-                            Ok(hosts) => picker.catalog = hosts,
-                            Err(error) => picker.key_error = Some(error.to_string()),
-                        }
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.loading_hosts)
-        {
-            let load = cx.background_spawn(async { saved_hosts() });
-            cx.spawn_in(window, async move |view, cx| {
-                let result = load.await;
-                let _ = view.update_in(cx, |ui, _, cx| {
-                    let Some(p) = &mut ui.picker else { return };
-                    if p.kind != kind {
-                        return;
-                    }
-                    p.loading_hosts = false;
-                    match result {
-                        Ok(table) => {
-                            crate::workspace::hosts::update_saved_hosts(table.hosts, cx);
-                            p.catalog = cx
-                                .global::<crate::workspace::hosts::RemoteHosts>()
-                                .saved
-                                .clone();
-                            if !table.warnings.is_empty() {
-                                ui.connection.session.notice = Some(table.warnings.join("\n"));
-                            }
-                        }
-                        Err(e) => ui.connection.session.notice = Some(format!("{e:#}")),
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
+        } else if let Sheet::Host(dialog) = &mut picker.kind {
+            dialog.load(&self.connection.identity.socket, window, cx);
         }
         self.focus_terminal(window, cx);
         cx.notify();
@@ -957,17 +600,12 @@ impl WorkspaceUi {
             .as_ref()
             .and_then(|s| s.view.as_ref());
         let gone = match p.kind {
-            Sheet::ListeningPorts => p
-                .ports
-                .as_ref()
-                .is_none_or(|ports| !self.sync_listening_ports(ports)),
+            Sheet::Ports(ref dialog) => !dialog.sync(&self.connection, p.target_session.as_deref()),
             Sheet::Browser => p.browser.as_ref().is_some_and(|b| {
                 Some(b.block()) != self.active_id()
                     || Some(b.session()) != session.map(|s| s.session_id.as_str())
             }),
-            Sheet::Targets | Sheet::SocketForward { .. } | Sheet::ForwardPort => {
-                p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
-            }
+            Sheet::Targets => p.target_session.as_deref() != session.map(|s| s.session_id.as_str()),
             Sheet::BrowserAddress | Sheet::BlockOptions | Sheet::ReattachPane => {
                 p.target_id.as_deref() != self.active_id()
                     || p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
@@ -1038,6 +676,21 @@ impl WorkspaceUi {
         };
         let new_label = picker.query.trim().to_owned();
         let action = match picker.kind {
+            Sheet::Shortcuts(ref dialog) => {
+                if let Some((_, row)) = self
+                    .shortcut_rows(dialog, &picker.query)
+                    .into_iter()
+                    .nth(picker.chosen)
+                    && let Some(Picker {
+                        kind: Sheet::Shortcuts(dialog),
+                        ..
+                    }) = &mut self.picker
+                {
+                    let update = dialog.choose(row);
+                    self.commit_shortcut(update, window, cx);
+                }
+                return;
+            }
             Sheet::Targets => {
                 let query = picker
                     .target_rows
@@ -1048,8 +701,21 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            Sheet::ProjectPath(host, setting) => {
-                self.edit_project(host, setting, picker.query.clone(), true, window, cx);
+            Sheet::Projects(ref dialog) => {
+                let action = dialog.submit(self.project_sources(), &picker.query, picker.chosen);
+                if let Some(action) = action {
+                    self.choose_project_setting(action, window, cx);
+                }
+                return;
+            }
+            Sheet::Sessions(_) | Sheet::SessionMenu(_) | Sheet::Navigate(_) => {
+                let rows = self.palette_rows(picker, self.choices(cx));
+                let index = picker.chosen.min(rows.len().saturating_sub(1));
+                match rows.into_iter().nth(index) {
+                    Some(palette::Row::Choice(row)) => self.choose_row(row, window, cx),
+                    Some(palette::Row::Project(row)) => self.choose_project_row(row, window, cx),
+                    None => (),
+                }
                 return;
             }
             Sheet::BlockOptions => {
@@ -1096,16 +762,11 @@ impl WorkspaceUi {
                 }
             }
             Sheet::Option(id)
-                if !crate::settings::options::terminal::FONT_FACES.contains(&id)
-                    && crate::settings::options::find(id).is_some_and(|s| {
-                        !matches!(
-                            s.kind,
-                            crate::settings::options::Kind::Bool(_)
-                                | crate::settings::options::Kind::Choice(..)
-                        )
-                    }) =>
+                if !FONT_FACES.contains(&id)
+                    && options::find_generic(id)
+                        .is_some_and(|s| !matches!(s.kind, Kind::Bool(_) | Kind::Choice(..))) =>
             {
-                let Some(spec) = crate::settings::options::find(id) else {
+                let Some(spec) = options::find_generic(id) else {
                     return;
                 };
                 match spec.parse(&picker.query) {
@@ -1122,27 +783,9 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            Sheet::SocketForward { remote } => {
-                if !new_label.is_empty() {
-                    self.close_sheet(window, cx);
-                    let forward = if remote {
-                        SessionForward::Remote(new_label)
-                    } else {
-                        SessionForward::Local(new_label)
-                    };
-                    self.start_session_forward(forward, cx);
-                }
-                return;
-            }
-            Sheet::ForwardTarget => {
-                if !new_label.is_empty() {
-                    self.close_sheet(window, cx);
-                    self.act(
-                        "client.host.forward_port",
-                        &json!({"target":new_label}),
-                        window,
-                        cx,
-                    );
+            Sheet::Ports(ref dialog) => {
+                if let Some(row) = dialog.submit(picker, &self.connection, cx) {
+                    self.choose_port(row, window, cx);
                 }
                 return;
             }
@@ -1195,39 +838,19 @@ impl WorkspaceUi {
                 self.copy_query(picker.query.clone(), window, cx);
                 return;
             }
-            Sheet::SshHost | Sheet::DiscoverHost => {
-                if !new_label.is_empty() && picker.host_lookup.is_none() {
-                    if new_label.starts_with("rex://pair?") {
-                        self.open_pair_link(new_label, window, cx);
-                    } else {
-                        self.discover_host(new_label, window, cx);
-                    }
-                }
-                return;
-            }
-            Sheet::HostLabel | Sheet::EditAddress if picker.host_edit.is_some() => {
-                self.advance_host_edit(new_label, window, cx);
-                return;
-            }
-            Sheet::HostLabel => {
-                if !new_label.is_empty()
-                    && let Some(address) = picker.host_address.clone()
+            Sheet::Host(ref dialog) => {
+                let input = if dialog.button().is_some() {
+                    host::Input::Submit
+                } else if let Some((_, input)) = dialog
+                    .rows(&picker.query, self.host_connections(), cx)
+                    .into_iter()
+                    .nth(picker.chosen)
                 {
-                    if picker.pairing() {
-                        if picker.host_lookup.is_none() {
-                            self.join_paired_host(address, new_label, window, cx);
-                        }
-                        return;
-                    }
-                    self.close_sheet(window, cx);
-                    crate::workspace::hosts::add_host(
-                        new_label,
-                        address,
-                        self.connection.identity.read_only,
-                        window,
-                        cx,
-                    );
-                }
+                    input
+                } else {
+                    return;
+                };
+                self.choose_host(input, window, cx);
                 return;
             }
             Sheet::RenameSession => picker.target_session.as_ref().map(|session_id| {
@@ -1253,7 +876,7 @@ impl WorkspaceUi {
                 }),
             _ => {
                 let choices = self.choices(cx);
-                let index = if palette::is_palette(picker.kind) {
+                let index = if palette::is_palette(&picker.kind) {
                     picker.chosen.min(choices.len().saturating_sub(1))
                 } else {
                     picker.chosen
@@ -1272,12 +895,12 @@ impl WorkspaceUi {
     }
 
     fn choose_row(&mut self, row: Choice, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = self.picker.as_ref().map(|p| p.kind);
+        let kind = self.picker.as_ref().map(|p| &p.kind);
         let disabled = self
             .picker
             .as_ref()
             .and_then(|p| p.block_actions.disabled_reason(&row.action, &row.args));
-        if kind == Some(Sheet::Commands)
+        if kind == Some(&Sheet::Commands)
             && (disabled.is_some() || !self.can(&row.action, &row.args))
         {
             let reason = if let Some(reason) = disabled {
@@ -1330,84 +953,26 @@ impl WorkspaceUi {
             }
             return;
         }
-        if kind == Some(Sheet::Targets) {
+        if kind == Some(&Sheet::Targets) {
             self.lookup_target(Some(row.action), window, cx);
             return;
         }
-        if kind == Some(Sheet::EditIcon) {
-            self.commit_host_edit(row, window, cx);
-            return;
-        }
-        if kind == Some(Sheet::SessionMenu) && row.args["menu_host"].is_object() {
+        if matches!(kind, Some(Sheet::SessionMenu(_))) && row.args["menu_host"].is_object() {
             self.choose_session_menu_row(&row, window, cx);
             return;
         }
-        if matches!(
-            kind,
-            Some(Sheet::Sessions | Sheet::SessionMenu | Sheet::Navigate | Sheet::Projects)
-        ) && self.choose_project_row(&row, window, cx)
-        {
-            return;
-        }
-        if kind == Some(Sheet::CloseForwards) {
-            self.close_sheet(window, cx);
-            let all = row.args["all"] == true;
-            for (_, owner) in crate::workspace::forwards::ForwardWindows::all(cx) {
-                if all || Some(owner.entity_id().as_u64()) == row.args["owner"].as_u64() {
-                    owner.update(cx, |registry, cx| {
-                        registry.close_selected(
-                            all,
-                            row.args["url"].as_str(),
-                            row.args["session_forward"]
-                                .as_str()
-                                .and_then(|id| id.parse().ok()),
-                            cx,
-                        )
-                    });
-                }
-            }
-            return;
-        }
-        if kind == Some(Sheet::ForwardPort) {
-            // These operations expose a local socket to the session. Start them
-            // only from an explicit picker choice on this machine.
-            if row.args["agent_forward"] == true {
-                self.close_sheet(window, cx);
-                self.start_session_forward(SessionForward::SshAgent(None), cx);
-                return;
-            }
-            if let Some(remote) = row.args["socket_forward"].as_bool() {
-                self.open_sheet(Sheet::SocketForward { remote }, String::new(), window, cx);
-                return;
-            }
-            if let Some(id) = row.args["stop_session_forward"]
-                .as_str()
-                .and_then(|id| uuid::Uuid::parse_str(id).ok())
-            {
-                self.close_sheet(window, cx);
-                self.connection.port_forwards.update(cx, |forwards, cx| {
-                    forwards.session_forwards.remove(&id);
-                    cx.notify();
-                });
-                return;
-            }
-        }
-        if kind == Some(Sheet::ListeningPorts) {
-            self.use_listening_port(&row, false, window, cx);
-            return;
-        }
-        if kind == Some(Sheet::Scratchpads) {
+        if kind == Some(&Sheet::Scratchpads) {
             self.close_sheet(window, cx);
             self.scratchpad_action(&row.args, window, cx);
             return;
         }
-        if kind == Some(Sheet::Browser) {
+        if kind == Some(&Sheet::Browser) {
             self.choose_file_row(&row, window, cx);
             return;
         }
         if let Some(Sheet::ActivityStatus(id)) = kind {
             let enabled = row.args["value"].as_bool().unwrap_or(false);
-            let change = crate::settings::options::activity::CHANNELS
+            let change = options::activity::CHANNELS
                 .iter()
                 .find(|(c, _)| row.args["channel"] == *c)
                 .map_or_else(
@@ -1420,7 +985,7 @@ impl WorkspaceUi {
             cx.notify();
             return;
         }
-        if kind == Some(Sheet::ActivityFilter) {
+        if kind == Some(&Sheet::ActivityFilter) {
             self.close_sheet(window, cx);
             self.pick_activity_tab(&row.args, window, cx);
             return;
@@ -1435,19 +1000,11 @@ impl WorkspaceUi {
             }
             return;
         }
-        if matches!(
-            kind,
-            Some(
-                Sheet::Navigate
-                    | Sheet::NavigateSession
-                    | Sheet::ShortcutActions
-                    | Sheet::ShortcutChoices
-            )
-        ) {
-            self.choose_setup_row(row, window, cx);
+        if matches!(kind, Some(Sheet::Navigate(_) | Sheet::NavigateSession)) {
+            self.choose_setup_row(&row, window, cx);
             return;
         }
-        if kind == Some(Sheet::ReattachPane) {
+        if kind == Some(&Sheet::ReattachPane) {
             let action = self.picker.as_ref().and_then(|picker| {
                 let anchor = picker.target_id.as_deref()?;
                 let view = self.connection.session.state.as_ref()?.view.as_ref()?;
@@ -1467,7 +1024,7 @@ impl WorkspaceUi {
             }
             return;
         }
-        if kind == Some(Sheet::MovePaneToTab) {
+        if kind == Some(&Sheet::MovePaneToTab) {
             let mutation = self.picker.as_ref().and_then(|p| {
                 use rex_api::workspace::LayoutAction;
 
@@ -1522,24 +1079,7 @@ impl WorkspaceUi {
             return;
         }
         self.close_sheet(window, cx);
-        if let Some(host) = row
-            .args
-            .get("saved_host")
-            .and_then(|h| serde_json::from_value::<SavedHost>(h.clone()).ok())
-        {
-            match kind {
-                Some(Sheet::EditHost) => self.edit_saved_host(host, window, cx),
-                Some(Sheet::MoveHost(down)) => self.move_saved_host(&host.id, down, cx),
-                Some(Sheet::RemoveHost) => crate::workspace::hosts::remove_host(host, window, cx),
-                Some(Sheet::NewSessionHost) => self.act(&row.action, &row.args, window, cx),
-                Some(Sheet::Hosts | Sheet::ConnectHost | Sheet::HostsNewWindow) => {
-                    self.act(&row.action, &row.args, window, cx)
-                }
-                _ => {}
-            }
-        } else {
-            self.act(&row.action, &row.args, window, cx);
-        }
+        self.act(&row.action, &row.args, window, cx);
     }
 
     pub(super) fn open_pair_link(
@@ -1548,68 +1088,61 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_sheet(Sheet::HostLabel, String::new(), window, cx);
-        if let Some(picker) = &mut self.picker {
-            picker.host_address = Some(link);
-        }
+        self.open_sheet(
+            Sheet::Host(HostDialog::pair(link)),
+            String::new(),
+            window,
+            cx,
+        );
     }
 
-    fn open_host_label(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
-        let authority = address
-            .split_once("://")
-            .map_or(address.as_str(), |(_, authority)| authority)
-            .split('/')
-            .next()
-            .unwrap_or("");
-        let suggestion = if rex_client::remote::hosts::is_web_address(&address) {
-            authority
-        } else {
-            authority.rsplit('@').next().unwrap_or(authority)
+    fn choose_host(&mut self, input: host::Input, window: &mut Window, cx: &mut Context<Self>) {
+        use host::Effect;
+        let Some(Picker {
+            kind: Sheet::Host(dialog),
+            query,
+            key_error,
+            ..
+        }) = &mut self.picker
+        else {
+            return;
         };
-        self.open_sheet(Sheet::HostLabel, suggestion.to_owned(), window, cx);
-        if let Some(picker) = &mut self.picker {
-            picker.host_address = Some(address);
+        *key_error = None;
+        match dialog.apply(input, query, window, cx) {
+            Err(error) => {
+                *key_error = Some(format!("{error:#}"));
+                cx.notify();
+            }
+            Ok(Effect::Stay) => cx.notify(),
+            Ok(Effect::Next) => {
+                if let Some(picker) = self.picker.take() {
+                    self.open_sheet(picker.kind, String::new(), window, cx);
+                }
+            }
+            Ok(Effect::Run(command)) => {
+                self.close_sheet(window, cx);
+                self.perform_command(Command::Host(command), ActionOrigin::Palette, window, cx);
+            }
+            Ok(Effect::Remove(host)) => {
+                self.close_sheet(window, cx);
+                crate::workspace::hosts::remove_host(host, window, cx);
+            }
+            Ok(Effect::Move(id, down)) => {
+                self.close_sheet(window, cx);
+                self.move_saved_host(&id, down, cx);
+            }
+            Ok(Effect::Add(label, address)) => {
+                self.close_sheet(window, cx);
+                crate::workspace::hosts::add_host(
+                    label,
+                    address,
+                    self.connection.identity.read_only,
+                    window,
+                    cx,
+                );
+            }
+            Ok(Effect::Saved) => self.close_sheet(window, cx),
         }
-    }
-
-    fn discover_host(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = self.picker.as_ref().map(|picker| picker.kind);
-        let lookup = input.clone();
-        let origin = self.picker.as_ref().map(|picker| picker.id);
-        let progress = crate::workspace::hosts::connection_progress(origin, window, cx);
-        let job = cx.background_spawn(async move {
-            rex_client::remote::hosts::discover_desktop_address(&lookup, progress)
-        });
-        let task = cx.spawn_in(window, async move |view, cx| {
-            let result = job.await;
-            let _ = view.update_in(cx, |ui, window, cx| {
-                let Some(picker) = ui.picker.as_mut() else {
-                    return;
-                };
-                if Some(picker.kind) != kind {
-                    return;
-                }
-                picker.host_lookup = None;
-                picker.host_progress = None;
-                if picker.query.trim() != input {
-                    cx.notify();
-                    return;
-                }
-                match result {
-                    Ok(address) => ui.open_host_label(address, window, cx),
-                    Err(error) => {
-                        picker.key_error = Some(format!("{error:#}"));
-                        cx.notify();
-                    }
-                }
-            });
-        });
-        if let Some(picker) = &mut self.picker {
-            picker.key_error = None;
-            picker.host_progress = None;
-            picker.host_lookup = Some(task);
-        }
-        cx.notify();
     }
 
     pub(crate) fn host_progress(
@@ -1619,22 +1152,99 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         if let Some(origin) = origin {
-            let Some(picker) = self
-                .picker
-                .as_mut()
-                .filter(|picker| picker.id == origin && picker.host_lookup.is_some())
-            else {
-                return;
-            };
-            picker.host_progress = Some(detail);
-            cx.notify();
+            if let Some(Picker {
+                kind: Sheet::Host(dialog),
+                ..
+            }) = &mut self.picker
+                && dialog.progress(origin, detail)
+            {
+                cx.notify();
+            }
         } else {
             self.connection_notice(Some(detail), cx);
         }
     }
 
+    fn shortcut_rows(&self, dialog: &ShortcutDialog, query: &str) -> Vec<(String, shortcuts::Row)> {
+        let Some(state) = &self.connection.session.state else {
+            return Vec::new();
+        };
+        let bindings = state
+            .keymap
+            .as_ref()
+            .map(|keymap| keymap.bindings.as_slice())
+            .unwrap_or_default();
+        dialog.rows(
+            query,
+            crate::workspace::workspace_keys::builtin_actions()
+                .iter()
+                .chain(self.extra_actions()),
+            bindings,
+        )
+    }
+
+    fn commit_shortcut(
+        &mut self,
+        update: shortcuts::Update,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match update {
+            shortcuts::Update::Show(dialog) => {
+                self.open_sheet(Sheet::Shortcuts(dialog), String::new(), window, cx);
+            }
+            shortcuts::Update::Ignored => {}
+            shortcuts::Update::Cancel => self.close_sheet(window, cx),
+            shortcuts::Update::Changed => cx.notify(),
+            shortcuts::Update::Save(target, edit) => {
+                target.save(edit, cx);
+                self.close_sheet(window, cx);
+            }
+        }
+    }
+
     pub(super) fn move_picker_row(&mut self, previous: bool, cx: &mut Context<Self>) {
-        let rows = self.choices(cx).len();
+        if let Some(Picker {
+            kind: Sheet::Ports(PortDialog::Listening(ports)),
+            query,
+            scroll,
+            ..
+        }) = &mut self.picker
+        {
+            if let Some(index) =
+                ports.move_listening_port_selection(previous, query, &self.connection)
+            {
+                scroll.scroll_to_item(index);
+                cx.notify();
+            }
+            return;
+        }
+        let rows = match &self.picker {
+            Some(Picker {
+                kind: Sheet::Ports(dialog),
+                query,
+                ..
+            }) => dialog.rows(query, &self.connection, cx).len(),
+            Some(Picker {
+                kind: Sheet::Shortcuts(dialog),
+                query,
+                ..
+            }) => self.shortcut_rows(dialog, query).len(),
+            Some(Picker {
+                kind: Sheet::Host(dialog),
+                query,
+                ..
+            }) => dialog.rows(query, self.host_connections(), cx).len(),
+            Some(Picker {
+                kind: Sheet::Projects(dialog),
+                query,
+                ..
+            }) => dialog.rows(self.project_sources(), query).len(),
+            Some(picker) if picker.kind.projects().is_some() => {
+                self.palette_rows(picker, self.choices(cx)).len()
+            }
+            _ => self.choices(cx).len(),
+        };
         let Some(picker) = self.picker.as_mut().filter(|_| rows != 0) else {
             return;
         };
@@ -1667,12 +1277,17 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|p| p.kind == Sheet::ShortcutRecord)
+        if let Some(Picker {
+            kind: Sheet::Shortcuts(dialog),
+            ..
+        }) = &mut self.picker
+            && let Some(update) = dialog.record(
+                event,
+                window.modifiers().shift,
+                cx.keyboard_layout().name() == "English (US)",
+            )
         {
-            self.record_shortcut_key(event, window, cx);
+            self.commit_shortcut(update, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1765,7 +1380,7 @@ impl WorkspaceUi {
         {
             if cx
                 .global::<Preferences>()
-                .flag(crate::settings::options::appearance::VIM_LIST)
+                .flag(options::appearance::VIM_LIST)
             {
                 self.move_picker_row(key == "k", cx);
                 cx.stop_propagation();
@@ -1789,7 +1404,7 @@ impl WorkspaceUi {
         match key {
             "escape" => self.close_sheet(window, cx),
             "tab"
-                if picker.kind == Sheet::Navigate
+                if matches!(picker.kind, Sheet::Navigate(_))
                     && !mods.alt
                     && !mods.control
                     && !mods.platform =>
@@ -1808,13 +1423,13 @@ impl WorkspaceUi {
                     pane.update(cx, |p, cx| p.find_next(mods.shift, cx));
                 }
             }
-            "enter" if picker.kind == Sheet::ListeningPorts => {
-                self.use_selected_port(mods.control || mods.platform, window, cx);
+            "enter"
+                if (mods.control || mods.platform)
+                    && matches!(picker.kind, Sheet::Ports(PortDialog::Listening(_))) =>
+            {
+                self.use_selected_port(true, window, cx);
             }
             "enter" => self.submit_sheet(window, cx),
-            "up" | "down" if picker.kind == Sheet::ListeningPorts => {
-                self.move_listening_port_selection(key == "up", cx);
-            }
             "up" | "down" => self.move_picker_row(key == "up", cx),
             "a" if mods.platform || mods.control => {
                 picker.reversed = false;
@@ -1908,7 +1523,11 @@ impl WorkspaceUi {
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
-        if picker.pairing() && picker.host_lookup.is_some() {
+        if matches!(
+            picker.kind,
+            Sheet::Shortcuts(ShortcutDialog::Recording { .. })
+        ) || matches!(&picker.kind, Sheet::Host(dialog) if dialog.locked())
+        {
             return;
         }
         let replacement = range
@@ -1946,16 +1565,12 @@ impl WorkspaceUi {
             cx.notify();
             return;
         }
+        if let Sheet::Ports(PortDialog::Listening(ports)) = &mut picker.kind {
+            ports.reset_listening_port_selection(&picker.query, &self.connection);
+        }
         if committed && picker.kind == Sheet::CopyCharacter && !picker.query.is_empty() {
             let value = picker.query.clone();
             self.copy_query(value, window, cx);
-        }
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| picker.kind == Sheet::ListeningPorts)
-        {
-            self.reset_listening_port_selection(cx);
         }
         cx.notify();
     }
@@ -1969,7 +1584,7 @@ impl WorkspaceUi {
         let Some(picker) = &self.picker else {
             return div().into_any_element();
         };
-        match picker.kind {
+        match &picker.kind {
             Sheet::Prompt => return self.script_prompt_view(c, cx),
             Sheet::ConfirmClose => return self.close_confirmation_view(window, cx),
             kind if palette::is_palette(kind) => return self.palette_view(picker, c, cx),
@@ -1981,63 +1596,37 @@ impl WorkspaceUi {
             Sheet::BrowserAddress => "Address or search (optional)",
             Sheet::BlockOptions => "Plugin options (JSON object)",
             Sheet::DownloadProgress => "Downloading File…",
-            Sheet::Option(id) => crate::settings::options::find(id).map_or("Setting", |s| s.title),
+            Sheet::Option(id) => options::find_generic(id).map_or("Setting", |s| s.title),
             Sheet::Themes(_) => "Change Theme…",
             Sheet::InterfaceSetting(setting) => setting.title(),
             Sheet::Targets => "Session, tab or pane · Label, position or ID",
-            Sheet::Projects => "Manage Projects",
-            Sheet::ProjectPath(_, setting) => setting.prompt(),
+            Sheet::Projects(ref dialog) => dialog.hint(),
             Sheet::SessionLayouts => "New Session with Layout…",
             Sheet::Scratchpads => "Find a scratchpad or type a new name…",
             Sheet::NavigationHistory(false) => "Navigate Back",
             Sheet::NavigationHistory(true) => "Navigate Forward",
-            Sheet::ShortcutActions => "Change Shortcut · Choose a command…",
-            Sheet::ShortcutChoices => "Change Shortcut…",
-            Sheet::ShortcutRecord => "Record Shortcut",
+            Sheet::Shortcuts(ref dialog) => dialog.hint(),
             Sheet::RenameSession => "Rename Session",
             Sheet::RenameTab => "Rename Tab",
             Sheet::ReattachPane => "Reattach Pane…",
             Sheet::MovePaneToTab => "Move Pane to Tab…",
             Sheet::TransferTab => "Move Tab to Session…",
-            Sheet::DisconnectHost => "Disconnect Host…",
-            Sheet::CloseForwards => "Close Port Forward…",
-            Sheet::SplitHost => "Run New Pane on Host…",
-            Sheet::ConnectHost => "Connect Host…",
+            Sheet::Host(ref dialog) => dialog.hint(),
+            Sheet::Ports(ref dialog) => dialog.hint(),
             Sheet::RenamePane => "Rename Pane",
             Sheet::Find => "Find in Terminal…",
             Sheet::CopyCharacter => "Find character…",
             Sheet::CopySearch => "Search scrollback…",
             Sheet::SendKey => "Key to send, e.g. ctrl+l",
-            Sheet::Hosts => "Switch Host…",
-            Sheet::HostsNewWindow => "Open Host in New Window…",
-            Sheet::NewSessionHost => "New Session on Host…",
             Sheet::ActivityStatus(id) => {
-                crate::settings::options::find(id).map_or("Activity", |spec| spec.title)
+                options::find_generic(id).map_or("Activity", |spec| spec.title)
             }
-            Sheet::ForwardPort => "Forward Port…",
-            Sheet::SocketForward { remote: false } => {
-                "Local listener:server target (e.g. 8080:/run/app.sock)"
-            }
-            Sheet::SocketForward { remote: true } => {
-                "Server listener:local target (e.g. ~/app.sock:localhost:3000)"
-            }
-            Sheet::ListeningPorts => "Find a listening port…",
-            Sheet::ForwardTarget => "Port or host:port on the server",
-            Sheet::SshHost => "Rex host, SSH or HTTP(S) address, or pairing link",
-            Sheet::DiscoverHost => "Rex host name or account@host…",
-            Sheet::HostLabel => "Name for this host",
-            Sheet::EditHost => "Edit Host…",
-            Sheet::MoveHost(false) => "Move Host Up",
-            Sheet::MoveHost(true) => "Move Host Down",
-            Sheet::EditAddress => "SSH, HTTP(S) or plugin address",
-            Sheet::EditIcon => "Choose a host icon to save changes",
-            Sheet::RemoveHost => "Remove Host…",
             Sheet::Prompt
             | Sheet::ConfirmClose
             | Sheet::Commands
-            | Sheet::Sessions
-            | Sheet::SessionMenu
-            | Sheet::Navigate
+            | Sheet::Sessions(_)
+            | Sheet::SessionMenu(_)
+            | Sheet::Navigate(_)
             | Sheet::NavigateSession
             | Sheet::ActivityFilter => unreachable!(),
         };
@@ -2053,14 +1642,14 @@ impl WorkspaceUi {
                 .gap(px(5.))
                 .child(format!("Downloading {}", download.name))
                 .child(div().text_color(rgb(c.muted)).child(download.description()))
-        } else if picker.kind == Sheet::ShortcutRecord {
+        } else if let Sheet::Shortcuts(ShortcutDialog::Recording { keys, .. }) = &picker.kind {
             div()
                 .p(px(12.))
                 .flex()
                 .flex_col()
                 .gap(px(6.))
                 .child("Press a shortcut. Enter saves it.")
-                .child(picker.recorded.join("  "))
+                .child(keys.join("  "))
         } else {
             div()
                 .relative()
@@ -2088,89 +1677,58 @@ impl WorkspaceUi {
             .occlude()
             .on_mouse_down_out(cx.listener(|ui, _, window, cx| ui.close_sheet(window, cx)))
             .child(input);
-        if picker.kind == Sheet::EditAddress
-            && let Some(edit) = &picker.host_edit
-        {
-            menu = menu.child(self.address_controls(edit, c, cx));
-        }
-        if let Some(error) = &picker.key_error {
-            let message = if matches!(picker.kind, Sheet::SshHost | Sheet::DiscoverHost) {
-                connection_notice::render("host-discovery-error", error, c)
-            } else {
-                div().child(error.clone()).into_any_element()
-            };
-            menu = menu.child(div().px_2().py_1().child(message));
-        }
-        if let Some(notice) = self.projects_notice(picker) {
-            menu = menu.child(div().px_3().py_2().text_color(rgb(c.muted)).child(notice));
-        }
-        if Self::projects_busy(picker) {
-            menu = menu.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_color(rgb(c.muted))
-                    .child("Updating projects…"),
-            );
-        }
-        if picker.host_lookup.is_some() {
-            menu = menu.child(div().px_2().py_1().text_color(rgb(c.muted)).child(
-                picker.host_progress.as_ref().map_or_else(
-                    || div().child("Looking for Rex…").into_any_element(),
-                    |detail| connection_notice::render("host-discovery", detail, c),
-                ),
+        if let Sheet::Host(dialog) = &picker.kind {
+            menu = menu.child(dialog.content(
+                picker,
+                dialog.rows(&picker.query, self.host_connections(), cx),
+                c,
+                cx,
             ));
+        } else if let Some(error) = &picker.key_error {
+            menu = menu.child(div().px_2().py_1().child(error.clone()));
         }
-        if matches!(
+        if let Sheet::Projects(dialog) = &picker.kind {
+            menu = menu.child(self.project_content(dialog, picker, c, cx));
+        }
+        let button = match &picker.kind {
+            Sheet::Host(dialog) => dialog.button(),
+            Sheet::Ports(_) => Some("Forward"),
+            Sheet::DownloadProgress => Some("Cancel"),
+            Sheet::CopyCharacter | Sheet::CopySearch => Some("Find"),
+            Sheet::Projects(dialog) => (!dialog.is_list()).then_some("Save"),
+            Sheet::InterfaceSetting(_) => Some("Set"),
+            Sheet::SendKey => Some("Send"),
+            _ => Some("Rename"),
+        };
+        if let Sheet::Shortcuts(dialog) = &picker.kind {
+            let rows = self.shortcut_rows(dialog, &picker.query);
+            menu = menu.child(dialog.content(picker, rows, c, cx));
+        } else if let Sheet::Ports(dialog) = &picker.kind
+            && dialog.is_list()
+        {
+            menu = menu.child(dialog.content(picker, &self.connection, c, cx));
+        } else if matches!(
             picker.kind,
             Sheet::Browser
-                | Sheet::Projects
                 | Sheet::SessionLayouts
                 | Sheet::Targets
                 | Sheet::Scratchpads
-                | Sheet::Hosts
-                | Sheet::HostsNewWindow
-                | Sheet::ConnectHost
-                | Sheet::DisconnectHost
-                | Sheet::NewSessionHost
                 | Sheet::ActivityStatus(_)
-                | Sheet::ForwardPort
-                | Sheet::CloseForwards
-                | Sheet::SplitHost
-                | Sheet::ListeningPorts
-                | Sheet::EditHost
-                | Sheet::MoveHost(_)
-                | Sheet::EditIcon
-                | Sheet::RemoveHost
                 | Sheet::Themes(_)
                 | Sheet::ReattachPane
                 | Sheet::MovePaneToTab
                 | Sheet::TransferTab
                 | Sheet::NavigationHistory(_)
-                | Sheet::ShortcutActions
-                | Sheet::ShortcutChoices
         ) || matches!(picker.kind, Sheet::InterfaceSetting(setting) if !setting.is_padding())
-            || matches!(picker.kind, Sheet::Option(id) if crate::settings::options::terminal::FONT_FACES.contains(&id) || crate::settings::options::find(id).is_some_and(|s|matches!(s.kind,crate::settings::options::Kind::Bool(_)|crate::settings::options::Kind::Choice(..))))
+            || matches!(picker.kind, Sheet::Option(id) if FONT_FACES.contains(&id) || options::find_generic(id).is_some_and(|s| matches!(s.kind, Kind::Bool(_) | Kind::Choice(..))))
         {
-            let mut list = div()
-                .id("choices")
-                .track_scroll(&picker.scroll)
-                .overflow_y_scroll()
-                .max_h(px(275.))
-                .p(px(4.));
+            let mut list = choice_list(&picker.scroll);
             if picker.target_request.is_some() {
                 list = list.child(
                     div()
                         .p_2()
                         .text_color(rgb(c.muted))
                         .child("Looking up targets…"),
-                );
-            } else if picker.loading_hosts {
-                list = list.child(
-                    div()
-                        .p_2()
-                        .text_color(rgb(c.muted))
-                        .child("Loading saved hosts…"),
                 );
             } else if rows.is_empty() && picker.kind != Sheet::Scratchpads {
                 let empty = if picker.kind == Sheet::ReattachPane {
@@ -2181,46 +1739,17 @@ impl WorkspaceUi {
                         Some(_) => "No matches",
                     }
                 } else {
-                    picker
-                        .ports
-                        .as_ref()
-                        .map_or("No matches", Self::listening_ports_empty)
+                    "No matches"
                 };
                 list = list.child(div().p_2().text_color(rgb(c.muted)).child(empty.to_owned()));
             }
-            let selected = picker
-                .ports
-                .as_ref()
-                .map_or(Some(picker.chosen), |ports| ports.selected_index(&rows));
-            let ports_footer = picker.ports.as_ref().map(|ports| {
-                self.listening_ports_footer(
-                    ports,
-                    selected.and_then(|index| rows.get(index)),
-                    c,
-                    cx,
-                )
-            });
             for (i, row) in rows.into_iter().enumerate() {
                 list = list.child(
-                    div()
-                        .id(("choice", i))
-                        .h(px(29.))
-                        .rounded(px(5.))
-                        .px(px(8.))
-                        .flex()
-                        .gap(px(12.))
-                        .items_center()
-                        .cursor_pointer()
-                        .when(Some(i) == selected, |s| s.bg(rgb(c.selected)))
-                        .hover(move |s| s.bg(rgb(c.hover)))
+                    choice_row(i, i == picker.chosen, c)
                         .child(
                             if matches!(
                                 picker.kind,
-                                Sheet::Projects
-                                    | Sheet::NavigationHistory(_)
-                                    | Sheet::Targets
-                                    | Sheet::ListeningPorts
-                                    | Sheet::ReattachPane
+                                Sheet::NavigationHistory(_) | Sheet::Targets | Sheet::ReattachPane
                             ) {
                                 div()
                                     .flex_1()
@@ -2237,16 +1766,7 @@ impl WorkspaceUi {
                         })),
                 );
             }
-            menu = menu
-                .child(list)
-                .when_some(ports_footer, |menu, footer| menu.child(footer));
-        } else if picker.kind == Sheet::ShortcutRecord {
-            menu = menu.child(
-                div()
-                    .p_2()
-                    .text_color(rgb(c.muted))
-                    .child("Escape cancels. Backspace removes the last key."),
-            );
+            menu = menu.child(list);
         } else if picker.kind == Sheet::Find {
             let count = self
                 .connection
@@ -2264,9 +1784,9 @@ impl WorkspaceUi {
                     .child(self.action_button("Find Previous", "↑", "client.find.previous", c, cx))
                     .child(self.action_button("Find Next", "↓", "client.find.next", c, cx)),
             );
-        } else {
+        } else if let Some(button) = button {
             let cancel = picker.kind == Sheet::DownloadProgress
-                || (picker.pairing() && picker.host_lookup.is_some());
+                || matches!(&picker.kind, Sheet::Host(dialog) if dialog.locked());
             menu = menu.child(
                 div().flex().justify_end().p_1().child(
                     div()
@@ -2276,27 +1796,7 @@ impl WorkspaceUi {
                         .bg(rgb(c.selected))
                         .px_2()
                         .py_1()
-                        .child(if cancel {
-                            "Cancel"
-                        } else if picker.pairing() {
-                            "Pair"
-                        } else if matches!(picker.kind, Sheet::CopyCharacter | Sheet::CopySearch) {
-                            "Find"
-                        } else if matches!(picker.kind, Sheet::ProjectPath(..)) {
-                            "Save"
-                        } else if matches!(picker.kind, Sheet::InterfaceSetting(_)) {
-                            "Set"
-                        } else if picker.kind == Sheet::SshHost {
-                            "Connect"
-                        } else if picker.kind == Sheet::DiscoverHost {
-                            "Discover"
-                        } else if picker.kind == Sheet::SendKey {
-                            "Send"
-                        } else if picker.host_edit.is_some() {
-                            "Next"
-                        } else {
-                            "Rename"
-                        })
+                        .child(button)
                         .on_click(cx.listener(move |ui, _, w, cx| {
                             if cancel {
                                 ui.close_sheet(w, cx);
@@ -2318,6 +1818,29 @@ impl WorkspaceUi {
             .child(menu)
             .into_any_element()
     }
+}
+
+fn choice_list(scroll: &ScrollHandle) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("choices")
+        .track_scroll(scroll)
+        .overflow_y_scroll()
+        .max_h(px(275.))
+        .p(px(4.))
+}
+
+fn choice_row(i: usize, selected: bool, c: Chrome) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(("choice", i))
+        .h(px(29.))
+        .rounded(px(5.))
+        .px(px(8.))
+        .flex()
+        .gap(px(12.))
+        .items_center()
+        .cursor_pointer()
+        .when(selected, |s| s.bg(rgb(c.selected)))
+        .hover(move |s| s.bg(rgb(c.hover)))
 }
 
 impl EntityInputHandler for WorkspaceUi {

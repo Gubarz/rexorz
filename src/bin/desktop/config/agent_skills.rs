@@ -1,9 +1,7 @@
 use super::agent_integrations;
-use crate::{
-    config::preferences::{Change, Preferences},
-    settings::options::general::AGENT_SKILL_ENABLED,
-};
+use crate::config::preferences::{Change, Preferences};
 use anyhow::{Context, Result, bail, ensure};
+use rex_config::options::general::AGENT_SKILL_ENABLED;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,

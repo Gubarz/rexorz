@@ -1,7 +1,7 @@
 use super::appearance::{Motion, duration};
 use super::*;
-use crate::config::preferences::MinimizedCorner;
 use gpui::{AnyElement, Div, Pixels, fill, relative};
+use rex_config::preferences::MinimizedCorner;
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
 
 #[derive(Clone, Copy)]
@@ -347,7 +347,7 @@ impl PaneAnimations {
             let title = float.and(state).map_or_else(String::new, |state| {
                 state.display_title(
                     block,
-                    prefs.flag(crate::settings::options::terminal::PREFER_GENERATED),
+                    prefs.flag(rex_config::options::terminal::PREFER_GENERATED),
                 )
             });
             targets.insert(
@@ -365,7 +365,7 @@ impl PaneAnimations {
             tab,
             seconds,
             now,
-            corner: prefs.minimized_corner,
+            corner: prefs.window.minimized_corner,
             pill_size: [
                 f32::from(size.width).max(1.),
                 f32::from(size.height).max(1.),

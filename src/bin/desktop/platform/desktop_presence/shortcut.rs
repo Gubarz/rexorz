@@ -1,9 +1,10 @@
 use super::{Presence, Request, watch_requests};
-use crate::{config::preferences::Preferences, settings::options::desktop::QUICK_SHORTCUT};
+use crate::config::preferences::Preferences;
 use anyhow::Result;
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use futures_util::StreamExt;
 use gpui::App;
+use rex_config::options::desktop::QUICK_SHORTCUT;
 
 const ID: &str = "quick-terminal";
 

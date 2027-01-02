@@ -1,7 +1,14 @@
-use crate::stream::{StreamEvent, StreamParser};
-#[cfg(feature = "desktop")]
+//! Ghostty terminal replicas restored from Rex snapshots and live streams.
+
+pub mod copy;
+pub mod grid;
+#[cfg(feature = "interactive")]
 pub mod inline_images;
+pub mod search;
+pub mod selection;
 mod shell_context;
+mod stream;
+
 use anyhow::{Context, Result, ensure};
 use ghostty_vt::{
     Terminal,
@@ -16,6 +23,7 @@ use ghostty_vt::{
     },
 };
 use shell_context::ShellContext;
+use stream::{StreamEvent, StreamParser};
 
 const PREFIX: &[u8; 10] = b"GHOSTSNP\x01\x00";
 const MAX_SNAPSHOT: usize = 256 * 1024 * 1024;
@@ -110,7 +118,8 @@ impl TerminalMirror {
             clipboard_query: None,
         }
     }
-    #[cfg(feature = "desktop")]
+
+    #[cfg(feature = "interactive")]
     pub fn take_clipboard_query(&mut self) -> Option<u8> {
         self.clipboard_query.take()
     }
@@ -119,20 +128,18 @@ impl TerminalMirror {
         self.terminal.is_some()
     }
 
-    #[cfg(feature = "desktop")]
     pub fn output_revision(&self) -> u64 {
         self.output_revision
     }
+
     pub fn terminal(&self) -> Option<&Terminal> {
         self.terminal.as_ref()
     }
 
-    #[cfg(feature = "desktop")]
     pub fn terminal_mut(&mut self) -> Option<&mut Terminal> {
         self.terminal.as_mut()
     }
 
-    #[cfg(feature = "desktop")]
     pub fn watch_render_holds(
         &mut self,
         callback: ghostty_vt::terminal::RenderHoldFn,
@@ -145,7 +152,6 @@ impl TerminalMirror {
     }
 
     /// Release a synchronized redraw whose application never sent the end marker.
-    #[cfg(feature = "desktop")]
     pub fn expire_synchronized_output(&mut self) -> Result<()> {
         if let Some(terminal) = self.terminal.as_mut() {
             terminal.set_mode(ghostty_vt::terminal::Mode::SYNC_OUTPUT, false)?;
@@ -153,7 +159,6 @@ impl TerminalMirror {
         Ok(())
     }
 
-    #[cfg(feature = "desktop")]
     pub fn tick_kitty_animations(&mut self, now_ms: u64) -> Result<Option<u64>> {
         self.terminal
             .as_mut()
@@ -280,7 +285,7 @@ impl TerminalMirror {
                 decoder.set_max_continuation_bytes(1024 * 1024)?;
                 let terminal =
                     restore_snapshot(decoder).context("restoring Ghostty terminal snapshot")?;
-                #[cfg(feature = "desktop")]
+                #[cfg(feature = "interactive")]
                 let terminal = {
                     let mut terminal = terminal;
                     terminal.observe_clipboard_queries()?;
@@ -388,8 +393,13 @@ impl TerminalMirror {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use ghostty_vt::{snapshot, terminal::Options};
+    use super::{TerminalMirror, clipboard_query_target, restore_snapshot};
+    use anyhow::{Context, Result};
+    use ghostty_vt::{
+        Terminal,
+        snapshot::{self, Decoder},
+        terminal::{Event, Options, ScrollViewport},
+    };
 
     #[test]
     fn restored_history_matches_plain_decode_through_search_and_resize() -> Result<()> {
@@ -462,9 +472,21 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "interactive")]
+    #[test]
+    fn restored_replica_reports_a_clipboard_query_once() -> Result<()> {
+        let original = Terminal::new(Options::default())?;
+        let mut mirror = TerminalMirror::new(7);
+        mirror.push(&snapshot::encode(&original)?)?;
+        mirror.push(b"\x1b]52;p;?\x07")?;
+        assert_eq!(mirror.take_clipboard_query(), Some(b'p'));
+        assert_eq!(mirror.take_clipboard_query(), None);
+        Ok(())
+    }
+
     #[test]
     fn osc_progress_transitions_and_exited_child() -> Result<()> {
-        use ProgressState::*;
+        use ghostty_vt::terminal::ProgressState::{Error, Indeterminate, Pause, Set};
 
         let original = Terminal::new(Options::default())?;
         let mut mirror = TerminalMirror::new(7);

@@ -7,10 +7,8 @@ use rex_api::{
     connection::Input,
     workspace::{Workspace, WorkspaceAction},
 };
-use rex_client::{
-    remote::{SshPromptMode, SshTunnel, reconnect::WorkspaceTunnel},
-    terminal::TerminalMirror,
-};
+use rex_client::remote::{SshPromptMode, SshTunnel, reconnect::WorkspaceTunnel};
+use rex_terminal_model::TerminalMirror;
 use std::{
     env, fs,
     net::{TcpListener, TcpStream},

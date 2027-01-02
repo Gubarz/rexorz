@@ -2,15 +2,16 @@ use super::custom_actions::{ActionControl, ChoiceGroup};
 use super::plugins::{BarPreset, PluginEdit};
 use super::*;
 use crate::{
-    config::preferences::MinimizedCorner,
-    plugins::manifest::SettingKind,
-    settings::options::{self, Kind, Spec},
-    settings::text_field::TextField,
+    plugins::manifest::SettingKind, settings::text_field::TextField,
     workspace::workspace_ui::line_icon,
 };
 use anyhow::Context as _;
 use gpui::{Bounds, KeyUpEvent, MouseButton, Pixels, rgba};
-use rex_client::server_install::releases::Channel;
+use rex_config::{
+    options::{self, Kind, Spec},
+    preferences::MinimizedCorner,
+    release::Channel,
+};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -125,25 +126,19 @@ impl Edit {
                 }
             }
             Self::Padding(vertical) => format!("{} pt", padding(prefs, *vertical)),
-            Self::MinimizedCorner => choice_name(&CORNERS, prefs.minimized_corner),
-            Self::CursorStyle => choice_name(&CURSOR_STYLES, prefs.cursor_shape),
-            Self::BlinkSpeed => choice_name(&BLINK_SPEEDS, prefs.cursor_blink),
-            Self::KeybindPreset => choice_name(&KEYBIND_PRESETS, prefs.keybind_preset),
-            Self::ServerReleaseChannel => prefs.server_release_channel.label().into(),
+            Self::MinimizedCorner => choice_name(&CORNERS, prefs.window.minimized_corner),
+            Self::CursorStyle => choice_name(&CURSOR_STYLES, prefs.terminal.cursor_shape),
+            Self::BlinkSpeed => choice_name(&BLINK_SPEEDS, prefs.terminal.cursor_blink),
+            Self::KeybindPreset => choice_name(&KEYBIND_PRESETS, prefs.client.keybind_preset),
+            Self::ServerReleaseChannel => prefs.client.server_release_channel.label().into(),
             Self::Font => prefs
+                .terminal
                 .font_family
                 .clone()
                 .unwrap_or_else(|| "Default".into()),
             Self::Theme(dark) => theme::available()
                 .into_iter()
-                .find(|theme| {
-                    theme.id
-                        == prefs.theme(*dark).unwrap_or(if *dark {
-                            "merino-dark"
-                        } else {
-                            "merino-light"
-                        })
-                })
+                .find(|theme| theme.id == prefs.themes.resolved_id(*dark))
                 .map_or_else(String::new, |theme| theme.name.clone()),
             Self::BarsPreset => BarPreset::current(cx)
                 .map_or("Custom", BarPreset::title)
@@ -166,9 +161,9 @@ fn choice_name<T: Copy + PartialEq>(choices: &[(&str, T)], current: T) -> String
 
 fn padding(prefs: &Preferences, vertical: bool) -> u16 {
     if vertical {
-        prefs.padding_y
+        prefs.window.padding_y
     } else {
-        prefs.padding_x
+        prefs.window.padding_x
     }
 }
 
@@ -272,20 +267,24 @@ impl Draft {
         let prefs = cx.global::<Preferences>();
         match edit {
             Edit::MinimizedCorner => {
-                Self::enum_choices(&CORNERS, prefs.minimized_corner, Selection::Corner)
+                Self::enum_choices(&CORNERS, prefs.window.minimized_corner, Selection::Corner)
             }
-            Edit::CursorStyle => {
-                Self::enum_choices(&CURSOR_STYLES, prefs.cursor_shape, Selection::Cursor)
-            }
+            Edit::CursorStyle => Self::enum_choices(
+                &CURSOR_STYLES,
+                prefs.terminal.cursor_shape,
+                Selection::Cursor,
+            ),
             Edit::BlinkSpeed => {
-                Self::enum_choices(&BLINK_SPEEDS, prefs.cursor_blink, Selection::Blink)
+                Self::enum_choices(&BLINK_SPEEDS, prefs.terminal.cursor_blink, Selection::Blink)
             }
-            Edit::KeybindPreset => {
-                Self::enum_choices(&KEYBIND_PRESETS, prefs.keybind_preset, Selection::Keybind)
-            }
+            Edit::KeybindPreset => Self::enum_choices(
+                &KEYBIND_PRESETS,
+                prefs.client.keybind_preset,
+                Selection::Keybind,
+            ),
             Edit::ServerReleaseChannel => Self::enum_choices(
                 &Channel::ALL.map(|channel| (channel.label(), channel)),
-                prefs.server_release_channel,
+                prefs.client.server_release_channel,
                 Selection::ServerReleaseChannel,
             ),
             Edit::Font => Self::choices(
@@ -296,18 +295,18 @@ impl Draft {
                         .into_iter()
                         .map(|family| (family.clone(), Selection::Font(Some(family)))),
                 ),
-                Some(&Selection::Font(prefs.font_family.clone())),
+                Some(&Selection::Font(prefs.terminal.font_family.clone())),
                 &Selection::Font(None),
             ),
             Edit::Theme(dark) => {
-                let default = if *dark { "merino-dark" } else { "merino-light" };
+                let default = rex_config::theme::default_id(*dark);
                 Self::choices(
                     theme::available()
                         .into_iter()
                         .filter(|theme| theme.dark == *dark)
                         .map(|theme| (theme.name.clone(), Selection::Theme(theme.id.clone()))),
                     Some(&Selection::Theme(
-                        prefs.theme(*dark).unwrap_or(default).to_owned(),
+                        prefs.themes.resolved_id(*dark).to_owned(),
                     )),
                     &Selection::Theme(default.to_owned()),
                 )
@@ -372,7 +371,7 @@ impl Draft {
                 };
                 if options::terminal::FONT_FACES.contains(&spec.id) {
                     return Self::choices(
-                        options::terminal::font_styles(prefs, spec.id)
+                        fonts::font_styles(prefs, spec.id)
                             .into_iter()
                             .map(|style| (style.clone(), Selection::Option(style))),
                         selection(&value).as_ref(),
@@ -548,14 +547,9 @@ impl Settings {
             })
             .when_some(
                 match &edit {
-                    Edit::Theme(dark) => theme::available().into_iter().find(|theme| {
-                        theme.id
-                            == prefs.theme(*dark).unwrap_or(if *dark {
-                                "merino-dark"
-                            } else {
-                                "merino-light"
-                            })
-                    }),
+                    Edit::Theme(dark) => theme::available()
+                        .into_iter()
+                        .find(|theme| theme.id == prefs.themes.resolved_id(*dark)),
                     _ => None,
                 },
                 |row, theme| {

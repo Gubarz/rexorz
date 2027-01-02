@@ -22,7 +22,7 @@ pub use web::WorkspaceTunnel;
 #[cfg(feature = "desktop")]
 mod web {
     use super::super::{
-        SshPromptMode, SshStartup, SshStartupState, hosts, https::NetworkEndpoint, operations,
+        SshPromptMode, SshStartup, SshStartupState, https::NetworkEndpoint, operations,
     };
     use anyhow::{Result, bail};
     use rex_api::private_pipe;
@@ -45,7 +45,7 @@ mod web {
             agent: Option<&Path>,
             progress: impl Fn(&str) + Send + Sync + 'static,
         ) -> Result<Self> {
-            if !hosts::is_network_address(address) {
+            if !rex_config::hosts::is_network_address(address) {
                 return Self::connect_with_agent(
                     address,
                     agent,

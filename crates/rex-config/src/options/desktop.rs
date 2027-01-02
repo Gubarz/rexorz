@@ -1,27 +1,30 @@
-use super::{Kind::*, Spec};
+use super::{
+    Kind::{Bool, Choice, Integer, Text},
+    Spec,
+};
 
-pub(crate) const ICON_VISIBILITY: &str = "client.setting.interface.app_icon.show_app_icon";
-pub(crate) const ICON_SELECTION: &str = "client.setting.interface.app_icon.selection";
-pub(crate) const SHOW_WINDOW: &str = "client.setting.interface.launch.show_window";
+pub const ICON_VISIBILITY: &str = "client.setting.interface.app_icon.show_app_icon";
+pub const ICON_SELECTION: &str = "client.setting.interface.app_icon.selection";
+pub const SHOW_WINDOW: &str = "client.setting.interface.launch.show_window";
 #[cfg(target_os = "linux")]
-pub(crate) const OPEN_AT_LOGIN: &str = "client.setting.general.startup.open_at_login";
-pub(crate) const RESTORE_WINDOWS: &str = "client.setting.interface.launch.restore_windows";
+pub const OPEN_AT_LOGIN: &str = "client.setting.general.startup.open_at_login";
+pub const RESTORE_WINDOWS: &str = "client.setting.interface.launch.restore_windows";
 #[cfg(target_os = "linux")]
-pub(crate) const QUICK_SHORTCUT: &str = "client.setting.interface.quick_terminal.desktop_shortcut";
-pub(crate) const QUICK_HOST: &str = "client.setting.interface.quick_terminal.host";
-pub(crate) const QUICK_DISPLAY: &str = "client.setting.interface.quick_terminal.display";
-pub(crate) const QUICK_STYLE: &str = "client.setting.interface.quick_terminal.style";
-pub(crate) const QUICK_DENSITY: &str = "client.setting.interface.quick_terminal.density";
-pub(crate) const QUICK_OPACITY: &str = "client.setting.interface.quick_terminal.opacity";
-pub(crate) const QUICK_HEADER: &str = "client.setting.interface.quick_terminal.toolbar";
-pub(crate) const QUICK_EDGE: &str = "client.setting.interface.quick_terminal.edge";
-pub(crate) const QUICK_WIDTH: &str = "client.setting.interface.quick_terminal.width";
-pub(crate) const QUICK_HEIGHT: &str = "client.setting.interface.quick_terminal.height";
-pub(crate) const QUICK_HIDE_ON_BLUR: &str = "client.setting.interface.quick_terminal.hide_on_blur";
-pub(crate) const LINKS: &str = "client.setting.terminal.links.custom_schemes";
-pub(crate) const RECENTS: &str = "client.setting.terminal.path_browser.recent_paths";
+pub const QUICK_SHORTCUT: &str = "client.setting.interface.quick_terminal.desktop_shortcut";
+pub const QUICK_HOST: &str = "client.setting.interface.quick_terminal.host";
+pub const QUICK_DISPLAY: &str = "client.setting.interface.quick_terminal.display";
+pub const QUICK_STYLE: &str = "client.setting.interface.quick_terminal.style";
+pub const QUICK_DENSITY: &str = "client.setting.interface.quick_terminal.density";
+pub const QUICK_OPACITY: &str = "client.setting.interface.quick_terminal.opacity";
+pub const QUICK_HEADER: &str = "client.setting.interface.quick_terminal.toolbar";
+pub const QUICK_EDGE: &str = "client.setting.interface.quick_terminal.edge";
+pub const QUICK_WIDTH: &str = "client.setting.interface.quick_terminal.width";
+pub const QUICK_HEIGHT: &str = "client.setting.interface.quick_terminal.height";
+pub const QUICK_HIDE_ON_BLUR: &str = "client.setting.interface.quick_terminal.hide_on_blur";
+pub const LINKS: &str = "client.setting.terminal.links.custom_schemes";
+pub const RECENTS: &str = "client.setting.terminal.path_browser.recent_paths";
 
-pub(crate) const SPECS: &[Spec] = &[
+pub(super) const SPECS: &[Spec] = &[
     Spec::new(
         ICON_SELECTION,
         "App Icon",
@@ -99,7 +102,7 @@ pub(crate) const SPECS: &[Spec] = &[
     Spec::new(RECENTS, "Show Recently Used Paths", Bool(true)),
 ];
 
-pub(crate) fn general_section(id: &str) -> Option<&'static str> {
+pub fn general_section(id: &str) -> Option<&'static str> {
     match id {
         #[cfg(target_os = "linux")]
         super::general::CHECK_INTERVAL => Some("Updates"),

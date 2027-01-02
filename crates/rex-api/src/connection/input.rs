@@ -145,7 +145,8 @@ pub enum Input {
 }
 
 impl Input {
-    pub(crate) fn requires_ownership(&self) -> bool {
+    /// Whether the viewer must claim the terminal before sending this input.
+    pub fn requires_ownership(&self) -> bool {
         matches!(self, Input::Resize { .. } | Input::Theme(_))
     }
 

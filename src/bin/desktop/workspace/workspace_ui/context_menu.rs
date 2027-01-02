@@ -440,7 +440,7 @@ impl WorkspaceUi {
             }
             MenuTarget::Pane { id, .. } => {
                 let mut items = vec![item("Rename Pane", Command::Rename)];
-                if self.listening_ports_available(Some(id)) {
+                if self.connection.listening_ports_available(Some(id)) {
                     items.push(item("Listening Ports…", Command::ListeningPorts));
                 }
                 if let Some(tab) = self.tab()

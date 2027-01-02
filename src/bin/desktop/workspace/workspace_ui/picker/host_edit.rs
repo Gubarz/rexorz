@@ -1,7 +1,21 @@
-use super::*;
-use crate::workspace::hosts::{self, RemoteHosts};
+use super::{Chrome, WorkspaceUi, host::Input};
+use crate::{
+    config::preferences::Change,
+    workspace::hosts::{self, RemoteHosts},
+};
+use gpui::{Context, Window, div, prelude::*, px, rgb};
+use rex_config::hosts::SavedHost;
 
+#[derive(PartialEq, Clone, Copy)]
+pub(super) enum Step {
+    Label,
+    Address,
+    Icon,
+}
+
+#[derive(Clone, PartialEq)]
 pub(super) struct HostEdit {
+    pub(super) step: Step,
     original: SavedHost,
     label: String,
     addresses: Vec<String>,
@@ -9,7 +23,7 @@ pub(super) struct HostEdit {
 }
 
 #[derive(Clone, Copy)]
-enum AddressAction {
+pub(super) enum AddressAction {
     Select(usize),
     Add,
     Remove,
@@ -18,13 +32,41 @@ enum AddressAction {
 }
 
 impl HostEdit {
+    pub(super) fn new(original: SavedHost) -> Self {
+        let addresses = original.editable_endpoints().cloned().collect();
+        Self {
+            label: original.label.clone(),
+            original,
+            addresses,
+            selected: 0,
+            step: Step::Label,
+        }
+    }
+
+    pub(super) fn initial(&self) -> String {
+        match self.step {
+            Step::Label => self.label.clone(),
+            Step::Address => self
+                .addresses
+                .get(self.selected)
+                .cloned()
+                .unwrap_or_default(),
+            Step::Icon => String::new(),
+        }
+    }
+
+    pub(super) fn advance_host_edit(&mut self, label: &str) {
+        self.label = label.into();
+        self.step = Step::Address;
+    }
+
     fn store_address(&mut self, value: &str) -> anyhow::Result<()> {
         if value.is_empty() && self.addresses.is_empty() && self.original.has_pairing() {
             return Ok(());
         }
         let address = rex_client::remote::hosts::desktop_address(value)?;
         anyhow::ensure!(
-            rex_client::remote::hosts::paired_server_id(&address).is_none(),
+            rex_config::hosts::paired_server_id(&address).is_none(),
             "Pair devices through Add Remote Host."
         );
         for (i, existing) in self.addresses.iter().enumerate() {
@@ -46,206 +88,66 @@ impl HostEdit {
         }
         Ok(())
     }
-}
 
-pub(super) fn icons(picker: &Picker) -> Vec<Choice> {
-    let current = picker
-        .host_edit
-        .as_ref()
-        .map_or("", |edit| edit.original.icon.as_str());
-    let mut icons = vec![
-        ("", "Default"),
-        ("globe", "Globe"),
-        ("server", "Server"),
-        ("cloud", "Cloud"),
-        ("macbook", "MacBook"),
-        ("mac-mini", "Mac mini"),
-        ("mac-studio", "Mac Studio"),
-        ("desktop", "Desktop"),
-    ];
-    if !icons.iter().any(|(id, _)| *id == current) {
-        icons.push((current, current));
-    }
-    icons.sort_by_key(|(id, _)| *id != current);
-    icons
-        .into_iter()
-        .map(|(id, label)| Choice {
-            title: label.into(),
-            action: String::new(),
-            args: json!(id),
-        })
-        .collect()
-}
-
-impl WorkspaceUi {
-    pub(super) fn join_paired_host(
-        &mut self,
-        link: String,
-        label: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(picker) = self.picker.as_mut() else {
-            return;
-        };
-        let id = picker.id;
-        let progress = hosts::connection_progress(Some(id), window, cx);
-        let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
-        let job = cx.background_spawn(async move {
-            run_file_task(async {
-                tokio::select! {
-                    _ = cancelled => anyhow::bail!("Pairing cancelled"),
-                    result = rex_client::remote::hosts::pair_host(&link, &label, progress) => result,
-                }
-            })?;
-            let catalog = saved_hosts()?;
-            catalog.hosts.into_iter().find(|host| host.label == label)
-                .ok_or_else(|| anyhow::anyhow!("Paired successfully. Select the server from Remote Hosts."))
-        });
-        picker.key_error = None;
-        picker.host_progress = Some("Requesting pairing…".into());
-        picker.host_lookup = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = job.await;
-            drop(cancel);
-            let _ = view.update_in(cx, |ui, window, cx| {
-                let Some(picker) = ui.picker.as_mut().filter(|p| p.id == id) else {
-                    return;
-                };
-                picker.host_lookup = None;
-                picker.host_progress = None;
-                match result {
-                    Ok(host) => {
-                        ui.close_sheet(window, cx);
-                        hosts::refresh_saved_hosts(cx);
-                        hosts::open_saved_host(
-                            host,
-                            ui.connection.identity.read_only,
-                            false,
-                            window,
-                            cx,
-                        );
-                    }
-                    Err(error) => {
-                        picker.key_error = Some(format!("{error:#}"));
-                        cx.notify();
-                    }
-                }
-            });
-        }));
-        cx.notify();
-    }
-
-    pub(in crate::workspace::workspace_ui) fn edit_saved_host(
-        &mut self,
-        host: SavedHost,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let addresses = host.editable_endpoints().cloned().collect();
-        self.open_sheet(Sheet::HostLabel, host.label.clone(), window, cx);
-        if let Some(picker) = self.picker.as_mut().filter(|p| p.kind == Sheet::HostLabel) {
-            picker.host_edit = Some(HostEdit {
-                label: host.label.clone(),
-                original: host,
-                addresses,
-                selected: 0,
-            });
+    pub(super) fn icons(&self) -> Vec<(String, Input)> {
+        let current = self.original.icon.as_str();
+        let mut icons = vec![
+            ("", "Default"),
+            ("globe", "Globe"),
+            ("server", "Server"),
+            ("cloud", "Cloud"),
+            ("macbook", "MacBook"),
+            ("mac-mini", "Mac mini"),
+            ("mac-studio", "Mac Studio"),
+            ("desktop", "Desktop"),
+        ];
+        if !icons.iter().any(|(id, _)| *id == current) {
+            icons.push((current, current));
         }
+        icons.sort_by_key(|(id, _)| *id != current);
+        icons
+            .into_iter()
+            .map(|(id, label)| (label.into(), Input::Icon(id.into())))
+            .collect()
     }
 
-    pub(super) fn advance_host_edit(
-        &mut self,
-        value: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(picker) = self.picker.as_mut() else {
-            return;
-        };
-        if picker.kind == Sheet::EditAddress {
-            self.change_address(AddressAction::Continue, window, cx);
-            return;
-        }
-        if value.is_empty() {
-            return;
-        }
-        let Some(mut edit) = picker.host_edit.take() else {
-            return;
-        };
-        edit.label = value;
-        self.show_address(edit, window, cx);
-    }
-
-    fn show_address(&mut self, edit: HostEdit, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_sheet(
-            Sheet::EditAddress,
-            edit.addresses
-                .get(edit.selected)
-                .cloned()
-                .unwrap_or_default(),
-            window,
-            cx,
-        );
-        if let Some(picker) = self.picker.as_mut() {
-            picker.host_edit = Some(edit);
-        }
-    }
-
-    fn change_address(
+    pub(super) fn change_address(
         &mut self,
         action: AddressAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(picker) = self.picker.as_mut() else {
-            return;
-        };
-        let Some(mut edit) = picker.host_edit.take() else {
-            return;
-        };
-        if !matches!(action, AddressAction::Remove)
-            && let Err(error) = edit.store_address(picker.query.trim())
-        {
-            picker.key_error = Some(format!("{error:#}"));
-            picker.host_edit = Some(edit);
-            cx.notify();
-            return;
+        value: &str,
+    ) -> anyhow::Result<()> {
+        if !matches!(action, AddressAction::Remove) {
+            self.store_address(value)?;
         }
         match action {
             AddressAction::Remove => {
-                edit.addresses.remove(edit.selected);
-                edit.selected = edit.selected.min(edit.addresses.len().saturating_sub(1));
+                self.addresses.remove(self.selected);
+                self.selected = self.selected.min(self.addresses.len().saturating_sub(1));
             }
-            AddressAction::Select(index) => edit.selected = index,
+            AddressAction::Select(index) => self.selected = index,
             AddressAction::Add => {
-                edit.selected = edit.addresses.len();
-                edit.addresses.push(String::new());
+                self.selected = self.addresses.len();
+                self.addresses.push(String::new());
             }
             AddressAction::MakeFirst => {
-                edit.addresses[..=edit.selected].rotate_right(1);
-                edit.selected = 0;
+                self.addresses[..=self.selected].rotate_right(1);
+                self.selected = 0;
             }
-            AddressAction::Continue => {
-                self.open_sheet(Sheet::EditIcon, String::new(), window, cx);
-                if let Some(picker) = self.picker.as_mut() {
-                    picker.host_edit = Some(edit);
-                }
-                return;
-            }
+            AddressAction::Continue => self.step = Step::Icon,
         }
-        self.show_address(edit, window, cx);
+        Ok(())
     }
 
     pub(super) fn address_controls(
         &self,
-        edit: &HostEdit,
+        id: uuid::Uuid,
         c: Chrome,
-        cx: &mut Context<Self>,
+        cx: &mut Context<WorkspaceUi>,
     ) -> gpui::Div {
-        let i = edit.selected;
-        let count = edit.addresses.len();
+        let i = self.selected;
+        let count = self.addresses.len();
         let mut controls = div().flex().flex_col().gap_1().px_2().py_1();
-        if edit.original.has_pairing() {
+        if self.original.has_pairing() {
             controls = controls.child(
                 div()
                     .text_color(rgb(c.muted))
@@ -268,7 +170,7 @@ impl WorkspaceUi {
             (
                 "Remove",
                 AddressAction::Remove,
-                count > 1 || edit.original.has_pairing(),
+                count > 1 || self.original.has_pairing(),
             ),
         ] {
             if visible {
@@ -282,7 +184,9 @@ impl WorkspaceUi {
                         .py_1()
                         .child(label)
                         .on_click(cx.listener(move |ui, _, window, cx| {
-                            ui.change_address(action, window, cx)
+                            if ui.picker.as_ref().is_some_and(|p| p.id == id) {
+                                ui.choose_host(Input::Address(action), window, cx)
+                            }
                         })),
                 );
             }
@@ -291,21 +195,18 @@ impl WorkspaceUi {
     }
 
     pub(super) fn commit_host_edit(
-        &mut self,
-        row: Choice,
+        &self,
+        icon: String,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<WorkspaceUi>,
     ) {
-        let Some(edit) = self.picker.as_mut().and_then(|p| p.host_edit.take()) else {
-            return;
-        };
-        self.close_sheet(window, cx);
+        let edit = self.clone();
         let job = cx.background_spawn(async move {
             rex_client::remote::hosts::edit_saved_host(
                 &edit.original,
                 &edit.label,
                 &edit.addresses,
-                row.args.as_str().unwrap_or_default(),
+                &icon,
             )
         });
         cx.spawn_in(window, async move |view, cx| {
@@ -317,7 +218,9 @@ impl WorkspaceUi {
         })
         .detach();
     }
+}
 
+impl WorkspaceUi {
     pub(in crate::workspace::workspace_ui) fn move_saved_host(
         &mut self,
         id: &str,
@@ -370,13 +273,14 @@ impl WorkspaceUi {
 
 #[test]
 fn editing_a_fallback_preserves_the_primary_and_checks_normalized_duplicates() {
-    let original: SavedHost = serde_json::from_value(json!({
+    let original: SavedHost = serde_json::from_value(serde_json::json!({
         "id": "host:lab",
         "label": "Lab",
         "endpoints": ["https://lab.example", "ssh://backup"]
     }))
     .unwrap();
     let mut edit = HostEdit {
+        step: Step::Address,
         label: original.label.clone(),
         addresses: original.endpoints.clone(),
         original,
@@ -390,4 +294,27 @@ fn editing_a_fallback_preserves_the_primary_and_checks_normalized_duplicates() {
     assert_eq!(edit.addresses, edit.original.endpoints);
     edit.store_address("standby").unwrap();
     assert_eq!(edit.addresses, ["https://lab.example", "ssh://standby"]);
+}
+
+#[test]
+fn editing_a_paired_host_keeps_pairing_out_of_the_address_list() -> anyhow::Result<()> {
+    let mut edit = HostEdit::new(SavedHost {
+        id: "host:lab".into(),
+        label: "Lab".into(),
+        endpoints: vec![
+            "pair://0123456789abcdef0123456789abcdef".into(),
+            "ssh://lab".into(),
+        ],
+        host_id: None,
+        icon: "server".into(),
+    });
+    edit.advance_host_edit("New name");
+    assert_eq!(edit.initial(), "ssh://lab");
+    edit.change_address(AddressAction::Remove, "")?;
+    assert!(edit.addresses.is_empty());
+    edit.change_address(AddressAction::Continue, "")?;
+    assert!(matches!(edit.step, Step::Icon));
+    assert!(matches!(edit.icons().first(), Some((_, Input::Icon(icon))) if icon == "server"));
+    assert!(edit.original.has_pairing());
+    Ok(())
 }

@@ -7,12 +7,11 @@ mod scrollbar;
 mod uploads;
 
 use crate::{
-    config::preferences::{self, Preferences},
+    config::preferences::Preferences,
     config::theme,
     platform::desktop_presence,
     platform::perf_trace,
-    settings::options,
-    terminal::grid::{self, CellMetrics, GridFrame, GridPoint, Overlay},
+    terminal::grid::{self, CellMetrics, GridFrame, Overlay},
     terminal::worker::{self, Command, PaneTarget, Update, Worker},
     workspace::forwards,
     workspace::hosts::RemoteHost,
@@ -20,6 +19,7 @@ use crate::{
     workspace::workspace_worker::WorkspaceCommands,
 };
 use anyhow::Result;
+use ghostty_vt::{render::CursorVisualStyle, terminal::CursorStyle};
 use gpui::{
     App, Bounds, Context, ElementInputHandler, Entity, EntityId, FocusHandle, Global, MouseButton,
     Pixels, Render, SharedString, Window, WindowBounds, WindowOptions, canvas, div, prelude::*, px,
@@ -27,6 +27,11 @@ use gpui::{
 };
 use raw_window_handle::RawWindowHandle;
 use rex_api::connection::Input;
+use rex_config::{
+    options,
+    preferences::{BlinkSpeed, CursorShape},
+};
+use rex_terminal_model::{TerminalProgress, selection::GridPoint};
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -35,6 +40,22 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
+
+fn terminal_cursor_style(shape: CursorShape) -> CursorStyle {
+    match shape {
+        CursorShape::Block => CursorStyle::Block,
+        CursorShape::Bar => CursorStyle::Bar,
+        CursorShape::Underline => CursorStyle::Underline,
+    }
+}
+
+fn visual_cursor_style(shape: CursorShape) -> CursorVisualStyle {
+    match shape {
+        CursorShape::Block => CursorVisualStyle::Block,
+        CursorShape::Bar => CursorVisualStyle::Bar,
+        CursorShape::Underline => CursorVisualStyle::Underline,
+    }
+}
 
 // A closed tab releases its socket immediately. Join any remaining terminal
 // threads when the app exits so input queued before window close is flushed.
@@ -89,7 +110,7 @@ impl Global for FontScale {}
 
 impl FontScale {
     fn size(block: &str, cx: &App) -> f32 {
-        let base = cx.global::<Preferences>().font_size;
+        let base = cx.global::<Preferences>().terminal.font_size;
         let Some(scale) = cx.try_global::<Self>() else {
             return base;
         };
@@ -152,7 +173,7 @@ pub(crate) struct TerminalPane {
     input_presentation: Option<InputPresentation>,
     pub(crate) focus: FocusHandle,
     pub(crate) frame: Option<GridFrame>,
-    progress: Option<rex_client::terminal::TerminalProgress>,
+    progress: Option<TerminalProgress>,
     // Paint the last known viewport while a previously evicted replica reconnects.
     // Input, geometry requests and selection use the live frame.
     saved_screen: Option<GridFrame>,
@@ -175,7 +196,7 @@ pub(crate) struct TerminalPane {
     focus_changed_at: std::time::Instant,
     last_theme: Option<(Arc<theme::Theme>, bool)>,
     font: gpui::Font,
-    cursor_defaults: (preferences::CursorShape, bool),
+    cursor_defaults: (CursorShape, bool),
     cursor_period: Option<u64>,
     cursor_timer: Option<gpui::Task<()>>,
     cursor_on: bool,
@@ -187,7 +208,7 @@ pub(crate) struct TerminalPane {
 }
 
 impl TerminalPane {
-    pub(crate) fn progress(&self) -> Option<rex_client::terminal::TerminalProgress> {
+    pub(crate) fn progress(&self) -> Option<TerminalProgress> {
         self.progress
     }
 
@@ -318,8 +339,8 @@ impl TerminalPane {
         let metrics = CellMetrics::for_font(window, font_size, &font, prefs);
         let bottom_anchor = Self::anchors_at_bottom(prefs);
         let cursor_defaults = (
-            prefs.cursor_shape,
-            prefs.cursor_blink != preferences::BlinkSpeed::Off,
+            prefs.terminal.cursor_shape,
+            prefs.terminal.cursor_blink != BlinkSpeed::Off,
         );
         cx.on_release_in(window, |pane, window, _| {
             if let Some(frame) = pane.displayed_frame() {
@@ -328,7 +349,7 @@ impl TerminalPane {
         })
         .detach();
         let _ = commands.send(Command::CursorDefaults {
-            style: cursor_defaults.0.terminal(),
+            style: terminal_cursor_style(cursor_defaults.0),
             blink: cursor_defaults.1,
         });
         cx.observe_global_in::<FontScale>(window, |pane, window, cx| {
@@ -351,14 +372,14 @@ impl TerminalPane {
             pane.font = grid::terminal_font(window, prefs);
             pane.metrics = CellMetrics::for_font(window, size, &pane.font, prefs);
             let next = (
-                prefs.cursor_shape,
-                prefs.cursor_blink != preferences::BlinkSpeed::Off,
+                prefs.terminal.cursor_shape,
+                prefs.terminal.cursor_blink != BlinkSpeed::Off,
             );
             if next != pane.cursor_defaults {
                 pane.cursor_defaults = next;
                 pane.enqueue(
                     Command::CursorDefaults {
-                        style: next.0.terminal(),
+                        style: terminal_cursor_style(next.0),
                         blink: next.1,
                     },
                     cx,
@@ -648,8 +669,9 @@ impl TerminalPane {
     fn sync_cursor_blink(&mut self, cx: &mut Context<Self>) {
         let prefs = cx.global::<Preferences>();
         let period = prefs
+            .terminal
             .cursor_blink
-            .millis(prefs.cursor_interval_ms)
+            .millis(prefs.terminal.cursor_interval_ms)
             .filter(|_| {
                 self.last_focus == Some(true)
                     && !self.copy_input
@@ -737,7 +759,10 @@ impl TerminalPane {
             );
         }
         let theme = theme::current(window, cx);
-        let extended = cx.global::<Preferences>().extended_palette(theme.dark);
+        let extended = cx
+            .global::<Preferences>()
+            .themes
+            .extended_palette(theme.dark);
         if self
             .last_theme
             .as_ref()
@@ -883,8 +908,8 @@ impl Render for TerminalPane {
                                 cursor_on: pane.cursor_on || pane.copy_input,
                                 forced_cursor: cx
                                     .global::<Preferences>()
-                                    .force_cursor_shape
-                                    .then(|| pane.cursor_defaults.0.visual())
+                                    .terminal.force_cursor_shape
+                                    .then(|| visual_cursor_style(pane.cursor_defaults.0))
                                     .filter(|_| !pane.copy_input),
                                 selection,
                                 copy_flash,

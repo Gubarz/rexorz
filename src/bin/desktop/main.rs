@@ -23,7 +23,7 @@ use platform::{
 };
 use rex_api::endpoint::local_socket;
 use rex_client::remote::reconnect::WorkspaceTunnel;
-use settings::options;
+use rex_config::options;
 use std::path::PathBuf;
 use terminal::{
     terminal_pane::{self, PaneWorkers},
@@ -110,7 +110,7 @@ fn workspace_window(
     pinned: Option<String>,
     cx: &mut App,
 ) -> Result<gpui::WindowHandle<workspace_ui::WorkspaceUi>> {
-    let preset = cx.global::<Preferences>().keybind_preset;
+    let preset = cx.global::<Preferences>().client.keybind_preset;
     let work = WorkspaceWorker::start(
         socket.clone(),
         session,
@@ -384,7 +384,7 @@ fn main() -> Result<()> {
             session.clone(),
             args.read_only,
             WorkspaceLaunch {
-                preset: preferences.keybind_preset,
+                preset: preferences.client.keybind_preset,
                 autostart,
                 remote: tunnel.is_some(),
                 restore_session: first.as_ref().and_then(restore::SavedWindow::local_session),
@@ -432,9 +432,9 @@ fn main() -> Result<()> {
         restore::init(cx);
         if options::terminal::FONT_FACES
             .iter()
-            .any(|id| cx.global::<Preferences>().options.contains_key(*id))
+            .any(|id| cx.global::<Preferences>().client.options.contains_key(*id))
         {
-            options::terminal::load_in_background(cx);
+            config::fonts::load_in_background(cx);
         }
         cx.set_global(workspace_ui::ActivityChanged);
         cx.set_global(shortcuts::load_changed().unwrap_or_else(|error| {
@@ -540,7 +540,7 @@ fn main() -> Result<()> {
                     session,
                     args.read_only,
                     WorkspaceLaunch {
-                        preset: cx.global::<Preferences>().keybind_preset,
+                        preset: cx.global::<Preferences>().client.keybind_preset,
                         autostart,
                         remote: remote.is_some(),
                         restore_session: first
@@ -563,7 +563,7 @@ fn main() -> Result<()> {
                             None,
                             false,
                             WorkspaceLaunch {
-                                preset: cx.global::<Preferences>().keybind_preset,
+                                preset: cx.global::<Preferences>().client.keybind_preset,
                                 autostart: false,
                                 remote: false,
                                 pinned_tab: None,

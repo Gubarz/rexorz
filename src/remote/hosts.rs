@@ -3,91 +3,14 @@
 
 use super::{SshPromptMode, ssh_address};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use rex_config::hosts::SavedHost;
+#[cfg(feature = "desktop")]
+use rex_config::hosts::{
+    account, editable_address, is_plugin_address, is_web_address, paired_server_id,
+    parse_web_address,
+};
+use serde::Deserialize;
 use std::process::Stdio;
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct SavedHost {
-    pub id: String,
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_id: Option<String>,
-    pub endpoints: Vec<String>,
-    #[serde(default)]
-    pub icon: String,
-}
-
-impl SavedHost {
-    pub fn ssh_endpoints(&self) -> impl Iterator<Item = &String> {
-        self.endpoints.iter().filter(|e| e.starts_with("ssh://"))
-    }
-
-    #[cfg(feature = "desktop")]
-    pub fn desktop_endpoints(&self) -> impl Iterator<Item = &String> {
-        self.editable_endpoints().chain(
-            self.endpoints
-                .iter()
-                .filter(|e| paired_server_id(e).is_some()),
-        )
-    }
-
-    #[cfg(feature = "desktop")]
-    pub fn editable_endpoints(&self) -> impl Iterator<Item = &String> {
-        self.endpoints
-            .iter()
-            .filter(|endpoint| editable_address(endpoint))
-    }
-
-    #[cfg(feature = "desktop")]
-    pub fn has_pairing(&self) -> bool {
-        self.endpoints.iter().any(|e| paired_server_id(e).is_some())
-    }
-}
-
-#[cfg(feature = "desktop")]
-fn editable_address(endpoint: &str) -> bool {
-    endpoint.starts_with("ssh://")
-        || super::https::parse(endpoint).is_ok()
-        || is_plugin_address(endpoint)
-}
-
-#[cfg(feature = "desktop")]
-pub fn paired_server_id(address: &str) -> Option<&str> {
-    let id = address.strip_prefix("pair://")?;
-    (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
-}
-
-#[cfg(feature = "desktop")]
-pub fn is_network_address(address: &str) -> bool {
-    is_web_address(address) || is_plugin_address(address) || paired_server_id(address).is_some()
-}
-
-#[cfg(feature = "desktop")]
-pub fn is_web_address(address: &str) -> bool {
-    address.trim().split_once("://").is_some_and(|(scheme, _)| {
-        ["https", "http", "wss", "ws"]
-            .iter()
-            .any(|candidate| scheme.eq_ignore_ascii_case(candidate))
-    })
-}
-
-#[cfg(feature = "desktop")]
-pub fn is_plugin_address(address: &str) -> bool {
-    let Some((scheme, target)) = address.split_once("://") else {
-        return false;
-    };
-    !matches!(scheme, "ssh" | "unix" | "npipe" | "file" | "pair" | "rex")
-        && !is_web_address(address)
-        && scheme
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_lowercase)
-        && scheme
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        && !target.is_empty()
-        && !address.chars().any(|c| c.is_control() || c.is_whitespace())
-}
 
 #[derive(Deserialize)]
 struct HostEntry {
@@ -172,7 +95,8 @@ pub fn desktop_address(address: &str) -> Result<String> {
     } else if is_plugin_address(address) {
         Ok(address.to_owned())
     } else if is_web_address(address) {
-        Ok(super::https::parse(address)?.into())
+        let (url, _) = parse_web_address(address)?;
+        Ok(url.into())
     } else {
         ssh_address(address)
     }
@@ -195,7 +119,7 @@ pub fn discover_desktop_address(
                 .any(|character| character.is_whitespace() || character.is_control()),
         "Enter a host name, optional account and port, or an HTTP(S) address"
     );
-    super::https::parse(&format!("https://{input}"))?;
+    parse_web_address(&format!("https://{input}"))?;
     let mut child = crate::server_install::command()?;
     SshPromptMode::Graphical.configure(&mut child);
     let mut child = child
@@ -236,15 +160,16 @@ pub fn discover_desktop_address(
     {
         return desktop_address(&result.endpoint);
     }
-    let mut endpoint = super::https::parse(&result.endpoint)?;
-    if let Some((account, _)) = input.rsplit_once('@')
+    let (mut endpoint, _) = parse_web_address(&result.endpoint)?;
+    if let Some((name, _)) = input.rsplit_once('@')
         && endpoint.username().is_empty()
     {
         endpoint
-            .set_username(account)
+            .set_username(name)
             .map_err(|()| anyhow::anyhow!("Invalid Rex account name"))?;
+        account(&endpoint)?;
     }
-    Ok(super::https::parse(endpoint.as_str())?.into())
+    Ok(endpoint.into())
 }
 
 #[cfg(feature = "desktop")]
@@ -381,7 +306,9 @@ pub fn remove_saved_host(expected: &SavedHost) -> Result<()> {
 
 #[cfg(all(test, feature = "desktop"))]
 mod tests {
-    use super::*;
+    use super::{desktop_address, edit_arguments, parse_catalog};
+    use anyhow::Result;
+    use rex_config::hosts::SavedHost;
     use serde_json::json;
 
     #[test]
@@ -400,30 +327,11 @@ mod tests {
     }
 
     #[test]
-    fn saved_host_keeps_its_icon_in_picker_actions() -> Result<()> {
-        let row = json!({
-            "id": "host:lab",
-            "label": "Lab",
-            "endpoints": ["ssh://lab"],
-            "icon": "cloud",
-        });
-        let saved: SavedHost = serde_json::from_value(row.clone())?;
-        assert_eq!(serde_json::to_value(saved)?, row);
-        Ok(())
-    }
-
-    #[test]
     fn paired_endpoints_are_fallbacks_and_survive_edits() -> Result<()> {
         let pair = "pair://0123456789abcdef0123456789abcdef";
         let mut host: SavedHost = serde_json::from_value(json!({
             "id":"host:lab","label":"Lab","endpoints":[pair, "ssh://lab"]
         }))?;
-        assert_eq!(
-            host.desktop_endpoints()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            ["ssh://lab", pair]
-        );
         assert_eq!(desktop_address(pair)?, pair);
         assert!(desktop_address("pair://invalid").is_err());
         assert!(desktop_address(&format!("{pair}/extra")).is_err());

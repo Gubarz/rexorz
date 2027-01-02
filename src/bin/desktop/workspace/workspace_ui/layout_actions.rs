@@ -1,13 +1,12 @@
-use super::{HostId, Sheet, WorkspaceCommands, WorkspaceUi, cycle, label};
+use super::{HostId, PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi, cycle, label};
 use crate::config::preferences::{Change, Preferences};
-use crate::settings::options::appearance::{CONFIRM_PANES, CONFIRM_SESSION};
 use gpui::{Context, IntoElement, ParentElement, Window, div};
-use rex_api::prompt::PerformRequest;
 use rex_api::workspace::{
     LayoutAction, SessionInfo, TabOperation, TabPosition, WorkspaceAction, WorkspaceBlock,
     WorkspaceState, WorkspaceWindow,
 };
 use rex_commands::layout::{LayoutCommand, MoveDirection, TabSource, TransferTarget};
+use rex_config::options::appearance::{CONFIRM_PANES, CONFIRM_SESSION};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -16,7 +15,7 @@ pub(super) struct CloseConfirmation {
     pub(super) button: &'static str,
     pub(super) detail: String,
     commands: WorkspaceCommands,
-    request: Option<PerformRequest>,
+    request: Option<PerformReceipt>,
     action: WorkspaceAction,
     pub(super) opt_out: bool,
 }
@@ -458,20 +457,12 @@ impl WorkspaceUi {
     }
 
     fn execute_close(&mut self, mut confirmation: CloseConfirmation, cx: &mut Context<Self>) {
-        let request = confirmation.request.take();
         let action = confirmation.action.clone();
-        let result = match &request {
-            Some(request) => confirmation
-                .commands
-                .perform_action(request.clone(), action),
+        let result = match confirmation.request.take() {
+            Some(receipt) => confirmation.commands.perform_action(receipt, action),
             None => confirmation.commands.send(action),
         };
         if result.is_err() {
-            if let Some(request) = request {
-                let _ = confirmation
-                    .commands
-                    .reply_perform(request.call_id, Err(("refused", "Rex disconnected")));
-            }
             self.connection.session.notice = Some("Rex disconnected".into());
             cx.notify();
         }
@@ -554,10 +545,15 @@ impl WorkspaceUi {
             LayoutCommand::Onboarding => WorkspaceAction::Layout(LayoutAction::Onboarding),
             LayoutCommand::AgentsSetup => return self.install_agent_skill(window, cx),
             LayoutCommand::ShortcutsEdit => {
-                return self.open_sheet(Sheet::ShortcutActions, String::new(), window, cx);
+                return self.open_sheet(
+                    Sheet::Shortcuts(Default::default()),
+                    String::new(),
+                    window,
+                    cx,
+                );
             }
             LayoutCommand::PaneGoTo => {
-                return self.open_sheet(Sheet::Navigate, String::new(), window, cx);
+                return self.open_navigator(window, cx);
             }
             LayoutCommand::TabMoveToNewWindow => return self.detach_tab(window, cx),
             LayoutCommand::SessionUndoClose => WorkspaceAction::UndoClose,
