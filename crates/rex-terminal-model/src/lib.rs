@@ -1,5 +1,6 @@
 //! Ghostty terminal replicas restored from Rex snapshots and live streams.
 
+pub mod copy;
 #[cfg(feature = "interactive")]
 pub mod inline_images;
 pub mod search;

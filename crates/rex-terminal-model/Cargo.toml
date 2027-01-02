@@ -16,6 +16,11 @@ anyhow.workspace = true
 ghostty-vt.workspace = true
 image = { workspace = true, optional = true }
 memchr.workspace = true
+rex-commands = { path = "../rex-commands" }
 serde.workspace = true
 serde_json.workspace = true
+tokio = { version = "1", default-features = false, features = ["rt"] }
 vte = { version = "0.15", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["macros"] }

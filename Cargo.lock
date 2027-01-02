@@ -4960,8 +4960,10 @@ dependencies = [
  "ghostty-vt",
  "image",
  "memchr",
+ "rex-commands",
  "serde",
  "serde_json",
+ "tokio",
  "vte",
 ]
 
