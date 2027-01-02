@@ -100,8 +100,6 @@ pub(crate) struct WorkspaceUi {
     developer_mode: bool,
     keybind_preset: KeybindPreset,
     focus: FocusHandle,
-    tab_hint_timer: Option<gpui::Task<()>>,
-    tab_hints: std::collections::HashMap<i64, String>,
     last_tab_present: Option<Instant>,
     tab_presentation: presentation::TabPresentation,
     last_drag_present: Option<Instant>,
@@ -232,8 +230,7 @@ impl WorkspaceUi {
             cx.notify();
             if !window.is_window_active() {
                 ui.context_menu = None;
-                ui.tab_hint_timer = None;
-                ui.tab_hints.clear();
+                ui.appearance.tab_strip.dismiss_hints();
                 ui.connection.session.keys.reset();
                 ui.finish_divider(cx);
                 ui.finish_floating(cx);
@@ -258,8 +255,6 @@ impl WorkspaceUi {
             keybind_preset: cx.global::<Preferences>().client.keybind_preset,
             role,
             focus,
-            tab_hint_timer: None,
-            tab_hints: Default::default(),
             last_tab_present: None,
             tab_presentation: Default::default(),
             last_drag_present: None,
@@ -1180,9 +1175,7 @@ impl WorkspaceUi {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab_hint_timer = None;
-        if !self.tab_hints.is_empty() {
-            self.tab_hints.clear();
+        if self.appearance.tab_strip.dismiss_hints() {
             cx.notify();
         }
         if event.keystroke.key == "escape" && cx.has_active_drag() {
@@ -1676,31 +1669,11 @@ impl Render for WorkspaceUi {
             .on_drag_move::<pane_drag::PaneDrag>(pane_drag::PaneDrag::track_window)
             .on_modifiers_changed(
                 cx.listener(|ui, event: &gpui::ModifiersChangedEvent, _, cx| {
-                    ui.tab_hint_timer = None;
-                    if !ui.tab_hints.is_empty() {
-                        ui.tab_hints.clear();
-                        cx.notify();
-                    }
-                    let prefs = cx.global::<Preferences>();
-                    let held = event.modifiers;
-                    if held == gpui::Modifiers::default()
-                        || !prefs.flag(rex_config::options::appearance::TAB_HINTS)
-                    {
-                        return;
-                    }
-                    let labels = ui.connection.session.keys.tab_shortcuts(held);
-                    if !labels.is_empty() {
-                        let delay = Duration::from_millis(
-                            prefs.integer(rex_config::options::appearance::TAB_HINT_DELAY) as u64,
-                        );
-                        ui.tab_hint_timer = Some(cx.spawn(async move |view, cx| {
-                            cx.background_executor().timer(delay).await;
-                            let _ = view.update(cx, |ui, cx| {
-                                ui.tab_hints = labels;
-                                cx.notify();
-                            });
-                        }));
-                    }
+                    ui.appearance.tab_strip.modifiers_changed(
+                        event.modifiers,
+                        &ui.connection.session.keys,
+                        cx,
+                    );
                 }),
             )
             .capture_key_down(cx.listener(Self::key_down))

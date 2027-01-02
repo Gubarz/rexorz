@@ -4,25 +4,38 @@ use super::{
     TAB_RADIUS, chrome_glyph, hint, progress_bar, sidebar_text_size,
 };
 use crate::config::preferences::Preferences;
+use crate::workspace::workspace_keys::WorkspaceKeymap;
 use crate::workspace::workspace_ui::{
     activity::ACTIVITY_DOT_SIZE,
     appearance::duration,
     appearance_motion::{TabMeasure, TabMotion, measure_tab_pill, tab_pill_background},
+    tab_order::{Hints, Scope, TabOrder},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Window,
-    div, prelude::FluentBuilder, px, rgb,
+    AnyElement, App, ClickEvent, Context, Div, InteractiveElement, IntoElement, Modifiers,
+    MouseButton, ParentElement, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, StyledText, Task, Window, div, prelude::FluentBuilder, px, rgb,
 };
 use rex_config::options::{activity, appearance};
 use rex_terminal_model::TerminalProgress;
-use std::cell::RefCell;
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    time::Duration,
+};
 
 #[derive(Default)]
 pub(in crate::workspace::workspace_ui) struct TabStrip {
     scroll: ScrollHandle,
     last: RefCell<Option<String>>,
     indicators: [TabMotion; 2],
+    shortcuts: Option<HeldShortcuts>,
+}
+
+struct HeldShortcuts {
+    visible: Rc<OnceCell<HashMap<i64, String>>>,
+    _timer: Task<()>,
 }
 
 pub(super) struct Tab<'a> {
@@ -53,6 +66,59 @@ pub(super) struct View<'a> {
 }
 
 impl TabStrip {
+    pub(in crate::workspace::workspace_ui) fn dismiss_hints(&mut self) -> bool {
+        self.shortcuts
+            .take()
+            .is_some_and(|held| held.visible.get().is_some())
+    }
+
+    pub(in crate::workspace::workspace_ui) fn modifiers_changed<V: 'static>(
+        &mut self,
+        held: Modifiers,
+        keys: &WorkspaceKeymap,
+        cx: &mut Context<V>,
+    ) {
+        if self.dismiss_hints() {
+            cx.notify();
+        }
+        let prefs = cx.global::<Preferences>();
+        if held == Modifiers::default() || !prefs.flag(appearance::TAB_HINTS) {
+            return;
+        }
+        let labels = keys.tab_shortcuts(held);
+        if labels.is_empty() {
+            return;
+        }
+        let delay = Duration::from_millis(prefs.integer(appearance::TAB_HINT_DELAY) as u64);
+        // A delayed task can only reveal labels for this modifier press.
+        let visible = Rc::new(OnceCell::new());
+        let ready = visible.clone();
+        self.shortcuts = Some(HeldShortcuts {
+            visible,
+            _timer: cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = ready.set(labels);
+                let _ = view.update(cx, |_, cx| cx.notify());
+            }),
+        });
+    }
+
+    pub(in crate::workspace::workspace_ui) fn hints<'a>(
+        &'a self,
+        navigation: Scope,
+        sidebar: bool,
+        hide_single: bool,
+        order: impl Fn(Scope) -> TabOrder<'a>,
+    ) -> Option<Hints<'a>> {
+        let display = if sidebar {
+            Scope::Sidebar
+        } else {
+            Scope::Session
+        };
+        let labels = self.shortcuts.as_ref().and_then(|held| held.visible.get());
+        navigation.hints(display, hide_single, labels, order)
+    }
+
     pub(super) fn view(
         &self,
         colors: Chrome,
@@ -296,7 +362,54 @@ fn close_size(vertical: bool, can_close: bool) -> Option<(f32, f32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACTION_HEIGHT, ACTION_WIDTH, TabStrip, close_size};
+    use super::{
+        ACTION_HEIGHT, ACTION_WIDTH, HeldShortcuts, Scope, TabOrder, TabStrip, close_size,
+    };
+    use crate::workspace::workspace_ui::HostId;
+    use gpui::Task;
+    use std::{cell::OnceCell, collections::HashMap, rc::Rc};
+
+    #[test]
+    fn replacing_a_pending_chord_cannot_reveal_its_labels() {
+        let first = Rc::new(OnceCell::new());
+        let second = Rc::new(OnceCell::new());
+        let mut strip = TabStrip {
+            shortcuts: Some(HeldShortcuts {
+                visible: first.clone(),
+                _timer: Task::ready(()),
+            }),
+            ..Default::default()
+        };
+        assert!(!strip.dismiss_hints());
+        strip.shortcuts = Some(HeldShortcuts {
+            visible: second.clone(),
+            _timer: Task::ready(()),
+        });
+        first.set(HashMap::from([(1, "old".to_owned())])).unwrap();
+        assert!(
+            strip
+                .hints(Scope::Session, false, false, |_| panic!(
+                    "pending hints should not enumerate tabs"
+                ))
+                .unwrap()
+                .is_empty()
+        );
+
+        let view = serde_json::from_value(serde_json::json!({
+            "session_id": "s", "revision": 1,
+            "windows": [{"window_id": "a", "layers": []}]
+        }))
+        .unwrap();
+        second.set(HashMap::from([(1, "new".to_owned())])).unwrap();
+        let hints = strip
+            .hints(Scope::Session, false, false, |_| {
+                TabOrder::session(HostId(0), Some(&view), |_, _| true)
+            })
+            .unwrap();
+        assert_eq!(hints[&(HostId(0), "s", "a")], "new");
+        assert!(strip.dismiss_hints());
+        assert!(!strip.dismiss_hints());
+    }
 
     #[test]
     fn reveal_only_on_selection_change_and_skip_the_animated_background() {

@@ -1104,15 +1104,10 @@ impl WorkspaceUi {
         sidebar: Option<&[&'a HostConnection]>,
         prefs: &Preferences,
     ) -> Option<Hints<'a>> {
-        let display = if sidebar.is_some() {
-            Scope::Sidebar
-        } else {
-            Scope::Session
-        };
-        self.navigation_scope(prefs).hints(
-            display,
+        self.appearance.tab_strip.hints(
+            self.navigation_scope(prefs),
+            sidebar.is_some(),
             prefs.flag(rex_config::options::appearance::HIDE_SINGLE_TAB),
-            &self.tab_hints,
             |scope| self.tab_order(scope, sidebar.unwrap_or_default(), false),
         )
     }
