@@ -1150,7 +1150,13 @@ impl WorkspaceUi {
             self.picker_key(event, window, cx);
             return;
         }
-        if self.context_menu_key(event, window, cx) || self.onboarding_key(event, cx) {
+        if let Some(menu) = &self.context_menu {
+            menu.panel
+                .update(cx, |panel, cx| panel.key_down(&event.keystroke.key, cx));
+            cx.stop_propagation();
+            return;
+        }
+        if self.onboarding_key(event, cx) {
             cx.stop_propagation();
             return;
         }
@@ -1915,8 +1921,8 @@ impl Render for WorkspaceUi {
         if self.picker.is_some() {
             self.context_menu = None;
             workspace = workspace.child(self.picker_view(c, window, cx));
-        } else if let Some(menu) = self.context_menu_view(c, window, cx) {
-            workspace = workspace.child(menu);
+        } else if let Some(menu) = &self.context_menu {
+            workspace = workspace.child(menu.panel.clone());
         }
         workspace.children(window_resize_handles(window))
     }

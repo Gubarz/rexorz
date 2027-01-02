@@ -1541,6 +1541,7 @@ impl WorkspaceUi {
                 },
                 over_header,
                 event,
+                window,
                 cx,
             )
         {
