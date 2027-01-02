@@ -889,16 +889,7 @@ async fn follow_workspace(
                         true
                     }
                     Command::CustomActionCaptured(captured) => {
-                        let custom_actions::Captured { completion, text } = *captured;
-                        if draining {
-                            completion.discard(workspace);
-                            false
-                        } else {
-                            let result = completion.finish(workspace, Some(text)).await;
-                            report_custom_completion(result, updates).await;
-                            workspace.refresh().await?;
-                            true
-                        }
+                        captured.deliver(workspace, draining, updates).await?
                     }
                     Command::TearOutPane {
                         session,
@@ -1172,27 +1163,9 @@ async fn follow_workspace(
             if !changed {
                 continue;
             }
-            let terminal_exits = workspace.take_terminal_exits();
-            let mut finished_action = false;
-            for exit in terminal_exits {
-                if let Some(completion) = custom.finished(exit) {
-                    if draining {
-                        completion.discard(workspace);
-                        continue;
-                    }
-                    if completion.needs_file(workspace.state()) {
-                        custom.capture(socket.to_owned(), completion, actor.clone());
-                        continue;
-                    }
-                    finished_action = true;
-                    let result = completion.finish(workspace, None).await;
-                    report_custom_completion(result, updates).await;
-                }
-            }
-            if finished_action {
-                workspace.refresh().await?;
-            }
-            custom.reconcile(workspace);
+            custom
+                .reconcile(workspace, draining, socket, &actor, updates)
+                .await?;
             publication
                 .publish(
                     workspace.take_notifications(),
@@ -1245,18 +1218,6 @@ async fn follow_workspace(
         std::future::pending::<()>().await
     };
     tokio::select! { result = process => result, _ = forward => unreachable!(), _ = forward_perform => unreachable!() }
-}
-
-async fn report_custom_completion(
-    result: Result<Option<String>>,
-    updates: &async_channel::Sender<WorkspaceUpdate>,
-) {
-    let update = match result {
-        Ok(Some(target)) => WorkspaceUpdate::CustomActionDelivered(target),
-        Ok(None) => return,
-        Err(error) => WorkspaceUpdate::Error(format!("{error:#}")),
-    };
-    let _ = updates.send(update).await;
 }
 
 async fn report_action(

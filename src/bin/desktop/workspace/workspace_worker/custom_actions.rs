@@ -1,4 +1,4 @@
-use super::Command;
+use super::{Command, WorkspaceUpdate};
 use crate::config::custom_actions::{
     self, Capture, Cwd, Failure, PasteMode, Placement, Side, Spec, Target,
 };
@@ -327,7 +327,7 @@ impl Running {
         Ok(pane)
     }
 
-    pub(super) fn finished(&mut self, event: TerminalExit) -> Option<Completion> {
+    fn finished(&mut self, event: TerminalExit) -> Option<Completion> {
         let pending = self.pending.remove(&(event.session, event.block))?;
         Some(Completion {
             pending,
@@ -335,7 +335,7 @@ impl Running {
         })
     }
 
-    pub(super) fn capture(
+    fn capture(
         &mut self,
         socket: PathBuf,
         completion: Completion,
@@ -351,7 +351,32 @@ impl Running {
         });
     }
 
-    pub fn reconcile(&mut self, workspace: &mut Workspace) {
+    pub(super) async fn reconcile(
+        &mut self,
+        workspace: &mut Workspace,
+        draining: bool,
+        socket: &Path,
+        actor: &mpsc::WeakUnboundedSender<Command>,
+        updates: &async_channel::Sender<WorkspaceUpdate>,
+    ) -> Result<()> {
+        let mut refresh = false;
+        for exit in workspace.take_terminal_exits() {
+            let Some(completion) = self.finished(exit) else {
+                continue;
+            };
+            if draining {
+                completion.discard(workspace);
+            } else if completion.needs_file(workspace.state()) {
+                self.capture(socket.to_owned(), completion, actor.clone());
+            } else {
+                let result = completion.finish(workspace, None).await;
+                report_custom_completion(result, updates).await;
+                refresh = true;
+            }
+        }
+        if refresh {
+            workspace.refresh().await?;
+        }
         let state = workspace.state();
         let closed: Vec<_> = self
             .pending
@@ -361,6 +386,7 @@ impl Running {
         for pending in closed {
             pending.cleanup(workspace, None);
         }
+        Ok(())
     }
 }
 
@@ -381,14 +407,44 @@ impl Pending {
     }
 }
 
-pub(super) struct Completion {
+struct Completion {
     pending: Pending,
     code: i64,
 }
 
 pub(super) struct Captured {
-    pub(super) completion: Completion,
-    pub(super) text: Result<String>,
+    completion: Completion,
+    text: Result<String>,
+}
+
+impl Captured {
+    pub(super) async fn deliver(
+        self,
+        workspace: &mut Workspace,
+        draining: bool,
+        updates: &async_channel::Sender<WorkspaceUpdate>,
+    ) -> Result<bool> {
+        if draining {
+            self.completion.discard(workspace);
+            return Ok(false);
+        }
+        let result = self.completion.finish(workspace, Some(self.text)).await;
+        report_custom_completion(result, updates).await;
+        workspace.refresh().await?;
+        Ok(true)
+    }
+}
+
+async fn report_custom_completion(
+    result: Result<Option<String>>,
+    updates: &async_channel::Sender<WorkspaceUpdate>,
+) {
+    let update = match result {
+        Ok(Some(target)) => WorkspaceUpdate::CustomActionDelivered(target),
+        Ok(None) => return,
+        Err(error) => WorkspaceUpdate::Error(format!("{error:#}")),
+    };
+    let _ = updates.send(update).await;
 }
 
 impl Completion {
@@ -396,17 +452,17 @@ impl Completion {
         self.code == 0 || self.pending.run.spec.on_nonzero_exit == Failure::Send
     }
 
-    pub(super) fn needs_file(&self, state: &WorkspaceState) -> bool {
+    fn needs_file(&self, state: &WorkspaceState) -> bool {
         self.pending.run.spec.capture == Capture::OutputFile
             && self.sending()
             && !self.pending.closed_in(state)
     }
 
-    pub(super) fn discard(self, workspace: &mut Workspace) {
+    fn discard(self, workspace: &mut Workspace) {
         self.pending.cleanup(workspace, None);
     }
 
-    pub(super) async fn finish(
+    async fn finish(
         self,
         workspace: &mut Workspace,
         file: Option<Result<String>>,
@@ -524,7 +580,18 @@ mod capture_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        Captured, Command, Completion, MAX_RUNNING_ACTIONS, Output, Pending, Run, Running,
+        cleanup_window, report_custom_completion,
+    };
+    use crate::config::custom_actions::{Capture, Spec};
+    use crate::workspace::workspace_worker::{WorkspaceUpdate, test_server::Server};
+    use anyhow::{Context, Result};
+    use rex_api::workspace::{ActionPane, SessionView, TerminalExit, Workspace};
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+    use tempfile::NamedTempFile;
+    use tokio::sync::mpsc;
 
     #[tokio::test]
     async fn rejects_symlink_and_fifo_instead_of_reading_or_blocking() {
@@ -564,8 +631,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn an_action_exit_consumes_its_completion_and_releases_local_output() -> Result<()> {
+    fn finished_file(running: &mut Running) -> Result<(Completion, PathBuf)> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().to_owned();
         let file = NamedTempFile::new_in(&dir)?;
@@ -574,16 +640,15 @@ mod tests {
             window: "window".into(),
             block: "action".into(),
         };
-        let mut running = Running::default();
         let slot = running.reserve_slot()?;
-        let _other_slots = (1..MAX_RUNNING_ACTIONS)
-            .map(|_| running.reserve_slot())
-            .collect::<Result<Vec<_>>>()?;
         running.pending.insert(
             (pane.session.clone(), pane.block.clone()),
             Pending {
                 run: Run {
-                    spec: Spec::default(),
+                    spec: Spec {
+                        capture: Capture::OutputFile,
+                        ..Spec::default()
+                    },
                     session: pane.session.clone(),
                     window: pane.window.clone(),
                     prior: "source".into(),
@@ -608,6 +673,16 @@ mod tests {
             .finished(exit.clone())
             .context("action completion")?;
         assert!(running.finished(exit).is_none());
+        Ok((completion, path))
+    }
+
+    #[tokio::test]
+    async fn an_action_exit_consumes_its_completion_and_releases_local_output() -> Result<()> {
+        let mut running = Running::default();
+        let (completion, path) = finished_file(&mut running)?;
+        let _other_slots = (1..MAX_RUNNING_ACTIONS)
+            .map(|_| running.reserve_slot())
+            .collect::<Result<Vec<_>>>()?;
         let (actor, mut commands) = mpsc::unbounded_channel();
         running.capture(PathBuf::new(), completion, actor.downgrade());
         running
@@ -622,6 +697,43 @@ mod tests {
         drop(queued);
         assert!(running.reserve_slot().is_ok());
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn draining_discards_captured_output_without_a_refresh_or_notification() -> Result<()> {
+        let server = Server::start()?;
+        let mut workspace = Workspace::open(&server.socket, None).await?;
+        let mut running = Running::default();
+        let (completion, path) = finished_file(&mut running)?;
+        let captured = Captured {
+            completion,
+            text: Ok("late output".into()),
+        };
+        let (updates, received) = async_channel::bounded(1);
+        assert!(!captured.deliver(&mut workspace, true, &updates).await?);
+        assert!(received.is_empty());
+        assert!(!path.exists());
+        assert_eq!(running.slots.available_permits(), MAX_RUNNING_ACTIONS);
+        workspace.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_deliveries_and_errors_notify_the_window() -> Result<()> {
+        let (updates, received) = async_channel::bounded(3);
+        report_custom_completion(Ok(None), &updates).await;
+        report_custom_completion(Ok(Some("prior".into())), &updates).await;
+        report_custom_completion(Err(anyhow::anyhow!("capture failed")), &updates).await;
+        assert!(matches!(
+            received.try_recv()?,
+            WorkspaceUpdate::CustomActionDelivered(target) if target == "prior"
+        ));
+        assert!(matches!(
+            received.try_recv()?,
+            WorkspaceUpdate::Error(message) if message == "capture failed"
+        ));
+        assert!(received.is_empty());
         Ok(())
     }
 
