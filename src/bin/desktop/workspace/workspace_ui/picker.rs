@@ -11,6 +11,8 @@ mod field;
 mod host;
 mod host_edit;
 pub(super) use host::{HostDialog, HostList};
+mod layouts;
+pub(super) use layouts::SessionLayouts;
 mod listening_ports;
 mod navigation;
 mod palette;
@@ -24,6 +26,7 @@ use projects::{ProjectDialog, ProjectList};
 mod session_menu;
 mod targets;
 pub(super) use ports::PortDialog;
+pub(super) use targets::TargetDialog;
 mod setup;
 mod shortcuts;
 use shortcuts::ShortcutDialog;
@@ -38,13 +41,13 @@ pub(super) enum Sheet {
     ActivityFilter,
     ActivityStatus(&'static str),
     Sessions(ProjectList),
-    Targets,
+    Targets(TargetDialog),
     SessionMenu {
         projects: ProjectList,
         anchor: session_menu::Anchor,
     },
     Projects(ProjectDialog),
-    SessionLayouts,
+    SessionLayouts(SessionLayouts),
     Scratchpads,
     Navigate(Navigator),
     NavigationHistory(bool),
@@ -96,8 +99,6 @@ impl Sheet {
 pub(super) struct Picker {
     pub(super) id: uuid::Uuid,
     origin: gpui::WindowId,
-    target_rows: Vec<Choice>,
-    target_request: Option<gpui::Task<()>>,
     pub(super) confirmation: Option<super::layout_actions::CloseConfirmation>,
     pub(super) kind: Sheet,
     pub(super) field: field::Field,
@@ -105,7 +106,6 @@ pub(super) struct Picker {
     pub(super) scroll: ScrollHandle,
     target_session: Option<String>,
     target_id: Option<String>,
-    layouts: Vec<rex_api::workspace::SessionLayoutTemplate>,
     pub(super) key_error: Option<String>,
     pending_key: Option<gpui::Task<()>>,
 }
@@ -228,16 +228,6 @@ impl WorkspaceUi {
             }
             Sheet::NavigationHistory(forward) => self.history_rows(forward, cx),
             Sheet::Scratchpads => self.scratchpad_rows(picker.field.text()),
-            Sheet::SessionLayouts => picker
-                .layouts
-                .iter()
-                .map(|template| Choice {
-                    title: template.name.clone(),
-                    action: "session.new.with_layout".into(),
-                    args: json!({"layout":template.id}),
-                })
-                .collect(),
-            Sheet::Targets => return picker.target_rows.clone(),
             Sheet::Option { spec, title } => {
                 option_choices(spec, title, cx.global::<Preferences>())
             }
@@ -284,7 +274,7 @@ impl WorkspaceUi {
             Sheet::Host(dialog) => dialog.initial(),
             _ => initial,
         };
-        let target_session = if matches!(kind, Sheet::Placement(_)) {
+        let target_session = if matches!(kind, Sheet::Placement(_) | Sheet::Targets(_)) {
             None
         } else {
             self.connection
@@ -303,28 +293,16 @@ impl WorkspaceUi {
             Sheet::RenameTab => self.tab().map(|t| t.window_id.clone()),
             _ => None,
         };
-        let layouts = if kind == Sheet::SessionLayouts {
-            crate::config::layouts::LayoutCatalog::load().map(|catalog| catalog.templates)
-        } else {
-            Ok(Vec::new())
-        };
-        let (layouts, layout_error) = match layouts {
-            Ok(layouts) => (layouts, None),
-            Err(error) => (Vec::new(), Some(format!("{error:#}"))),
-        };
         let picker = self.picker.insert(Picker {
             id: uuid::Uuid::new_v4(),
             origin: window.window_handle().window_id(),
-            target_rows: Vec::new(),
-            target_request: None,
             confirmation: None,
             target_id,
             target_session,
             field: field::Field::new(initial),
             chosen: 0,
             scroll: ScrollHandle::new(),
-            layouts,
-            key_error: layout_error,
+            key_error: None,
             pending_key: None,
             kind,
         });
@@ -332,7 +310,7 @@ impl WorkspaceUi {
             self.load_projects(window, cx);
         } else if matches!(picker.kind, Sheet::Commands(_)) {
             self.sync_block_actions(cx);
-        } else if picker.kind == Sheet::Targets {
+        } else if matches!(picker.kind, Sheet::Targets(_)) {
             self.lookup_target(None, window, cx);
         } else if matches!(picker.kind, Sheet::Placement(Placement::Reattach { .. })) {
             self.load_detached_panes(cx);
@@ -388,7 +366,7 @@ impl WorkspaceUi {
                 Some(b.block()) != self.active_id()
                     || Some(b.session()) != session.map(|s| s.session_id.as_str())
             }
-            Sheet::Targets => p.target_session.as_deref() != session.map(|s| s.session_id.as_str()),
+            Sheet::Targets(ref dialog) => !dialog.active(&self.connection),
             Sheet::BrowserAddress | Sheet::BlockOptions { .. } => {
                 p.target_id.as_deref() != self.active_id()
                     || p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
@@ -466,15 +444,28 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            Sheet::Targets => {
-                let query = picker
-                    .target_rows
-                    .get(picker.chosen)
-                    .map_or(new_label, |row| row.action.clone());
-                if !query.is_empty() {
-                    self.lookup_target(Some(query), window, cx);
+            Sheet::Targets(ref dialog) => {
+                if let Some(selection) = dialog.submission(picker.chosen, query) {
+                    self.lookup_target(Some(selection), window, cx);
                 }
                 return;
+            }
+            Sheet::SessionLayouts(ref dialog) => {
+                let Some(row) = dialog.rows(query).nth(picker.chosen) else {
+                    return;
+                };
+                if self.connection.identity.read_only || self.connection.session.commands.is_none()
+                {
+                    None
+                } else {
+                    match self.session_action(Some(&row.id), cx) {
+                        Ok(action) => Some(action),
+                        Err(error) => {
+                            self.connection_notice(Some(format!("{error:#}")), cx);
+                            None
+                        }
+                    }
+                }
             }
             Sheet::Placement(ref dialog) => {
                 if let Some((_, target)) = dialog
@@ -660,7 +651,7 @@ impl WorkspaceUi {
                 }),
             _ => {
                 let choices = self.choices(cx);
-                let Some(selected) = choices.into_iter().nth(picker.chosen) else {
+                let Some(selected) = choices.get(picker.chosen) else {
                     return;
                 };
                 self.choose_row(selected, window, cx);
@@ -673,12 +664,8 @@ impl WorkspaceUi {
         }
     }
 
-    fn choose_row(&mut self, row: Choice, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_row(&mut self, row: &Choice, window: &mut Window, cx: &mut Context<Self>) {
         let kind = self.picker.as_ref().map(|p| &p.kind);
-        if kind == Some(&Sheet::Targets) {
-            self.lookup_target(Some(row.action), window, cx);
-            return;
-        }
         if kind == Some(&Sheet::Scratchpads) {
             self.close_sheet(window, cx);
             self.scratchpad_action(&row.args, &mut Caller::Local, window, cx);
@@ -895,6 +882,15 @@ impl WorkspaceUi {
             return;
         }
         let rows = match &self.picker {
+            Some(Picker {
+                kind: Sheet::Targets(dialog),
+                ..
+            }) => dialog.len(),
+            Some(Picker {
+                kind: Sheet::SessionLayouts(dialog),
+                field,
+                ..
+            }) => dialog.rows(field.text()).count(),
             Some(Picker {
                 kind: Sheet::Commands(_),
                 ..
@@ -1162,7 +1158,7 @@ impl WorkspaceUi {
                 p.find_text(Some(picker.field.text().to_owned()), cx)
             });
         }
-        if picker.kind == Sheet::Targets {
+        if matches!(picker.kind, Sheet::Targets(_)) {
             self.lookup_target(None, window, cx);
             cx.notify();
             return;
@@ -1201,9 +1197,9 @@ impl WorkspaceUi {
             Sheet::DownloadProgress(_) => "Downloading File…",
             Sheet::Option { title, .. } => title,
             Sheet::Themes(_) => "Change Theme…",
-            Sheet::Targets => "Session, tab or pane · Label, position or ID",
+            Sheet::Targets(_) => "Session, tab or pane · Label, position or ID",
             Sheet::Projects(ref dialog) => dialog.hint(),
-            Sheet::SessionLayouts => "New Session with Layout…",
+            Sheet::SessionLayouts(_) => "New Session with Layout…",
             Sheet::Scratchpads => "Find a scratchpad or type a new name…",
             Sheet::NavigationHistory(false) => "Navigate Back",
             Sheet::NavigationHistory(true) => "Navigate Forward",
@@ -1326,6 +1322,10 @@ impl WorkspaceUi {
                 );
             }
             menu = menu.child(list);
+        } else if let Sheet::Targets(dialog) = &picker.kind {
+            menu = menu.child(dialog.content(picker, c, cx));
+        } else if let Sheet::SessionLayouts(dialog) = &picker.kind {
+            menu = menu.child(dialog.content(picker, c, cx));
         } else if let Sheet::Shortcuts(dialog) = &picker.kind {
             let rows = self.shortcut_rows(dialog, picker.field.text());
             menu = menu.child(dialog.content(picker, rows, c, cx));
@@ -1370,9 +1370,7 @@ impl WorkspaceUi {
             menu = menu.child(dialog.content(picker, &self.connection, c, cx));
         } else if matches!(
             picker.kind,
-            Sheet::SessionLayouts
-                | Sheet::Targets
-                | Sheet::Scratchpads
+            Sheet::Scratchpads
                 | Sheet::ActivityStatus(_)
                 | Sheet::Themes(_)
                 | Sheet::NavigationHistory(_)
@@ -1380,33 +1378,24 @@ impl WorkspaceUi {
         {
             let rows = self.choices(cx);
             let mut list = choice_list(&picker.scroll);
-            if picker.target_request.is_some() {
-                list = list.child(
-                    div()
-                        .p_2()
-                        .text_color(rgb(c.muted))
-                        .child("Looking up targets…"),
-                );
-            } else if rows.is_empty() && picker.kind != Sheet::Scratchpads {
+            if rows.is_empty() && picker.kind != Sheet::Scratchpads {
                 list = list.child(div().p_2().text_color(rgb(c.muted)).child("No matches"));
             }
             for (i, row) in rows.into_iter().enumerate() {
                 list = list.child(
                     choice_row(i, i == picker.chosen, c)
-                        .child(
-                            if matches!(picker.kind, Sheet::NavigationHistory(_) | Sheet::Targets) {
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(row.title.clone())
-                                    .into_any_element()
-                            } else {
-                                div().child(row.title.clone()).into_any_element()
-                            },
-                        )
+                        .child(if matches!(picker.kind, Sheet::NavigationHistory(_)) {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(row.title.clone())
+                                .into_any_element()
+                        } else {
+                            div().child(row.title.clone()).into_any_element()
+                        })
                         .on_click(cx.listener(move |ui, _, window, cx| {
-                            ui.choose_row(row.clone(), window, cx);
+                            ui.choose_row(&row, window, cx);
                         })),
                 );
             }

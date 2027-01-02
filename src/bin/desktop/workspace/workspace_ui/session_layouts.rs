@@ -1,11 +1,12 @@
-use super::*;
+use super::{Caller, Preferences, Sheet, WorkspaceUi, picker::SessionLayouts};
 use crate::{
     config::layouts::{LOCAL_HOST, LayoutCatalog},
     workspace::hosts::RemoteHosts,
 };
 use anyhow::{Context as _, Result};
-use gpui::App;
-use rex_api::workspace::SessionLayoutTemplate;
+use gpui::{App, Context, Window};
+use rex_api::workspace::{SessionLayoutTemplate, WorkspaceAction};
+use serde_json::{Value, json};
 
 impl WorkspaceUi {
     pub(super) fn layout_cwd(&self) -> Option<String> {
@@ -24,6 +25,25 @@ impl WorkspaceUi {
             .map(str::to_owned)
     }
 
+    pub(super) fn session_action(&self, layout: Option<&str>, cx: &App) -> Result<WorkspaceAction> {
+        let host = cx
+            .global::<RemoteHosts>()
+            .lease(&self.connection.identity.socket);
+        let endpoint = host.as_deref().map_or(LOCAL_HOST, |host| host.endpoint());
+        let spec = LayoutCatalog::load()?.resolve(
+            layout,
+            &self.connection.identity.name,
+            endpoint,
+            self.layout_cwd(),
+            cx.global::<Preferences>()
+                .text(rex_config::options::terminal::DEFAULT_FOLDER),
+        )?;
+        Ok(spec.map_or(
+            WorkspaceAction::NewSession,
+            WorkspaceAction::NewSessionWithLayout,
+        ))
+    }
+
     pub(super) fn layout_action(
         &mut self,
         action: &str,
@@ -36,41 +56,22 @@ impl WorkspaceUi {
         let outcome = match action {
             "session.new.with_layout" if layout.is_none() => {
                 if self.can_open_action_sheet(caller) {
-                    self.open_sheet(Sheet::SessionLayouts, String::new(), window, cx);
+                    self.open_sheet(
+                        Sheet::SessionLayouts(SessionLayouts::load()),
+                        String::new(),
+                        window,
+                        cx,
+                    );
                 }
                 return true;
             }
-            "session.new" | "session.new.with_layout" => {
-                let host = cx
-                    .global::<RemoteHosts>()
-                    .lease(&self.connection.identity.socket);
-                let endpoint = host.as_deref().map_or(LOCAL_HOST, |host| host.endpoint());
-                let result = LayoutCatalog::load().and_then(|catalog| {
-                    catalog.resolve(
-                        layout,
-                        &self.connection.identity.name,
-                        endpoint,
-                        self.layout_cwd(),
-                        cx.global::<Preferences>()
-                            .text(rex_config::options::terminal::DEFAULT_FOLDER),
-                    )
-                });
-                match result {
-                    Ok(spec) => {
-                        self.send_with_hosts(
-                            spec.map_or(
-                                WorkspaceAction::NewSession,
-                                WorkspaceAction::NewSessionWithLayout,
-                            ),
-                            Vec::new(),
-                            caller.take_receipt(),
-                            cx,
-                        );
-                        return true;
-                    }
-                    Err(error) => Err(error),
+            "session.new" | "session.new.with_layout" => match self.session_action(layout, cx) {
+                Ok(action) => {
+                    self.send_with_hosts(action, Vec::new(), caller.take_receipt(), cx);
+                    return true;
                 }
-            }
+                Err(error) => Err(error),
+            },
             "session.layout.save_current" => {
                 let include_cwd = args["include_cwd"].as_bool().unwrap_or(false);
                 let result = self.capture_layout(include_cwd || args["name"].as_str().is_none());

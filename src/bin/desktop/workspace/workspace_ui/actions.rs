@@ -846,7 +846,10 @@ impl WorkspaceUi {
             | "client.tab.rename" => {
                 let (sheet, text) = match action {
                     "session.switch" => (Sheet::Sessions(Default::default()), String::new()),
-                    "rexorz.target.goto" => (Sheet::Targets, String::new()),
+                    "rexorz.target.goto" => (
+                        Sheet::Targets(picker::TargetDialog::new(&self.connection)),
+                        String::new(),
+                    ),
                     "session.rename" => (
                         Sheet::RenameSession,
                         self.connection
