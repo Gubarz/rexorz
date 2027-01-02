@@ -47,6 +47,7 @@ qrcodegen = { version = "1.8", optional = true }
 rex-api = { path = "crates/rex-api" }
 rex-commands = { path = "crates/rex-commands", optional = true }
 rex-config = { path = "crates/rex-config" }
+rex-keys = { path = "crates/rex-keys" }
 rex-terminal-model = { path = "crates/rex-terminal-model" }
 rustix = { workspace = true, features = ["event", "net"] }
 rustls-native-certs = { version = "0.8", optional = true }

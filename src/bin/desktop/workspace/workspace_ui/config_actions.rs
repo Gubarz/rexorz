@@ -1,10 +1,8 @@
 use super::*;
 use crate::config::shortcuts::{self, Edit, KeymapSnapshot};
 use anyhow::{Context as _, Result, ensure};
-use rex_api::workspace::{
-    chord::same_chord,
-    keymap::{ClientKeymap, shortcut_args},
-};
+use rex_api::workspace::keymap::{ClientKeymap, shortcut_args};
+use rex_keys::same_chord;
 use serde::Deserialize;
 
 mod plugins;

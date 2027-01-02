@@ -4921,6 +4921,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "percent-encoding",
+ "rex-keys",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -4953,6 +4954,10 @@ dependencies = [
  "serde_json",
  "url",
 ]
+
+[[package]]
+name = "rex-keys"
+version = "0.1.0"
 
 [[package]]
 name = "rex-terminal-model"
@@ -4998,6 +5003,7 @@ dependencies = [
  "rex-api",
  "rex-commands",
  "rex-config",
+ "rex-keys",
  "rex-terminal-model",
  "ring",
  "rustix 1.1.6",

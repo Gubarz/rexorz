@@ -2,16 +2,14 @@
 mod lua;
 pub(crate) use lua::copy_as_lua;
 
-use crate::workspace::workspace_keys::{self, Chord};
+use crate::workspace::workspace_keys;
 use anyhow::{Result, ensure};
-use gpui::{App, EntityId, KeyDownEvent};
-use rex_api::workspace::{
-    chord::{equivalent_chord, same_chord},
-    keymap::{
-        ActionDecl, ClientKeymap, KeyBinding, KeyRemoval, KeymapLayer, shortcut_args as args,
-    },
+use gpui::{App, EntityId};
+use rex_api::workspace::keymap::{
+    ActionDecl, ClientKeymap, KeyBinding, KeyRemoval, KeymapLayer, shortcut_args as args,
 };
 use rex_config::preferences::KeybindPreset;
+use rex_keys::{KeyChord, equivalent_chord, same_chord};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -102,84 +100,6 @@ pub(crate) fn conflicts<'a>(
                 || keys.len() != binding.keys.len())
             && overlapping_keys(keys, &binding.keys)
     })
-}
-
-pub(crate) enum RecordOutcome {
-    Changed,
-    Cancel,
-    Save,
-    Invalid,
-    Ignored,
-}
-
-pub(crate) fn record_keystroke(
-    event: &KeyDownEvent,
-    keys: &mut Vec<String>,
-    shift: bool,
-    us: bool,
-) -> RecordOutcome {
-    record_in_scope(event, keys, shift, us, false)
-}
-
-pub(crate) fn record_in_scope(
-    event: &KeyDownEvent,
-    keys: &mut Vec<String>,
-    shift: bool,
-    us: bool,
-    copy_mode: bool,
-) -> RecordOutcome {
-    use RecordOutcome::*;
-    let mut key = event.keystroke.key.to_lowercase();
-    let mut mods = event.keystroke.modifiers;
-    mods.shift |= shift;
-    if us && key.len() == 1 {
-        key = crate::terminal::terminal_pane::input::us_base(char::from(key.as_bytes()[0]))
-            .to_string();
-    }
-    if matches!(key.as_str(), "escape" | "esc") {
-        return Cancel;
-    }
-    if !copy_mode && mods == Default::default() {
-        match key.as_str() {
-            "enter" | "return" => return Save,
-            "backspace" => {
-                keys.pop();
-                return Changed;
-            }
-            _ => {}
-        }
-    }
-    if event.is_held || matches!(key.as_str(), "control" | "alt" | "shift" | "super" | "meta") {
-        return Ignored;
-    }
-    if key.is_empty()
-        || !copy_mode
-            && keys.is_empty()
-            && key.chars().count() == 1
-            && !(mods.platform || mods.control || mods.alt)
-    {
-        return Invalid;
-    }
-    let code = crate::terminal::terminal_pane::input::event_key_code(&event.keystroke, us);
-    if crate::terminal::terminal_pane::input::nonprinting_key(&code)
-        && !equivalent_chord(&key, &code)
-    {
-        key = code;
-    }
-    let mut recorded = String::new();
-    for (active, prefix) in [
-        (mods.control, "ctrl+"),
-        (mods.alt, "alt+"),
-        (mods.shift, "shift+"),
-        (mods.platform, "cmd+"),
-    ] {
-        if active {
-            recorded.push_str(prefix);
-        }
-    }
-    recorded.push_str(&key);
-    keys.push(recorded);
-    Changed
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -359,7 +279,7 @@ fn validate_keys(keys: &[String]) -> Result<()> {
     ensure!(!keys.is_empty(), "Record at least one key.");
     for key in keys {
         ensure!(
-            !key.trim().is_empty() && !key.contains('\0') && !Chord::parse(key).key.is_empty(),
+            !key.trim().is_empty() && !key.contains('\0') && !KeyChord::parse(key).key.is_empty(),
             "Provide nonempty key chords"
         );
     }
@@ -597,7 +517,6 @@ impl Layer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Keystroke, Modifiers};
     use rex_api::workspace::keymap::KeymapRequest;
     use serde_json::json;
 
@@ -895,101 +814,5 @@ mod tests {
             modified: true,
         };
         assert!(custom.conflicts_with(&zero_rows[1].original, &keys));
-    }
-
-    #[test]
-    fn mode_recording_accepts_plain_typing_keys() {
-        let mut keys = Vec::new();
-        let event = |key: &str| KeyDownEvent {
-            keystroke: Keystroke {
-                xkb_key_name: None,
-                is_keypad: false,
-                modifiers: Default::default(),
-                key: key.into(),
-                key_char: None,
-            },
-            is_held: false,
-        };
-        assert!(matches!(
-            record_in_scope(&event("h"), &mut keys, false, true, true),
-            RecordOutcome::Changed
-        ));
-        assert!(matches!(
-            record_in_scope(&event("enter"), &mut keys, false, true, true),
-            RecordOutcome::Changed
-        ));
-        assert!(matches!(
-            record_in_scope(&event("backspace"), &mut keys, false, true, true),
-            RecordOutcome::Changed
-        ));
-        assert_eq!(keys, ["h", "enter", "backspace"]);
-    }
-
-    #[test]
-    fn recorder_normalizes_all_modifiers_and_preserves_chord_order() {
-        let mut keys = Vec::new();
-        let event = |key: &str, modifiers| KeyDownEvent {
-            keystroke: Keystroke {
-                xkb_key_name: None,
-                is_keypad: false,
-                modifiers,
-                key: key.into(),
-                key_char: None,
-            },
-            is_held: false,
-        };
-        assert!(matches!(
-            record_keystroke(&event("q", Modifiers::default()), &mut keys, false, true),
-            RecordOutcome::Invalid
-        ));
-        let modifiers = Modifiers {
-            control: true,
-            alt: true,
-            shift: true,
-            platform: true,
-            ..Default::default()
-        };
-        record_keystroke(&event("Q", modifiers), &mut keys, false, true);
-        record_keystroke(&event("f", Modifiers::default()), &mut keys, false, true);
-        assert_eq!(keys, ["ctrl+alt+shift+cmd+q", "f"]);
-        let mut shifted = Vec::new();
-        record_keystroke(
-            &event(
-                "}",
-                Modifiers {
-                    platform: true,
-                    ..Default::default()
-                },
-            ),
-            &mut shifted,
-            true,
-            true,
-        );
-        assert_eq!(shifted, ["shift+cmd+]"]);
-        record_keystroke(
-            &event("backspace", Modifiers::default()),
-            &mut keys,
-            false,
-            true,
-        );
-        assert_eq!(keys, ["ctrl+alt+shift+cmd+q"]);
-        assert!(matches!(
-            record_keystroke(
-                &event("enter", Modifiers::default()),
-                &mut keys,
-                false,
-                true
-            ),
-            RecordOutcome::Save
-        ));
-        assert!(matches!(
-            record_keystroke(
-                &event("escape", Modifiers::default()),
-                &mut keys,
-                false,
-                true
-            ),
-            RecordOutcome::Cancel
-        ));
     }
 }

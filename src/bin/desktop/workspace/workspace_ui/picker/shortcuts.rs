@@ -1,8 +1,12 @@
 //! Shortcut editing keeps the selected action and its arguments through recording.
 use super::{Chrome, Picker, Sheet, WorkspaceUi, choice_list, choice_row};
-use crate::config::shortcuts::{self, Edit, RecordOutcome};
+use crate::{
+    config::shortcuts::{self, Edit},
+    platform::keyboard,
+};
 use gpui::{AnyElement, Context, KeyDownEvent, div, prelude::*, rgb};
 use rex_api::workspace::keymap::{ActionDecl, KeyBinding};
+use rex_keys::recording::RecordOutcome;
 use serde_json::Value;
 use std::{cell::Cell, collections::HashSet};
 
@@ -145,7 +149,7 @@ impl ShortcutDialog {
         let Self::Recording { keys, error, .. } = self else {
             return None;
         };
-        match shortcuts::record_keystroke(event, keys, shift, us) {
+        match keyboard::event(&event.keystroke, shift, us).record(keys, event.is_held, false) {
             RecordOutcome::Cancel => return Some(Update::Cancel),
             RecordOutcome::Save if keys.is_empty() => *error = Some("Record at least one key."),
             RecordOutcome::Save => {
