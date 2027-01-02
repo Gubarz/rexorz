@@ -85,7 +85,7 @@ impl WorkspaceUi {
 
     pub(super) fn choose_shell(
         &mut self,
-        action: &str,
+        action: Builtin,
         args: &Value,
         caller: &mut Caller<'_>,
         window: &mut Window,
@@ -95,7 +95,7 @@ impl WorkspaceUi {
             cx.global::<Preferences>(),
             self.connection.identity.is_local(),
         );
-        if action == "client.shells.list" {
+        if action == Builtin::ShellsList {
             if let Some(reply) = caller.take_reply() {
                 let shells: Vec<_> = profiles
                     .iter()

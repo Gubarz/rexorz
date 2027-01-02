@@ -494,6 +494,7 @@ struct ActiveMode {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Shortcut {
     Command(Command),
+    Builtin(Builtin, Value),
     Perform { action: String, args: Value },
     Forward { prefix: Vec<String> },
     ForwardCopy,
@@ -503,29 +504,32 @@ pub(crate) enum Shortcut {
 /// Borrow the keymap until an eligible command actually needs to be dispatched.
 pub(crate) enum ShortcutCandidate<'a> {
     Command(Command),
+    Builtin(Builtin, &'a Value),
     SelectSession(&'a str),
     Binding(&'a KeyBinding),
 }
 
 impl<'a> ShortcutCandidate<'a> {
     fn from_binding(binding: &'a KeyBinding) -> Option<(Option<Builtin>, Self)> {
-        let builtin = Builtin::from_id(&binding.action);
-        if builtin == Some(Builtin::SessionSelect)
+        let Some(builtin) = Builtin::from_id(&binding.action) else {
+            return Some((None, Self::Binding(binding)));
+        };
+        if builtin == Builtin::SessionSelect
             && let Some(id) = selected_session(&binding.args)
         {
-            return Some((builtin, Self::SelectSession(id)));
+            return Some((Some(builtin), Self::SelectSession(id)));
         }
-        let decoded = builtin.map_or(Ok(None), |id| Command::decode(id, &binding.args));
-        let shortcut = match decoded.ok()? {
+        let shortcut = match Command::decode(builtin, &binding.args).ok()? {
             Some(command) => Self::Command(command),
-            None => Self::Binding(binding),
+            None => Self::Builtin(builtin, &binding.args),
         };
-        Some((builtin, shortcut))
+        Some((Some(builtin), shortcut))
     }
 
     fn into_shortcut(self) -> Shortcut {
         match self {
             Self::Command(command) => Shortcut::Command(command),
+            Self::Builtin(builtin, args) => Shortcut::Builtin(builtin, args.clone()),
             Self::SelectSession(id) => {
                 Shortcut::Command(Command::Session(SessionCommand::Select(id.to_owned())))
             }
@@ -1152,7 +1156,7 @@ mod tests {
                     assert!(std::ptr::eq(*binding, rejected));
                     false
                 }
-                ShortcutCandidate::SelectSession(_) => false,
+                ShortcutCandidate::SelectSession(_) | ShortcutCandidate::Builtin(..) => false,
                 ShortcutCandidate::Command(command) => {
                     matches!(command, Terminal(TerminalCommand::FindOpen))
                 }
@@ -1209,9 +1213,10 @@ mod tests {
                 Some(Shortcut::Forward { prefix: vec![] })
             );
         }
-        assert!(
-            matches!(resolve(key("g"), Some("g"), "demo"), Some(Shortcut::Perform {action, ..}) if action == "session.switch")
-        );
+        assert!(matches!(
+            resolve(key("g"), Some("g"), "demo"),
+            Some(Shortcut::Builtin(Builtin::SessionSwitch, _))
+        ));
         assert_eq!(
             resolve(key("ctrl-f"), None, "other"),
             Some(Shortcut::Command(Terminal(TerminalCommand::FindOpen)))
@@ -1569,10 +1574,7 @@ mod tests {
         ]})));
         assert_eq!(
             map.list_binding("palette", &key("j"), false, true),
-            Some(Shortcut::Perform {
-                action: "client.list.next".into(),
-                args: Value::Null
-            })
+            Some(Shortcut::Builtin(Builtin::ListNext, Value::Null))
         );
         assert_eq!(map.list_binding("switcher", &key("j"), false, true), None);
         assert_eq!(map.list_binding("palette", &key("a"), false, true), None);
@@ -1729,10 +1731,7 @@ mod tests {
         assert!(!map.sequence_hints(|_, _| true).is_empty());
         assert_eq!(
             press(&mut map, &key("c")),
-            Some(Shortcut::Perform {
-                action: "client.tab.new".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Builtin(Builtin::TabNew, Value::Null))
         );
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert_eq!(
@@ -1766,10 +1765,7 @@ mod tests {
         map.update(&Some(merge(KeybindPreset::Zellij)?));
         assert_eq!(
             press(&mut map, &key("super-t")),
-            Some(Shortcut::Perform {
-                action: "client.tab.new".into(),
-                args: Value::Null,
-            })
+            Some(Shortcut::Builtin(Builtin::TabNew, Value::Null))
         );
         assert_eq!(
             press(&mut map, &key("alt-left")),

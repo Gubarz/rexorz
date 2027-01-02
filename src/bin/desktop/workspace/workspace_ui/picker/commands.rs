@@ -217,9 +217,8 @@ impl WorkspaceUi {
             Selection::Custom(_) => self.custom_action_available(),
             Selection::Split(flavor) => self.can_split_plugin(flavor),
             Selection::Extension { name, args } => self.can(name, args),
-            Selection::Registered(_) | Selection::Builtin(_) => {
-                self.can(selection.id(), &Value::Null)
-            }
+            Selection::Registered(id) => self.can_extension(id),
+            Selection::Builtin(builtin) => self.can_builtin(*builtin, &Value::Null),
         }
     }
 
@@ -290,7 +289,14 @@ impl WorkspaceUi {
                 self.perform_command(command, ActionOrigin::Palette, Caller::Local, window, cx)
             }
             Selection::Unavailable(_) => {}
-            Selection::Builtin(builtin) => self.act(builtin.id(), &Value::Null, window, cx),
+            Selection::Builtin(builtin) => self.perform_builtin(
+                builtin,
+                &Value::Null,
+                ActionOrigin::Palette,
+                Caller::Local,
+                window,
+                cx,
+            ),
             Selection::Registered(id) => self.act(id, &Value::Null, window, cx),
             Selection::Custom(id) => {
                 let spec = cx.global::<Catalog>().resolve_id(&id);

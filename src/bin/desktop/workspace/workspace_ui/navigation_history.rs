@@ -113,14 +113,6 @@ impl History {
     }
 }
 
-pub(super) fn direction(action: &str) -> Option<bool> {
-    match action {
-        "client.navigate.back" => Some(false),
-        "client.navigate.forward" => Some(true),
-        _ => None,
-    }
-}
-
 impl WorkspaceUi {
     pub(super) fn navigation_buttons(
         &self,

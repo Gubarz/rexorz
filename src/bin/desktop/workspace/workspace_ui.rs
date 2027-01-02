@@ -17,7 +17,7 @@ use rex_api::workspace::{
     Direction, FocusTarget, LayoutNode, SessionView, WorkspaceAction, WorkspaceBlock,
     WorkspaceState, WorkspaceWindow, action::ActionOrigin,
 };
-use rex_commands::{Command, terminal::TerminalCommand};
+use rex_commands::{Builtin, Command, terminal::TerminalCommand};
 use rex_config::{
     preferences::{KeybindPreset, ToolbarLayout},
     theme::Appearance,
@@ -1009,15 +1009,16 @@ impl WorkspaceUi {
             |candidate| match candidate {
                 ShortcutCandidate::Command(command) => self.can_command(command, false),
                 ShortcutCandidate::SelectSession(_) => self.can_session_navigation(),
-                ShortcutCandidate::Binding(binding) => {
+                ShortcutCandidate::Builtin(builtin, args) => {
                     matches!(
-                        binding.action.as_str(),
-                        "client.mode.enter"
-                            | "client.mode.exit"
-                            | "client.mode.exit_all"
-                            | "client.key_hints.show"
-                    ) || self.can(&binding.action, &binding.args)
+                        builtin,
+                        Builtin::ModeEnter
+                            | Builtin::ModeExit
+                            | Builtin::ModeExitAll
+                            | Builtin::KeyHintsShow
+                    ) || self.can_builtin(*builtin, args)
                 }
+                ShortcutCandidate::Binding(binding) => self.can_extension(&binding.action),
             },
         );
         if let Some(delay) = keys.hint_delay() {
@@ -1035,6 +1036,9 @@ impl WorkspaceUi {
         match shortcut {
             Some(Shortcut::Command(command)) => {
                 self.perform_command(command, ActionOrigin::Key, Caller::Local, window, cx)
+            }
+            Some(Shortcut::Builtin(builtin, args)) => {
+                self.perform_builtin(builtin, &args, ActionOrigin::Key, Caller::Local, window, cx)
             }
             Some(Shortcut::Perform { action, args }) => self.perform(
                 Invocation::local(&action, &args, ActionOrigin::Key),

@@ -1008,6 +1008,14 @@ impl WorkspaceUi {
                 Shortcut::Command(command) => {
                     self.perform_command(command, ActionOrigin::Key, Caller::Local, window, cx)
                 }
+                Shortcut::Builtin(builtin, args) => self.perform_builtin(
+                    builtin,
+                    &args,
+                    ActionOrigin::Key,
+                    Caller::Local,
+                    window,
+                    cx,
+                ),
                 Shortcut::Perform { action, args } => self.perform(
                     Invocation::local(&action, &args, ActionOrigin::Key),
                     window,
