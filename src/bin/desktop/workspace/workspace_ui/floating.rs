@@ -1,5 +1,5 @@
 //! Floating layers use the server's window-coordinate space and stacking order.
-use super::{Chrome, WorkspaceUi, actions::workspace_direction, hint, label, line_icon};
+use super::{Caller, Chrome, WorkspaceUi, actions::workspace_direction, hint, label, line_icon};
 use crate::config::preferences::{Change, Preferences};
 use gpui::{
     AppContext, Bounds, Context, DispatchPhase, InteractiveElement, IntoElement, MouseButton,
@@ -441,6 +441,7 @@ impl WorkspaceUi {
     pub(super) fn perform_float_action(
         &mut self,
         command: FloatCommand,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -461,6 +462,7 @@ impl WorkspaceUi {
                 self.confirm_bulk_close(
                     &WorkspaceAction::CloseLayer(layer.layer_id.clone()),
                     true,
+                    caller,
                     window,
                     cx,
                 );
@@ -519,7 +521,12 @@ impl WorkspaceUi {
                         block: block.to_owned(),
                         edit,
                     };
-                    self.send(WorkspaceAction::Layout(mutation), cx);
+                    self.send_with_hosts(
+                        WorkspaceAction::Layout(mutation),
+                        Vec::new(),
+                        caller.take_receipt(),
+                        cx,
+                    );
                     return;
                 }
                 let size = window.viewport_size();
@@ -541,7 +548,7 @@ impl WorkspaceUi {
                 }
             }
         };
-        self.send(wire, cx);
+        self.send_with_hosts(wire, Vec::new(), caller.take_receipt(), cx);
     }
 
     pub(super) fn layer_to_raise(&self, block: &str) -> Option<String> {
@@ -1130,7 +1137,7 @@ impl WorkspaceUi {
                         (false, false) => BottomRight,
                     };
                     if cx.global::<Preferences>().window.minimized_corner != corner {
-                        ui.save_preference(Change::MinimizedCorner(corner), cx);
+                        ui.save_preference(Change::MinimizedCorner(corner), None, cx);
                     }
                 })),
         )

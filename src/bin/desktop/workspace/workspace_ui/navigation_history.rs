@@ -166,7 +166,12 @@ impl WorkspaceUi {
                                     })
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         if view.picker.is_none() {
-                                            view.navigate_history(forward, window, cx);
+                                            view.navigate_history(
+                                                forward,
+                                                &mut Caller::Local,
+                                                window,
+                                                cx,
+                                            );
                                         }
                                     }))
                                     .on_mouse_down(
@@ -235,16 +240,23 @@ impl WorkspaceUi {
     pub(super) fn navigate_history(
         &mut self,
         forward: bool,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some((index, _)) = self.navigation_destination(forward) else {
             return;
         };
-        self.revisit(index, window, cx);
+        self.revisit(index, caller, window, cx);
     }
 
-    pub(super) fn revisit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn revisit(
+        &mut self,
+        index: usize,
+        caller: &mut Caller<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(place) = self
             .navigation_history
             .places
@@ -256,7 +268,7 @@ impl WorkspaceUi {
         };
         let token = self.navigation_history.begin(index, place.host);
         if place.host != self.connection.identity.id {
-            if let Some(reply) = self.take_reply() {
+            if let Some(reply) = caller.take_reply() {
                 let _ = reply.finish(Ok(Value::Null));
             }
             self.switch_attached_host(place.host, true, window, cx);
@@ -267,7 +279,7 @@ impl WorkspaceUi {
         }
         self.connection.activity.restore_filter(place.activity);
         self.update_activity(window, cx);
-        let request = self.take_receipt();
+        let request = caller.take_receipt();
         if self
             .connection
             .session

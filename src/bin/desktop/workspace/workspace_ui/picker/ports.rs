@@ -1,6 +1,6 @@
 //! Explicit local forwarding choices and their input stages.
 use super::{
-    Chrome, HostConnection, Picker, Sheet, WorkspaceUi, choice_list, choice_row,
+    Caller, Chrome, HostConnection, Picker, Sheet, WorkspaceUi, choice_list, choice_row,
     listening_ports::{Listener, PortsPicker},
 };
 use crate::workspace::forwards::ForwardWindows;
@@ -302,7 +302,13 @@ impl WorkspaceUi {
             }
             Row::Command(command) => {
                 self.close_sheet(window, cx);
-                self.perform_command(Command::Host(command), ActionOrigin::Palette, window, cx);
+                self.perform_command(
+                    Command::Host(command),
+                    ActionOrigin::Palette,
+                    Caller::Local,
+                    window,
+                    cx,
+                );
             }
         }
     }

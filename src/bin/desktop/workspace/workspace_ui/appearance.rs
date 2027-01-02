@@ -707,6 +707,7 @@ impl WorkspaceUi {
                     } else {
                         Change::SidebarWidth(width.max(MIN_SIDEBAR_WIDTH as u16))
                     },
+                    None,
                     cx,
                 );
             }
@@ -876,6 +877,7 @@ impl WorkspaceUi {
         &mut self,
         action: &str,
         args: &Value,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -888,7 +890,7 @@ impl WorkspaceUi {
             crate::config::theme::SET_COLOR | "client.theme.import" => {
                 let import = action == "client.theme.import";
                 let args = args.clone();
-                let reply = self.take_reply();
+                let reply = caller.take_reply();
                 cx.spawn_in(window, async move |view, cx| {
                     let result = if import {
                         import_theme(args, cx).await

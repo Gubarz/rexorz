@@ -87,6 +87,7 @@ impl WorkspaceUi {
         &mut self,
         action: &str,
         args: &Value,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -95,7 +96,7 @@ impl WorkspaceUi {
             self.connection.identity.is_local(),
         );
         if action == "client.shells.list" {
-            if let Some(reply) = self.take_reply() {
+            if let Some(reply) = caller.take_reply() {
                 let shells: Vec<_> = profiles
                     .iter()
                     .map(|p| json!({"name":p.name,"command":p.command}))
@@ -117,15 +118,17 @@ impl WorkspaceUi {
         }
         if let Some(name) = args.get("shell") {
             if let Some(profile) = profiles.into_iter().find(|p| name == p.name.as_str()) {
-                self.send(
+                self.send_with_hosts(
                     WorkspaceAction::WithStartupCommand(
                         Box::new(WorkspaceAction::NewWindow),
                         profile.command,
                     ),
+                    Vec::new(),
+                    caller.take_receipt(),
                     cx,
                 );
             } else {
-                if let Some(reply) = self.take_reply() {
+                if let Some(reply) = caller.take_reply() {
                     let _ = reply.finish(Err(("invalid_args", "Unknown shell profile")));
                 }
                 self.connection_notice(Some("Unknown shell profile".into()), cx);
@@ -133,7 +136,9 @@ impl WorkspaceUi {
             return;
         }
         if profiles.is_empty() {
-            if let Some(spec) = find_generic(SHELL_PROFILES) {
+            if let Some(spec) = find_generic(SHELL_PROFILES)
+                && self.can_open_action_sheet(caller)
+            {
                 self.open_option(spec, window, cx);
             }
             return;
@@ -156,7 +161,7 @@ impl WorkspaceUi {
             .as_ref()
             .and_then(|s| s.view.as_ref())
             .map(|v| v.session_id.clone());
-        let pending = self
+        let pending = caller
             .take_receipt()
             .zip(self.connection.session.commands.clone());
         cx.spawn_in(window, async move |view, cx| {
@@ -336,11 +341,15 @@ impl WorkspaceUi {
         };
         group.tabs.insert(id.clone());
         group.register(&id, child, cx);
-        self.choose_tab(id, window, cx);
+        self.choose_tab(id, &mut Caller::Local, window, cx);
     }
 
-    pub(super) fn install_agent_skill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reply = self.take_reply();
+    pub(super) fn install_agent_skill(
+        &mut self,
+        reply: Option<PerformReply>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let task = cx.background_spawn(async {
             let output = rex_client::server_install::command()?
                 .args(["--color", "never", "skill", "setup"])

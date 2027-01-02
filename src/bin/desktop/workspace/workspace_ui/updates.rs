@@ -383,13 +383,14 @@ impl WorkspaceUi {
         &mut self,
         action: &str,
         args: &Value,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(name) = action.strip_prefix("client.update.") else {
             return false;
         };
-        let reply = self.take_reply();
+        let reply = caller.take_reply();
         let field = match name {
             "set_channel" => Some(("channel", CHANNELS.as_slice())),
             "set_automation" => Some(("level", LEVELS.as_slice())),

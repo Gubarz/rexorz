@@ -1,4 +1,4 @@
-use super::{HostId, PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi, cycle, label};
+use super::{Caller, HostId, PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi, cycle, label};
 use crate::config::preferences::{Change, Preferences};
 use gpui::{Context, IntoElement, ParentElement, Window, div};
 use rex_api::workspace::{
@@ -118,6 +118,7 @@ impl WorkspaceUi {
         &mut self,
         session: String,
         always_confirm: bool,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -132,8 +133,8 @@ impl WorkspaceUi {
             session,
             confirmed: empty.then(HashSet::new),
         });
-        if !self.confirm_bulk_close(&close, always_confirm && !empty, window, cx) {
-            self.send(close, cx);
+        if !self.confirm_bulk_close(&close, always_confirm && !empty, caller, window, cx) {
+            self.send_with_hosts(close, Vec::new(), caller.take_receipt(), cx);
         }
     }
 
@@ -141,6 +142,7 @@ impl WorkspaceUi {
         &mut self,
         action: &WorkspaceAction,
         always_confirm: bool,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -148,6 +150,7 @@ impl WorkspaceUi {
             self.connection.identity.id,
             action,
             always_confirm,
+            caller,
             window,
             cx,
         )
@@ -158,6 +161,7 @@ impl WorkspaceUi {
         host_id: HostId,
         action: &WorkspaceAction,
         always_confirm: bool,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -316,7 +320,7 @@ impl WorkspaceUi {
             button,
             detail,
             commands,
-            request: current_host.then(|| self.take_receipt()).flatten(),
+            request: current_host.then(|| caller.take_receipt()).flatten(),
             action,
             opt_out: false,
         };
@@ -328,10 +332,18 @@ impl WorkspaceUi {
         &mut self,
         session: String,
         windows: Vec<String>,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_tabs_on(self.connection.identity.id, session, windows, window, cx);
+        self.close_tabs_on(
+            self.connection.identity.id,
+            session,
+            windows,
+            caller,
+            window,
+            cx,
+        );
     }
 
     pub(super) fn close_tabs_on(
@@ -339,6 +351,7 @@ impl WorkspaceUi {
         host_id: HostId,
         session: String,
         windows: Vec<String>,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -354,11 +367,11 @@ impl WorkspaceUi {
             windows,
             operation: TabOperation::Close(None),
         });
-        if self.confirm_close_on(host_id, &action, false, window, cx) {
+        if self.confirm_close_on(host_id, &action, false, caller, window, cx) {
             return;
         }
         if host_id == self.connection.identity.id {
-            return self.send(action, cx);
+            return self.send_with_hosts(action, Vec::new(), caller.take_receipt(), cx);
         }
         if let Some(host) = self.host_connection_mut(host_id) {
             let clear_selection = matches!(&action,
@@ -450,7 +463,11 @@ impl WorkspaceUi {
             && approved
         {
             if confirmation.opt_out {
-                self.save_preference(Change::Option(confirmation.setting(), json!(false)), cx);
+                self.save_preference(
+                    Change::Option(confirmation.setting(), json!(false)),
+                    None,
+                    cx,
+                );
             }
             self.execute_close(confirmation, cx);
         }
@@ -468,7 +485,7 @@ impl WorkspaceUi {
         }
     }
 
-    pub(super) fn can_layout_action(&self, command: &LayoutCommand) -> bool {
+    pub(super) fn can_layout_action(&self, command: &LayoutCommand, external: bool) -> bool {
         let state = self.connection.session.state.as_ref();
         let view = state.and_then(|state| state.view.as_ref());
         match command {
@@ -487,15 +504,16 @@ impl WorkspaceUi {
             LayoutCommand::SessionClose | LayoutCommand::PaneGoTo => view.is_some(),
             LayoutCommand::TabTransfer { source, .. } => {
                 self.transfer_source(source).is_some_and(|(session, tab)| {
-                    self.can_transfer_tabs(session, &self.transfer_tabs_for_action(session, tab))
+                    self.can_transfer_tabs(
+                        session,
+                        &self.transfer_tabs_for_action(session, tab, external),
+                    )
                 })
             }
             LayoutCommand::TabMoveToNewWindow => self.role.is_workspace() && self.tab().is_some(),
             LayoutCommand::TabClose => self.tab().is_some(),
             LayoutCommand::TabMove(direction) => {
-                if self.external_call.is_none()
-                    && let Some((session, windows)) = self.selected_tab_group()
-                {
+                if !external && let Some((session, windows)) = self.selected_tab_group() {
                     return self
                         .tab_group_position(session, &windows, *direction == MoveDirection::Forward)
                         .is_some();
@@ -537,14 +555,20 @@ impl WorkspaceUi {
     pub(super) fn perform_layout_action(
         &mut self,
         command: LayoutCommand,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let action = match command {
             LayoutCommand::InvalidArguments => return,
             LayoutCommand::Onboarding => WorkspaceAction::Layout(LayoutAction::Onboarding),
-            LayoutCommand::AgentsSetup => return self.install_agent_skill(window, cx),
+            LayoutCommand::AgentsSetup => {
+                return self.install_agent_skill(caller.take_reply(), window, cx);
+            }
             LayoutCommand::ShortcutsEdit => {
+                if !self.can_open_action_sheet(caller) {
+                    return;
+                }
                 return self.open_sheet(
                     Sheet::Shortcuts(Default::default()),
                     String::new(),
@@ -553,7 +577,10 @@ impl WorkspaceUi {
                 );
             }
             LayoutCommand::PaneGoTo => {
-                return self.open_navigator(window, cx);
+                if self.can_open_action_sheet(caller) {
+                    self.open_navigator(window, cx);
+                }
+                return;
             }
             LayoutCommand::TabMoveToNewWindow => return self.detach_tab(window, cx),
             LayoutCommand::SessionUndoClose => WorkspaceAction::UndoClose,
@@ -563,6 +590,9 @@ impl WorkspaceUi {
                 };
                 let to = match target {
                     TransferTarget::Picker => {
+                        if !self.can_open_action_sheet(caller) {
+                            return;
+                        }
                         return self.open_tab_transfer(
                             session.to_owned(),
                             tab.to_owned(),
@@ -591,11 +621,12 @@ impl WorkspaceUi {
                         sessions[next].session_id.clone()
                     }
                 };
-                let windows = self.transfer_tabs_for_action(session, tab);
+                let windows = self.transfer_tabs_for_action(session, tab, caller.is_external());
                 return self.send_tabs(
                     session.to_owned(),
                     windows,
                     TabOperation::Transfer { to },
+                    caller.take_receipt(),
                     cx,
                 );
             }
@@ -607,21 +638,21 @@ impl WorkspaceUi {
                     .as_ref()
                     .and_then(|s| s.view.as_ref())
                 {
-                    self.close_session(view.session_id.clone(), false, window, cx);
+                    self.close_session(view.session_id.clone(), false, caller, window, cx);
                 }
                 return;
             }
             LayoutCommand::TabClose => {
-                if self.external_call.is_none()
+                if !caller.is_external()
                     && let Some((session, windows)) = self.selected_tab_group()
                 {
-                    return self.close_tabs(session.to_owned(), windows, window, cx);
+                    return self.close_tabs(session.to_owned(), windows, caller, window, cx);
                 }
                 let Some(tab) = self.tab() else { return };
                 WorkspaceAction::CloseWindow(tab.window_id.clone())
             }
             LayoutCommand::TabMove(direction) => {
-                if self.external_call.is_none()
+                if !caller.is_external()
                     && let Some((session, windows)) = self.selected_tab_group()
                 {
                     if let Some(before) = self.tab_group_position(
@@ -633,6 +664,7 @@ impl WorkspaceUi {
                             session.to_owned(),
                             windows,
                             TabOperation::Reorder(before),
+                            caller.take_receipt(),
                             cx,
                         );
                     }
@@ -661,7 +693,7 @@ impl WorkspaceUi {
                         .filter(|t| t.window_id != tab.window_id)
                         .map(|t| t.window_id.clone())
                         .collect();
-                    return self.close_tabs(view.session_id.clone(), windows, window, cx);
+                    return self.close_tabs(view.session_id.clone(), windows, caller, window, cx);
                 }
                 WorkspaceAction::Layout(LayoutAction::CloseOtherTabs {
                     window_id: tab.window_id.clone(),
@@ -675,7 +707,9 @@ impl WorkspaceUi {
                 })
             }
             LayoutCommand::PaneMoveToTab => {
-                if let Some(id) = self.active_id() {
+                if let Some(id) = self.active_id()
+                    && self.can_open_action_sheet(caller)
+                {
                     self.open_pane_transfer(id.to_owned(), window, cx);
                 }
                 return;
@@ -701,13 +735,13 @@ impl WorkspaceUi {
                 })
             }
         };
-        if !self.confirm_bulk_close(&action, false, window, cx) {
-            self.send(action, cx);
+        if !self.confirm_bulk_close(&action, false, caller, window, cx) {
+            self.send_with_hosts(action, Vec::new(), caller.take_receipt(), cx);
         }
     }
 
-    fn transfer_tabs_for_action(&self, session: &str, window: &str) -> Vec<String> {
-        if self.external_call.is_some() {
+    fn transfer_tabs_for_action(&self, session: &str, window: &str, external: bool) -> Vec<String> {
+        if external {
             vec![window.to_owned()]
         } else {
             self.tab_group(session, window)

@@ -55,6 +55,7 @@ impl WorkspaceUi {
     pub(in crate::workspace::workspace_ui) fn perform_interface_setting(
         &mut self,
         action: &str,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -70,6 +71,9 @@ impl WorkspaceUi {
         .find(|setting| setting.action() == action) else {
             return false;
         };
+        if !self.can_open_action_sheet(caller) {
+            return true;
+        }
         let prefs = cx.global::<Preferences>();
         let (initial, enabled) = match setting {
             PaddingX => (prefs.window.padding_x.to_string(), true),
@@ -106,9 +110,11 @@ impl WorkspaceUi {
         };
         self.close_sheet(window, cx);
         self.perform(
-            setting.action(),
-            &json!({"value":points}),
-            ActionOrigin::Palette,
+            Invocation::local(
+                setting.action(),
+                &json!({"value":points}),
+                ActionOrigin::Palette,
+            ),
             window,
             cx,
         );

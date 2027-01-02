@@ -1,4 +1,4 @@
-use super::{HostId, Sheet, WorkspaceUi, activity_hosts::SidebarHostAction};
+use super::{Caller, HostId, Sheet, WorkspaceUi, activity_hosts::SidebarHostAction};
 use futures_util::future::{Either, select};
 use gpui::{
     AppContext, Bounds, Context, Div, Entity, EntityId, InteractiveElement, MouseButton,
@@ -547,7 +547,7 @@ impl WorkspaceUi {
                 };
                 let windows = self.tab_group(&session, &id);
                 match command {
-                    Command::MuteTabs => self.mute_tabs(windows, cx),
+                    Command::MuteTabs => self.mute_tabs(windows, None, cx),
                     Command::MergeTabs => {
                         if let Some((destination, anchor)) =
                             self.tab_merge_target(&session, &windows)
@@ -557,7 +557,7 @@ impl WorkspaceUi {
                                 anchor: anchor.to_owned(),
                                 direction: Direction::Right,
                             };
-                            self.send_tabs(session, windows, op, cx);
+                            self.send_tabs(session, windows, op, None, cx);
                         }
                     }
                     Command::MoveTabs(forward) => {
@@ -566,6 +566,7 @@ impl WorkspaceUi {
                                 session,
                                 windows,
                                 rex_api::workspace::TabOperation::Reorder(before),
+                                None,
                                 cx,
                             );
                         }
@@ -620,15 +621,15 @@ impl WorkspaceUi {
             Command::Close => match target {
                 MenuTarget::Host(_) => (),
                 MenuTarget::Session(session) => {
-                    self.close_session(session, true, window, cx);
+                    self.close_session(session, true, &mut Caller::Local, window, cx);
                 }
                 MenuTarget::Tab { session, id } => {
                     let windows = self.tab_group(&session, &id);
-                    self.close_tabs(session, windows, window, cx);
+                    self.close_tabs(session, windows, &mut Caller::Local, window, cx);
                 }
                 MenuTarget::Pane { id, .. } => {
                     let close = WorkspaceAction::CloseBlock(id);
-                    if !self.confirm_bulk_close(&close, false, window, cx) {
+                    if !self.confirm_bulk_close(&close, false, &mut Caller::Local, window, cx) {
                         self.send(close, cx);
                     }
                 }

@@ -110,12 +110,12 @@ impl WorkspaceUi {
         self.connection.pane_registry.terminals.get(id)
     }
 
-    pub(super) fn can_command(&self, command: &Command) -> bool {
+    pub(super) fn can_command(&self, command: &Command, external: bool) -> bool {
         match command {
             Command::Terminal(command) => self.terminal_for(command).is_some(),
             Command::File(command) => self.can_file_action(command),
             Command::Float(command) => self.can_float_action(command),
-            Command::Layout(command) => self.can_layout_action(command),
+            Command::Layout(command) => self.can_layout_action(command, external),
             Command::Host(command) => self.can_host_action(command),
         }
     }
@@ -123,7 +123,7 @@ impl WorkspaceUi {
     pub(super) fn can(&self, action: &str, args: &Value) -> bool {
         if let Some(builtin) = Builtin::from_id(action) {
             match Command::decode(builtin, args) {
-                Ok(Some(command)) => return self.can_command(&command),
+                Ok(Some(command)) => return self.can_command(&command, false),
                 Err(_) => return false,
                 Ok(None) => {}
             }
@@ -358,11 +358,20 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.perform(action, args, ActionOrigin::Palette, window, cx);
+        self.perform(
+            Invocation::local(action, args, ActionOrigin::Palette),
+            window,
+            cx,
+        );
     }
 
-    fn reject_send_key(&mut self, message: String, cx: &mut Context<Self>) {
-        if let Some(reply) = self.take_reply() {
+    fn reject_send_key(
+        &mut self,
+        message: String,
+        reply: Option<PerformReply>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reply) = reply {
             let _ = reply.finish(Err(("bad_request", &message)));
         }
         self.connection_notice(Some(message), cx);
@@ -372,17 +381,22 @@ impl WorkspaceUi {
         &mut self,
         command: Command,
         origin: ActionOrigin,
+        mut caller: Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match command {
             // Terminal dispatch checks availability while looking up the target pane.
-            Command::Terminal(command) => self.perform_terminal(command, origin, window, cx),
-            command if !self.can_command(&command) => {}
-            Command::File(command) => self.perform_file_action(command, window, cx),
-            Command::Float(command) => self.perform_float_action(command, window, cx),
-            Command::Layout(command) => self.perform_layout_action(command, window, cx),
-            Command::Host(command) => self.perform_host_action(command, window, cx),
+            Command::Terminal(command) => {
+                self.perform_terminal(command, origin, &mut caller, window, cx)
+            }
+            command if !self.can_command(&command, caller.is_external()) => caller.unavailable(),
+            Command::File(command) => self.perform_file_action(command, &mut caller, window, cx),
+            Command::Float(command) => self.perform_float_action(command, &mut caller, window, cx),
+            Command::Layout(command) => {
+                self.perform_layout_action(command, &mut caller, window, cx)
+            }
+            Command::Host(command) => self.perform_host_action(command, &mut caller, window, cx),
         }
     }
 
@@ -390,10 +404,12 @@ impl WorkspaceUi {
         &mut self,
         command: TerminalCommand,
         origin: ActionOrigin,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(pane) = self.terminal_for(&command) else {
+            caller.unavailable();
             return;
         };
         match command {
@@ -407,7 +423,11 @@ impl WorkspaceUi {
             TerminalCommand::ScrollEdge { bottom } => pane.update(cx, |pane, cx| {
                 pane.enqueue(crate::terminal::worker::Command::ScrollEdge { bottom }, cx)
             }),
-            TerminalCommand::FindOpen => self.open_sheet(Sheet::Find, String::new(), window, cx),
+            TerminalCommand::FindOpen => {
+                if self.can_open_action_sheet(caller) {
+                    self.open_sheet(Sheet::Find, String::new(), window, cx);
+                }
+            }
             TerminalCommand::FindNext { previous } => {
                 pane.update(cx, |pane, cx| pane.find_next(previous, cx))
             }
@@ -419,21 +439,23 @@ impl WorkspaceUi {
             }
             TerminalCommand::SelectAll => pane.update(cx, TerminalPane::select_all),
             TerminalCommand::Copy => pane.update(cx, TerminalPane::copy_selection),
-            TerminalCommand::CopyMode(action) => self.copy_command(action, window, cx),
+            TerminalCommand::CopyMode(action) => self.copy_command(action, caller, window, cx),
             TerminalCommand::Paste => pane.update(cx, |pane, cx| pane.paste_clipboard(window, cx)),
             TerminalCommand::PromptForKey if origin == ActionOrigin::Palette => {
                 self.open_sheet(Sheet::SendKey, String::new(), window, cx);
             }
             TerminalCommand::PromptForKey | TerminalCommand::MissingKey => {
-                self.reject_send_key("Expected a key chord".into(), cx)
+                self.reject_send_key("Expected a key chord".into(), caller.take_reply(), cx)
             }
             TerminalCommand::SendKey(key) => {
                 let accepted = match pane.update(cx, |pane, cx| pane.send_chord(&key, cx)) {
                     Ok(accepted) => accepted,
-                    Err(error) => return self.reject_send_key(error.to_string(), cx),
+                    Err(error) => {
+                        return self.reject_send_key(error.to_string(), caller.take_reply(), cx);
+                    }
                 };
                 // The external caller needs Rex's input acknowledgement before success.
-                if let Some(reply) = self.take_reply() {
+                if let Some(reply) = caller.take_reply() {
                     cx.background_spawn(async move {
                         let _ = match accepted.await {
                             Ok(()) => reply.finish(Ok(Value::Null)),
@@ -448,21 +470,27 @@ impl WorkspaceUi {
 
     pub(super) fn perform(
         &mut self,
-        action: &str,
-        args: &Value,
-        origin: ActionOrigin,
+        invocation: Invocation<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Invocation {
+            action,
+            args,
+            origin,
+            mut caller,
+        } = invocation;
         if let Some(builtin) = Builtin::from_id(action) {
             match Command::decode(builtin, args) {
-                Ok(Some(command)) => return self.perform_command(command, origin, window, cx),
-                Err(_) => return,
+                Ok(Some(command)) => {
+                    return self.perform_command(command, origin, caller, window, cx);
+                }
+                Err(_) => return caller.unavailable(),
                 Ok(None) => {}
             }
         }
         if !self.can(action, args) {
-            return;
+            return caller.unavailable();
         }
         if action == "client.key_hints.show" {
             self.connection.session.keys.show_hints();
@@ -473,13 +501,13 @@ impl WorkspaceUi {
             self.move_picker_row(action == "client.list.previous", cx);
             return;
         }
-        if self.perform_settings_action(action, args, window, cx)
-            || self.perform_config_action(action, args, cx)
+        if self.perform_settings_action(action, args, &mut caller, window, cx)
+            || self.perform_config_action(action, args, &mut caller, cx)
         {
             return;
         }
         if matches!(action, "client.shells.list" | "client.tab.new.shell") {
-            self.choose_shell(action, args, window, cx);
+            self.choose_shell(action, args, &mut caller, window, cx);
             return;
         }
         if action == "client.url.open" {
@@ -487,12 +515,12 @@ impl WorkspaceUi {
             return;
         }
         if let Some(forward) = super::navigation_history::direction(action) {
-            self.navigate_history(forward, window, cx);
+            self.navigate_history(forward, &mut caller, window, cx);
             return;
         }
         match action {
             crate::config::custom_actions::ACTION => {
-                return self.run_custom_action(args, window, cx);
+                return self.run_custom_action(args, caller.take_reply(), window, cx);
             }
             "rexorz.settings.custom_actions" => {
                 self.open_settings(Some(action), cx);
@@ -501,22 +529,29 @@ impl WorkspaceUi {
             _ => (),
         }
         if let Some(spec) = options::find_generic(action) {
-            self.open_option(spec, window, cx);
+            if self.can_open_action_sheet(&mut caller) {
+                self.open_option(spec, window, cx);
+            }
             return;
         }
-        if self.layout_action(action, args, window, cx)
+        if self.layout_action(action, args, &mut caller, window, cx)
             || self.perform_plugin_action(action, args, window, cx)
             || self.perform_presence_action(action, window, cx)
-            || self.perform_activity_action(action, args, window, cx)
-            || self.perform_appearance(action, args, window, cx)
-            || self.perform_update(action, args, window, cx)
-            || self.diagnostic_action(action, window, cx)
-            || self.perform_interface_setting(action, window, cx)
+            || self.perform_activity_action(action, &mut caller, window, cx)
+            || self.perform_appearance(action, args, &mut caller, window, cx)
+            || self.perform_update(action, args, &mut caller, window, cx)
+            || self.diagnostic_action(action, &mut caller, cx)
+            || self.perform_interface_setting(action, &mut caller, window, cx)
         {
             return;
         }
         if let Some(step) = rex_api::history::HistoryAction::from_id(action) {
-            self.send(WorkspaceAction::History(step), cx);
+            self.send_with_hosts(
+                WorkspaceAction::History(step),
+                Vec::new(),
+                caller.take_receipt(),
+                cx,
+            );
             return;
         }
         let tab_id = self.tab().map(|t| t.window_id.clone()).unwrap_or_default();
@@ -524,7 +559,9 @@ impl WorkspaceUi {
         let wire = match action {
             "rexorz.block.detach" => WorkspaceAction::DetachBlock(pane_id),
             "rexorz.block.reattach" => {
-                self.open_sheet(Sheet::ReattachPane, String::new(), window, cx);
+                if self.can_open_action_sheet(&mut caller) {
+                    self.open_sheet(Sheet::ReattachPane, String::new(), window, cx);
+                }
                 return;
             }
             "rexorz.browser.split" => WorkspaceAction::SplitBlock {
@@ -559,7 +596,7 @@ impl WorkspaceUi {
                     Ok(wire) => wire,
                     Err(error) => {
                         let message = error.to_string();
-                        if let Some(reply) = self.take_reply() {
+                        if let Some(reply) = caller.take_reply() {
                             let _ = reply.finish(Err(("invalid_args", &message)));
                         }
                         self.connection_notice(Some(message), cx);
@@ -572,11 +609,11 @@ impl WorkspaceUi {
                 return;
             }
             "rexorz.quick_scratchpad.toggle" => {
-                self.toggle_quick_terminal(cx);
+                self.toggle_quick_terminal(&mut caller, cx);
                 return;
             }
             "client.scratchpad.toggle" => {
-                self.scratchpad_action(args, window, cx);
+                self.scratchpad_action(args, &mut caller, window, cx);
                 return;
             }
             "client.shortcuts.copy_as_lua" => {
@@ -623,7 +660,7 @@ impl WorkspaceUi {
             "client.close" | "pane.close" => WorkspaceAction::CloseBlock(pane_id),
             "pane.zoom" => WorkspaceAction::ZoomBlock(pane_id),
             "client.tab.next" | "client.tab.previous" | "client.tab.goto" => {
-                let tabs = self.tab_destinations(cx);
+                let tabs = self.tab_destinations(caller.is_external(), cx);
                 let target = if action == "client.tab.goto" {
                     args["index"].as_i64().and_then(|index| tabs.goto(index))
                 } else {
@@ -645,11 +682,11 @@ impl WorkspaceUi {
                     if !same_session {
                         let target = activity::Target::tab(session.to_owned(), id.to_owned());
                         self.select_attached_host(host, window, cx);
-                        self.open_activity_target(target, window, cx);
+                        self.open_activity_target(target, &mut caller, window, cx);
                     } else if matches!(origin, ActionOrigin::Key | ActionOrigin::Palette) {
                         self.choose_tab_from_input(id.to_owned(), window, cx);
                     } else {
-                        self.choose_tab(id.to_owned(), window, cx);
+                        self.choose_tab(id.to_owned(), &mut caller, window, cx);
                     }
                 }
                 return;
@@ -662,7 +699,7 @@ impl WorkspaceUi {
                         .position(|(b, _)| b.block_id == pane_id)
                         .unwrap_or_default();
                     if let Some(i) = cycle(index, panes.len(), action.ends_with("previous")) {
-                        self.choose_pane(panes[i].0.block_id.clone(), window, cx);
+                        self.choose_pane(panes[i].0.block_id.clone(), &mut caller, window, cx);
                     }
                 }
                 return;
@@ -741,7 +778,7 @@ impl WorkspaceUi {
                 };
                 if self.picker.as_ref().is_some_and(|p| p.kind == sheet) {
                     self.close_sheet(window, cx);
-                } else {
+                } else if self.can_open_action_sheet(&mut caller) {
                     self.open_sheet(sheet, text, window, cx);
                 }
                 return;
@@ -780,10 +817,11 @@ impl WorkspaceUi {
                                 dark: theme.dark,
                                 name: theme.id.clone(),
                             },
+                            caller.take_reply(),
                             cx,
                         );
                     }
-                } else {
+                } else if self.can_open_action_sheet(&mut caller) {
                     self.open_sheet(
                         Sheet::Themes(crate::config::theme::current(window, cx).dark),
                         String::new(),
@@ -799,7 +837,11 @@ impl WorkspaceUi {
                 } else {
                     Appearance::Dark
                 };
-                self.save_preference(Change::Appearance(appearance, window.appearance()), cx);
+                self.save_preference(
+                    Change::Appearance(appearance, window.appearance()),
+                    caller.take_reply(),
+                    cx,
+                );
                 return;
             }
             "pane.copy_id" => {
@@ -816,7 +858,7 @@ impl WorkspaceUi {
                 return;
             }
             "client.sidebar.toggle" => {
-                self.toggle_sidebar(cx);
+                self.toggle_sidebar(caller.take_reply(), cx);
                 return;
             }
             "client.tab_style.toggle" => {
@@ -829,7 +871,7 @@ impl WorkspaceUi {
                 } else {
                     ToolbarLayout::Left
                 };
-                self.save_preference(Change::ToolbarLayout(layout), cx);
+                self.save_preference(Change::ToolbarLayout(layout), caller.take_reply(), cx);
                 return;
             }
             "client.window.close" => {
@@ -852,15 +894,17 @@ impl WorkspaceUi {
         if matches!(
             wire,
             WorkspaceAction::CloseBlock(_) | WorkspaceAction::CloseWindow(_)
-        ) && self.confirm_bulk_close(&wire, false, window, cx)
+        ) && self.confirm_bulk_close(&wire, false, &mut caller, window, cx)
         {
             return;
         }
-        if matches!(wire, WorkspaceAction::PerformServer { .. }) && !action.contains('.') {
-            self.send_with_hosts(wire, self.lua_hosts(window, cx), cx);
-        } else {
-            self.send(wire, cx);
-        }
+        let hosts =
+            if matches!(wire, WorkspaceAction::PerformServer { .. }) && !action.contains('.') {
+                self.lua_hosts(window, cx)
+            } else {
+                Vec::new()
+            };
+        self.send_with_hosts(wire, hosts, caller.take_receipt(), cx);
     }
 
     pub(super) fn open_settings(&mut self, page: Option<&str>, cx: &mut Context<Self>) {
@@ -922,8 +966,13 @@ impl WorkspaceUi {
                 .is_some_and(|state| state.server.same_account_server_peer)
     }
 
-    pub(super) fn save_preference(&mut self, change: Change, cx: &mut Context<Self>) {
-        if let Err(error) = self.write_preference(change, cx) {
+    pub(super) fn save_preference(
+        &mut self,
+        change: Change,
+        reply: Option<PerformReply>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.write_preference(change, reply, cx) {
             self.connection_notice(Some(format!("{error:#}")), cx);
         }
     }
@@ -931,9 +980,10 @@ impl WorkspaceUi {
     pub(super) fn write_preference(
         &mut self,
         change: Change,
+        reply: Option<PerformReply>,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let Some(reply) = self.take_reply() else {
+        let Some(reply) = reply else {
             return cx.global::<Preferences>().set(change);
         };
         let receipt = match cx.global::<Preferences>().set_persisted(change) {

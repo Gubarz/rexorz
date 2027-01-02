@@ -43,16 +43,16 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         window.activate_window();
-        self.run_custom_action(args, window, cx);
+        self.run_custom_action(args, None, window, cx);
     }
 
     pub(super) fn run_custom_action(
         &mut self,
         args: &Value,
+        mut reply: Option<PerformReply>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut reply = self.take_reply();
         let result = (|| -> Result<_> {
             anyhow::ensure!(
                 self.custom_action_available(),

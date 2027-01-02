@@ -408,9 +408,6 @@ impl WorkspaceUi {
             kind => kind,
         };
         if self.prompt.is_some() && kind != Sheet::Prompt {
-            if let Some(reply) = self.take_reply() {
-                let _ = reply.finish(Err(("refused", "A prompt is already open in this window")));
-            }
             return;
         }
         self.connection.session.keys.reset();
@@ -881,7 +878,7 @@ impl WorkspaceUi {
         }
         if kind == Some(&Sheet::Scratchpads) {
             self.close_sheet(window, cx);
-            self.scratchpad_action(&row.args, window, cx);
+            self.scratchpad_action(&row.args, &mut Caller::Local, window, cx);
             return;
         }
         if kind == Some(&Sheet::Browser) {
@@ -909,7 +906,7 @@ impl WorkspaceUi {
                 .as_u64()
                 .and_then(|id| usize::try_from(id).ok())
             {
-                self.revisit(index, window, cx);
+                self.revisit(index, &mut Caller::Local, window, cx);
             }
             return;
         }
@@ -1030,7 +1027,13 @@ impl WorkspaceUi {
             }
             Ok(Effect::Run(command)) => {
                 self.close_sheet(window, cx);
-                self.perform_command(Command::Host(command), ActionOrigin::Palette, window, cx);
+                self.perform_command(
+                    Command::Host(command),
+                    ActionOrigin::Palette,
+                    Caller::Local,
+                    window,
+                    cx,
+                );
             }
             Ok(Effect::Remove(host)) => {
                 self.close_sheet(window, cx);
@@ -1242,7 +1245,7 @@ impl WorkspaceUi {
                 },
             );
             if let Some(Shortcut::Command(command)) = shortcut {
-                self.perform_command(command, ActionOrigin::Key, window, cx);
+                self.perform_command(command, ActionOrigin::Key, Caller::Local, window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1267,11 +1270,13 @@ impl WorkspaceUi {
         {
             match shortcut {
                 Shortcut::Command(command) => {
-                    self.perform_command(command, ActionOrigin::Key, window, cx)
+                    self.perform_command(command, ActionOrigin::Key, Caller::Local, window, cx)
                 }
-                Shortcut::Perform { action, args } => {
-                    self.perform(&action, &args, ActionOrigin::Key, window, cx)
-                }
+                Shortcut::Perform { action, args } => self.perform(
+                    Invocation::local(&action, &args, ActionOrigin::Key),
+                    window,
+                    cx,
+                ),
                 Shortcut::Forward { .. } | Shortcut::ForwardCopy | Shortcut::Consumed => (),
             }
             cx.stop_propagation();

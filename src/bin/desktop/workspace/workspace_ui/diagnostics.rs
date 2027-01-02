@@ -1,5 +1,5 @@
 //! Diagnostics follow the workspace that opened the window, including its SSH connection.
-use super::{Chrome, WorkspaceUi, hint, window_resize_handles};
+use super::{Caller, Chrome, WorkspaceUi, hint, window_resize_handles};
 use crate::auxiliary;
 use crate::workspace::{hosts::RemoteHosts, workspace_worker::WorkspaceCommands};
 use gpui::{
@@ -161,7 +161,7 @@ impl WorkspaceUi {
     pub(super) fn diagnostic_action(
         &mut self,
         action: &str,
-        _window: &mut Window,
+        caller: &mut Caller<'_>,
         cx: &mut Context<Self>,
     ) -> bool {
         match action {
@@ -177,7 +177,7 @@ impl WorkspaceUi {
                     Diagnostics::open(&cx.entity(), self.report(cx), self.metrics_target(), cx)
                 {
                     let message = format!("Could not open Rexorz Diagnostics: {error}");
-                    if let Some(reply) = self.take_reply() {
+                    if let Some(reply) = caller.take_reply() {
                         let _ = reply.finish(Err(("action_failed", &message)));
                     }
                     self.connection_notice(Some(message), cx);

@@ -1,6 +1,6 @@
 //! Browse the terminal's filesystem and upload desktop files to its host.
 mod composer;
-use super::{HostId, PerformReply, Sheet, WorkspaceUi, picker::Choice};
+use super::{Caller, HostId, PerformReply, Sheet, WorkspaceUi, picker::Choice};
 use crate::config::preferences::{Change, Preferences};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AppContext, Context, Window};
@@ -266,13 +266,14 @@ impl WorkspaceUi {
     pub(super) fn perform_file_action(
         &mut self,
         command: FileCommand,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(target) = self.file_target(cx) else {
             return;
         };
-        let pending = Completion(self.take_reply());
+        let pending = Completion(caller.take_reply());
         match command {
             FileCommand::ComposerOpen => {
                 let error = pending.finish("failed", composer::open(target, cx));

@@ -72,7 +72,7 @@ mod reconciliation;
 mod scratchpads;
 mod script_prompt;
 mod server_actions;
-use server_actions::PerformReply;
+use server_actions::{Caller, Invocation, PerformReply};
 mod session_layouts;
 mod setup;
 mod tab_groups;
@@ -106,8 +106,6 @@ pub(crate) struct WorkspaceUi {
     last_tab_present: Option<Instant>,
     tab_presentation: presentation::TabPresentation,
     last_drag_present: Option<Instant>,
-    // Present until an external action hands off responsibility for replying.
-    external_call: Option<(PerformReceipt, rex_api::connection::PromptResponder)>,
     picker: Option<Picker>,
     downloads: file_actions::PendingDownloads,
     pub(crate) first_launch: bool,
@@ -262,7 +260,6 @@ impl WorkspaceUi {
             last_tab_present: None,
             tab_presentation: Default::default(),
             last_drag_present: None,
-            external_call: None,
             picker: None,
             downloads: Default::default(),
             first_launch: false,
@@ -387,7 +384,7 @@ impl WorkspaceUi {
             }
             WorkspaceUpdate::ClientActions(actions) => {
                 for invocation in actions {
-                    self.perform(&invocation.action, &invocation.args, ActionOrigin::Api, window, cx);
+                    self.perform(Invocation::local(&invocation.action, &invocation.args, ActionOrigin::Api), window, cx);
                 }
             }
             WorkspaceUpdate::Perform(req) => self.perform_external(req, window, cx),
@@ -786,7 +783,12 @@ impl WorkspaceUi {
                             window,
                             move |ui, _, _: &FilesDropped, window, cx| {
                                 if ui.connection.identity.id == origin {
-                                    ui.choose_pane(drop_target.clone(), window, cx);
+                                    ui.choose_pane(
+                                        drop_target.clone(),
+                                        &mut Caller::Local,
+                                        window,
+                                        cx,
+                                    );
                                 }
                             },
                         )
@@ -803,7 +805,12 @@ impl WorkspaceUi {
                                 if ui.connection.identity.id == origin
                                     && !ui.connection.identity.read_only
                                 {
-                                    ui.choose_pane(upload_target.clone(), window, cx);
+                                    ui.choose_pane(
+                                        upload_target.clone(),
+                                        &mut Caller::Local,
+                                        window,
+                                        cx,
+                                    );
                                     if ui.active_id() == Some(&upload_target) {
                                         ui.act("pane.insert_path", &Value::Null, window, cx);
                                     }
@@ -902,13 +909,14 @@ impl WorkspaceUi {
     }
 
     fn send(&mut self, action: WorkspaceAction, cx: &mut Context<Self>) {
-        self.send_with_hosts(action, Vec::new(), cx);
+        self.send_with_hosts(action, Vec::new(), None, cx);
     }
 
     fn send_with_hosts(
         &mut self,
         action: WorkspaceAction,
         hosts: Vec<rex_api::connection::ScriptHost>,
+        receipt: Option<PerformReceipt>,
         cx: &mut Context<Self>,
     ) {
         if self.connection.identity.read_only
@@ -986,12 +994,16 @@ impl WorkspaceUi {
                 if self.connection.session.tab_selection.is_session(session)
                     && !matches!(operation, rex_api::workspace::TabOperation::Reorder(_))
         );
-        if self.connection.session.commands.as_ref().is_none_or(|tx| {
-            match self.external_call.take() {
-                Some((receipt, _)) => tx.perform_action(receipt, action).is_err(),
+        if self
+            .connection
+            .session
+            .commands
+            .as_ref()
+            .is_none_or(|tx| match receipt {
+                Some(receipt) => tx.perform_action(receipt, action).is_err(),
                 None => tx.send_with_hosts(action, hosts).is_err(),
-            }
-        }) {
+            })
+        {
             self.connection.session.notice = Some("Rex disconnected".into());
         } else {
             if clear_tab_selection {
@@ -1004,7 +1016,7 @@ impl WorkspaceUi {
 
     fn choose_tab_from_input(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let changed = self.tab().is_some_and(|tab| tab.window_id != id);
-        self.choose_tab(id.clone(), window, cx);
+        self.choose_tab(id.clone(), &mut Caller::Local, window, cx);
         if !changed || !window.is_window_active() {
             return;
         }
@@ -1058,7 +1070,13 @@ impl WorkspaceUi {
         });
     }
 
-    fn choose_tab(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_tab(
+        &mut self,
+        id: String,
+        caller: &mut Caller<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.navigation_history.cancel_step();
         if let Some(other) = self.connection.pane_registry.detached.get(&id) {
             let session = self
@@ -1071,6 +1089,7 @@ impl WorkspaceUi {
                 if let Some(view) = session {
                     ui.open_activity_target(
                         activity::Target::tab(view.session_id.clone(), id),
+                        &mut Caller::Local,
                         window,
                         cx,
                     );
@@ -1091,29 +1110,47 @@ impl WorkspaceUi {
             self.connection.session.observer_pane = None;
             self.reconcile(window, cx);
             cx.notify();
-        } else if self.external_call.is_some() {
-            self.send(WorkspaceAction::FocusWindow(id), cx);
+        } else if caller.is_external() {
+            self.send_with_hosts(
+                WorkspaceAction::FocusWindow(id),
+                Vec::new(),
+                caller.take_receipt(),
+                cx,
+            );
         } else {
             self.queue_focus(FocusTarget::Tab(id), window, cx);
         }
     }
 
-    fn choose_pane(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_pane(
+        &mut self,
+        id: String,
+        caller: &mut Caller<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.navigation_history.cancel_step();
+        let active = self.active_id() == Some(&id);
+        let focus = caller.reserve_block_focus(!active && !self.connection.identity.read_only);
         if !self.connection.identity.read_only
             && let Some(layer) = self.layer_to_raise(&id)
         {
-            self.send(WorkspaceAction::RaiseLayer(layer), cx);
+            self.send_with_hosts(
+                WorkspaceAction::RaiseLayer(layer),
+                Vec::new(),
+                caller.take_receipt(),
+                cx,
+            );
         }
-        if self.active_id() == Some(&id) {
+        if active {
             return;
         }
         if self.connection.identity.read_only {
             self.connection.session.observer_pane = Some(id);
             self.reconcile(window, cx);
             cx.notify();
-        } else if self.external_call.is_some() {
-            self.send(WorkspaceAction::FocusBlock(id), cx);
+        } else if caller.is_external() {
+            self.send_with_hosts(WorkspaceAction::FocusBlock(id), Vec::new(), focus, cx);
         } else {
             self.queue_focus(FocusTarget::Pane(id), window, cx);
         }
@@ -1229,7 +1266,7 @@ impl WorkspaceUi {
                 .and_then(|id| self.block_creator(id)),
             forward_copy,
             |candidate| match candidate {
-                ShortcutCandidate::Command(command) => self.can_command(command),
+                ShortcutCandidate::Command(command) => self.can_command(command, false),
                 ShortcutCandidate::Binding(binding) => {
                     matches!(
                         binding.action.as_str(),
@@ -1255,11 +1292,13 @@ impl WorkspaceUi {
         }
         match shortcut {
             Some(Shortcut::Command(command)) => {
-                self.perform_command(command, ActionOrigin::Key, window, cx)
+                self.perform_command(command, ActionOrigin::Key, Caller::Local, window, cx)
             }
-            Some(Shortcut::Perform { action, args }) => {
-                self.perform(&action, &args, ActionOrigin::Key, window, cx)
-            }
+            Some(Shortcut::Perform { action, args }) => self.perform(
+                Invocation::local(&action, &args, ActionOrigin::Key),
+                window,
+                cx,
+            ),
             Some(Shortcut::Forward { prefix }) => {
                 if let Some(pane) = self
                     .connection
@@ -1317,6 +1356,7 @@ impl WorkspaceUi {
                     self.perform_command(
                         Command::Terminal(TerminalCommand::SendKey("/".into())),
                         ActionOrigin::Key,
+                        Caller::Local,
                         window,
                         cx,
                     );

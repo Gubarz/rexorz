@@ -540,6 +540,7 @@ impl WorkspaceUi {
                             host_id,
                             session.clone(),
                             vec![target.clone()],
+                            &mut Caller::Local,
                             window,
                             cx,
                         );
@@ -610,6 +611,7 @@ impl WorkspaceUi {
                             } else {
                                 ui.open_activity_target(
                                     super::activity::Target::tab(session.clone(), id.clone()),
+                                    &mut Caller::Local,
                                     window,
                                     cx,
                                 );
@@ -1287,7 +1289,7 @@ impl WorkspaceUi {
                             && ui.floating_drag.is_none()
                             && super::pane_drag::PaneDrag::active(cx).is_none()
                         {
-                            ui.choose_pane(hover_id.clone(), window, cx);
+                            ui.choose_pane(hover_id.clone(), &mut Caller::Local, window, cx);
                         }
                     }))
                     .capture_any_mouse_down(cx.listener(
@@ -1364,7 +1366,7 @@ impl WorkspaceUi {
         {
             pane.update(cx, |pane, _| pane.capture_pointer_focus(window));
         }
-        self.choose_pane(id.to_owned(), window, cx);
+        self.choose_pane(id.to_owned(), &mut Caller::Local, window, cx);
     }
 }
 

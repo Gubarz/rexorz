@@ -171,6 +171,7 @@ impl WorkspaceUi {
         &mut self,
         action: &str,
         args: &Value,
+        caller: &mut Caller<'_>,
         cx: &mut Context<Self>,
     ) -> bool {
         if !ACTIONS.iter().any(|(name, _)| *name == action) {
@@ -182,7 +183,7 @@ impl WorkspaceUi {
             }) else {
                 return false;
             };
-            let reply = self.take_reply();
+            let reply = caller.take_reply();
             let args = args.clone();
             if plugin.is_some() {
                 Self::perform_plugin_config(action, args, reply, cx);
@@ -191,7 +192,7 @@ impl WorkspaceUi {
             }
             return true;
         }
-        let reply = self.take_reply();
+        let reply = caller.take_reply();
         if action == "client.shortcuts.get" {
             let result = (|| {
                 ensure!(

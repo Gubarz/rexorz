@@ -112,10 +112,10 @@ impl WorkspaceUi {
             Some(ActivityDestination::Host(id)) => {
                 self.select_attached_host(id, window, cx);
                 if self.connection.identity.id == id {
-                    self.open_activity_target(target, window, cx);
+                    self.open_activity_target(target, &mut Caller::Local, window, cx);
                 }
             }
-            None => self.open_activity_target(target, window, cx),
+            None => self.open_activity_target(target, &mut Caller::Local, window, cx),
         }
     }
 }

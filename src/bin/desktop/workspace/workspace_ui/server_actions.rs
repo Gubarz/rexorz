@@ -33,9 +33,22 @@ impl PerformReply {
     }
 }
 
-impl WorkspaceUi {
+/// The caller's scope survives handing the reply to an asynchronous operation.
+pub(super) enum Caller<'a> {
+    Local,
+    External(&'a mut Option<(PerformReceipt, PromptResponder)>),
+}
+
+impl Caller<'_> {
+    pub(super) fn is_external(&self) -> bool {
+        matches!(self, Self::External(_))
+    }
+
     pub(super) fn take_reply(&mut self) -> Option<PerformReply> {
-        let (receipt, responder) = self.external_call.take()?;
+        let Self::External(pending) = self else {
+            return None;
+        };
+        let (receipt, responder) = pending.take()?;
         Some(PerformReply {
             responder,
             call_id: receipt.call_id,
@@ -43,7 +56,54 @@ impl WorkspaceUi {
     }
 
     pub(super) fn take_receipt(&mut self) -> Option<PerformReceipt> {
-        self.external_call.take().map(|(receipt, _)| receipt)
+        let Self::External(pending) = self else {
+            return None;
+        };
+        pending.take().map(|(receipt, _)| receipt)
+    }
+
+    /// Reserve the response for FocusBlock before issuing a preliminary RaiseLayer or FocusWindow.
+    pub(super) fn reserve_block_focus(&mut self, changes_focus: bool) -> Option<PerformReceipt> {
+        changes_focus.then(|| self.take_receipt()).flatten()
+    }
+
+    pub(super) fn unavailable(&mut self) {
+        if let Some(reply) = self.take_reply() {
+            let _ = reply.finish(Err((
+                "not_supported",
+                "This action is unavailable in this window",
+            )));
+        }
+    }
+}
+
+pub(super) struct Invocation<'a> {
+    pub(super) action: &'a str,
+    pub(super) args: &'a Value,
+    pub(super) origin: ActionOrigin,
+    pub(super) caller: Caller<'a>,
+}
+
+impl<'a> Invocation<'a> {
+    pub(super) fn local(action: &'a str, args: &'a Value, origin: ActionOrigin) -> Self {
+        Self {
+            action,
+            args,
+            origin,
+            caller: Caller::Local,
+        }
+    }
+}
+
+impl WorkspaceUi {
+    pub(super) fn can_open_action_sheet(&self, caller: &mut Caller<'_>) -> bool {
+        if self.prompt.is_none() {
+            return true;
+        }
+        if let Some(reply) = caller.take_reply() {
+            let _ = reply.finish(Err(("refused", "A prompt is already open in this window")));
+        }
+        false
     }
 
     pub(super) fn perform_external(
@@ -86,14 +146,7 @@ impl WorkspaceUi {
             self.active_id(),
             local_server,
             effective_uid,
-        )
-        .or_else(|| {
-            if !self.can(action, &request.args) {
-                Some(("not_supported", "This action is unavailable in this window"))
-            } else {
-                None
-            }
-        });
+        );
         if let Some(error) = rejection {
             let _ = commands.reply_perform(request.call_id, Err(error));
             return;
@@ -101,6 +154,13 @@ impl WorkspaceUi {
 
         let responder = commands.perform_responder();
         if action == "client.url.open" {
+            if !self.can(action, &request.args) {
+                let _ = commands.reply_perform(
+                    request.call_id,
+                    Err(("not_supported", "This action is unavailable in this window")),
+                );
+                return;
+            }
             self.open_requested_url(
                 &request.args,
                 super::open_url::UrlSource::External {
@@ -120,16 +180,25 @@ impl WorkspaceUi {
 
         // A workspace mutation is acknowledged by the actor after Rex accepts it.
         // Synchronous window actions complete in this dispatch.
-        self.external_call = Some((
+        let mut pending = Some((
             PerformReceipt {
                 call_id: request.call_id,
                 session_id: request.session_id,
             },
             responder,
         ));
-        self.perform(action, &request.args, ActionOrigin::Api, window, cx);
-        if let Some(reply) = self.take_reply() {
-            let _ = reply.finish(Ok(Value::Null));
+        self.perform(
+            Invocation {
+                action,
+                args: &request.args,
+                origin: ActionOrigin::Api,
+                caller: Caller::External(&mut pending),
+            },
+            window,
+            cx,
+        );
+        if let Some((receipt, responder)) = pending {
+            let _ = responder.performed(receipt.call_id, Ok(Value::Null));
         }
     }
 }
@@ -254,6 +323,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn local_api_actions_can_use_local_selection_without_a_reply() {
+        let mut invocation = Invocation::local("client.tab.close", &Value::Null, ActionOrigin::Api);
+        assert_eq!(invocation.origin, ActionOrigin::Api);
+        assert!(!invocation.caller.is_external());
+        assert!(invocation.caller.take_reply().is_none());
+        assert!(invocation.caller.take_receipt().is_none());
+    }
+
     #[tokio::test]
     async fn ui_replies_deliver_values_and_error_context_on_the_original_connection()
     -> anyhow::Result<()> {
@@ -276,6 +354,22 @@ mod tests {
             .client_id
             .clone()
             .context("missing client")?;
+        for changes_focus in [true, false] {
+            let mut pending = Some((
+                PerformReceipt {
+                    call_id: "focus".into(),
+                    session_id: Some("session".into()),
+                },
+                responder.clone(),
+            ));
+            let mut dispatch = Caller::External(&mut pending);
+            let focus = dispatch.reserve_block_focus(changes_focus);
+            let raise = dispatch.take_receipt();
+            assert_eq!(focus.is_some(), changes_focus);
+            assert_eq!(raise.is_some(), !changes_focus);
+            assert!(dispatch.is_external(), "scope survives moving the receipt");
+            assert!(dispatch.take_reply().is_none());
+        }
         let caller = tokio::task::spawn_blocking(move || {
             let invoke = || server.rex(&["-C", &client, "do", "--json", "session.refresh"]);
             (invoke(), invoke())
@@ -289,10 +383,19 @@ mod tests {
             let request = timeout(Duration::from_secs(5), calls.recv())
                 .await?
                 .context("missing call")?;
-            let reply = PerformReply {
-                responder: responder.clone(),
-                call_id: request.call_id,
-            };
+            let mut pending = Some((
+                PerformReceipt {
+                    call_id: request.call_id,
+                    session_id: request.session_id,
+                },
+                responder.clone(),
+            ));
+            let mut dispatch = Caller::External(&mut pending);
+            assert!(dispatch.is_external());
+            let reply = dispatch.take_reply().expect("reply available");
+            assert!(dispatch.is_external());
+            assert!(dispatch.take_receipt().is_none());
+            assert!(pending.is_none(), "no synchronous success after handoff");
             let notice = PerformReply::complete(Some(reply), "failed", outcome);
             assert_eq!(notice.as_deref(), expected_notice);
         }

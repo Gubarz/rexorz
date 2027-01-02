@@ -65,7 +65,7 @@ impl WorkspaceUi {
                     .find(|(block, _)| node_id("pane", &block.block_id, 0) == request.target_node)
                     .map(|(block, _)| block.block_id.clone())
                 {
-                    self.choose_pane(pane, window, cx);
+                    self.choose_pane(pane, &mut Caller::Local, window, cx);
                 }
             }
         }

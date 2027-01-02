@@ -46,13 +46,14 @@ impl WorkspaceUi {
         &mut self,
         action: &str,
         _: &Value,
+        caller: &mut Caller<'_>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !action.starts_with("client.update.") {
             return false;
         }
-        if let Some(reply) = self.take_reply() {
+        if let Some(reply) = caller.take_reply() {
             let _ = reply.finish(Err((
                 "unsupported_platform",
                 "Use Releases to update this client",

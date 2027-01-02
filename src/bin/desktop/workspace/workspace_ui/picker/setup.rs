@@ -1,7 +1,7 @@
 use super::navigation::{Destination, Filter, Navigator, Row, Scope, Section, Selection};
 use super::{
-    HostConnection, HostId, Picker, Preferences, ProjectList, Sheet, WorkspaceAction, WorkspaceUi,
-    activity, label,
+    Caller, HostConnection, HostId, Picker, Preferences, ProjectList, Sheet, WorkspaceAction,
+    WorkspaceUi, activity, label,
 };
 use crate::workspace::workspace_ui::activity_hosts::SidebarHostAction;
 use gpui::{App, Context, Window};
@@ -166,7 +166,7 @@ impl WorkspaceUi {
             }
             Selection::Tab(target) => {
                 self.close_sheet(window, cx);
-                self.open_activity_target(target, window, cx);
+                self.open_activity_target(target, &mut Caller::Local, window, cx);
             }
             Selection::Navigate {
                 destination,

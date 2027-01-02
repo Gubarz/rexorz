@@ -2,7 +2,10 @@
 use super::chrome::{ACTION_INSET, ACTION_WIDTH};
 use super::host_connection::HostIdentity;
 use super::tab_order::{Hints, Scope, TabOrder};
-use super::{Chrome, HostConnection, HostId, Sheet, WindowRole, WorkspaceUi, blend, hint, label};
+use super::{
+    Caller, Chrome, HostConnection, HostId, PerformReply, Sheet, WindowRole, WorkspaceUi, blend,
+    hint, label,
+};
 use crate::config::preferences::{Change, Preferences};
 use crate::platform::notifications;
 use gpui::{
@@ -114,6 +117,7 @@ pub(crate) fn open_notification(note: NotificationTarget, cx: &mut App) {
                     tab: tab.window,
                     block,
                 },
+                &mut Caller::Local,
                 window,
                 cx,
             );
@@ -651,7 +655,7 @@ impl WorkspaceUi {
                 window.activate_window();
                 cx.activate(true);
                 if let Some(target) = target {
-                    ui.open_activity_target(target, window, cx);
+                    ui.open_activity_target(target, &mut Caller::Local, window, cx);
                 }
                 ui.focus_terminal(window, cx);
             });
@@ -705,12 +709,12 @@ impl WorkspaceUi {
         sessions
     }
 
-    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_sidebar(&mut self, reply: Option<PerformReply>, cx: &mut Context<Self>) {
         self.navigation_history.cancel_step();
         let prefs = cx.global::<Preferences>();
         let show = !(prefs.window.sidebar_visible || self.connection.activity.open);
         self.connection.activity.open = false;
-        self.save_preference(Change::SidebarVisible(show), cx);
+        self.save_preference(Change::SidebarVisible(show), reply, cx);
         self.record_navigation();
         cx.notify();
     }
@@ -722,7 +726,7 @@ impl WorkspaceUi {
         let prefs = cx.global::<Preferences>();
         self.connection.activity.open = false;
         if !prefs.window.sidebar_visible {
-            self.save_preference(Change::SidebarVisible(true), cx);
+            self.save_preference(Change::SidebarVisible(true), None, cx);
         }
         self.record_navigation();
         cx.notify();
@@ -760,12 +764,18 @@ impl WorkspaceUi {
     pub(super) fn perform_activity_action(
         &mut self,
         action: &str,
-        _args: &Value,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if action == JUMP_BLOCKED {
             self.jump_to_oldest_blocked(window, cx);
+            return true;
+        }
+        let opens_navigator = action == "pane.view_activity" && Self::new_quick_switcher(cx);
+        if (action == "client.sidebar.filter.focus" || opens_navigator)
+            && !self.can_open_action_sheet(caller)
+        {
             return true;
         }
         if matches!(
@@ -806,16 +816,14 @@ impl WorkspaceUi {
                 self.connection.activity.status_only = false;
             }
             "client.tab.mute" => {
-                let group = self
-                    .external_call
-                    .is_none()
+                let group = (!caller.is_external())
                     .then(|| self.selected_tab_group())
                     .flatten()
                     .map(|(_, ids)| ids);
                 if let Some(ids) =
                     group.or_else(|| self.tab().map(|tab| vec![tab.window_id.clone()]))
                 {
-                    self.mute_tabs(ids, cx);
+                    self.mute_tabs(ids, caller.take_reply(), cx);
                 }
             }
             "client.tab.unread" => {
@@ -825,7 +833,7 @@ impl WorkspaceUi {
                 }
             }
             "pane.view_activity" => {
-                if Self::new_quick_switcher(cx) {
+                if opens_navigator {
                     self.open_navigator(window, cx);
                     return true;
                 }
@@ -980,6 +988,7 @@ impl WorkspaceUi {
     pub(super) fn open_activity_target(
         &mut self,
         target: Target,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -992,18 +1001,28 @@ impl WorkspaceUi {
             .is_none_or(|v| v.session_id != target.session)
         {
             self.connection.activity.pending_focus = Some(target.clone());
-            self.send(WorkspaceAction::SelectSession(target.session), cx);
+            self.send_with_hosts(
+                WorkspaceAction::SelectSession(target.session),
+                Vec::new(),
+                caller.take_receipt(),
+                cx,
+            );
             return;
         }
         self.connection.activity.pending_focus = None;
-        self.choose_tab(target.tab, window, cx);
-        if !target.block.is_empty() {
-            if self.connection.identity.read_only {
-                self.connection.session.observer_pane = Some(target.block);
-                self.reconcile(window, cx);
-            } else {
-                self.send(WorkspaceAction::FocusBlock(target.block), cx);
-            }
+        let focus_block = !target.block.is_empty() && !self.connection.identity.read_only;
+        let receipt = caller.reserve_block_focus(focus_block);
+        self.choose_tab(target.tab, caller, window, cx);
+        if focus_block {
+            self.send_with_hosts(
+                WorkspaceAction::FocusBlock(target.block),
+                Vec::new(),
+                receipt,
+                cx,
+            );
+        } else if !target.block.is_empty() {
+            self.connection.session.observer_pane = Some(target.block);
+            self.reconcile(window, cx);
         }
     }
 
@@ -1021,7 +1040,7 @@ impl WorkspaceUi {
                 .and_then(|s| s.view.as_ref())
                 .is_some_and(|v| v.session_id == target.session)
         {
-            self.open_activity_target(target, window, cx);
+            self.open_activity_target(target, &mut Caller::Local, window, cx);
         }
     }
 
@@ -1049,7 +1068,12 @@ impl WorkspaceUi {
         )
     }
 
-    fn tab_order<'a>(&'a self, scope: Scope, hosts: &[&'a HostConnection]) -> TabOrder<'a> {
+    fn tab_order<'a>(
+        &'a self,
+        scope: Scope,
+        hosts: &[&'a HostConnection],
+        external: bool,
+    ) -> TabOrder<'a> {
         match scope {
             Scope::Session => TabOrder::session(
                 self.connection.identity.id,
@@ -1064,7 +1088,7 @@ impl WorkspaceUi {
                 let id = host.identity.id;
                 if host.collapsed
                     || host.session.commands.is_none()
-                    || (self.external_call.is_some() && id != self.connection.identity.id)
+                    || (external && id != self.connection.identity.id)
                 {
                     return None;
                 }
@@ -1073,13 +1097,13 @@ impl WorkspaceUi {
         }
     }
 
-    pub(super) fn tab_destinations(&self, cx: &App) -> TabOrder<'_> {
+    pub(super) fn tab_destinations(&self, external: bool, cx: &App) -> TabOrder<'_> {
         let scope = self.navigation_scope(cx.global::<Preferences>());
         let hosts = match scope {
             Scope::Session => Vec::new(),
             Scope::Sidebar => self.sidebar_hosts(cx),
         };
-        self.tab_order(scope, &hosts)
+        self.tab_order(scope, &hosts, external)
     }
 
     pub(super) fn strip_hints<'a>(
@@ -1096,7 +1120,7 @@ impl WorkspaceUi {
             display,
             prefs.flag(rex_config::options::appearance::HIDE_SINGLE_TAB),
             &self.tab_hints,
-            |scope| self.tab_order(scope, sidebar.unwrap_or_default()),
+            |scope| self.tab_order(scope, sidebar.unwrap_or_default(), false),
         )
     }
 

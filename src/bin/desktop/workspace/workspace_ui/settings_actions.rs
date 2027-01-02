@@ -82,6 +82,7 @@ impl WorkspaceUi {
         &mut self,
         action: &str,
         args: &Value,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -89,7 +90,7 @@ impl WorkspaceUi {
             .iter()
             .find(|(id, _, _)| *id == action)
         {
-            let reply = self.take_reply();
+            let reply = caller.take_reply();
             let task = crate::config::agent_skills::run_background(*operation, cx);
             cx.spawn(async move |view, cx| {
                 let result = task.await;
@@ -130,7 +131,7 @@ impl WorkspaceUi {
                 }
                 Ok::<_, anyhow::Error>(result)
             })();
-            self.reply_settings(result, "invalid_args", cx);
+            self.reply_settings(result, "invalid_args", caller, cx);
             return true;
         }
         let system = window.appearance();
@@ -155,11 +156,11 @@ impl WorkspaceUi {
         let (specs, receipts) = match result {
             Ok(pending) => pending,
             Err(error) => {
-                self.reply_settings(Err(error), "invalid_args", cx);
+                self.reply_settings(Err(error), "invalid_args", caller, cx);
                 return true;
             }
         };
-        let reply = self.take_reply();
+        let reply = caller.take_reply();
         cx.spawn(async move |view, cx| {
             let result = async {
                 for receipt in receipts {
@@ -176,8 +177,14 @@ impl WorkspaceUi {
         true
     }
 
-    fn reply_settings(&mut self, result: Result<Value>, code: &str, cx: &mut Context<Self>) {
-        let reply = self.take_reply();
+    fn reply_settings(
+        &mut self,
+        result: Result<Value>,
+        code: &str,
+        caller: &mut Caller<'_>,
+        cx: &mut Context<Self>,
+    ) {
+        let reply = caller.take_reply();
         let local = reply.is_none();
         if let Some(message) = PerformReply::complete(reply, code, result)
             && local

@@ -1,5 +1,5 @@
 //! Keep modal copy input on this workspace and never send its keystrokes to the PTY.
-use super::{Sheet, WorkspaceUi};
+use super::{Caller, Sheet, WorkspaceUi};
 use crate::terminal::worker::Command;
 use anyhow::{Result, anyhow, ensure};
 use gpui::{Context, Entity, Window};
@@ -50,12 +50,16 @@ impl WorkspaceUi {
     pub(super) fn copy_command(
         &mut self,
         action: CopyAction,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(action, CopyAction::Prompt { .. }) && !self.can_open_action_sheet(caller) {
+            return;
+        }
         match (action, self.copy_input.as_mut()) {
-            (CopyAction::OpenLink, _) => self.copy_cursor_link(false, window, cx),
-            (CopyAction::PreviewLink, _) => self.copy_cursor_link(true, window, cx),
+            (CopyAction::OpenLink, _) => self.copy_cursor_link(false, caller, window, cx),
+            (CopyAction::PreviewLink, _) => self.copy_cursor_link(true, caller, window, cx),
             (CopyAction::Run { command, count }, _) => self.run_copy(command, count, window, cx),
             (CopyAction::Count(Some(digit)), Some(input)) => {
                 input.count = (input.count * 10 + u32::from(digit)).min(9999);
@@ -128,7 +132,13 @@ impl WorkspaceUi {
         cx.notify();
     }
 
-    fn copy_cursor_link(&mut self, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn copy_cursor_link(
+        &mut self,
+        preview: bool,
+        caller: &mut Caller<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(mode) = &self.copy_input else {
             return;
         };
@@ -144,7 +154,7 @@ impl WorkspaceUi {
             return;
         };
         let host = self.connection.identity.id;
-        let pending = self.take_reply();
+        let pending = caller.take_reply();
         let (reply, ready) = oneshot::channel();
         pane.update(cx, |pane, cx| {
             pane.enqueue(Command::CopyCursorLink(reply), cx)

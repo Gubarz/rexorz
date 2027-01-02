@@ -436,6 +436,7 @@ impl WorkspaceUi {
                         } => {
                             ui.open_activity_target(
                                 activity::Target::tab(session, tab),
+                                &mut Caller::Local,
                                 window,
                                 cx,
                             );
@@ -576,6 +577,7 @@ impl WorkspaceUi {
             TabOperation::Transfer {
                 to: session.to_owned(),
             },
+            None,
             cx,
         );
     }
@@ -732,6 +734,7 @@ impl WorkspaceUi {
                     session.clone(),
                     drag.windows.clone(),
                     TabOperation::Reorder(before),
+                    None,
                     cx,
                 );
             }))

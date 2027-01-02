@@ -41,7 +41,11 @@ impl WorkspaceUi {
         rows
     }
 
-    pub(super) fn toggle_quick_terminal(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_quick_terminal(
+        &mut self,
+        caller: &mut Caller<'_>,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(view), Some(tab)) = (
             self.connection
                 .session
@@ -52,12 +56,14 @@ impl WorkspaceUi {
         ) else {
             return;
         };
-        self.send(
+        self.send_with_hosts(
             WorkspaceAction::ToggleScratchpad(ScratchpadRequest {
                 session: view.session_id.clone(),
                 window: tab.window_id.clone(),
                 kind: ScratchpadKind::QuickTerminal,
             }),
+            Vec::new(),
+            caller.take_receipt(),
             cx,
         );
     }
@@ -65,11 +71,14 @@ impl WorkspaceUi {
     pub(super) fn scratchpad_action(
         &mut self,
         args: &Value,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(name) = args["name"].as_str() else {
-            self.open_sheet(Sheet::Scratchpads, String::new(), window, cx);
+            if self.can_open_action_sheet(caller) {
+                self.open_sheet(Sheet::Scratchpads, String::new(), window, cx);
+            }
             return;
         };
         let (Some(view), Some(tab)) = (
@@ -100,7 +109,7 @@ impl WorkspaceUi {
                 create_only: args["create_only"] == true,
             },
         });
-        self.send(action, cx);
+        self.send_with_hosts(action, Vec::new(), caller.take_receipt(), cx);
         if let Some(handle) = show_in {
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, cx| {
