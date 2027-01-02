@@ -6,6 +6,7 @@ pub mod files;
 pub mod floating;
 pub mod host;
 pub mod layout;
+pub mod navigation;
 pub mod pane;
 mod schema;
 pub mod terminal;
@@ -14,6 +15,7 @@ use files::FileCommand;
 use floating::FloatCommand;
 use host::HostCommand;
 use layout::LayoutCommand;
+use navigation::{SessionCommand, TabCommand};
 use pane::PaneCommand;
 use serde_json::Value;
 use terminal::{InvalidScrollCount, TerminalCommand};
@@ -24,6 +26,8 @@ pub enum Command {
     File(FileCommand),
     Float(FloatCommand),
     Layout(LayoutCommand),
+    Session(SessionCommand),
+    Tab(TabCommand),
     Pane(PaneCommand),
     Host(HostCommand),
 }
@@ -31,6 +35,9 @@ pub enum Command {
 impl Command {
     /// Only builtins outside the typed families return `Ok(None)`.
     pub fn decode(builtin: Builtin, args: &Value) -> Result<Option<Self>, InvalidScrollCount> {
+        if let Some(command) = navigation::decode(builtin, args) {
+            return Ok(Some(command));
+        }
         if let Some(file) = FileCommand::decode(builtin, args) {
             return Ok(Some(Self::File(file)));
         }

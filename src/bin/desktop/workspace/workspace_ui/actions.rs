@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result};
 use rex_api::workspace::{action::ActionOrigin, keymap::ActionDecl};
 use rex_commands::{
     Builtin, Command,
+    navigation::{SessionCommand, TabCommand},
     pane::{PaneCommand, PaneDirection},
     terminal::TerminalCommand,
 };
@@ -133,10 +134,16 @@ impl WorkspaceUi {
         Some(panes.visible[target].0)
     }
 
+    pub(super) fn can_session_navigation(&self) -> bool {
+        self.connection.session.commands.is_some()
+    }
+
     pub(super) fn can_command(&self, command: &Command, external: bool) -> bool {
         match command {
             Command::Terminal(command) => self.terminal_for(command).is_some(),
             Command::Pane(command) => self.pane_for(*command).is_some(),
+            Command::Session(_) => self.can_session_navigation(),
+            Command::Tab(_) => self.tab().is_some(),
             Command::File(command) => self.can_file_action(command),
             Command::Float(command) => self.can_float_action(command),
             Command::Layout(command) => self.can_layout_action(command, external),
@@ -184,6 +191,10 @@ impl WorkspaceUi {
 
     pub(super) fn can(&self, action: &str, args: &Value) -> bool {
         if let Some(builtin) = Builtin::from_id(action) {
+            // Mode and sequence hints only need permission, not an owned session ID.
+            if builtin == Builtin::SessionSelect {
+                return self.can_session_navigation();
+            }
             match Command::decode(builtin, args) {
                 Ok(Some(command)) => return self.can_command(&command, false),
                 Err(_) => return false,
@@ -271,9 +282,7 @@ impl WorkspaceUi {
             | "client.palette.toggle"
             | "client.tab_style.toggle"
             | "client.sidebar.toggle" => true,
-            "rexorz.target.goto" | "session.switch" | "session.select" | "session.next"
-            | "session.previous" => connected,
-            "session.refresh" => connected,
+            "rexorz.target.goto" | "session.switch" => connected,
             "session.new" | "session.new.with_layout" => editable,
             "session.layout.save_current" => self
                 .connection
@@ -291,7 +300,6 @@ impl WorkspaceUi {
                         .as_ref()
                         .is_some_and(|s| s.view.is_some())
             }
-            "client.tab.goto" | "client.tab.previous" | "client.tab.next" => tab,
             "client.tab.rename" => editable && tab,
             "client.scratchpad.toggle" => editable && tab && self.role.is_workspace(),
             "rexorz.quick_scratchpad.toggle" => editable && tab,
@@ -441,12 +449,81 @@ impl WorkspaceUi {
             }
             Command::Pane(command) => self.perform_pane(command, &mut caller, window, cx),
             command if !self.can_command(&command, caller.is_external()) => caller.unavailable(),
+            Command::Session(command) => self.perform_session(command, &mut caller, cx),
+            Command::Tab(command) => self.perform_tab(command, origin, &mut caller, window, cx),
             Command::File(command) => self.perform_file_action(command, &mut caller, window, cx),
             Command::Float(command) => self.perform_float_action(command, &mut caller, window, cx),
             Command::Layout(command) => {
                 self.perform_layout_action(command, &mut caller, window, cx)
             }
             Command::Host(command) => self.perform_host_action(command, &mut caller, window, cx),
+        }
+    }
+
+    fn perform_session(
+        &mut self,
+        command: SessionCommand,
+        caller: &mut Caller<'_>,
+        cx: &mut Context<Self>,
+    ) {
+        let action = match command {
+            SessionCommand::Refresh => WorkspaceAction::Refresh,
+            SessionCommand::Select(id) => WorkspaceAction::SelectSession(id),
+            SessionCommand::MissingId => return,
+            SessionCommand::Cycle { previous } => {
+                let Some(state) = &self.connection.session.state else {
+                    return;
+                };
+                let active = state.view.as_ref().map(|v| &v.session_id);
+                let index = state
+                    .sessions
+                    .iter()
+                    .position(|s| Some(&s.session_id) == active)
+                    .unwrap_or_default();
+                let Some(index) = cycle(index, state.sessions.len(), previous) else {
+                    return;
+                };
+                WorkspaceAction::SelectSession(state.sessions[index].session_id.clone())
+            }
+        };
+        self.send_with_hosts(action, Vec::new(), caller.take_receipt(), cx);
+    }
+
+    fn perform_tab(
+        &mut self,
+        command: TabCommand,
+        origin: ActionOrigin,
+        caller: &mut Caller<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs = self.tab_destinations(caller.is_external(), cx);
+        let target = match command {
+            TabCommand::Indexed(index) => tabs.goto(index),
+            TabCommand::Adjacent { previous } => self.tab().and_then(|tab| {
+                tabs.adjacent(self.connection.identity.id, &tab.window_id, previous)
+            }),
+            TabCommand::MissingIndex => None,
+        };
+        let Some((host, session, id)) = target else {
+            return;
+        };
+        let same_session = host == self.connection.identity.id
+            && self
+                .connection
+                .session
+                .state
+                .as_ref()
+                .and_then(|s| s.view.as_ref())
+                .is_some_and(|view| view.session_id == session);
+        if !same_session {
+            let target = activity::Target::tab(session.to_owned(), id.to_owned());
+            self.select_attached_host(host, window, cx);
+            self.open_activity_target(target, caller, window, cx);
+        } else if matches!(origin, ActionOrigin::Key | ActionOrigin::Palette) {
+            self.choose_tab_from_input(id.to_owned(), window, cx);
+        } else {
+            self.choose_tab(id.to_owned(), caller, window, cx);
         }
     }
 
@@ -777,29 +854,6 @@ impl WorkspaceUi {
                 return;
             }
             "client.config.reload" => WorkspaceAction::ReloadConfig,
-            "session.refresh" => WorkspaceAction::Refresh,
-            "session.select" => {
-                let Some(id) = args["session_id"].as_str() else {
-                    return;
-                };
-                WorkspaceAction::SelectSession(id.to_owned())
-            }
-            "session.next" | "session.previous" => {
-                let Some(state) = &self.connection.session.state else {
-                    return;
-                };
-                let active = state.view.as_ref().map(|v| &v.session_id);
-                let index = state
-                    .sessions
-                    .iter()
-                    .position(|s| Some(&s.session_id) == active)
-                    .unwrap_or_default();
-                let Some(index) = cycle(index, state.sessions.len(), action.ends_with("previous"))
-                else {
-                    return;
-                };
-                WorkspaceAction::SelectSession(state.sessions[index].session_id.clone())
-            }
             "client.tab.new" => WorkspaceAction::NewWindow,
             "client.close" if self.connection.identity.read_only || tab_id.is_empty() => {
                 window.remove_window();
@@ -807,38 +861,6 @@ impl WorkspaceUi {
             }
             "client.close" if pane_id.is_empty() => WorkspaceAction::CloseWindow(tab_id),
             "client.close" => WorkspaceAction::CloseBlock(pane_id),
-            "client.tab.next" | "client.tab.previous" | "client.tab.goto" => {
-                let tabs = self.tab_destinations(caller.is_external(), cx);
-                let target = if action == "client.tab.goto" {
-                    args["index"].as_i64().and_then(|index| tabs.goto(index))
-                } else {
-                    tabs.adjacent(
-                        self.connection.identity.id,
-                        &tab_id,
-                        action == "client.tab.previous",
-                    )
-                };
-                if let Some((host, session, id)) = target {
-                    let same_session = host == self.connection.identity.id
-                        && self
-                            .connection
-                            .session
-                            .state
-                            .as_ref()
-                            .and_then(|s| s.view.as_ref())
-                            .is_some_and(|view| view.session_id == session);
-                    if !same_session {
-                        let target = activity::Target::tab(session.to_owned(), id.to_owned());
-                        self.select_attached_host(host, window, cx);
-                        self.open_activity_target(target, &mut caller, window, cx);
-                    } else if matches!(origin, ActionOrigin::Key | ActionOrigin::Palette) {
-                        self.choose_tab_from_input(id.to_owned(), window, cx);
-                    } else {
-                        self.choose_tab(id.to_owned(), &mut caller, window, cx);
-                    }
-                }
-                return;
-            }
             "session.switch"
             | "rexorz.target.goto"
             | "client.palette.toggle"

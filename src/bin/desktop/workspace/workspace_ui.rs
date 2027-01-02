@@ -1003,6 +1003,7 @@ impl WorkspaceUi {
             forward_copy,
             |candidate| match candidate {
                 ShortcutCandidate::Command(command) => self.can_command(command, false),
+                ShortcutCandidate::SelectSession(_) => self.can_session_navigation(),
                 ShortcutCandidate::Binding(binding) => {
                     matches!(
                         binding.action.as_str(),

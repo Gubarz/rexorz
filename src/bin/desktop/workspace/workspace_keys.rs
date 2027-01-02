@@ -5,7 +5,10 @@ use gpui::{KeyDownEvent, Keystroke, Modifiers};
 use rex_api::workspace::keymap::{
     ActionDecl, ClientKeymap, KeyBinding, KeyMode, KeymapLayer, KeymapRequest, shortcut_args,
 };
-use rex_commands::{Builtin, Command};
+use rex_commands::{
+    Builtin, Command,
+    navigation::{SessionCommand, TabCommand, selected_session},
+};
 use rex_config::{options, preferences::KeybindPreset};
 use rex_keys::{KeyChord, Stroke, press_id};
 use serde_json::{Value, json};
@@ -500,12 +503,18 @@ pub(crate) enum Shortcut {
 /// Borrow the keymap until an eligible command actually needs to be dispatched.
 pub(crate) enum ShortcutCandidate<'a> {
     Command(Command),
+    SelectSession(&'a str),
     Binding(&'a KeyBinding),
 }
 
 impl<'a> ShortcutCandidate<'a> {
     fn from_binding(binding: &'a KeyBinding) -> Option<(Option<Builtin>, Self)> {
         let builtin = Builtin::from_id(&binding.action);
+        if builtin == Some(Builtin::SessionSelect)
+            && let Some(id) = selected_session(&binding.args)
+        {
+            return Some((builtin, Self::SelectSession(id)));
+        }
         let decoded = builtin.map_or(Ok(None), |id| Command::decode(id, &binding.args));
         let shortcut = match decoded.ok()? {
             Some(command) => Self::Command(command),
@@ -517,6 +526,9 @@ impl<'a> ShortcutCandidate<'a> {
     fn into_shortcut(self) -> Shortcut {
         match self {
             Self::Command(command) => Shortcut::Command(command),
+            Self::SelectSession(id) => {
+                Shortcut::Command(Command::Session(SessionCommand::Select(id.to_owned())))
+            }
             Self::Binding(binding) => Shortcut::Perform {
                 action: binding.action.clone(),
                 args: binding.args.clone(),
@@ -597,7 +609,7 @@ impl WorkspaceKeymap {
                 && binding.mode.is_none()
                 && binding.action == Builtin::TabGoto.id()
                 && chord.modifiers == held
-                && let Some(index) = binding.args["index"].as_i64()
+                && let TabCommand::Indexed(index) = TabCommand::indexed(&binding.args)
             {
                 labels.entry(index).or_insert_with(|| chord.key_label());
             }
@@ -1140,6 +1152,7 @@ mod tests {
                     assert!(std::ptr::eq(*binding, rejected));
                     false
                 }
+                ShortcutCandidate::SelectSession(_) => false,
                 ShortcutCandidate::Command(command) => {
                     matches!(command, Terminal(TerminalCommand::FindOpen))
                 }
@@ -1391,14 +1404,62 @@ mod tests {
     }
 
     #[test]
+    fn session_prefix_borrows_id() {
+        let snapshot = keymap(json!({"bindings":[
+            {"keys":["ctrl+b","s"],"action":"session.select","args":{"session_id":"dev","extra":true}}
+        ]}));
+        let mut map = WorkspaceKeymap::default();
+        map.update(&snapshot);
+        let id = selected_session(&snapshot.as_ref().unwrap().bindings[0].args).unwrap();
+        let eligible = |candidate: &ShortcutCandidate<'_>| {
+            let ShortcutCandidate::SelectSession(selected) = candidate else {
+                return false;
+            };
+            std::ptr::eq(*selected, id)
+        };
+        assert_eq!(
+            map.resolve(&key("ctrl-b"), false, true, eligible),
+            Some(Shortcut::Consumed)
+        );
+        assert_eq!(
+            map.resolve(&key("s"), false, true, eligible),
+            Some(Shortcut::Command(Command::Session(SessionCommand::Select(
+                "dev".into()
+            ))))
+        );
+    }
+
+    #[test]
+    fn navigation_session_shortcuts() {
+        let mut map = WorkspaceKeymap::default();
+        map.update(&keymap(json!({"bindings":[
+            {"keys":["h"],"action":"session.select","args":{"session_id":"dev"}},
+            {"keys":["j"],"action":"session.next"},
+            {"keys":["k"],"action":"session.refresh"},
+            {"keys":["l"],"action":"client.tab.previous"}
+        ]})));
+        for (key_name, expected) in [
+            ("h", Command::Session(SessionCommand::Select("dev".into()))),
+            (
+                "j",
+                Command::Session(SessionCommand::Cycle { previous: false }),
+            ),
+            ("k", Command::Session(SessionCommand::Refresh)),
+            ("l", Command::Tab(TabCommand::Adjacent { previous: true })),
+        ] {
+            assert_eq!(
+                press(&mut map, &key(key_name)),
+                Some(Shortcut::Command(expected))
+            );
+        }
+    }
+
+    #[test]
     fn mac_defaults_match_physical_digits_and_leave_ctrl_c_for_terminal() {
         let mut map = default_map();
         assert_eq!(
             press(&mut map, &key("super-3")),
-            Some(Shortcut::Perform {
-                action: "client.tab.goto".into(),
-                args: json!({"index":3}),
-            })
+            Some(Shortcut::Command(Command::Tab(TabCommand::Indexed(3))))
         );
         let copy = key("ctrl-c");
         assert_eq!(
@@ -1697,10 +1758,7 @@ mod tests {
         assert_eq!(press(&mut map, &key("ctrl-b")), Some(Shortcut::Consumed));
         assert_eq!(
             press(&mut map, &key("0")),
-            Some(Shortcut::Perform {
-                action: "client.tab.goto".into(),
-                args: json!({"index": -1}),
-            })
+            Some(Shortcut::Command(Command::Tab(TabCommand::Indexed(-1))))
         );
 
         // Zellij preset: modal tables, direct switching, auto-exit, locked passthrough,
