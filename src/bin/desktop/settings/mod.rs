@@ -18,6 +18,7 @@ mod shortcuts;
 mod skills;
 #[cfg_attr(windows, path = "ssh_agent_status_windows.rs")]
 mod ssh_agent_status;
+mod terminal;
 pub(crate) mod text_field;
 mod theme_editor;
 use crate::config::{
@@ -1340,67 +1341,11 @@ impl Settings {
     }
 
     fn terminal(&self, prefs: &Preferences, c: Colors, cx: &mut Context<Self>) -> Div {
-        let size = prefs.terminal.font_size;
-        let font_size_row = self.position_preference_row(
-            "Font Size",
-            Self::stepper(
-                "Font Size",
-                format!("{size} pt"),
-                [size > 6., size < 96.],
-                c,
-                cx,
-                move |increase| {
-                    Change::FontSize(if increase {
-                        (size + 1.).min(96.)
-                    } else {
-                        (size - 1.).max(6.)
-                    })
-                },
-            ),
-            cx,
-        );
-        let choose_font = self.preference_row(Edit::Font, prefs, c, cx);
-        let mut cursor = Self::list_group(c)
-            .child(self.preference_row(Edit::CursorStyle, prefs, c, cx))
-            .child(self.position_preference_row(
-                "Force cursor style",
-                Self::toggle(
-                    "Force cursor style",
-                    prefs.terminal.force_cursor_shape,
-                    c,
-                    cx,
-                    Change::ForceCursorShape,
-                ),
-                cx,
-            ))
-            .child(self.preference_row(Edit::BlinkSpeed, prefs, c, cx));
-        if prefs.terminal.cursor_blink == BlinkSpeed::Custom {
-            let ms = prefs.terminal.cursor_interval_ms;
-            let interval = Self::stepper(
-                "Blink Interval",
-                format!("{ms} ms"),
-                [ms > 1, ms < 60_000],
-                c,
-                cx,
-                move |increase| {
-                    Change::CursorInterval(if increase {
-                        (ms + 50).min(60_000)
-                    } else {
-                        ms.saturating_sub(50).max(1)
-                    })
-                },
-            );
-            cursor = cursor.child(self.position_preference_row("Blink Interval", interval, cx));
-        }
         div()
             .flex()
             .flex_col()
             .gap(px(26.))
-            .child(
-                Self::section("Typography")
-                    .child(Self::list_group(c).child(choose_font).child(font_size_row)),
-            )
-            .child(Self::section("Cursor").child(cursor))
+            .children(self.terminal_controls(prefs, c, cx))
             .when(!prefs.client.trusted_links.is_empty(), |view| {
                 let mut links = Self::list_group(c);
                 for (i, url) in prefs.client.trusted_links.iter().enumerate() {

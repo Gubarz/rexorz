@@ -118,11 +118,6 @@ fn find_settings(
             "Show Buttons on Inactive Panes",
             "pane header buttons",
         ),
-        (Page::Terminal, "Font", "terminal typography typeface"),
-        (Page::Terminal, "Font Size", "terminal typography text size"),
-        (Page::Terminal, "Cursor Style", "block bar underline"),
-        (Page::Terminal, "Force cursor style", "terminal cursor"),
-        (Page::Terminal, "Blink Speed", "cursor"),
         (
             Page::Shortcuts,
             "Keybind Preset",
@@ -188,11 +183,10 @@ fn find_settings(
             "resume rules retained dropped flags local overrides",
         );
     }
-    if prefs.terminal.cursor_blink == BlinkSpeed::Custom {
-        add(
-            SearchMatch::setting(Page::Terminal, "Blink Interval"),
-            "cursor milliseconds",
-        );
+    for (_, rows) in terminal::sections(prefs) {
+        for (row, aliases) in rows {
+            add(SearchMatch::setting(Page::Terminal, row.title()), aliases);
+        }
     }
     if matches!(
         prefs.window.toolbar_layout,

@@ -2,6 +2,7 @@ use super::*;
 use crate::platform::accessibility::{Event, ROOT, node_id};
 use crate::plugins::{Plugins, manifest::SettingKind};
 use accesskit::{Action, ActionData, Node, NodeId, Role, Toggled};
+use controls::Number;
 use dialog::Draft;
 use interface::{Row, TOOLBAR_LAYOUTS};
 use plugins::PluginEdit;
@@ -24,7 +25,7 @@ enum Target {
     SearchInput,
     ClearSearch,
     SearchResult(search::SearchMatch),
-    Number(&'static Spec, i64),
+    Number(Number),
     PluginValue(PluginEdit, String),
     PluginStep(PluginEdit, bool),
     InstallPlugin,
@@ -78,21 +79,19 @@ impl Settings {
                     return;
                 };
                 self.accessibility_focus = id;
-                if let Target::Number(spec, current) = target
-                    && let options::Kind::Integer(min, max, _) = spec.kind
-                {
+                if let Target::Number(number) = target {
                     let value = match (request.action, &request.data) {
-                        (Action::Increment, _) => Some(current.saturating_add(1)),
-                        (Action::Decrement, _) => Some(current.saturating_sub(1)),
+                        (Action::Increment, _) => Some(number.stepped(true)),
+                        (Action::Decrement, _) => Some(number.stepped(false)),
                         (Action::SetValue, Some(ActionData::NumericValue(value)))
                             if value.is_finite() =>
                         {
-                            Some(value.round() as i64)
+                            Some(*value)
                         }
                         _ => None,
                     };
                     if let Some(value) = value {
-                        self.change(Change::Option(spec.id, value.clamp(min, max).into()), cx);
+                        self.set_number(number, value, cx);
                         return;
                     }
                 }
@@ -193,8 +192,11 @@ impl Settings {
                             self.custom_action_control(control, window, cx)
                         }
                         Target::SearchResult(result) => self.open_search_match(result, window, cx),
-                        Target::Number(spec, _) if !controls::uses_slider(spec) => {
-                            self.open_preference(Edit::Option(spec), window, cx)
+                        Target::Number(number)
+                            if number.spec.field.is_none()
+                                && !controls::uses_slider(number.spec) =>
+                        {
+                            self.open_preference(Edit::Option(number.spec), window, cx)
                         }
                         Target::Number(..) => {}
                     }
@@ -229,8 +231,10 @@ impl Settings {
             .accessible_controls(prefs, window, cx)
             .into_iter()
             .map(|(id, mut node, target)| {
-                if target.is_some() {
-                    node.add_action(Action::Click);
+                if let Some(target) = target {
+                    if !matches!(target, Target::Number(number) if number.spec.field.is_some()) {
+                        node.add_action(Action::Click);
+                    }
                     node.add_action(Action::Focus);
                 }
                 (id, node)
@@ -484,13 +488,31 @@ impl Settings {
             Page::Section("integrations") => nodes.extend(self.integration_accessibility()),
             Page::Section(_) | Page::Terminal => {
                 if self.page == Page::Terminal {
-                    nodes.extend(
-                        [Edit::Font, Edit::CursorStyle, Edit::BlinkSpeed]
-                            .into_iter()
-                            .map(|edit| {
-                                Self::accessible_editor(prefs, edit.clone(), edit.title(), cx)
-                            }),
-                    );
+                    for (_, rows) in terminal::sections(prefs) {
+                        for (row, _) in rows {
+                            let label = row.title();
+                            nodes.push(match row {
+                                terminal::Row::Editor(edit) => {
+                                    Self::accessible_editor(prefs, edit.clone(), edit.title(), cx)
+                                }
+                                terminal::Row::ForceCursor => {
+                                    let enabled = prefs.terminal.force_cursor_shape;
+                                    Self::accessible_toggle(
+                                        label,
+                                        label,
+                                        enabled,
+                                        Target::ToggleFlag(Change::ForceCursorShape, !enabled),
+                                    )
+                                }
+                                terminal::Row::Stepper(field, ..) => {
+                                    let Some(number) = Number::read(field.spec(), prefs) else {
+                                        continue;
+                                    };
+                                    Self::accessible_number(number, label)
+                                }
+                            });
+                        }
+                    }
                 }
                 let group = self.page.navigation_group();
                 nodes.extend(
@@ -963,27 +985,8 @@ impl Settings {
                     Target::Toggle(spec, !enabled),
                 )
             }
-            options::Kind::Integer(min, max, default) => {
-                let current = prefs.value(spec.id).as_i64().unwrap_or(default);
-                let role = if controls::uses_slider(spec) {
-                    Role::Slider
-                } else {
-                    Role::SpinButton
-                };
-                let mut node = Node::new(role);
-                node.set_label(spec.title);
-                node.set_numeric_value(current as f64);
-                node.set_min_numeric_value(min as f64);
-                node.set_max_numeric_value(max as f64);
-                node.set_numeric_value_step(1.);
-                node.add_action(Action::Increment);
-                node.add_action(Action::Decrement);
-                node.add_action(Action::SetValue);
-                (
-                    node_id("settings-option", spec.id, 0),
-                    node,
-                    Some(Target::Number(spec, current)),
-                )
+            options::Kind::Integer(..) if let Some(number) = Number::read(spec, prefs) => {
+                Self::accessible_number(number, spec.title)
             }
             _ => Self::accessible_editor(prefs, Edit::Option(spec), spec.id, cx),
         };
@@ -1000,6 +1003,28 @@ impl Settings {
         } else {
             (id, node, target)
         }
+    }
+
+    fn accessible_number(number: Number, label: &str) -> (NodeId, Node, Option<Target>) {
+        let role = if controls::uses_slider(number.spec) {
+            Role::Slider
+        } else {
+            Role::SpinButton
+        };
+        let mut node = Node::new(role);
+        node.set_label(label);
+        node.set_numeric_value(number.current);
+        node.set_min_numeric_value(number.min);
+        node.set_max_numeric_value(number.max);
+        node.set_numeric_value_step(number.step);
+        node.add_action(Action::Increment);
+        node.add_action(Action::Decrement);
+        node.add_action(Action::SetValue);
+        (
+            node_id("settings-option", number.spec.id, 0),
+            node,
+            Some(Target::Number(number)),
+        )
     }
 
     fn accessible_toggle(
