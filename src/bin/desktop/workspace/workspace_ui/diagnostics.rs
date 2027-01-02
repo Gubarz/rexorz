@@ -1,9 +1,12 @@
 //! Diagnostics follow the workspace that opened the window, including its SSH connection.
-use super::*;
+use super::{Chrome, WorkspaceUi, hint, window_resize_handles};
 use crate::auxiliary;
-use crate::workspace::hosts::RemoteHosts;
-use gpui::{App, EntityId, WindowBounds, WindowOptions, size};
-use rex_api::workspace::{ServerIdentity, client::WorkspaceQuery};
+use crate::workspace::{hosts::RemoteHosts, workspace_worker::WorkspaceCommands};
+use gpui::{
+    App, ClipboardItem, Entity, EntityId, FocusHandle, FontWeight, KeyDownEvent, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+};
+use rex_api::workspace::{ServerIdentity, WorkspaceState, queries::ServerDiagnostics};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Report {
@@ -208,14 +211,14 @@ impl PartialEq for MetricsTarget {
 }
 
 // Only the visible window gets the resource snapshot. Keep shared reports unchanged.
-fn resource_rows(snapshot: &Value) -> Vec<(&'static str, String)> {
+fn resource_rows(snapshot: &ServerDiagnostics) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
-    let process = &snapshot["process"];
-    let queues = &snapshot["queues"];
-    let counts = &snapshot["counts"];
+    let process = &snapshot.process;
+    let queues = &snapshot.queues;
+    let counts = &snapshot.counts;
     let mib = |bytes: u64| format!("{:.1} MiB", bytes as f64 / 1_048_576.);
-    let kind = process["memory_kind"].as_str();
-    if let Some(memory) = process["memory_bytes"].as_u64() {
+    let kind = process.memory_kind.as_deref();
+    if let Some(memory) = process.memory_bytes {
         let label = match kind {
             Some("phys_footprint") => "Physical footprint",
             Some("rss_anon") => "Anonymous, shared and swap",
@@ -225,26 +228,26 @@ fn resource_rows(snapshot: &Value) -> Vec<(&'static str, String)> {
         };
         rows.push((label, mib(memory)));
     }
-    if let Some(rss) = process["rss_bytes"].as_u64()
-        && (kind != Some("rss") || !process["memory_bytes"].is_u64())
+    if let Some(rss) = process.rss_bytes
+        && (kind != Some("rss") || process.memory_bytes.is_none())
     {
         rows.push(("Resident memory (RSS)", mib(rss)));
     }
-    for (label, field) in [
-        ("Threads", &process["threads"]),
-        ("Open files", &process["open_files"]),
-        ("Live sessions", &counts["sessions"]),
-        ("Server windows", &counts["windows"]),
-        ("Blocks", &counts["blocks"]),
-        ("Connected clients", &counts["clients"]),
-        ("Data streams", &counts["data_streams"]),
-        ("Queued events", &queues["client_events"]),
+    for (label, count) in [
+        ("Threads", process.threads),
+        ("Open files", process.open_files),
+        ("Live sessions", counts.sessions),
+        ("Server windows", counts.windows),
+        ("Blocks", counts.blocks),
+        ("Connected clients", counts.clients),
+        ("Data streams", counts.data_streams),
+        ("Queued events", queues.client_events),
     ] {
-        if let Some(count) = field.as_u64() {
+        if let Some(count) = count {
             rows.push((label, count.to_string()));
         }
     }
-    if let Some(bytes) = queues["data_backlog_bytes"].as_u64() {
+    if let Some(bytes) = queues.data_backlog_bytes {
         let size = match bytes {
             0..1024 => format!("{bytes} B"),
             1024..1_048_576 => format!("{:.1} KiB", bytes as f64 / 1024.),
@@ -274,16 +277,13 @@ impl Diagnostics {
         cx.notify();
         let Some(target) = target else { return };
         self.request = Some(cx.spawn(async move |view, cx| {
-            let response = target.commands.query(WorkspaceQuery::Diagnostics).await;
+            let response = target.commands.server_diagnostics().await;
             let _ = view.update(cx, |view, cx| {
                 view.request = None;
                 match response {
                     Err(error) => view.status = format!("Could not load resources: {error}"),
                     Ok(snapshot)
-                        if target
-                            .instance
-                            .as_ref()
-                            .is_some_and(|id| snapshot["instance_id"] != *id) =>
+                        if target.instance.is_some() && target.instance != snapshot.instance_id =>
                     {
                         view.status = "Server changed. Refresh to try again.".into();
                     }
@@ -492,8 +492,9 @@ impl Render for Diagnostics {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{MetricsTarget, Report, ServerIdentity, WorkspaceState, resource_rows};
     use rex_api::workspace::ServerBuild;
+    use serde_json::json;
 
     #[test]
     fn metrics_target_excludes_forwarded_nonlocal_and_unknown_transports() {
@@ -516,15 +517,15 @@ mod tests {
     }
 
     #[test]
-    fn resource_snapshot_uses_only_present_summary_fields() {
-        let rows = resource_rows(&json!({
+    fn resource_snapshot_uses_only_present_summary_fields() -> serde_json::Result<()> {
+        let snapshot = serde_json::from_value(json!({
             "counts":{"blocks":3, "clients":2},
             "process":{"memory_bytes":1572864,"memory_kind":"rss_anon","rss_bytes":2097152,"threads":6},
             "queues":{"client_events":0, "data_backlog_bytes":1536},
             "clients":{"top":[{"name":"private client"}]}
-        }));
+        }))?;
         assert_eq!(
-            rows,
+            resource_rows(&snapshot),
             [
                 ("Anonymous, shared and swap", "1.5 MiB".into()),
                 ("Resident memory (RSS)", "2.0 MiB".into()),
@@ -535,6 +536,7 @@ mod tests {
                 ("Queued data", "1.5 KiB".into())
             ]
         );
+        Ok(())
     }
 
     #[test]

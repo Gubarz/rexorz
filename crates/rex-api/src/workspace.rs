@@ -1,6 +1,7 @@
 //! A local Rex workspace and its server-ordered sessions, windows and layers.
 
 pub mod client;
+pub mod queries;
 pub mod sessions;
 pub mod state;
 pub mod types;

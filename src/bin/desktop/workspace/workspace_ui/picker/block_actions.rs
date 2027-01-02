@@ -1,10 +1,11 @@
 //! The keymap describes this client's keys. Only the focused block knows which
 //! commands apply to its current selection and which toggles are on.
-use super::*;
+use super::super::{HostId, WorkspaceUi};
 use crate::workspace::workspace_keys::shortcut_args;
-use rex_api::workspace::client::WorkspaceQuery;
-
-type States = HashMap<String, Vec<Value>>;
+use gpui::Context;
+use rex_api::workspace::queries::{BlockAction, BlockShortcuts};
+use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(PartialEq, Clone)]
 struct Target {
@@ -18,36 +19,30 @@ struct Target {
 pub(super) struct BlockActions {
     target: Option<Target>,
     // Use the static keymap until we have a successful snapshot.
-    actions: Option<States>,
+    actions: Option<HashMap<String, Vec<BlockAction>>>,
     _request: Option<gpui::Task<()>>,
 }
 
 impl BlockActions {
-    fn parse(creator: &str, response: &Value) -> Option<States> {
-        let mut states = States::new();
-        let entries = response.get("actions")?;
-        if !entries.is_null() {
-            for entry in entries.as_array()? {
-                let Some(name) = entry["action"]
-                    .as_str()
-                    .or_else(|| entry["method"].as_str())
-                    .filter(|name| !name.is_empty() && !name.contains('.'))
-                else {
-                    continue;
-                };
-                let name = format!("{creator}.{name}");
-                states.entry(name).or_default().push(entry.clone());
+    fn set_actions(&mut self, creator: &str, shortcuts: BlockShortcuts) {
+        let mut actions = HashMap::<_, Vec<_>>::new();
+        for entry in shortcuts.actions {
+            if let Some(name) = entry.name() {
+                actions
+                    .entry(format!("{creator}.{name}"))
+                    .or_default()
+                    .push(entry);
             }
         }
-        Some(states)
+        self.actions = Some(actions);
     }
 
-    fn state(&self, name: &str, args: &Value) -> Option<&Value> {
+    fn state(&self, name: &str, args: &Value) -> Option<&BlockAction> {
         self.actions
             .as_ref()?
             .get(name)?
             .iter()
-            .find(|entry| shortcut_args(&entry["args"]) == shortcut_args(args))
+            .find(|entry| shortcut_args(&entry.args) == shortcut_args(args))
     }
 
     pub(super) fn includes(&self, action: &Value, args: &Value) -> bool {
@@ -59,14 +54,11 @@ impl BlockActions {
     }
 
     pub(super) fn checked(&self, action: &str, args: &Value) -> bool {
-        self.state(action, args)
-            .is_some_and(|entry| entry["checked"] == true)
+        self.state(action, args).is_some_and(|entry| entry.checked)
     }
 
     pub(super) fn disabled_reason(&self, action: &str, args: &Value) -> Option<&str> {
-        self.state(action, args)?["disabled_reason"]
-            .as_str()
-            .filter(|s| !s.is_empty())
+        self.state(action, args)?.disabled_reason.as_deref()
     }
 }
 
@@ -104,16 +96,12 @@ impl WorkspaceUi {
         let Some(commands) = self.connection.session.commands.clone() else {
             return;
         };
-        let query = WorkspaceQuery::Shortcuts {
-            session: target.session.clone(),
-            block: target.block.clone(),
-        };
         picker.block_actions.target = Some(target.clone());
         picker.block_actions._request = Some(cx.spawn(async move |ui, cx| {
-            let Ok(reply) = commands.query(query).await else {
-                return;
-            };
-            let Some(actions) = BlockActions::parse(&target.creator, &reply) else {
+            let Ok(shortcuts) = commands
+                .block_shortcuts(target.session.clone(), target.block.clone())
+                .await
+            else {
                 return;
             };
             let _ = ui.update(cx, |ui, cx| {
@@ -126,7 +114,7 @@ impl WorkspaceUi {
                 };
                 let selected = ui.choices(cx).get(picker.chosen).cloned();
                 let Some(picker) = &mut ui.picker else { return };
-                picker.block_actions.actions = Some(actions);
+                picker.block_actions.set_actions(&target.creator, shortcuts);
                 if let Some(old) = selected
                     && let Some(i) = ui
                         .choices(cx)
@@ -144,21 +132,21 @@ impl WorkspaceUi {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::BlockActions;
+    use serde_json::{Value, json};
 
     #[test]
-    fn live_actions_hide_absent_commands_and_keep_toggle_and_disabled_state() {
-        let actions = BlockActions {
-            actions: BlockActions::parse(
-                "demo",
-                &json!({"actions":[
-                    {"action":"hidden","method":"toggle","checked":true},
-                    {"action":"hidden","args":{"value":false}},
-                    {"method":"rename","disabled_reason":"No selection"}
-                ]}),
-            ),
-            ..Default::default()
-        };
+    fn live_actions_hide_absent_commands_and_keep_toggle_and_disabled_state()
+    -> serde_json::Result<()> {
+        let mut actions = BlockActions::default();
+        actions.set_actions(
+            "demo",
+            serde_json::from_value(json!({"actions":[
+                {"action":"hidden","method":"toggle","checked":true,"disabled_reason":""},
+                {"action":"hidden","args":{"value":false}},
+                {"method":"rename","disabled_reason":"No selection"}
+            ]}))?,
+        );
         assert!(!actions.includes(
             &json!({"kind":"block","name":"demo.clear_filter"}),
             &Value::Null
@@ -167,26 +155,26 @@ mod tests {
         assert!(actions.includes(&json!({"kind":"block","name":"demo.hidden"}), &Value::Null));
         assert!(actions.checked("demo.hidden", &json!({})));
         assert!(!actions.checked("demo.toggle", &Value::Null));
+        assert_eq!(actions.disabled_reason("demo.hidden", &Value::Null), None);
         assert_eq!(
             actions.disabled_reason("demo.rename", &Value::Null),
             Some("No selection")
         );
+        Ok(())
     }
 
     #[test]
-    fn custom_arguments_never_supply_state_for_the_base_action() {
+    fn custom_arguments_never_supply_state_for_the_base_action() -> serde_json::Result<()> {
         let action = json!({"name":"demo.open", "kind":"block"});
         let args = json!({"path":"a"});
-        let actions = BlockActions {
-            actions: BlockActions::parse(
-                "demo",
-                &json!({"actions":[
-                    {"action":"open","args":args,"checked":true,"disabled_reason":"Missing"},
-                    {"method":"empty","args":{},"checked":true}
-                ]}),
-            ),
-            ..Default::default()
-        };
+        let mut actions = BlockActions::default();
+        actions.set_actions(
+            "demo",
+            serde_json::from_value(json!({"actions":[
+                {"action":"open","args":args,"checked":true,"disabled_reason":"Missing"},
+                {"method":"empty","args":{},"checked":true}
+            ]}))?,
+        );
         assert!(!actions.includes(&action, &Value::Null));
         assert!(!actions.checked("demo.open", &json!({})));
         assert_eq!(actions.disabled_reason("demo.open", &Value::Null), None);
@@ -194,18 +182,18 @@ mod tests {
         assert!(actions.checked("demo.open", &args));
         assert_eq!(actions.disabled_reason("demo.open", &args), Some("Missing"));
         assert!(actions.checked("demo.empty", &Value::Null));
+        Ok(())
     }
 
     #[test]
-    fn empty_snapshot_differs_from_an_unsupported_or_failed_lookup() {
+    fn empty_snapshot_differs_from_an_unsupported_or_failed_lookup() -> serde_json::Result<()> {
         let action = json!({"name":"demo.go","kind":"block"});
-        assert!(BlockActions::default().includes(&action, &Value::Null));
+        let mut states = BlockActions::default();
+        assert!(states.includes(&action, &Value::Null));
         for response in [json!({"actions":[]}), json!({"actions":null})] {
-            let states = BlockActions {
-                actions: BlockActions::parse("demo", &response),
-                ..Default::default()
-            };
+            states.set_actions("demo", serde_json::from_value(response)?);
             assert!(!states.includes(&action, &Value::Null));
         }
+        Ok(())
     }
 }

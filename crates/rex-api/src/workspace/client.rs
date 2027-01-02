@@ -29,21 +29,6 @@ use tokio::time::{Instant, timeout, timeout_at};
 pub const DEFAULT_UNDO_CLOSE_SECS: u64 = 60;
 pub const MAX_UNDO_CLOSE_SECS: u64 = 600;
 
-/// Read-only UI requests on the workspace's attached control connection.
-pub enum WorkspaceQuery {
-    Shortcuts {
-        session: String,
-        block: String,
-    },
-    Menu {
-        session: String,
-        block: String,
-        col: u16,
-        row: u16,
-    },
-    Diagnostics,
-}
-
 pub struct Workspace {
     path: PathBuf,
     terminal_compression: bool,
@@ -327,71 +312,6 @@ impl Workspace {
         let (method, payload) = self.prepare_input(session, block, input).await?;
         let id = self.request_id()?;
         self.socket.start_input(id, method, payload)
-    }
-
-    pub fn begin_query(
-        &mut self,
-        query: WorkspaceQuery,
-    ) -> Result<tokio::sync::oneshot::Receiver<Result<Value>>> {
-        let (method, payload) = match query {
-            WorkspaceQuery::Diagnostics => {
-                ensure!(
-                    self.state.server.supports_server_diagnostics(),
-                    "Server diagnostics require a supported local connection"
-                );
-                ("server.diagnostics", json!({}))
-            }
-            WorkspaceQuery::Shortcuts { session, block } => {
-                revision::require(
-                    self.state.server.api_revision,
-                    revision::BLOCK_ACTIONS,
-                    "Live block actions",
-                )?;
-                (
-                    "block.method",
-                    json!({"session_id": session, "block_id": block, "method": "shortcuts"}),
-                )
-            }
-            WorkspaceQuery::Menu {
-                session,
-                block,
-                col,
-                row,
-            } => {
-                revision::require(
-                    self.state.server.api_revision,
-                    revision::BLOCK_ACTIONS,
-                    "Block menus",
-                )?;
-                (
-                    "block.method",
-                    json!({"session_id": session, "block_id": block, "method": "menu",
-                    "args": {"at": {"x": col, "y": row}}}),
-                )
-            }
-        };
-        let id = self.request_id()?.to_string();
-        self.socket.start_request(id, method, payload)
-    }
-
-    pub fn begin_target_lookup(
-        &mut self,
-        query: String,
-        resolve: bool,
-    ) -> Result<tokio::sync::oneshot::Receiver<Result<Value>>> {
-        let mut args = json!({"kinds":["session","window","block"]});
-        if let Some(view) = &self.state.view {
-            args["context"] = json!({"session_id":view.session_id});
-        }
-        let method = if resolve {
-            args["queries"] = json!([query]);
-            "target.resolve"
-        } else {
-            args["prefix"] = query.into();
-            "target.complete"
-        };
-        let id = self.request_id()?.to_string();
-        self.socket.start_request(id, method, args)
     }
 
     pub fn begin_control_check(&mut self) -> Result<impl Future<Output = Result<()>> + use<>> {
