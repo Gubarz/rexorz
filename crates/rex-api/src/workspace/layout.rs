@@ -1,5 +1,6 @@
 use super::{
-    LayoutNode, SessionView, Workspace, WorkspaceBlock, WorkspaceWindow, keymap::KeymapLayer,
+    LayoutNode, SessionView, Workspace, WorkspaceBlock, WorkspaceWindow, client::MoveBlock,
+    keymap::KeymapLayer,
 };
 use crate::Result;
 use crate::connection::RequestRejected;
@@ -370,13 +371,9 @@ impl Workspace {
                 }
                 match edge {
                     Some(edge) => {
-                        let (direction, side) = edge.split_position();
-                        self.rpc(
-                            "session.move_block",
-                            json!({
-                                "session_id":session, "block_id":block, "anchor_block_id":anchor,
-                                "direction":direction, "side":side
-                            }),
+                        self.move_block(
+                            Some(&session),
+                            MoveBlock::anchor(&block, &anchor).edge(edge),
                         )
                         .await?;
                     }
@@ -485,6 +482,7 @@ impl Workspace {
                     return Err(stale().into());
                 }
                 let new_tab = destination.is_none();
+                let created;
                 let anchor = if let Some(id) = destination {
                     let target = tab(&view, &id)?;
                     if id == window_id {
@@ -499,19 +497,14 @@ impl Workspace {
                         .as_deref()
                         .or_else(|| pane_ids(target).next())
                         .ok_or_else(stale)?
-                        .to_owned()
                 } else {
-                    let (_, created) = self.rpc("session.new_window", json!({"session_id":session,"focus":false,"layout":{"block":{"flavor":"com.superlogical.terminal.shell"}}})).await?;
+                    (_, created) = self.rpc("session.new_window", json!({"session_id":session,"focus":false,"layout":{"block":{"flavor":"com.superlogical.terminal.shell"}}})).await?;
                     created["block_ids"][0]
                         .as_str()
                         .context("Rex created the new tab without a pane")?
-                        .to_owned()
                 };
                 let result = self
-                    .rpc(
-                        "session.move_block",
-                        json!({"session_id":session,"block_id":block_id,"anchor_block_id":anchor}),
-                    )
+                    .move_block(Some(&session), MoveBlock::anchor(&block_id, anchor))
                     .await;
                 // The server requires one freshly created block in a new window.
                 // Remove only that block, including after a definitive move rejection.
@@ -602,57 +595,16 @@ impl Workspace {
                 {
                     return Err(stale().into());
                 }
-                let q00 = first
-                    .before
-                    .block_id
-                    .as_deref()
-                    .ok_or_else(stale)?
-                    .to_owned();
-                let q01 = first
-                    .after
-                    .block_id
-                    .as_deref()
-                    .ok_or_else(stale)?
-                    .to_owned();
-                let q10 = second
-                    .before
-                    .block_id
-                    .as_deref()
-                    .ok_or_else(stale)?
-                    .to_owned();
-                let q11 = second
-                    .after
-                    .block_id
-                    .as_deref()
-                    .ok_or_else(stale)?
-                    .to_owned();
-                let direction = parent.direction.clone();
+                let q00 = first.before.block_id.as_deref().ok_or_else(stale)?;
+                let q01 = first.after.block_id.as_deref().ok_or_else(stale)?;
+                let q10 = second.before.block_id.as_deref().ok_or_else(stale)?;
+                let q11 = second.after.block_id.as_deref().ok_or_else(stale)?;
                 let before_ratio = if after_arm { parent.ratio } else { ratio };
                 let after_ratio = if after_arm { ratio } else { parent.ratio };
-                self.rpc(
-                    "session.move_block",
-                    json!({
-                        "session_id": session,
-                        "block_id": q10,
-                        "anchor_block_id": q00,
-                        "direction": direction,
-                        "side": "after",
-                        "ratio": before_ratio,
-                    }),
-                )
-                .await?;
-                self.rpc(
-                    "session.move_block",
-                    json!({
-                        "session_id": session,
-                        "block_id": q11,
-                        "anchor_block_id": q01,
-                        "direction": direction,
-                        "side": "after",
-                        "ratio": after_ratio,
-                    }),
-                )
-                .await?;
+                for (block, anchor, ratio) in [(q10, q00, before_ratio), (q11, q01, after_ratio)] {
+                    let movement = MoveBlock::anchor(block, anchor).after(&parent.direction, ratio);
+                    self.move_block(Some(&session), movement).await?;
+                }
             }
         }
         self.reconcile(false, true).await

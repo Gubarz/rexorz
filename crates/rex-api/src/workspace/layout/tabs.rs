@@ -91,9 +91,8 @@ impl Workspace {
                 if direction.split_position().1 == "after" {
                     windows.reverse();
                 }
-                let plan = merge_plan(session, &windows, &anchor, direction)?;
-                for args in plan {
-                    self.rpc("session.move_block", args).await?;
+                for movement in merge_plan(&windows, &anchor, direction)? {
+                    self.move_block(Some(session), movement).await?;
                 }
                 self.rpc(
                     "session.focus_window",
@@ -125,22 +124,13 @@ impl Workspace {
             return Err(stale().into());
         }
         if !crosses_session {
-            let args = pane_transfer_args(
-                tab(&source_view, to_window)?,
-                to_session,
-                block,
-                placement.as_ref(),
-            )?;
-            self.rpc("session.move_block", args).await?;
+            let movement =
+                pane_transfer_args(tab(&source_view, to_window)?, block, placement.as_ref())?;
+            self.move_block(Some(to_session), movement).await?;
             return self.reconcile(true, true).await;
         }
         let destination = self.layout_view(to_session).await?;
-        pane_transfer_args(
-            tab(&destination, to_window)?,
-            to_session,
-            block,
-            placement.as_ref(),
-        )?;
+        pane_transfer_args(tab(&destination, to_window)?, block, placement.as_ref())?;
         let transfer_window = self.isolate_pane(session, source, block).await?;
         let source = self.layout_view(session).await?;
         if !pane_ids(tab(&source, &transfer_window)?).eq([block]) {
@@ -154,8 +144,8 @@ impl Workspace {
         let destination = self.layout_view(to_session).await?;
         let destination = tab(&destination, to_window)
             .context("The pane is in a separate tab in the destination session")?;
-        let args = pane_transfer_args(destination, to_session, block, placement.as_ref())?;
-        self.rpc("session.move_block", args)
+        let movement = pane_transfer_args(destination, block, placement.as_ref())?;
+        self.move_block(Some(to_session), movement)
             .await
             .context("Could not confirm placement in the destination tab")?;
         self.reconcile(true, true).await
@@ -223,10 +213,7 @@ impl Workspace {
             .as_str()
             .context("Missing temporary block")?;
         let moved = self
-            .rpc(
-                "session.move_block",
-                json!({"session_id":session,"block_id":block,"anchor_block_id":placeholder}),
-            )
+            .move_block(Some(session), MoveBlock::anchor(block, placeholder))
             .await;
         if moved.is_ok() || moved.as_ref().is_err_and(|e| e.rejection().is_some()) {
             self.rpc(
@@ -243,21 +230,16 @@ impl Workspace {
     }
 }
 
-fn pane_transfer_args(
-    destination: &WorkspaceWindow,
-    session: &str,
-    block: &str,
-    placement: Option<&(String, super::super::Direction)>,
-) -> Result<Value> {
+fn pane_transfer_args<'a>(
+    destination: &'a WorkspaceWindow,
+    block: &'a str,
+    placement: Option<&'a (String, super::super::Direction)>,
+) -> Result<MoveBlock<'a>> {
     if let Some((anchor, direction)) = placement {
         if !pane_ids(destination).any(|pane| pane == anchor) {
             return Err(stale().into());
         }
-        let (axis, side) = direction.split_position();
-        return Ok(json!({
-            "session_id":session,"block_id":block,"anchor_block_id":anchor,
-            "direction":axis,"side":side
-        }));
+        return Ok(MoveBlock::anchor(block, anchor).edge(*direction));
     }
     let anchor = destination
         .focused_block_id
@@ -265,7 +247,7 @@ fn pane_transfer_args(
         .filter(|id| pane_ids(destination).any(|pane| pane == *id))
         .or_else(|| pane_ids(destination).next())
         .context("The destination tab has no pane to split beside")?;
-    Ok(json!({"session_id":session,"block_id":block,"anchor_block_id":anchor}))
+    Ok(MoveBlock::anchor(block, anchor))
 }
 
 fn first_leaf(node: &LayoutNode) -> Result<&str> {
@@ -276,26 +258,22 @@ fn first_leaf(node: &LayoutNode) -> Result<&str> {
     first_leaf(&split.before)
 }
 
-fn graft_splits(session: &str, node: &LayoutNode, plan: &mut Vec<Value>) -> Result<()> {
+fn graft_splits<'a>(node: &'a LayoutNode, plan: &mut Vec<MoveBlock<'a>>) -> Result<()> {
     if let Some(split) = &node.split {
-        plan.push(json!({
-            "session_id":session, "anchor_block_id":first_leaf(&split.before)?,
-            "block_id":first_leaf(&split.after)?, "direction":split.direction,
-            "side":"after", "ratio":split.ratio,
-        }));
-        graft_splits(session, &split.before, plan)?;
-        graft_splits(session, &split.after, plan)?;
+        let anchor = first_leaf(&split.before)?;
+        let block = first_leaf(&split.after)?;
+        plan.push(MoveBlock::anchor(block, anchor).after(&split.direction, split.ratio));
+        graft_splits(&split.before, plan)?;
+        graft_splits(&split.after, plan)?;
     }
     Ok(())
 }
 
-fn merge_plan(
-    session: &str,
-    windows: &[&WorkspaceWindow],
-    anchor: &str,
+fn merge_plan<'a>(
+    windows: &[&'a WorkspaceWindow],
+    anchor: &'a str,
     direction: super::super::Direction,
-) -> Result<Vec<Value>> {
-    let (axis, side) = direction.split_position();
+) -> Result<Vec<MoveBlock<'a>>> {
     let mut plan = Vec::new();
     for window in windows {
         let start = plan.len();
@@ -304,16 +282,12 @@ fn merge_plan(
             .iter()
             .filter_map(|layer| layer.layout.as_ref())
         {
-            let first = first_leaf(root)?;
-            plan.push(json!({
-                "session_id":session, "anchor_block_id":anchor, "block_id":first,
-                "direction":axis, "side":side,
-            }));
-            graft_splits(session, root, &mut plan)?;
+            plan.push(MoveBlock::anchor(first_leaf(root)?, anchor).edge(direction));
+            graft_splits(root, &mut plan)?;
         }
         let moved: HashSet<_> = plan[start..]
             .iter()
-            .filter_map(|args| args["block_id"].as_str())
+            .map(|movement| movement.block_id)
             .collect();
         let expected: HashSet<_> = pane_ids(window).collect();
         if expected.is_empty() || moved != expected || plan.len() - start != expected.len() {
@@ -321,4 +295,77 @@ fn merge_plan(
         }
     }
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{merge_plan, pane_transfer_args};
+    use crate::workspace::{Direction, WorkspaceWindow};
+    use serde_json::json;
+
+    #[test]
+    fn pane_transfer_targets() -> crate::Result<()> {
+        let mut tab: WorkspaceWindow = serde_json::from_value(json!({
+            "window_id":"tab", "focused_block_id":"b",
+            "layers":[{"layer_id":"tiles", "kind":"tiled", "bounds":[0,0,1,1],
+                "blocks":[{"block_id":"a"},{"block_id":"b"}]}]
+        }))?;
+        assert_eq!(
+            pane_transfer_args(&tab, "p", None)?.payload("destination"),
+            json!({"session_id":"destination","block_id":"p","anchor_block_id":"b"})
+        );
+        let edge = ("a".into(), Direction::Up);
+        assert_eq!(
+            pane_transfer_args(&tab, "p", Some(&edge))?.payload("destination"),
+            json!({"session_id":"destination","block_id":"p","anchor_block_id":"a",
+                "direction":"vertical","side":"before"})
+        );
+        tab.layers[0].blocks.pop();
+        assert_eq!(
+            pane_transfer_args(&tab, "p", None)?.payload("destination"),
+            json!({"session_id":"destination","block_id":"p","anchor_block_id":"a"})
+        );
+        tab.layers[0].blocks.clear();
+        assert!(pane_transfer_args(&tab, "p", Some(&edge)).is_err());
+        assert!(pane_transfer_args(&tab, "p", None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn merge_preserves_nested_splits() -> crate::Result<()> {
+        let mut tab: WorkspaceWindow = serde_json::from_value(json!({
+            "window_id":"tab",
+            "layers":[{"layer_id":"tiles", "kind":"tiled", "bounds":[0,0,1,1],
+                "blocks":[{"block_id":"a"},{"block_id":"b"},{"block_id":"c"}],
+                "layout":{"rect":[0,0,1,1],"split":{
+                    "split_id":"outer","direction":"horizontal","ratio":0.35,
+                    "before":{"rect":[0,0,0.35,1],"block_id":"a"},
+                    "after":{"rect":[0.35,0,0.65,1],"split":{
+                        "split_id":"inner","direction":"vertical","ratio":0.45,
+                        "before":{"rect":[0.35,0,0.65,0.45],"block_id":"b"},
+                        "after":{"rect":[0.35,0.45,0.65,0.55],"block_id":"c"}
+                    }}
+                }}
+            }]
+        }))?;
+        let plan = merge_plan(&[&tab], "target", Direction::Left)?;
+        let payloads: Vec<_> = plan
+            .into_iter()
+            .map(|movement| movement.payload("s"))
+            .collect();
+        assert_eq!(
+            payloads,
+            [
+                json!({"session_id":"s","block_id":"a","anchor_block_id":"target",
+                "direction":"horizontal","side":"before"}),
+                json!({"session_id":"s","block_id":"b","anchor_block_id":"a",
+                "direction":"horizontal","side":"after","ratio":0.35_f32}),
+                json!({"session_id":"s","block_id":"c","anchor_block_id":"b",
+                "direction":"vertical","side":"after","ratio":0.45_f32}),
+            ]
+        );
+        tab.layers[0].blocks.pop();
+        assert!(merge_plan(&[&tab], "target", Direction::Left).is_err());
+        Ok(())
+    }
 }

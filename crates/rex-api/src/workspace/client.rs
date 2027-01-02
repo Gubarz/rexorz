@@ -31,6 +31,62 @@ use tokio::time::{Instant, timeout, timeout_at};
 pub const DEFAULT_UNDO_CLOSE_SECS: u64 = 60;
 pub const MAX_UNDO_CLOSE_SECS: u64 = 600;
 
+/// A planned move borrows the source layout until it is submitted.
+pub(super) struct MoveBlock<'a> {
+    pub(super) block_id: &'a str,
+    anchor_block_id: &'a str,
+    placement: MovePlacement<'a>,
+}
+
+enum MovePlacement<'a> {
+    Anchor,
+    Edge(Direction),
+    After { direction: &'a str, ratio: f32 },
+}
+
+impl<'a> MoveBlock<'a> {
+    pub(super) fn anchor(block_id: &'a str, anchor_block_id: &'a str) -> Self {
+        Self {
+            block_id,
+            anchor_block_id,
+            placement: MovePlacement::Anchor,
+        }
+    }
+
+    pub(super) fn edge(self, edge: Direction) -> Self {
+        Self {
+            placement: MovePlacement::Edge(edge),
+            ..self
+        }
+    }
+
+    pub(super) fn after(self, direction: &'a str, ratio: f32) -> Self {
+        Self {
+            placement: MovePlacement::After { direction, ratio },
+            ..self
+        }
+    }
+
+    pub(super) fn payload(self, session: &str) -> Value {
+        let mut args = json!({
+            "session_id": session,
+            "block_id": self.block_id,
+            "anchor_block_id": self.anchor_block_id,
+        });
+        let (direction, side) = match self.placement {
+            MovePlacement::Anchor => return args,
+            MovePlacement::Edge(edge) => edge.split_position(),
+            MovePlacement::After { direction, ratio } => {
+                args["ratio"] = json!(ratio);
+                (direction, "after")
+            }
+        };
+        args["direction"] = json!(direction);
+        args["side"] = json!(side);
+        args
+    }
+}
+
 pub struct Workspace {
     path: PathBuf,
     terminal_compression: bool,
@@ -539,6 +595,24 @@ impl Workspace {
         self.socket
             .request(id, method, payload, |event| self.pending.observe(event))
             .await
+    }
+
+    pub(super) async fn move_block(
+        &mut self,
+        session: Option<&str>,
+        movement: MoveBlock<'_>,
+    ) -> Result<()> {
+        let session = session
+            .or_else(|| {
+                self.state
+                    .view
+                    .as_ref()
+                    .map(|view| view.session_id.as_str())
+            })
+            .ok_or_else(RequestRejected::no_selection)?;
+        let args = movement.payload(session);
+        self.rpc("session.move_block", args).await?;
+        Ok(())
     }
 
     fn view_dirty(&self) -> bool {
@@ -1393,10 +1467,11 @@ impl Workspace {
                 json!({"block_id":block_id,"bounds":bounds}),
             ),
             DetachBlock(id) => ("session.detach_block", json!({"block_id":id})),
-            DockBlock { block_id, anchor } => (
-                "session.move_block",
-                json!({"block_id":block_id,"anchor_block_id":anchor}),
-            ),
+            DockBlock { block_id, anchor } => {
+                self.move_block(None, MoveBlock::anchor(&block_id, &anchor))
+                    .await?;
+                return self.reconcile(false, true).await;
+            }
             NewFloating { window_id, bounds } => (
                 "session.new_layer",
                 json!({"window_id":window_id,"bounds":bounds,
@@ -1679,4 +1754,42 @@ pub(super) fn split_payload(block_id: &str, direction: Direction, layout: Value)
     let mut args = json!({"anchor_id":block_id,"direction":direction,"side":side,"focus":true});
     args["layout"] = layout;
     args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Direction, MoveBlock};
+    use serde_json::json;
+
+    #[test]
+    fn move_block_wire() {
+        let movement = || MoveBlock::anchor("source", "target");
+        assert_eq!(
+            movement().payload("s"),
+            json!({
+                "session_id":"s", "block_id":"source", "anchor_block_id":"target"
+            })
+        );
+        for (edge, direction, side) in [
+            (Direction::Up, "vertical", "before"),
+            (Direction::Down, "vertical", "after"),
+            (Direction::Left, "horizontal", "before"),
+            (Direction::Right, "horizontal", "after"),
+        ] {
+            assert_eq!(
+                movement().edge(edge).payload("s"),
+                json!({
+                    "session_id":"s", "block_id":"source", "anchor_block_id":"target",
+                    "direction":direction, "side":side
+                })
+            );
+        }
+        assert_eq!(
+            movement().after("vertical", 0.37).payload("s"),
+            json!({
+                "session_id":"s", "block_id":"source", "anchor_block_id":"target",
+                "direction":"vertical", "side":"after", "ratio":0.37_f32
+            })
+        );
+    }
 }
