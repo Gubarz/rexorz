@@ -20,9 +20,7 @@ use protocol::{BlockTarget, SurfaceControlAction, UiNode};
 use render::PluginWindow;
 use serde_json::Value;
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::Arc};
-use supervisor::{
-    HostEffect, PluginSnapshot, SupervisorCommand, SupervisorHandle, WorkspaceEvents,
-};
+use supervisor::{HostEffect, PluginSnapshot, Supervisor, SupervisorCommand, WorkspaceEvents};
 
 #[derive(Clone)]
 pub(crate) struct SidebarSurface {
@@ -58,7 +56,14 @@ impl Global for Plugins {}
 
 impl Plugins {
     pub(crate) fn start(cx: &mut App) {
-        let handle = SupervisorHandle::start(cx);
+        let (handle, supervisor) = Supervisor::pair();
+        cx.defer(move |_| {
+            if let Some(dir) = manifest::config_dir()
+                && let Ok(runtime) = crate::platform::runtime::shared()
+            {
+                runtime.spawn(supervisor.run(dir));
+            }
+        });
         let changed = handle.changed;
         let effects = handle.effects;
         cx.set_global(PluginsChanged);

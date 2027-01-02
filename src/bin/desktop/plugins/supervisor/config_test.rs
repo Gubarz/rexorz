@@ -1,48 +1,17 @@
-use super::*;
-use crate::plugins::config::{BARS, MANIFEST, PLUGIN_CONFIG};
+use super::{
+    CONFIG_DEBOUNCE, HostEffect, PluginRuntimeState, PluginSnapshot, PluginStatus, Supervisor,
+    SupervisorCommand, SupervisorHandle,
+};
+use crate::plugins::{
+    api::{self, BlockMount},
+    config::{BARS, MANIFEST, PLUGIN_CONFIG},
+    protocol::BlockTarget,
+};
 use anyhow::{Context, Result};
-use std::{fs, io::Write};
+use serde_json::json;
+use std::{fs, io::Write, path::Path, sync::Arc, time::Duration};
 
-struct Fixture {
-    store: SharedStore,
-    changed: async_channel::Receiver<()>,
-    commands: mpsc::Sender<SupervisorCommand>,
-    effects: async_channel::Receiver<HostEffect>,
-    routes: watch::Sender<Routes>,
-    shutdown: oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Fixture {
-    fn start(dir: PathBuf) -> Self {
-        let (changed_tx, changed) = async_channel::bounded(1);
-        let (effect_tx, effects) = async_channel::bounded(8);
-        let (route_updates, routes) = watch::channel(Routes::default());
-        let (workspace_updates, workspace) = watch::channel(WorkspaceEvents::new());
-        let (commands, command_rx) = mpsc::channel(4);
-        let (shutdown, quit) = oneshot::channel();
-        let store = SharedStore {
-            snapshot: Arc::new(RwLock::new(Arc::new(PluginSnapshot::default()))),
-            effects: effect_tx,
-            changed: changed_tx,
-            routes,
-        };
-        let supervisor_store = store.clone();
-        let task = tokio::spawn(async move {
-            let _workspace = workspace_updates;
-            run_supervisor(dir, supervisor_store, command_rx, workspace, quit).await;
-        });
-        Self {
-            store,
-            changed,
-            commands,
-            effects,
-            routes: route_updates,
-            shutdown,
-            task,
-        }
-    }
-
+impl SupervisorHandle {
     async fn wait_for(
         &self,
         condition: impl Fn(&PluginSnapshot) -> bool,
@@ -62,9 +31,36 @@ impl Fixture {
 
     async fn stop(self) -> Result<()> {
         let _ = self.shutdown.send(());
-        self.task.await?;
+        tokio::time::timeout(Duration::from_secs(5), self.stopped).await??;
+        assert!(self.commands.is_closed());
         Ok(())
     }
+}
+
+#[test]
+fn skipped_startup_releases_the_shutdown_waiter() {
+    let (mut handle, supervisor) = Supervisor::pair();
+    drop(supervisor);
+    assert!(handle.commands.is_closed());
+    assert!(handle.shutdown.send(()).is_err());
+    assert_eq!(
+        handle.stopped.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    );
+}
+
+#[tokio::test]
+async fn supervisor_drains_commands_queued_before_startup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (handle, supervisor) = Supervisor::pair();
+    handle.commands.send(SupervisorCommand::Reload).await?;
+    let worker = tokio::spawn(supervisor.run(dir.path().to_owned()));
+    // All slots become available only after the queued command is received.
+    let permits = handle.commands.reserve_many(handle.commands.max_capacity());
+    drop(tokio::time::timeout(Duration::from_secs(5), permits).await??);
+    handle.stop().await?;
+    worker.await?;
+    Ok(())
 }
 
 fn bar(id: &str) -> String {
@@ -83,7 +79,8 @@ fn shows_bar(snapshot: &PluginSnapshot, id: &str) -> bool {
 async fn watched_config_reloads_files_and_plugin_directories() -> Result<()> {
     let root = tempfile::tempdir()?;
     let dir = root.path().join("rexorz");
-    let fixture = Fixture::start(dir.clone());
+    let (fixture, supervisor) = Supervisor::pair();
+    tokio::spawn(supervisor.run(dir.clone()));
     tokio::time::timeout(Duration::from_secs(5), fixture.changed.recv()).await??;
     assert!(fixture.store.snapshot().watcher_error.is_none());
 
@@ -171,7 +168,8 @@ async fn watcher_failure_is_reported_and_reload_all_still_works() -> Result<()> 
     let plugins = dir.path().join("plugins");
     fs::write(&plugins, "not a directory")?;
     fs::write(&bars, bar("initial"))?;
-    let fixture = Fixture::start(dir.path().to_owned());
+    let (fixture, supervisor) = Supervisor::pair();
+    tokio::spawn(supervisor.run(dir.path().to_owned()));
     let initial = fixture
         .wait_for(|snapshot| shows_bar(snapshot, "initial"))
         .await?;
@@ -255,7 +253,8 @@ for line in sys.stdin:
     let steady = root.path().join("plugins/steady");
     write_manifest(&changing, "changing", "Initial", true)?;
     write_manifest(&steady, "steady", "Steady", true)?;
-    let fixture = Fixture::start(root.path().to_owned());
+    let (fixture, supervisor) = Supervisor::pair();
+    tokio::spawn(supervisor.run(root.path().to_owned()));
     let target = |id: &str| BlockTarget {
         session_id: "fixture-session".into(),
         block_id: id.into(),

@@ -1,7 +1,7 @@
 use super::{
     api::{self, BlockMount, Routes},
     config::{Fingerprint, InvalidPlugin, read_bars, read_plugin_config, resolve_plugin_config},
-    manifest::{BarsConfig, PluginManifest, SubscriptionKind, SurfaceSpec, config_dir},
+    manifest::{BarsConfig, PluginManifest, SubscriptionKind, SurfaceSpec},
     protocol::{
         API_VERSION, BlockTarget, HostToPlugin, MAX_MESSAGE_BYTES, PluginToHost, UiNode,
         parse_message,
@@ -212,19 +212,28 @@ impl SharedStore {
     }
 }
 
-pub(crate) struct SupervisorHandle {
-    pub(crate) store: SharedStore,
-    pub(crate) commands: mpsc::Sender<SupervisorCommand>,
-    pub(crate) workspace: watch::Sender<WorkspaceEvents>,
-    pub(crate) routes: watch::Sender<Routes>,
-    pub(crate) shutdown: oneshot::Sender<()>,
-    pub(crate) stopped: oneshot::Receiver<()>,
-    pub(crate) changed: async_channel::Receiver<()>,
-    pub(crate) effects: async_channel::Receiver<HostEffect>,
+pub(super) struct SupervisorHandle {
+    pub(super) store: SharedStore,
+    pub(super) commands: mpsc::Sender<SupervisorCommand>,
+    pub(super) workspace: watch::Sender<WorkspaceEvents>,
+    pub(super) routes: watch::Sender<Routes>,
+    pub(super) shutdown: oneshot::Sender<()>,
+    pub(super) stopped: oneshot::Receiver<()>,
+    pub(super) changed: async_channel::Receiver<()>,
+    pub(super) effects: async_channel::Receiver<HostEffect>,
 }
 
-impl SupervisorHandle {
-    pub(crate) fn start(cx: &mut gpui::App) -> Self {
+pub(super) struct Supervisor {
+    store: SharedStore,
+    commands: mpsc::Receiver<SupervisorCommand>,
+    workspace: watch::Receiver<WorkspaceEvents>,
+    shutdown: oneshot::Receiver<()>,
+    finished: oneshot::Sender<()>,
+}
+
+impl Supervisor {
+    /// The client can publish initial workspace state before the worker starts.
+    pub(super) fn pair() -> (SupervisorHandle, Self) {
         let (cmd_tx, cmd_rx) = mpsc::channel(128);
         let (workspace_tx, workspace_rx) = watch::channel(WorkspaceEvents::new());
         let (routes, route_updates) = watch::channel(Routes::default());
@@ -238,19 +247,8 @@ impl SupervisorHandle {
             changed: changed_tx,
             routes: route_updates,
         };
-        let worker_store = store.clone();
-        cx.defer(move |_| {
-            if let Some(dir) = config_dir()
-                && let Ok(runtime) = crate::platform::runtime::shared()
-            {
-                runtime.spawn(async move {
-                    run_supervisor(dir, worker_store, cmd_rx, workspace_rx, quit).await;
-                    let _ = finished.send(());
-                });
-            }
-        });
-        Self {
-            store,
+        let handle = SupervisorHandle {
+            store: store.clone(),
             commands: cmd_tx,
             workspace: workspace_tx,
             routes,
@@ -258,7 +256,28 @@ impl SupervisorHandle {
             stopped,
             changed: changed_rx,
             effects: effects_rx,
-        }
+        };
+        let supervisor = Self {
+            store,
+            commands: cmd_rx,
+            workspace: workspace_rx,
+            shutdown: quit,
+            finished,
+        };
+        (handle, supervisor)
+    }
+
+    pub(super) async fn run(self, dir: PathBuf) {
+        run_supervisor(
+            dir,
+            self.store,
+            self.commands,
+            self.workspace,
+            self.shutdown,
+        )
+        .await;
+        // The watcher and command receiver must be gone before shutdown completes.
+        let _ = self.finished.send(());
     }
 }
 
