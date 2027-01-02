@@ -7,6 +7,8 @@ use rex_config::options::appearance as opt;
 use rex_terminal_model::TerminalProgress;
 use std::sync::{Arc, OnceLock};
 
+pub(super) mod tab_strip;
+
 pub(super) const TOOLBAR_SIZE: f32 = 42.;
 const INACTIVE_CHROME_OPACITY: f32 = 0.72;
 pub(super) const TAB_HEIGHT: f32 = 31.;
@@ -398,10 +400,6 @@ fn window_control_stack(
     buttons.into_any_element()
 }
 
-fn tab_pill_shown(fill: bool, count: usize) -> bool {
-    !fill || count > 1
-}
-
 impl WorkspaceUi {
     pub(super) fn action_button(
         &self,
@@ -478,19 +476,13 @@ impl WorkspaceUi {
         view: Option<&rex_api::workspace::SessionView>,
         c: Chrome,
         vertical: bool,
+        hints: Option<&tab_order::Hints<'_>>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let prefs = cx.global::<Preferences>();
-        if prefs.flag(opt::HIDE_SINGLE_TAB) && self.tab_destinations(vertical, cx).len() == 1 {
+        let Some(hints) = hints else {
             return div().into_any_element();
-        }
-        let destinations = (!self.tab_hints.is_empty()).then(|| {
-            let across = self.sidebar
-                && self.pinned_tab.is_none()
-                && !prefs.flag(opt::GO_TO_TAB_CURRENT_SESSION);
-            self.tab_destinations(across, cx)
-        });
-        let fill = !vertical && prefs.flag(opt::FILL);
+        };
+        let prefs = cx.global::<Preferences>();
         let prefer_generated = prefs.flag(rex_config::options::terminal::PREFER_GENERATED);
         let host_id = host.identity.id;
         let current_host = host_id == self.connection.identity.id;
@@ -504,74 +496,30 @@ impl WorkspaceUi {
                 )
                 .is_some_and(|(displayed, active)| displayed.session_id == active.session_id);
         let can_close = host.session.commands.is_some() && !host.identity.read_only;
-        let reserve_status = vertical && prefs.flag(rex_config::options::activity::TABS);
-        let narrow = vertical && prefs.window.sidebar_width < 160;
+        let strip = self.appearance.tab_strip.view(
+            c,
+            prefs,
+            vertical,
+            current_session,
+            view.map_or(0, |view| view.windows.len()),
+        );
         let mut icons = TabIcons::new(prefs, vertical);
-        if narrow {
+        if strip.narrow {
             icons.count = icons.count.min(1);
         }
-        let text_size = if vertical {
-            sidebar_text_size(prefs)
-        } else {
-            13.
-        };
-        let count_tabs = view.map_or(0, |view| view.windows.len());
-        let tab_background = tab_pill_shown(fill, count_tabs);
-        let duration = super::appearance::duration(prefs);
-        let animate = current_session && tab_background && duration > 0.;
-        let measure = animate.then(super::appearance_motion::TabMeasure::default);
-        if measure.is_none() && (current_session || !vertical) {
-            *self.appearance.tab_indicator[usize::from(vertical)].borrow_mut() =
-                super::appearance_motion::TabIndicator::default();
-        }
-        let mut bar = div()
-            .id(gpui::SharedString::from(
-                if let Some(view) = view.filter(|_| vertical) {
-                    format!("sidebar-tabs:{}", view.session_id)
-                } else {
-                    "tabs".to_owned()
-                },
-            ))
-            .relative()
-            .when(fill, |s| s.flex_1())
-            .min_w_0()
-            .flex()
-            .items_center()
-            .when(vertical, |s| {
-                s.flex_col().w_full().flex_shrink_0().gap(px(4.))
-            })
-            .when(vertical && !c.active_window, |s| {
-                s.opacity(INACTIVE_CHROME_OPACITY)
-            })
-            .when(!vertical, |s| {
-                s.overflow_x_scroll()
-                    .track_scroll(&self.appearance.tab_scroll)
-                    .rounded_full()
-                    .when(tab_background, |s| s.bg(rgb(c.tab_well)))
-                    .p(px(2.))
-            })
-            .children(measure.clone().map(|measure| {
-                super::appearance_motion::tab_pill_background(measure, c, vertical)
-            }));
+        let mut bar = strip.bar(view.map(|view| view.session_id.as_str()));
         if let (Some(state), Some(view)) = (&host.session.state, view) {
             let active = current_session.then(|| self.tab()).flatten();
-            for (i, tab) in view.windows.iter().enumerate() {
-                if current_host && !self.shows_tab(&view.session_id, &tab.window_id) {
-                    continue;
-                }
+            let visible = view.windows.iter().enumerate().filter(|(_, tab)| {
+                !current_host || self.role.shows_tab(&view.session_id, &tab.window_id)
+            });
+            for (index, (i, tab)) in visible.enumerate() {
                 let selected = active.is_some_and(|t| t.window_id == tab.window_id);
                 let id = tab.window_id.clone();
                 let session = view.session_id.clone();
-                let tab_hint = destinations.as_ref().and_then(|tabs| {
-                    let index = tabs
-                        .iter()
-                        .position(|(h, s, t)| *h == host_id && *s == session && *t == id)?;
-                    self.tab_hints.get(&(index as i64 + 1)).or_else(|| {
-                        (index + 1 == tabs.len())
-                            .then(|| self.tab_hints.get(&-1))
-                            .flatten()
-                    })
-                });
+                let tab_hint = hints
+                    .get(&(host_id, session.as_str(), id.as_str()))
+                    .copied();
                 let grouped = host.session.tab_selection.includes(&session, &id);
                 let first = tab.title_block();
                 let name = host.tab_display_title(state, tab, prefer_generated);
@@ -583,216 +531,97 @@ impl WorkspaceUi {
                 } else {
                     name
                 };
-                let tab_text = match cwd {
-                    Some(path) => {
-                        let text = format!("{title} {path}");
-                        let suffix = title.len()..text.len();
-                        gpui::StyledText::new(text).with_highlights([(suffix, rgb(c.muted).into())])
-                    }
-                    None => gpui::StyledText::new(title.clone()),
-                };
-                let progress = Self::tab_progress(host, tab, cx);
-                let (activity, message) = Self::tab_activity_label(host, tab, c, cx)
-                    .map(|(dot, msg)| (Some(dot), msg))
-                    .unwrap_or_default();
-                let activity = activity.or_else(|| {
-                    reserve_status.then(|| {
-                        div()
-                            .size(px(super::activity::ACTIVITY_DOT_SIZE))
-                            .flex_shrink_0()
-                            .into_any_element()
+                let close = can_close.then(|| {
+                    let target = id.clone();
+                    let session = session.clone();
+                    cx.listener(move |ui, _: &gpui::ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        ui.close_tabs_on(
+                            host_id,
+                            session.clone(),
+                            vec![target.clone()],
+                            &mut Caller::Local,
+                            window,
+                            cx,
+                        );
                     })
                 });
+                let pill = strip.pill(
+                    index,
+                    tab_strip::Tab {
+                        id: &id,
+                        session: &session,
+                        title: &title,
+                        cwd: cwd.as_deref(),
+                        selected,
+                        grouped,
+                        can_close,
+                        shortcut: tab_hint,
+                        icons: tab_icons(tab, state, c, &icons, selected, cx),
+                        progress: Self::tab_progress(host, tab, cx),
+                        activity: Self::tab_activity_label(host, tab, c, cx),
+                    },
+                );
                 bar = bar.child(
-                    div()
-                        .id(gpui::SharedString::from(id.clone()))
-                        .h(px(TAB_HEIGHT))
-                        .flex_shrink_0()
-                        .when(!vertical && !fill, |s| {
-                            s.max_w(px(264.)).when(message.is_some(), |s| s.w(px(264.)))
-                        })
-                        .when(fill, |s| s.flex_1().min_w_0())
-                        .when(fill && can_close, |s| s.min_w(px(112.)))
-                        .px(px(if narrow { 6. } else { 11. }))
-                        .when(can_close || vertical, |s| s.pr(px(ACTION_INSET)))
-                        .gap(px(9.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(TAB_RADIUS))
-                        .when_some(progress, |pill, progress| {
-                            pill.relative().overflow_hidden().child(progress_bar(
-                                progress,
-                                c,
-                                false,
-                                px(8.),
+                    pill.map(|pill| {
+                        if current_host && self.connection.pane_registry.detached.contains_key(&id)
+                        {
+                            pill.tooltip(|window, cx| hint("Show Detached Window", window, cx))
+                        } else {
+                            pill.hoverable_tooltip(preview::tooltip(
+                                cx,
+                                host_id,
+                                session.clone(),
+                                id.clone(),
                             ))
-                        })
-                        .when(vertical, |s| s.w_full())
-                        .cursor_pointer()
-                        .when(selected && tab_background, |tab| {
-                            if let Some(measure) = &measure {
-                                tab.relative()
-                                    .child(super::appearance_motion::measure_tab_pill(
-                                        measure.clone(),
-                                        self.appearance.tab_indicator[usize::from(vertical)]
-                                            .clone(),
-                                        (view.session_id.clone(), vertical),
-                                        id.clone(),
-                                        duration,
-                                    ))
-                            } else {
-                                tab.bg(rgb(c.selected)).shadow_sm()
+                        }
+                    })
+                    .when(current_host, |pill| {
+                        let pill =
+                            self.draggable_tab(pill, &view.session_id, tab, &title, vertical, cx);
+                        self.with_context_menu(
+                            pill,
+                            super::context_menu::MenuTarget::Tab {
+                                session: view.session_id.clone(),
+                                id: id.clone(),
+                            },
+                            cx,
+                        )
+                    })
+                    .children(strip.close_slot(close))
+                    .on_click(cx.listener(
+                        move |ui, event: &gpui::ClickEvent, window, cx| {
+                            if ui.connection.identity.id != host_id {
+                                ui.select_attached_host(host_id, window, cx);
                             }
-                        })
-                        .when(grouped && !selected, |tab| tab.bg(rgb(c.selected)))
-                        .text_color(rgb(if selected || grouped { c.text } else { c.muted }))
-                        .when(!selected && !grouped, |s| {
-                            s.hover(move |h| h.bg(rgb(c.hover)))
-                        })
-                        .when_some(tab_hint, |pill, key| {
-                            pill.child(
-                                div()
-                                    .rounded_sm()
-                                    .px_1()
-                                    .bg(rgb(c.panel))
-                                    .text_size(px(11.))
-                                    .child(key.clone()),
-                            )
-                        })
-                        .children(tab_icons(tab, state, c, &icons, selected, cx))
-                        .child(message.unwrap_or_else(|| {
-                            div()
-                                .min_w_0()
-                                .when(vertical || fill, |s| s.flex_grow())
-                                .line_clamp(1)
-                                .text_ellipsis()
-                                .text_size(px(text_size))
-                                .child(tab_text)
-                                .into_any_element()
-                        }))
-                        .children(activity)
-                        .map(|pill| {
-                            if current_host
-                                && self.connection.pane_registry.detached.contains_key(&id)
+                            if ui.connection.identity.id != host_id
+                                || ui.select_tab_range(&session, &id, event.modifiers().shift, cx)
                             {
-                                pill.tooltip(|window, cx| hint("Show Detached Window", window, cx))
-                            } else {
-                                pill.hoverable_tooltip(preview::tooltip(
-                                    cx,
-                                    host_id,
-                                    session.clone(),
-                                    id.clone(),
-                                ))
+                                return;
                             }
-                        })
-                        .when(current_host, |pill| {
-                            let pill = self.draggable_tab(
-                                pill,
-                                &view.session_id,
-                                tab,
-                                &title,
-                                vertical,
-                                cx,
-                            );
-                            self.with_context_menu(
-                                pill,
-                                super::context_menu::MenuTarget::Tab {
-                                    session: view.session_id.clone(),
-                                    id: id.clone(),
-                                },
-                                cx,
-                            )
-                        })
-                        .when(can_close, |pill| {
-                            let target = id.clone();
-                            let session = session.clone();
-                            pill.child(
-                                div()
-                                    .id("close-tab")
-                                    .w(px(if vertical { ACTION_WIDTH } else { 20. }))
-                                    .h(px(if vertical { ACTION_HEIGHT } else { 20. }))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(c.line)))
-                                    .tooltip(|window, cx| {
-                                        hint("Close Tab and All Panes", window, cx)
-                                    })
-                                    .child(chrome_glyph("ui-close", c))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |ui, _, window, cx| {
-                                        cx.stop_propagation();
-                                        ui.close_tabs_on(
-                                            host_id,
-                                            session.clone(),
-                                            vec![target.clone()],
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                        })
-                        .when(vertical && !can_close, |pill| {
-                            pill.child(
-                                div()
-                                    .w(px(ACTION_WIDTH))
-                                    .h(px(ACTION_HEIGHT))
-                                    .flex_shrink_0(),
-                            )
-                        })
-                        .on_click(
-                            cx.listener(move |ui, event: &gpui::ClickEvent, window, cx| {
-                                if ui.connection.identity.id != host_id {
-                                    ui.select_attached_host(host_id, window, cx);
-                                }
-                                if ui.connection.identity.id != host_id
-                                    || ui.select_tab_range(
-                                        &session,
-                                        &id,
-                                        event.modifiers().shift,
-                                        cx,
-                                    )
-                                {
-                                    return;
-                                }
-                                if ui
-                                    .connection
-                                    .session
-                                    .state
-                                    .as_ref()
-                                    .and_then(|state| state.view.as_ref())
-                                    .is_some_and(|view| view.session_id == session)
-                                {
-                                    ui.choose_tab_from_input(id.clone(), window, cx);
-                                } else {
-                                    ui.open_activity_target(
-                                        super::activity::Target::tab(session.clone(), id.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }),
-                        ),
+                            if ui
+                                .connection
+                                .session
+                                .state
+                                .as_ref()
+                                .and_then(|state| state.view.as_ref())
+                                .is_some_and(|view| view.session_id == session)
+                            {
+                                ui.choose_tab_from_input(id.clone(), window, cx);
+                            } else {
+                                ui.open_activity_target(
+                                    super::activity::Target::tab(session.clone(), id.clone()),
+                                    &mut Caller::Local,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        },
+                    )),
                 );
             }
         }
-        if vertical {
-            bar.into_any_element()
-        } else {
-            div()
-                .relative()
-                .flex()
-                .min_w_0()
-                .when(fill, |rail| rail.flex_1())
-                .child(bar.flex_1())
-                .child(self.floating_tab_region(0, c))
-                .into_any_element()
-        }
+        strip.finish(bar, (!vertical).then(|| self.floating_tab_region(0, c)))
     }
 
     fn tab_progress(
@@ -844,23 +673,6 @@ impl WorkspaceUi {
         let toolbar_layout = prefs.window.toolbar_layout;
         let top = toolbar_layout == ToolbarLayout::Top;
         let tabs_fill = !self.sidebar && prefs.flag(opt::FILL);
-        if !self.sidebar
-            && let Some(view) = view
-            && let Some(tab) = self.tab()
-            && self.appearance.last_tab_in_strip.as_ref() != Some(&tab.window_id)
-            && let Some(index) = view
-                .windows
-                .iter()
-                .filter(|t| self.shows_tab(&view.session_id, &t.window_id))
-                .position(|t| t.window_id == tab.window_id)
-        {
-            let indicator = usize::from(
-                tab_pill_shown(tabs_fill, view.windows.len())
-                    && super::appearance::duration(prefs) > 0.,
-            );
-            self.appearance.tab_scroll.scroll_to_item(index + indicator);
-            self.appearance.last_tab_in_strip = Some(tab.window_id.clone());
-        }
         let selector_bounds = self.appearance.session_selector_bounds.clone();
         let controls = div()
             .size_full()
@@ -942,7 +754,8 @@ impl WorkspaceUi {
                     })),
             )
             .when(!self.sidebar, |s| {
-                s.child(self.tabs(&self.connection, view, c, false, cx))
+                let hints = self.strip_hints(None, cx.global::<Preferences>());
+                s.child(self.tabs(&self.connection, view, c, false, hints.as_ref(), cx))
             })
             .when(self.can("client.tab.new", &Value::Null), |s| {
                 s.child(self.action_button("New Tab", "+", "client.tab.new", c, cx))
@@ -1476,7 +1289,7 @@ impl WorkspaceUi {
                             && ui.floating_drag.is_none()
                             && super::pane_drag::PaneDrag::active(cx).is_none()
                         {
-                            ui.choose_pane(hover_id.clone(), window, cx);
+                            ui.choose_pane(hover_id.clone(), &mut Caller::Local, window, cx);
                         }
                     }))
                     .capture_any_mouse_down(cx.listener(
@@ -1541,6 +1354,7 @@ impl WorkspaceUi {
                 },
                 over_header,
                 event,
+                window,
                 cx,
             )
         {
@@ -1552,7 +1366,7 @@ impl WorkspaceUi {
         {
             pane.update(cx, |pane, _| pane.capture_pointer_focus(window));
         }
-        self.choose_pane(id.to_owned(), window, cx);
+        self.choose_pane(id.to_owned(), &mut Caller::Local, window, cx);
     }
 }
 

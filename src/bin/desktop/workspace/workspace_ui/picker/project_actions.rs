@@ -1,4 +1,5 @@
 //! Workspace integration for project discovery, editing and opening sessions.
+use super::navigation::{Navigator, Scope};
 use super::projects::{Action, Host, ProjectDialog, ProjectList, ProjectRow};
 use super::{
     Chrome, HostConnection, HostId, Picker, Preferences, Sheet, WorkspaceUi, choice_list,
@@ -106,7 +107,12 @@ impl ProjectHost {
 impl Sheet {
     pub(super) fn projects(&self) -> Option<&ProjectList> {
         match self {
-            Self::Sessions(list) | Self::SessionMenu(list) | Self::Navigate(list) => Some(list),
+            Self::Sessions(projects)
+            | Self::SessionMenu { projects, .. }
+            | Self::Navigate(Navigator {
+                scope: Scope::Browse { projects, .. },
+                ..
+            }) => Some(projects),
             Self::Projects(dialog) if dialog.is_list() => Some(&dialog.list),
             _ => None,
         }
@@ -114,7 +120,12 @@ impl Sheet {
 
     fn projects_mut(&mut self) -> Option<&mut ProjectList> {
         match self {
-            Self::Sessions(list) | Self::SessionMenu(list) | Self::Navigate(list) => Some(list),
+            Self::Sessions(projects)
+            | Self::SessionMenu { projects, .. }
+            | Self::Navigate(Navigator {
+                scope: Scope::Browse { projects, .. },
+                ..
+            }) => Some(projects),
             Self::Projects(dialog) => Some(&mut dialog.list),
             _ => None,
         }
@@ -148,9 +159,10 @@ impl WorkspaceUi {
             // The only settings row before loading is Back, which stays first.
             None
         } else {
-            self.palette_rows(picker, self.choices(cx))
+            self.navigation_rows(picker, cx)
                 .into_iter()
                 .nth(picker.chosen)
+                .map(|row| row.selection)
         };
         let Some(projects) = self
             .picker
@@ -163,9 +175,9 @@ impl WorkspaceUi {
         if let Some(selected) = selected
             && let Some(picker) = &self.picker
             && let Some(index) = self
-                .palette_rows(picker, self.choices(cx))
+                .navigation_rows(picker, cx)
                 .iter()
-                .position(|row| row.same_target(&selected))
+                .position(|row| row.selection == selected)
             && let Some(picker) = &mut self.picker
             && picker.chosen != index
         {
@@ -438,7 +450,7 @@ impl WorkspaceUi {
         }
         if dialog.is_list() {
             let mut list = choice_list(&picker.scroll);
-            let settings = dialog.rows(self.project_sources(), &picker.query);
+            let settings = dialog.rows(self.project_sources(), picker.field.text());
             if settings.is_empty() {
                 list = list.child(div().p_2().text_color(rgb(c.muted)).child("No matches"));
             }

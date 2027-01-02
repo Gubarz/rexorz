@@ -193,7 +193,7 @@ impl WorkspaceUi {
                     allow_other: true, ..
                 },
                 Row::Text,
-            ) => PromptAnswer::Text(picker.query.clone()),
+            ) => PromptAnswer::Text(picker.field.text().to_owned()),
             (
                 PromptKind::Pick {
                     items, multiple, ..
@@ -225,7 +225,7 @@ impl WorkspaceUi {
             return false;
         };
         let stroke = &event.keystroke;
-        if picker.marked.as_ref().is_some_and(|r| !r.is_empty()) {
+        if picker.field.is_composing() {
             return false;
         }
         if !prompt.sending {
@@ -241,12 +241,13 @@ impl WorkspaceUi {
                     self.answer_script_prompt(PromptAnswer::Ids(prompt.checked_ids()), cx);
                 }
                 "enter" => {
-                    if let Some(row) = prompt.rows(&picker.query).get(picker.chosen).copied() {
+                    if let Some(row) = prompt.rows(picker.field.text()).get(picker.chosen).copied()
+                    {
                         self.submit_script_row(row, cx);
                     }
                 }
                 "up" | "down" => {
-                    let count = prompt.rows(&picker.query).len();
+                    let count = prompt.rows(picker.field.text()).len();
                     if count > 0 {
                         let next = cycle(picker.chosen, count, stroke.key == "up").unwrap_or(0);
                         picker.chosen = next;
@@ -273,9 +274,10 @@ impl WorkspaceUi {
                 "Filter items…".into()
             }
         });
-        let rows = prompt.rows(&picker.query);
-        if *prompt.last_filter.borrow() != picker.query {
-            prompt.last_filter.borrow_mut().clone_from(&picker.query);
+        let query = picker.field.text();
+        let rows = prompt.rows(query);
+        if *prompt.last_filter.borrow() != query {
+            query.clone_into(&mut prompt.last_filter.borrow_mut());
             prompt.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         let mut menu = div()
@@ -445,7 +447,7 @@ impl WorkspaceUi {
                 } else {
                     None
                 }
-                .unwrap_or_else(|| format!("Use “{}”", picker.query));
+                .unwrap_or_else(|| format!("Use “{}”", picker.field.text()));
                 el = el
                     .child(div().flex_1().child(caption))
                     .child(div().text_color(rgb(c.muted)).child("↩"));

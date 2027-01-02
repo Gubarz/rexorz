@@ -127,7 +127,7 @@ impl WorkspaceUi {
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if self.pinned_tab.is_some()
+        if !self.role.is_workspace()
             || self.connection.identity.read_only
             || !cx
                 .global::<Preferences>()
@@ -166,7 +166,12 @@ impl WorkspaceUi {
                                     })
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         if view.picker.is_none() {
-                                            view.navigate_history(forward, window, cx);
+                                            view.navigate_history(
+                                                forward,
+                                                &mut Caller::Local,
+                                                window,
+                                                cx,
+                                            );
                                         }
                                     }))
                                     .on_mouse_down(
@@ -225,7 +230,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn navigation_destination(&self, forward: bool) -> Option<(usize, &Place)> {
-        if self.pinned_tab.is_some() || self.connection.identity.read_only {
+        if !self.role.is_workspace() || self.connection.identity.read_only {
             return None;
         }
         self.navigation_history
@@ -235,16 +240,23 @@ impl WorkspaceUi {
     pub(super) fn navigate_history(
         &mut self,
         forward: bool,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some((index, _)) = self.navigation_destination(forward) else {
             return;
         };
-        self.revisit(index, window, cx);
+        self.revisit(index, caller, window, cx);
     }
 
-    pub(super) fn revisit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn revisit(
+        &mut self,
+        index: usize,
+        caller: &mut Caller<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(place) = self
             .navigation_history
             .places
@@ -256,16 +268,12 @@ impl WorkspaceUi {
         };
         let token = self.navigation_history.begin(index, place.host);
         if place.host != self.connection.identity.id {
-            super::host_actions::reply(
-                self.connection
-                    .session
-                    .commands
-                    .clone()
-                    .zip(self.external_call.take()),
-                &Ok(()),
-                Value::Null,
-            );
-            self.switch_attached_host(place.host, true, window, cx);
+            if let Some(reply) = caller.take_reply() {
+                let _ = reply.finish(Ok(Value::Null));
+            }
+            if let Some(selection) = self.attached.selection(place.host) {
+                self.switch_attached_host(&selection, window, cx);
+            }
             if self.connection.identity.id != place.host {
                 self.navigation_history.cancel_step();
                 return;
@@ -273,7 +281,7 @@ impl WorkspaceUi {
         }
         self.connection.activity.restore_filter(place.activity);
         self.update_activity(window, cx);
-        let request = self.external_call.take();
+        let request = caller.take_receipt();
         if self
             .connection
             .session

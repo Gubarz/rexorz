@@ -27,16 +27,21 @@ impl Catalog {
     }
 
     pub fn resolve(&self, args: &Value) -> Result<Spec> {
-        let spec = if args.as_object().is_some_and(|object| object.len() == 1) {
-            let id = args["id"].as_str().context("Choose a custom action")?;
-            self.actions
-                .iter()
-                .find(|spec| spec.id == id)
-                .cloned()
-                .with_context(|| format!("Unknown custom action {id}"))?
-        } else {
-            serde_json::from_value(args.clone()).context("Invalid custom action")?
-        };
+        if args.as_object().is_some_and(|object| object.len() == 1) {
+            return self.resolve_id(args["id"].as_str().context("Choose a custom action")?);
+        }
+        let spec: Spec = serde_json::from_value(args.clone()).context("Invalid custom action")?;
+        spec.validate()?;
+        Ok(spec)
+    }
+
+    pub fn resolve_id(&self, id: &str) -> Result<Spec> {
+        let spec = self
+            .actions
+            .iter()
+            .find(|spec| spec.id == id)
+            .cloned()
+            .with_context(|| format!("Unknown custom action {id}"))?;
         spec.validate()?;
         Ok(spec)
     }

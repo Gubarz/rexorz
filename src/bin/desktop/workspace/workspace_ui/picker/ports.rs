@@ -1,6 +1,6 @@
 //! Explicit local forwarding choices and their input stages.
 use super::{
-    Chrome, HostConnection, Picker, Sheet, WorkspaceUi, choice_list, choice_row,
+    Caller, Chrome, HostConnection, Picker, Sheet, WorkspaceUi, choice_list, choice_row,
     listening_ports::{Listener, PortsPicker},
 };
 use crate::workspace::forwards::ForwardWindows;
@@ -215,9 +215,9 @@ impl PortDialog {
         cx: &App,
     ) -> Option<Row> {
         if !self.is_list() {
-            return self.input(&picker.query);
+            return self.input(picker.field.text());
         }
-        let rows = self.rows(&picker.query, connection, cx);
+        let rows = self.rows(picker.field.text(), connection, cx);
         let index = match self {
             Self::Listening(ports) => ports.selected_index(&rows)?,
             _ => picker.chosen,
@@ -232,7 +232,7 @@ impl PortDialog {
         c: Chrome,
         cx: &mut Context<WorkspaceUi>,
     ) -> AnyElement {
-        let rows = self.rows(&picker.query, connection, cx);
+        let rows = self.rows(picker.field.text(), connection, cx);
         let mut list = choice_list(&picker.scroll);
         if rows.is_empty() {
             let message = match self {
@@ -302,7 +302,13 @@ impl WorkspaceUi {
             }
             Row::Command(command) => {
                 self.close_sheet(window, cx);
-                self.perform_command(Command::Host(command), ActionOrigin::Palette, window, cx);
+                self.perform_command(
+                    Command::Host(command),
+                    ActionOrigin::Palette,
+                    Caller::Local,
+                    window,
+                    cx,
+                );
             }
         }
     }

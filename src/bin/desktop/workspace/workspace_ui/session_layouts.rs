@@ -28,13 +28,16 @@ impl WorkspaceUi {
         &mut self,
         action: &str,
         args: &Value,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let layout = args["layout"].as_str();
         let outcome = match action {
             "session.new.with_layout" if layout.is_none() => {
-                self.open_sheet(Sheet::SessionLayouts, String::new(), window, cx);
+                if self.can_open_action_sheet(caller) {
+                    self.open_sheet(Sheet::SessionLayouts, String::new(), window, cx);
+                }
                 return true;
             }
             "session.new" | "session.new.with_layout" => {
@@ -54,11 +57,13 @@ impl WorkspaceUi {
                 });
                 match result {
                     Ok(spec) => {
-                        self.send(
+                        self.send_with_hosts(
                             spec.map_or(
                                 WorkspaceAction::NewSession,
                                 WorkspaceAction::NewSessionWithLayout,
                             ),
+                            Vec::new(),
+                            caller.take_receipt(),
                             cx,
                         );
                         return true;
@@ -93,22 +98,11 @@ impl WorkspaceUi {
         if let Err(error) = &outcome {
             self.connection_notice(Some(format!("{error:#}")), cx);
         }
-        if let Some((request, commands)) = self
-            .external_call
-            .take()
-            .zip(self.connection.session.commands.as_ref())
-        {
-            match outcome {
-                Ok(value) => {
-                    let _ = commands.reply_perform(request.call_id, Ok(value));
-                }
-                Err(error) => {
-                    let _ = commands.reply_perform(
-                        request.call_id,
-                        Err(("invalid_layout", &error.to_string())),
-                    );
-                }
-            }
+        if let Some(reply) = caller.take_reply() {
+            let _ = match outcome {
+                Ok(value) => reply.finish(Ok(value)),
+                Err(error) => reply.finish(Err(("invalid_layout", &error.to_string()))),
+            };
         }
         true
     }

@@ -1,6 +1,6 @@
 //! Commands that create, forward to, pair with or restart the selected host.
 use super::{
-    PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi,
+    Caller, PerformReply, Sheet, WorkspaceUi,
     actions::workspace_direction,
     picker::{HostDialog, HostList, PortDialog},
     run_file_task,
@@ -16,22 +16,6 @@ use rex_client::remote::operations;
 use rex_commands::host::{ForwardCommand, HostCommand, HostTarget, OpenMode};
 use rex_config::hosts::SavedHost;
 use serde_json::{Value, json};
-
-type Pending = Option<(WorkspaceCommands, PerformReceipt)>;
-
-pub(super) fn reply<T>(request: Pending, result: &Result<T>, success: Value) {
-    if let Some((commands, request)) = request {
-        match result {
-            Ok(_) => {
-                let _ = commands.reply_perform(request.call_id, Ok(success));
-            }
-            Err(error) => {
-                let _ = commands
-                    .reply_perform(request.call_id, Err(("refused", &format!("{error:#}"))));
-            }
-        }
-    }
-}
 
 impl WorkspaceUi {
     pub(super) fn can_host_action(&self, command: &HostCommand) -> bool {
@@ -72,73 +56,42 @@ impl WorkspaceUi {
         }
     }
 
-    fn take_host_request(&mut self) -> Pending {
-        let request = self.external_call.take()?;
-        Some((self.connection.session.commands.clone()?, request))
-    }
-
     pub(super) fn perform_host_action(
         &mut self,
         command: HostCommand,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match command {
-            HostCommand::Add => self.open_sheet(
-                Sheet::Host(HostDialog::address(false)),
-                String::new(),
-                window,
-                cx,
-            ),
-            HostCommand::Discover => self.open_sheet(
-                Sheet::Host(HostDialog::address(true)),
-                String::new(),
-                window,
-                cx,
-            ),
-            HostCommand::Edit => self.open_sheet(
-                Sheet::Host(HostDialog::list(HostList::Edit)),
-                String::new(),
-                window,
-                cx,
-            ),
-            HostCommand::Move { down } => self.open_sheet(
-                Sheet::Host(HostDialog::list(HostList::Move(down))),
-                String::new(),
-                window,
-                cx,
-            ),
+        let sheet = match command {
+            HostCommand::Add => Sheet::Host(HostDialog::address(false)),
+            HostCommand::Discover => Sheet::Host(HostDialog::address(true)),
+            HostCommand::Edit => Sheet::Host(HostDialog::list(HostList::Edit)),
+            HostCommand::Move { down } => Sheet::Host(HostDialog::list(HostList::Move(down))),
             HostCommand::Remove(Some(address)) => {
-                self.save_preference(Change::ForgetHost(address), cx)
+                return self.save_preference(Change::ForgetHost(address), caller.take_reply(), cx);
             }
-            HostCommand::Remove(None) => self.open_sheet(
-                Sheet::Host(HostDialog::list(HostList::Remove)),
-                String::new(),
-                window,
-                cx,
-            ),
+            HostCommand::Remove(None) => Sheet::Host(HostDialog::list(HostList::Remove)),
             HostCommand::Open {
                 mode,
                 target,
                 read_only,
-            } => self.open_selected_host(
-                mode,
-                target,
-                read_only.unwrap_or(self.connection.identity.read_only),
-                window,
-                cx,
-            ),
-            HostCommand::ChooseDisconnect => self.open_sheet(
-                Sheet::Host(HostDialog::list(HostList::Disconnect)),
-                String::new(),
-                window,
-                cx,
-            ),
+            } => {
+                return self.open_selected_host(
+                    mode,
+                    target,
+                    read_only.unwrap_or(self.connection.identity.read_only),
+                    caller,
+                    window,
+                    cx,
+                );
+            }
+            HostCommand::ChooseDisconnect => Sheet::Host(HostDialog::list(HostList::Disconnect)),
             HostCommand::Disconnect { host_id, host } => {
                 let address = host.as_deref();
                 let key = address
                     .and_then(|value| rex_client::remote::hosts::desktop_address(value).ok());
-                let pending = self.take_host_request();
+                let pending = caller.take_reply();
                 let target = self
                     .host_connections()
                     .find(|host| {
@@ -150,26 +103,18 @@ impl WorkspaceUi {
                     .map(|host| host.identity.id)
                     .context("Choose a connected remote host");
                 let result = target.and_then(|id| self.disconnect_attached_host(id, window, cx));
-                reply(pending, &result, Value::Null);
-                if let Err(error) = result {
-                    self.connection_notice(Some(error.to_string()), cx);
+                if let Some(message) =
+                    PerformReply::complete(pending, "refused", result.map(|()| Value::Null))
+                {
+                    self.connection_notice(Some(message), cx);
                 }
+                return;
             }
-            HostCommand::ChooseSessionHost => self.open_sheet(
-                Sheet::Host(HostDialog::list(HostList::NewSession)),
-                String::new(),
-                window,
-                cx,
-            ),
+            HostCommand::ChooseSessionHost => Sheet::Host(HostDialog::list(HostList::NewSession)),
             HostCommand::NewSession { target, layout } => {
-                self.new_host_session(target, layout, window, cx)
+                return self.new_host_session(target, layout, caller.take_reply(), window, cx);
             }
-            HostCommand::Split { host: None, .. } => self.open_sheet(
-                Sheet::Host(HostDialog::list(HostList::Split)),
-                String::new(),
-                window,
-                cx,
-            ),
+            HostCommand::Split { host: None, .. } => Sheet::Host(HostDialog::list(HostList::Split)),
             HostCommand::Split {
                 host: Some(host),
                 direction,
@@ -177,29 +122,36 @@ impl WorkspaceUi {
                 let Some(block) = self.active_id().map(str::to_owned) else {
                     return;
                 };
-                self.send(
+                return self.send_with_hosts(
                     WorkspaceAction::Layout(LayoutAction::SplitOnHost {
                         block,
                         host,
                         direction: workspace_direction(direction),
                     }),
+                    Vec::new(),
+                    caller.take_receipt(),
                     cx,
                 );
             }
-            HostCommand::ClosePortForward => {
-                self.open_sheet(Sheet::Ports(PortDialog::Close), String::new(), window, cx)
-            }
-            HostCommand::ListeningPorts => self.show_listening_ports(None, window, cx),
-            HostCommand::Forward(forward) => self.forward_port(forward, window, cx),
+            HostCommand::ClosePortForward => Sheet::Ports(PortDialog::Close),
+            HostCommand::ListeningPorts => return self.show_listening_ports(None, window, cx),
+            HostCommand::Forward(forward) => return self.forward_port(forward, caller, window, cx),
             HostCommand::PairDevice => {
                 let result =
                     crate::workspace::pairing::open(self.connection.identity.socket.clone(), cx);
-                reply(self.take_host_request(), &result, Value::Null);
-                if let Err(error) = result {
-                    self.connection_notice(Some(format!("{error:#}")), cx);
+                if let Some(message) = PerformReply::complete(
+                    caller.take_reply(),
+                    "refused",
+                    result.map(|_| Value::Null),
+                ) {
+                    self.connection_notice(Some(message), cx);
                 }
+                return;
             }
-            HostCommand::RestartServer => self.confirm_server_restart(window, cx),
+            HostCommand::RestartServer => return self.confirm_server_restart(window, cx),
+        };
+        if self.can_open_action_sheet(caller) {
+            self.open_sheet(sheet, String::new(), window, cx);
         }
     }
 
@@ -208,6 +160,7 @@ impl WorkspaceUi {
         mode: OpenMode,
         target: Option<HostTarget>,
         read_only: bool,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -215,10 +168,12 @@ impl WorkspaceUi {
         match target {
             None => {
                 let sheet = Sheet::Host(HostDialog::list(HostList::Open(mode)));
-                self.open_sheet(sheet, String::new(), window, cx);
+                if self.can_open_action_sheet(caller) {
+                    self.open_sheet(sheet, String::new(), window, cx);
+                }
             }
             Some(HostTarget::Local) => {
-                let pending = self.take_host_request();
+                let pending = caller.take_reply();
                 let socket = self
                     .host_connections()
                     .find(|host| host.identity.is_local())
@@ -227,9 +182,10 @@ impl WorkspaceUi {
                 let opened = socket.and_then(|socket| {
                     self.open_host_here(socket, None, read_only, new_window, window, cx)
                 });
-                reply(pending, &opened, Value::Null);
-                if let Err(error) = opened {
-                    self.connection_notice(Some(format!("{error:#}")), cx);
+                if let Some(message) =
+                    PerformReply::complete(pending, "refused", opened.map(|()| Value::Null))
+                {
+                    self.connection_notice(Some(message), cx);
                 }
             }
             Some(HostTarget::Saved(host)) => {
@@ -302,16 +258,17 @@ impl WorkspaceUi {
         &mut self,
         target: Result<HostTarget, String>,
         layout: Option<String>,
+        request: Option<PerformReply>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let request = self.take_host_request();
         let target = match target {
             Ok(target) => target,
             Err(message) => {
-                let error = anyhow::Error::msg(message);
-                self.connection_notice(Some(format!("{error:#}")), cx);
-                reply(request, &Err::<(), _>(error), Value::Null);
+                if let Some(reply) = request {
+                    let _ = reply.finish(Err(("refused", &message)));
+                }
+                self.connection_notice(Some(message), cx);
                 return;
             }
         };
@@ -349,8 +306,7 @@ impl WorkspaceUi {
         let keys = match keys {
             Ok(keys) => keys,
             Err(error) => {
-                self.connection_notice(Some(format!("{error:#}")), cx);
-                reply(request, &Err::<(), _>(error), Value::Null);
+                self.connection_notice(PerformReply::complete(request, "refused", Err(error)), cx);
                 return;
             }
         };
@@ -427,11 +383,11 @@ impl WorkspaceUi {
                     })?
                 })
                 .and_then(|result| result);
-            let value = outcome
-                .as_ref()
-                .map(|id| json!({"session_id":id}))
-                .unwrap_or_default();
-            reply(request, &outcome, value);
+            PerformReply::complete(
+                request,
+                "refused",
+                outcome.map(|id| json!({"session_id":id})),
+            );
         })
         .detach();
     }
@@ -495,44 +451,53 @@ impl WorkspaceUi {
     fn forward_port(
         &mut self,
         forward: ForwardCommand,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (target, port) = match forward {
-            ForwardCommand::New => {
-                self.open_sheet(Sheet::Ports(PortDialog::Target), String::new(), window, cx);
-                return;
-            }
-            ForwardCommand::Picker => {
-                self.connection
-                    .port_forwards
-                    .update(cx, |forwards, _| forwards.prune());
-                self.open_sheet(Sheet::Ports(PortDialog::Forward), String::new(), window, cx);
+            ForwardCommand::New | ForwardCommand::Picker => {
+                if self.can_open_action_sheet(caller) {
+                    let dialog = if matches!(forward, ForwardCommand::Picker) {
+                        self.connection
+                            .port_forwards
+                            .update(cx, |forwards, _| forwards.prune());
+                        PortDialog::Forward
+                    } else {
+                        PortDialog::Target
+                    };
+                    self.open_sheet(Sheet::Ports(dialog), String::new(), window, cx);
+                }
                 return;
             }
             ForwardCommand::Close(close) => {
-                let request = self.take_host_request();
+                let request = caller.take_reply();
                 let Some(forward) = close.as_deref().and_then(|url| {
                     self.connection
                         .port_forwards
                         .update(cx, |forwards, _| forwards.remove(url))
                 }) else {
-                    let result: Result<()> =
-                        Err(anyhow!("This window does not own that port forward."));
-                    reply(request, &result, Value::Null);
+                    if let Some(reply) = request {
+                        let _ = reply.finish(Err((
+                            "refused",
+                            "This window does not own that port forward.",
+                        )));
+                    }
                     return;
                 };
                 let task = crate::workspace::forwards::close_entries(vec![forward], cx);
                 cx.spawn_in(window, async move |_, _| {
                     task.await;
-                    reply(request, &Ok(()), Value::Null)
+                    if let Some(reply) = request {
+                        let _ = reply.finish(Ok(Value::Null));
+                    }
                 })
                 .detach();
                 return;
             }
             ForwardCommand::Open { target, local_port } => (target, local_port),
         };
-        let request = self.take_host_request();
+        let request = caller.take_reply();
         let session = self
             .connection
             .session
@@ -581,11 +546,7 @@ impl WorkspaceUi {
                     outcome.map(|(url, _)| url)
                 })
                 .and_then(|result| result);
-            let value = outcome
-                .as_ref()
-                .map(|url| json!({"url":url}))
-                .unwrap_or_default();
-            reply(request, &outcome, value);
+            PerformReply::complete(request, "refused", outcome.map(|url| json!({"url":url})));
         })
         .detach();
     }

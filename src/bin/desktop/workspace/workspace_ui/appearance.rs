@@ -158,8 +158,7 @@ fn theme_result(
 pub(super) struct AppearanceState {
     hovered_toolbar: bool,
     pub(super) session_selector_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
-    pub(super) tab_scroll: gpui::ScrollHandle,
-    pub(super) last_tab_in_strip: Option<String>,
+    pub(super) tab_strip: super::chrome::tab_strip::TabStrip,
     hovered_header: Option<(String, &'static str)>,
     reveal_toolbar: Option<Instant>,
     reveal_header: Option<(String, Instant)>,
@@ -168,7 +167,6 @@ pub(super) struct AppearanceState {
     pub(super) sidebar_motion: Option<(f32, Instant)>,
     sidebar_drag: Option<SidebarDrag>,
     pub(super) panes: super::appearance_motion::PaneAnimations,
-    pub(super) tab_indicator: [super::appearance_motion::TabMotion; 2],
     pub(super) floating_tab_bounds: [std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>; 2],
     swipe: SidebarSwipe,
     pinch_target: Option<String>,
@@ -709,6 +707,7 @@ impl WorkspaceUi {
                     } else {
                         Change::SidebarWidth(width.max(MIN_SIDEBAR_WIDTH as u16))
                     },
+                    None,
                     cx,
                 );
             }
@@ -878,6 +877,7 @@ impl WorkspaceUi {
         &mut self,
         action: &str,
         args: &Value,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -890,10 +890,7 @@ impl WorkspaceUi {
             crate::config::theme::SET_COLOR | "client.theme.import" => {
                 let import = action == "client.theme.import";
                 let args = args.clone();
-                let reply = self
-                    .external_call
-                    .take()
-                    .zip(self.connection.session.commands.clone());
+                let reply = caller.take_reply();
                 cx.spawn_in(window, async move |view, cx| {
                     let result = if import {
                         import_theme(args, cx).await
@@ -906,12 +903,11 @@ impl WorkspaceUi {
                             ui.connection_notice(Some(message.clone()), cx);
                         });
                     }
-                    if let Some((request, commands)) = reply {
-                        let outcome = result
-                            .as_ref()
-                            .map_err(|msg| ("failed", msg.as_str()))
-                            .cloned();
-                        let _ = commands.reply_perform(request.call_id, outcome);
+                    if let Some(reply) = reply {
+                        let _ = match result {
+                            Ok(value) => reply.finish(Ok(value)),
+                            Err(message) => reply.finish(Err(("failed", &message))),
+                        };
                     }
                 })
                 .detach();

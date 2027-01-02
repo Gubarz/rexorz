@@ -123,7 +123,7 @@ impl HostDialog {
                 let Some(Stage::Address { .. }) = Self::complete(picker, id) else {
                     return;
                 };
-                if picker.query.trim() != input {
+                if picker.field.text().trim() != input {
                     cx.notify();
                     return;
                 }

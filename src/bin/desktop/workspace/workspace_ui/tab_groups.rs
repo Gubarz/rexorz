@@ -71,7 +71,7 @@ impl WorkspaceUi {
         shift: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !shift || self.connection.identity.read_only || self.pinned_tab.is_some() {
+        if !shift || self.connection.identity.read_only || !self.role.is_workspace() {
             if self.connection.session.tab_selection.clear() {
                 cx.notify();
             }
@@ -154,19 +154,27 @@ impl WorkspaceUi {
         session: String,
         windows: Vec<String>,
         operation: TabOperation,
+        receipt: Option<PerformReceipt>,
         cx: &mut Context<Self>,
     ) {
-        self.send(
+        self.send_with_hosts(
             WorkspaceAction::Layout(LayoutAction::Tabs {
                 session,
                 windows,
                 operation,
             }),
+            Vec::new(),
+            receipt,
             cx,
         );
     }
 
-    pub(super) fn mute_tabs(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+    pub(super) fn mute_tabs(
+        &mut self,
+        ids: Vec<String>,
+        reply: Option<PerformReply>,
+        cx: &mut Context<Self>,
+    ) {
         let muted = !ids
             .iter()
             .all(|id| cx.global::<Preferences>().activity.muted_tabs.contains(id));
@@ -177,7 +185,8 @@ impl WorkspaceUi {
         let receipt = match receipt {
             Ok(receipt) => receipt,
             Err(error) => {
-                self.connection_notice(Some(error.to_string()), cx);
+                let message = PerformReply::complete(reply, "failed", Err(error));
+                self.connection_notice(message, cx);
                 return;
             }
         };
@@ -186,19 +195,20 @@ impl WorkspaceUi {
             let result = receipt
                 .await
                 .context("preference writer stopped")
-                .and_then(|result| result);
+                .and_then(|result| result.map(|()| Value::Null));
+            let message = PerformReply::complete(reply, "failed", result);
             let _ = view.update(cx, |ui, cx| {
                 let Some(host) = ui.host_connection_mut(origin) else {
                     return;
                 };
-                match result {
-                    Ok(()) if muted => {
-                        for id in ids {
-                            host.activity.clear_unread(&id);
-                        }
+                if let Some(message) = message {
+                    host.session.notice = Some(message);
+                } else if muted {
+                    for id in ids {
+                        host.activity.clear_unread(&id);
                     }
-                    Err(error) => host.session.notice = Some(format!("{error:#}")),
-                    Ok(()) => return,
+                } else {
+                    return;
                 }
                 cx.notify();
             });
@@ -243,7 +253,7 @@ impl WorkspaceUi {
         let current = self.tab()?;
         if self.connection.identity.read_only
             || self.connection.session.commands.is_none()
-            || self.pinned_tab.is_some()
+            || !self.role.is_workspace()
             || view.session_id != session
             || windows.contains(&current.window_id)
             || windows

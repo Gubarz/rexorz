@@ -4,7 +4,10 @@ use super::{
 };
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Endpoint {
@@ -46,6 +49,79 @@ pub(crate) struct Routes {
     pub(crate) window_revisions: HashMap<(String, String), u64>,
     pub(crate) active: Option<Endpoint>,
     pub(crate) blocks: HashMap<BlockTarget, BlockMount>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct WindowRoutes {
+    pub(crate) endpoint: Option<Endpoint>,
+    pub(crate) blocks: HashMap<BlockTarget, BlockMount>,
+}
+
+/// Workspace windows compete for the active endpoint, but all visible block
+/// mounts remain eligible, including those in other windows.
+#[derive(Default)]
+pub(super) struct RouteTable {
+    owner: Option<u64>,
+    windows: BTreeMap<u64, WindowRoutes>,
+}
+
+impl RouteTable {
+    pub(super) fn owner(&self) -> Option<u64> {
+        self.owner
+    }
+
+    pub(super) fn update(&mut self, id: u64, active: bool, routes: WindowRoutes) -> bool {
+        let claim = self.owner.is_none() || (active && self.owner != Some(id));
+        if claim {
+            self.owner = Some(id);
+        }
+        if self.windows.get(&id) == Some(&routes) {
+            return claim;
+        }
+        self.windows.insert(id, routes);
+        true
+    }
+
+    pub(super) fn retain_open(&mut self, open: &[u64]) {
+        self.windows.retain(|id, _| open.contains(id));
+        if self.owner.is_some_and(|id| !self.windows.contains_key(&id)) {
+            self.owner = self
+                .windows
+                .iter()
+                .min_by_key(|(_, routes)| {
+                    routes
+                        .endpoint
+                        .as_ref()
+                        .map_or(2, |e| u8::from(e.read_only))
+                })
+                .map(|(&id, _)| id);
+        }
+    }
+
+    pub(super) fn resolve(&self) -> WindowRoutes {
+        let owner = self.owner.and_then(|id| self.windows.get(&id));
+        let mut resolved = WindowRoutes {
+            endpoint: owner.and_then(|routes| routes.endpoint.clone()),
+            blocks: HashMap::new(),
+        };
+        // Prefer a writable mount, then the owner, then the lowest window ID.
+        let others = self
+            .windows
+            .iter()
+            .filter_map(|(&id, routes)| (Some(id) != self.owner).then_some(routes));
+        for routes in owner.into_iter().chain(others) {
+            for (target, mount) in &routes.blocks {
+                let existing = resolved
+                    .blocks
+                    .entry(target.clone())
+                    .or_insert_with(|| mount.clone());
+                if existing.endpoint.read_only && !mount.endpoint.read_only {
+                    existing.clone_from(mount);
+                }
+            }
+        }
+        resolved
+    }
 }
 
 struct Call {
@@ -204,7 +280,83 @@ pub(super) fn reply(request: RexApiRequest, result: Result<Value>) -> HostToPlug
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        BlockMount, BlockTarget, Call, Endpoint, PluginManifest, RexApiRequest, RouteTable, Routes,
+        WindowRoutes,
+    };
+    use serde_json::json;
+
+    fn window(socket: &str, read_only: bool) -> WindowRoutes {
+        WindowRoutes {
+            endpoint: Some(Endpoint {
+                socket: socket.into(),
+                read_only,
+                session_id: Some("session".into()),
+            }),
+            ..WindowRoutes::default()
+        }
+    }
+
+    #[test]
+    fn focus_changes_ownership_even_when_the_endpoint_is_unchanged() {
+        let mut table = RouteTable::default();
+        assert!(table.update(4, false, window("first", false)));
+        table.update(2, false, window("second", false));
+        table.update(1, false, window("reader", true));
+        table.update(0, false, WindowRoutes::default());
+        assert_eq!(table.owner(), Some(4));
+        assert!(table.update(1, true, window("reader", true)));
+        assert!(!table.update(1, true, window("reader", true)));
+        assert_eq!(table.resolve().endpoint, window("reader", true).endpoint);
+
+        table.retain_open(&[0, 1, 2]);
+        assert_eq!(table.owner(), Some(1));
+        table.retain_open(&[0, 2]);
+        assert_eq!(table.resolve().endpoint, window("second", false).endpoint);
+        table.retain_open(&[]);
+        assert_eq!(table.owner(), None);
+        assert!(table.resolve().endpoint.is_none());
+    }
+
+    #[test]
+    fn duplicate_mounts_prefer_writable_then_focused_then_lowest_id() {
+        let target = BlockTarget {
+            session_id: "session".into(),
+            block_id: "block".into(),
+        };
+        let mounted = |socket, read_only| {
+            let mut routes = window(socket, read_only);
+            routes.blocks.insert(
+                target.clone(),
+                BlockMount {
+                    plugin: "counter".into(),
+                    surface: "view".into(),
+                    creator: "org.example.counter".into(),
+                    label: "Count".into(),
+                    endpoint: routes.endpoint.clone().unwrap(),
+                },
+            );
+            routes
+        };
+        let mut table = RouteTable::default();
+        table.update(5, true, mounted("first", false));
+        table.update(2, false, mounted("second", false));
+        assert_eq!(
+            table.resolve().blocks[&target].endpoint,
+            window("first", false).endpoint.unwrap()
+        );
+        table.update(1, true, mounted("reader", true));
+        let routes = table.resolve();
+        assert_eq!(routes.endpoint, window("reader", true).endpoint);
+        assert_eq!(
+            routes.blocks[&target].endpoint,
+            window("second", false).endpoint.unwrap()
+        );
+        table.retain_open(&[1]);
+        assert!(table.resolve().blocks[&target].endpoint.read_only);
+        table.retain_open(&[]);
+        assert!(table.resolve().blocks.is_empty());
+    }
 
     #[test]
     fn scopes_creator_permissions_to_the_plugins_writable_mount() {

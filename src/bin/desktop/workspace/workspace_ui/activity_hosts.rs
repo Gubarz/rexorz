@@ -136,7 +136,7 @@ impl WorkspaceUi {
                 host.session.commands.is_some() && !host.identity.read_only
             }
             SidebarHostAction::OpenWindow => true,
-            SidebarHostAction::Disconnect => !host.identity.is_local() || !self.hosts.is_empty(),
+            SidebarHostAction::Disconnect => self.attached.can_disconnect(&host.identity),
         }
     }
 
@@ -157,7 +157,11 @@ impl WorkspaceUi {
             SidebarHostAction::NewSession => {
                 self.select_attached_host(id, window, cx);
                 if self.connection.identity.id == id {
-                    self.perform("session.new", &Value::Null, ActionOrigin::Click, window, cx);
+                    self.perform(
+                        Invocation::local("session.new", &Value::Null, ActionOrigin::Click),
+                        window,
+                        cx,
+                    );
                 }
             }
             SidebarHostAction::OpenWindow => {
@@ -227,11 +231,7 @@ impl WorkspaceUi {
                     .gap(px(6.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |ui, _, _, cx| {
-                        if ui.connection.identity.id == id {
-                            ui.connection.collapsed = !ui.connection.collapsed;
-                        } else if let Some(host) =
-                            ui.hosts.iter_mut().find(|host| host.identity.id == id)
-                        {
+                        if let Some(host) = ui.host_connection_mut(id) {
                             host.collapsed = !host.collapsed;
                         }
                         cx.notify();
@@ -396,9 +396,11 @@ impl WorkspaceUi {
                             .child(div().min_w_0().truncate().child(label))
                             .on_click(cx.listener(move |ui, _, window, cx| {
                                 ui.perform(
-                                    "client.host.switch",
-                                    &args,
-                                    ActionOrigin::Click,
+                                    Invocation::local(
+                                        "client.host.switch",
+                                        &args,
+                                        ActionOrigin::Click,
+                                    ),
                                     window,
                                     cx,
                                 )
@@ -408,9 +410,11 @@ impl WorkspaceUi {
                         host_button("saved-host-new-window", "↗", "Open Host in New Window", c)
                             .on_click(cx.listener(move |ui, _, window, cx| {
                                 ui.perform(
-                                    "client.host.open_in_new_window",
-                                    &open,
-                                    ActionOrigin::Click,
+                                    Invocation::local(
+                                        "client.host.open_in_new_window",
+                                        &open,
+                                        ActionOrigin::Click,
+                                    ),
                                     window,
                                     cx,
                                 )

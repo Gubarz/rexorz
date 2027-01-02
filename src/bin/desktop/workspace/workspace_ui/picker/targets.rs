@@ -104,7 +104,7 @@ impl WorkspaceUi {
         };
         let host = self.connection.identity.id;
         let id = picker.id;
-        let query = picker.query.trim().to_owned();
+        let query = picker.field.text().trim().to_owned();
         picker.chosen = 0;
         picker.scroll.scroll_to_item(0);
         picker.target_rows.clear();

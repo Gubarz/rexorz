@@ -12,22 +12,15 @@ mod source;
 pub(crate) mod supervisor;
 mod workbench;
 
-use api::{BlockMount, Endpoint, Routes};
+use api::{RouteTable, Routes, WindowRoutes};
 pub(super) use cli::{PluginArgs, run as run_cli};
-use gpui::{AnyWindowHandle, App, BorrowAppContext, Global, WindowHandle};
+use gpui::{App, BorrowAppContext, Global, Window, WindowHandle};
 use manifest::Slot;
 use protocol::{BlockTarget, SurfaceControlAction, UiNode};
 use render::PluginWindow;
 use serde_json::Value;
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-    path::PathBuf,
-    sync::Arc,
-};
-use supervisor::{
-    HostEffect, PluginSnapshot, SupervisorCommand, SupervisorHandle, WorkspaceEvents,
-};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, sync::Arc};
+use supervisor::{HostEffect, PluginSnapshot, Supervisor, SupervisorCommand, WorkspaceEvents};
 
 #[derive(Clone)]
 pub(crate) struct SidebarSurface {
@@ -49,19 +42,12 @@ pub(crate) struct BlockSurface {
 pub(crate) struct PluginsChanged;
 impl Global for PluginsChanged {}
 
-#[derive(PartialEq, Eq)]
-struct WindowRoutes {
-    endpoint: Option<Endpoint>,
-    blocks: HashMap<BlockTarget, BlockMount>,
-}
-
 pub(crate) struct Plugins {
     store: supervisor::SharedStore,
     commands: tokio::sync::mpsc::Sender<SupervisorCommand>,
     workspace: tokio::sync::watch::Sender<WorkspaceEvents>,
-    workspace_window: Cell<Option<AnyWindowHandle>>,
     routes: tokio::sync::watch::Sender<Routes>,
-    window_routes: RefCell<HashMap<AnyWindowHandle, WindowRoutes>>,
+    window_routes: RefCell<RouteTable>,
     images: RefCell<images::ImageBank>,
     windows: RefCell<HashMap<(String, String), WindowHandle<PluginWindow>>>,
 }
@@ -70,7 +56,14 @@ impl Global for Plugins {}
 
 impl Plugins {
     pub(crate) fn start(cx: &mut App) {
-        let handle = SupervisorHandle::start(cx);
+        let (handle, supervisor) = Supervisor::pair();
+        cx.defer(move |_| {
+            if let Some(dir) = manifest::config_dir()
+                && let Ok(runtime) = crate::platform::runtime::shared()
+            {
+                runtime.spawn(supervisor.run(dir));
+            }
+        });
         let changed = handle.changed;
         let effects = handle.effects;
         cx.set_global(PluginsChanged);
@@ -79,7 +72,6 @@ impl Plugins {
             commands: handle.commands,
             windows: RefCell::new(HashMap::new()),
             workspace: handle.workspace,
-            workspace_window: Cell::new(None),
             routes: handle.routes,
             window_routes: RefCell::default(),
             images: RefCell::default(),
@@ -111,31 +103,11 @@ impl Plugins {
                     }
                     open
                 });
-            plugins
-                .window_routes
-                .borrow_mut()
-                .retain(|handle, _| windows.contains(handle));
-            if plugins
-                .workspace_window
-                .get()
-                .is_some_and(|handle| !windows.contains(&handle))
-            {
-                let fallback = plugins
-                    .window_routes
-                    .borrow()
-                    .iter()
-                    .min_by_key(|(handle, route)| {
-                        (
-                            route
-                                .endpoint
-                                .as_ref()
-                                .map_or(2, |endpoint| u8::from(endpoint.read_only)),
-                            handle.window_id().as_u64(),
-                        )
-                    })
-                    .map(|(handle, _)| *handle);
-                plugins.workspace_window.set(fallback);
-            }
+            let open: Vec<_> = windows
+                .iter()
+                .map(|handle| handle.window_id().as_u64())
+                .collect();
+            plugins.window_routes.borrow_mut().retain_open(&open);
             plugins.publish_routes();
         })
         .detach();
@@ -171,63 +143,29 @@ impl Plugins {
         self.store.snapshot()
     }
 
-    pub(crate) fn update_routes(
-        &self,
-        handle: AnyWindowHandle,
-        active: bool,
-        endpoint: Option<Endpoint>,
-        blocks: HashMap<BlockTarget, BlockMount>,
-    ) {
-        let claim = (active || self.workspace_window.get().is_none()) && !self.owns_context(handle);
-        if claim {
-            self.workspace_window.set(Some(handle));
-        }
-        let mut routes = self.window_routes.borrow_mut();
-        let next = WindowRoutes { endpoint, blocks };
-        if routes.get(&handle) != Some(&next) || claim {
-            routes.insert(handle, next);
-            drop(routes);
+    /// Returns whether this window should publish workspace events.
+    pub(crate) fn update_routes(&self, window: &Window, routes: WindowRoutes) -> bool {
+        let id = window.window_handle().window_id().as_u64();
+        if self
+            .window_routes
+            .borrow_mut()
+            .update(id, window.is_window_active(), routes)
+        {
             self.publish_routes();
         }
+        self.window_routes.borrow().owner() == Some(id)
     }
 
     fn publish_routes(&self) {
-        let windows = self.window_routes.borrow();
-        let active = self
-            .workspace_window
-            .get()
-            .and_then(|handle| windows.get(&handle))
-            .and_then(|route| route.endpoint.as_ref());
-        let mut blocks: HashMap<BlockTarget, BlockMount> = HashMap::new();
-        let mut ordered: Vec<_> = windows
-            .iter()
-            .filter(|(_, route)| !route.blocks.is_empty())
-            .collect();
-        ordered.sort_unstable_by_key(|(handle, _)| {
-            (!self.owns_context(**handle), handle.window_id().as_u64())
-        });
-        for (_, route) in ordered {
-            for (target, mount) in &route.blocks {
-                let existing = blocks
-                    .entry(target.clone())
-                    .or_insert_with(|| mount.clone());
-                if existing.endpoint.read_only && !mount.endpoint.read_only {
-                    existing.clone_from(mount);
-                }
-            }
-        }
+        let next = self.window_routes.borrow().resolve();
         self.routes.send_if_modified(|previous| {
-            if previous.active.as_ref() == active && previous.blocks == blocks {
+            if previous.active == next.endpoint && previous.blocks == next.blocks {
                 return false;
             }
-            previous.active = active.cloned();
-            previous.blocks = blocks;
+            previous.active = next.endpoint;
+            previous.blocks = next.blocks;
             true
         });
-    }
-
-    pub(crate) fn owns_context(&self, handle: AnyWindowHandle) -> bool {
-        self.workspace_window.get() == Some(handle)
     }
 
     pub(crate) fn publish_workspace(&self, events: WorkspaceEvents) {
@@ -243,13 +181,15 @@ impl Plugins {
     pub(crate) fn workspace(
         cx: &App,
     ) -> Option<WindowHandle<crate::workspace::workspace_ui::WorkspaceUi>> {
-        let active = cx.active_window().and_then(|handle| handle.downcast());
-        let previous = cx
-            .global::<Self>()
-            .workspace_window
-            .get()
-            .and_then(|handle| handle.downcast());
-        active.or(previous.filter(|handle| cx.windows().contains(&(*handle).into())))
+        cx.active_window()
+            .and_then(|handle| handle.downcast())
+            .or_else(|| {
+                let owner = cx.global::<Self>().window_routes.borrow().owner()?;
+                cx.windows()
+                    .into_iter()
+                    .find(|handle| handle.window_id().as_u64() == owner)?
+                    .downcast()
+            })
     }
 
     pub(crate) fn send_ui_event(

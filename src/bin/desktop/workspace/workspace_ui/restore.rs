@@ -107,7 +107,7 @@ pub(crate) fn track(
     cx: &mut Context<WorkspaceUi>,
 ) {
     let host = &ui.connection.identity;
-    if host.read_only || ui.pinned_tab.is_some() {
+    if host.read_only || !ui.role.is_workspace() {
         return;
     }
     let Some(handle) = window.window_handle().downcast::<WorkspaceUi>() else {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::plugins::{
     Plugins,
-    api::{BlockMount, Endpoint},
+    api::{BlockMount, Endpoint, WindowRoutes},
     builtin_bars::{BuiltinBarContext, render_slot_bars},
     manifest::{BarZone, Slot, SubscriptionKind},
     protocol::{BlockTarget, UiAction},
@@ -128,13 +128,8 @@ impl WorkspaceUi {
                 }
             }
         }
-        plugins.update_routes(
-            window.window_handle(),
-            window.is_window_active(),
-            endpoint,
-            blocks,
-        );
-        if snapshot.plugins.is_empty() || !plugins.owns_context(window.window_handle()) {
+        let owns_context = plugins.update_routes(window, WindowRoutes { endpoint, blocks });
+        if snapshot.plugins.is_empty() || !owns_context {
             return;
         }
         let mut events = WorkspaceEvents::new();

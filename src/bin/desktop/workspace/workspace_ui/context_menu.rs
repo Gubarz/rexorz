@@ -1,14 +1,20 @@
-use super::{
-    Chrome, HostId, Sheet, WorkspaceUi, activity_hosts::SidebarHostAction, hint, line_icon,
-};
+use super::{Caller, HostId, Sheet, WorkspaceUi, activity_hosts::SidebarHostAction};
 use futures_util::future::{Either, select};
 use gpui::{
-    Bounds, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
-    SharedString, Stateful, Window, div, prelude::*, px, rgb,
+    AppContext, Bounds, Context, Div, Entity, EntityId, InteractiveElement, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, Stateful, Subscription, Window,
+    prelude::FluentBuilder,
 };
-use rex_api::workspace::{Direction, WorkspaceAction, action::ActionOrigin, queries::MenuItem};
+use rex_api::workspace::{
+    Direction, WorkspaceAction,
+    action::ActionOrigin,
+    queries::{BlockMenu, MenuItem},
+};
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
+
+mod panel;
+use panel::{Event, Panel};
 
 #[derive(Clone)]
 pub(super) enum MenuTarget {
@@ -30,137 +36,69 @@ impl MenuTarget {
 }
 
 pub(super) struct ContextMenu {
+    pub(super) panel: Entity<Panel>,
     target: MenuTarget,
-    position: Point<Pixels>,
-    selected: Option<Command>,
-    block_items: Vec<BlockMenuItem>,
-    levels: Vec<MenuLevel>,
-    // Dropping the menu cancels delivery of a late reply, even for the same pane.
-    load: Option<gpui::Task<()>>,
-    hover: Option<(Command, gpui::Task<()>)>,
+    actions: Vec<(String, Value)>,
+    _refresh: Subscription,
+    _load: Option<gpui::Task<()>>,
 }
 
 #[derive(Default)]
-struct MenuLevel {
-    parent: Option<usize>,
-    scroll: ScrollHandle,
+struct BlockItems {
+    actions: Vec<(String, Value)>,
+    submenus: Vec<Vec<Item>>,
 }
 
-struct BlockMenuItem {
-    label: SharedString,
-    parent: Option<usize>,
-    action: Option<String>,
-    args: Value,
-    disabled_reason: Option<SharedString>,
-    destructive: bool,
-    divider: bool,
-}
-
-fn block_items(
-    creator: &str,
-    items: Vec<MenuItem>,
-    allowed: &HashSet<&str>,
-    parent: Option<usize>,
-    out: &mut Vec<BlockMenuItem>,
-) {
-    let start = out.len();
-    let mut divider = parent.is_none();
-    for item in items {
-        if item.separator {
-            divider = parent.is_none() || out.len() > start;
-            continue;
-        }
-        if item.title.is_empty() {
-            continue;
-        }
-        let action = if item.items.is_some() {
-            None
-        } else {
-            let Some(name) = item.name() else {
+impl BlockItems {
+    fn rows(
+        &mut self,
+        creator: &str,
+        items: Vec<MenuItem>,
+        allowed: &HashSet<&str>,
+        root: bool,
+    ) -> Vec<Item> {
+        let mut rows = Vec::new();
+        let mut divider = root;
+        for item in items {
+            if item.separator {
+                divider = root || !rows.is_empty();
                 continue;
+            }
+            if item.title.is_empty() {
+                continue;
+            }
+            let command = if let Some(children) = item.items {
+                let children = self.rows(creator, children, allowed, false);
+                if children.is_empty() {
+                    continue;
+                }
+                self.submenus.push(children);
+                Command::Submenu(self.submenus.len() - 1)
+            } else {
+                let Some(name) = item.name() else { continue };
+                let action = format!("{creator}.{name}");
+                if !allowed.contains(action.as_str()) {
+                    continue;
+                }
+                self.actions.push((action, item.state.args));
+                Command::Block(self.actions.len() - 1)
             };
-            let action = format!("{creator}.{name}");
-            if !allowed.contains(action.as_str()) {
-                continue;
-            }
-            Some(action)
-        };
-        let label = if item.state.checked {
-            format!("✓ {}", item.title)
-        } else {
-            item.title
-        };
-        let index = out.len();
-        out.push(BlockMenuItem {
-            label: label.into(),
-            parent,
-            action,
-            args: item.state.args,
-            disabled_reason: item.state.disabled_reason.map(Into::into),
-            destructive: item.destructive,
-            divider,
-        });
-        if let Some(children) = item.items {
-            block_items(creator, children, allowed, Some(index), out);
-            if out.len() == index + 1 {
-                out.pop();
-                continue;
-            }
-        }
-        divider = false;
-    }
-}
-
-impl ContextMenu {
-    fn items(&self, ui: &WorkspaceUi, depth: usize) -> Option<Vec<Item>> {
-        let parent = self.levels.get(depth)?.parent;
-        let mut items = ui.menu_items(&self.target)?;
-        if parent.is_some() {
-            items.clear();
-        }
-        for (index, item) in self.block_items.iter().enumerate() {
-            if item.parent == parent {
-                items.push(Item {
-                    label: item.label.clone(),
-                    command: Command::Block(index),
-                    enabled: item.disabled_reason.is_none(),
-                });
-            }
-        }
-        (!items.is_empty()).then_some(items)
-    }
-
-    fn submenu(&self, command: Command) -> Option<usize> {
-        if let Command::Block(i) = command
-            && self.block_items.get(i)?.action.is_none()
-        {
-            Some(i)
-        } else {
-            None
-        }
-    }
-
-    fn open_branch(&mut self, depth: usize, command: Command) {
-        self.levels.truncate(depth + 1);
-        if let Some(index) = self.submenu(command) {
-            self.levels.push(MenuLevel {
-                parent: Some(index),
-                ..Default::default()
+            let label = if item.state.checked {
+                format!("✓ {}", item.title)
+            } else {
+                item.title
+            };
+            rows.push(Item {
+                label: label.into(),
+                command,
+                enabled: item.state.disabled_reason.is_none(),
+                disabled_reason: item.state.disabled_reason.map(Into::into),
+                destructive: item.destructive,
+                divider,
             });
+            divider = false;
         }
-        self.selected = None;
-    }
-
-    fn back(&mut self) -> bool {
-        if self.levels.len() <= 1 {
-            return false;
-        }
-        self.selected = self
-            .levels
-            .pop()
-            .and_then(|level| level.parent)
-            .map(Command::Block);
-        true
+        rows
     }
 }
 
@@ -168,6 +106,7 @@ impl ContextMenu {
 enum Command {
     Host(SidebarHostAction),
     Block(usize),
+    Submenu(usize),
     TransferTab,
     RestoreTab,
     MovePaneToTab,
@@ -184,17 +123,58 @@ enum Command {
     ListeningPorts,
 }
 
+impl Command {
+    fn is_block(self) -> bool {
+        matches!(self, Self::Block(_) | Self::Submenu(_))
+    }
+
+    fn available(self, root: Option<&[Item]>) -> bool {
+        root.is_some_and(|rows| {
+            matches!(self, Self::Block(_))
+                || rows.iter().any(|item| item.command == self && item.enabled)
+        })
+    }
+}
+
 struct Item {
     label: SharedString,
     command: Command,
     enabled: bool,
+    disabled_reason: Option<SharedString>,
+    destructive: bool,
+    divider: bool,
 }
 
-fn menu_command(items: &[Item], selected: Option<Command>) -> Option<Command> {
-    items
-        .iter()
-        .find(|item| item.enabled && selected.is_none_or(|command| item.command == command))
-        .map(|item| item.command)
+impl Item {
+    fn new(label: &'static str, command: Command) -> Self {
+        Self {
+            label: label.into(),
+            command,
+            enabled: true,
+            disabled_reason: None,
+            destructive: false,
+            divider: false,
+        }
+    }
+}
+
+// A timed-out request still presents the pane menu. A replaced menu gets no update at all.
+fn block_reply(
+    request: EntityId,
+    visible: EntityId,
+    creator: &str,
+    current: Option<&str>,
+    response: Option<BlockMenu>,
+) -> Option<Vec<MenuItem>> {
+    if request != visible {
+        return None;
+    }
+    Some(
+        response
+            .filter(|_| current == Some(creator))
+            .map(|reply| reply.items)
+            .unwrap_or_default(),
+    )
 }
 
 fn content_hit(over_header: bool, grid: Bounds<Pixels>, position: Point<Pixels>) -> bool {
@@ -220,6 +200,7 @@ impl WorkspaceUi {
     fn load_block_menu(
         &self,
         target: &MenuTarget,
+        panel: EntityId,
         over_header: bool,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
@@ -249,22 +230,35 @@ impl WorkspaceUi {
         Some(cx.spawn(async move |ui, cx| {
             // Lay out the menu once. A slow block gets the standard pane menu.
             let timeout = cx.background_executor().timer(Duration::from_millis(200));
-            let query = commands.block_menu(session, block, cell.col, cell.row);
-            let reply = select(Box::pin(query), timeout).await;
+            let query = commands.block_menu(session, block.clone(), cell.col, cell.row);
+            let reply = match select(Box::pin(query), timeout).await {
+                Either::Left((response, _)) => response.ok(),
+                Either::Right(_) => None,
+            };
             let _ = ui.update(cx, |ui, cx| {
-                let mut items = Vec::new();
-                if let Either::Left((Ok(response), _)) = reply {
-                    let allowed = ui
-                        .extra_actions()
-                        .filter(|a| super::actions::palette_action(a, Some(&creator)))
-                        .map(|a| a.name.as_str())
-                        .collect();
-                    block_items(&creator, response.items, &allowed, None, &mut items);
-                }
+                let Some(menu) = &ui.context_menu else { return };
+                let Some(items) = block_reply(
+                    panel,
+                    menu.panel.entity_id(),
+                    &creator,
+                    ui.block_menu_creator(&block),
+                    reply,
+                ) else {
+                    return;
+                };
+                let mut blocks = BlockItems::default();
+                let allowed = ui
+                    .extra_actions()
+                    .filter(|a| super::actions::palette_action(a, Some(&creator)))
+                    .map(|a| a.name.as_str())
+                    .collect();
+                let rows = blocks.rows(&creator, items, &allowed, true);
                 if let Some(menu) = &mut ui.context_menu {
-                    menu.load = None;
-                    menu.block_items = items;
-                    cx.notify();
+                    menu.actions = blocks.actions;
+                    menu.panel.update(cx, |panel, cx| {
+                        panel.loaded(rows, blocks.submenus);
+                        cx.notify();
+                    });
                 }
             });
         }))
@@ -283,8 +277,8 @@ impl WorkspaceUi {
             |row| {
                 row.on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |ui, event, _, cx| {
-                        ui.open_context_menu(target.clone(), true, event, cx);
+                    cx.listener(move |ui, event, window, cx| {
+                        ui.open_context_menu(target.clone(), true, event, window, cx);
                     }),
                 )
             },
@@ -296,19 +290,43 @@ impl WorkspaceUi {
         target: MenuTarget,
         over_header: bool,
         event: &MouseDownEvent,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.picker.is_some() || self.prompt.is_some() || self.menu_items(&target).is_none() {
+        if self.picker.is_some() || self.prompt.is_some() {
             return false;
         }
+        let Some(root) = self.menu_items(&target) else {
+            return false;
+        };
+        let panel = cx.new(|_| Panel::new(event.position, root));
+        let load =
+            self.load_block_menu(&target, panel.entity_id(), over_header, event.position, cx);
+        panel.update(cx, |panel, _| panel.loading = load.is_some());
+        cx.subscribe_in(&panel, window, |ui, panel, event: &Event, window, cx| {
+            let Some(menu) = ui.context_menu.take_if(|menu| menu.panel == *panel) else {
+                return;
+            };
+            cx.notify();
+            if let Event::Activate(command) = *event {
+                ui.run_menu_item(menu, command, window, cx);
+            }
+        })
+        .detach();
+        let refresh = cx.observe_self(|ui, cx| {
+            let Some(menu) = &ui.context_menu else { return };
+            if let Some(root) = ui.menu_items(&menu.target) {
+                menu.panel.update(cx, |panel, _| panel.refresh(root));
+            } else {
+                ui.context_menu = None;
+            }
+        });
         self.context_menu = Some(ContextMenu {
-            load: self.load_block_menu(&target, over_header, event.position, cx),
-            hover: None,
-            block_items: Vec::new(),
-            levels: vec![MenuLevel::default()],
             target,
-            position: event.position,
-            selected: None,
+            panel,
+            actions: Vec::new(),
+            _refresh: refresh,
+            _load: load,
         });
         self.connection.session.keys.reset();
         cx.stop_propagation();
@@ -352,11 +370,7 @@ impl WorkspaceUi {
                 SidebarHostAction::ALL
                     .into_iter()
                     .filter(|action| self.can_use_sidebar_host_action(host, *action))
-                    .map(|action| Item {
-                        label: action.label().into(),
-                        command: Command::Host(action),
-                        enabled: true,
-                    })
+                    .map(|action| Item::new(action.label(), Command::Host(action)))
                     .collect(),
             );
         }
@@ -365,11 +379,7 @@ impl WorkspaceUi {
         }
         self.rename_target(target)?;
         let state = self.connection.session.state.as_ref()?;
-        let item = |label: &'static str, command| Item {
-            label: label.into(),
-            command,
-            enabled: true,
-        };
+        let item = Item::new;
         Some(match target {
             MenuTarget::Host(_) => return None,
             MenuTarget::Session(id) => {
@@ -378,19 +388,16 @@ impl WorkspaceUi {
                     item("Rename Session", Command::Rename),
                     item("Copy Session Link", Command::CopyLink),
                     Item {
-                        label: "Move Up".into(),
-                        command: Command::Move(false),
                         enabled: index > 0,
+                        ..item("Move Up", Command::Move(false))
                     },
                     Item {
-                        label: "Move Down".into(),
-                        command: Command::Move(true),
                         enabled: index + 1 < state.sessions.len(),
+                        ..item("Move Down", Command::Move(true))
                     },
                     Item {
-                        label: "Close Session".into(),
-                        command: Command::Close,
                         enabled: state.session_view(id).is_some(),
+                        ..item("Close Session", Command::Close)
                     },
                 ]
             }
@@ -411,11 +418,10 @@ impl WorkspaceUi {
                         [("Move Tabs Backward", false), ("Move Tabs Forward", true)]
                     {
                         items.push(Item {
-                            label: label.into(),
-                            command: Command::MoveTabs(forward),
                             enabled: self
                                 .tab_group_position(session, &windows, forward)
                                 .is_some(),
+                            ..item(label, Command::MoveTabs(forward))
                         });
                     }
                 }
@@ -466,55 +472,34 @@ impl WorkspaceUi {
         })
     }
 
-    fn dismiss_context_menu(&mut self, cx: &mut Context<Self>) {
-        self.context_menu = None;
-        cx.notify();
-    }
-
     fn run_menu_item(
         &mut self,
-        depth: usize,
+        menu: ContextMenu,
         command: Command,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut menu) = self.context_menu.take() else {
-            return;
-        };
-        cx.notify();
-        let Some(items) = menu.items(self, depth) else {
-            return;
-        };
-        if !items
-            .iter()
-            .any(|item| item.command == command && item.enabled)
-        {
-            return;
-        }
-        menu.hover = None;
-        if menu.submenu(command).is_some() {
-            menu.open_branch(depth, command);
-            menu.selected = menu
-                .items(self, depth + 1)
-                .and_then(|rows| menu_command(&rows, None));
-            self.context_menu = Some(menu);
-            return;
-        }
         let target = menu.target;
+        if !command.available(self.menu_items(&target).as_deref()) {
+            return;
+        }
         match command {
+            Command::Submenu(_) => {}
             Command::Block(index) => {
                 if let MenuTarget::Pane { id, .. } = target
-                    && let Some(item) = menu.block_items.get(index)
-                    && let Some(action) = &item.action
+                    && let Some((action, args)) = menu.actions.into_iter().nth(index)
                     && let Some(creator) = self.block_menu_creator(&id)
+                    && action
+                        .rsplit_once('.')
+                        .is_some_and(|(owner, _)| owner == creator)
                     && self.extra_actions().any(|a| {
-                        a.name == *action && super::actions::palette_action(a, Some(creator))
+                        a.name == action && super::actions::palette_action(a, Some(creator))
                     })
                 {
                     self.send(
                         WorkspaceAction::PerformServer {
-                            action: action.clone(),
-                            args: item.args.clone(),
+                            action,
+                            args,
                             origin: ActionOrigin::Palette,
                             block_id: Some(id),
                         },
@@ -537,7 +522,7 @@ impl WorkspaceUi {
                     && let Some(child) = self.connection.pane_registry.detached.remove(&id)
                 {
                     let _ = child.update(cx, |ui, window, cx| {
-                        if let Some(group) = &mut ui.connection.pane_registry.detached_from {
+                        if let super::WindowRole::Detached(group) = &mut ui.role {
                             group.tabs.remove(&id);
                             ui.reconcile(window, cx);
                             cx.notify();
@@ -562,7 +547,7 @@ impl WorkspaceUi {
                 };
                 let windows = self.tab_group(&session, &id);
                 match command {
-                    Command::MuteTabs => self.mute_tabs(windows, cx),
+                    Command::MuteTabs => self.mute_tabs(windows, None, cx),
                     Command::MergeTabs => {
                         if let Some((destination, anchor)) =
                             self.tab_merge_target(&session, &windows)
@@ -572,7 +557,7 @@ impl WorkspaceUi {
                                 anchor: anchor.to_owned(),
                                 direction: Direction::Right,
                             };
-                            self.send_tabs(session, windows, op, cx);
+                            self.send_tabs(session, windows, op, None, cx);
                         }
                     }
                     Command::MoveTabs(forward) => {
@@ -581,6 +566,7 @@ impl WorkspaceUi {
                                 session,
                                 windows,
                                 rex_api::workspace::TabOperation::Reorder(before),
+                                None,
                                 cx,
                             );
                         }
@@ -635,15 +621,15 @@ impl WorkspaceUi {
             Command::Close => match target {
                 MenuTarget::Host(_) => (),
                 MenuTarget::Session(session) => {
-                    self.close_session(session, true, window, cx);
+                    self.close_session(session, true, &mut Caller::Local, window, cx);
                 }
                 MenuTarget::Tab { session, id } => {
                     let windows = self.tab_group(&session, &id);
-                    self.close_tabs(session, windows, window, cx);
+                    self.close_tabs(session, windows, &mut Caller::Local, window, cx);
                 }
                 MenuTarget::Pane { id, .. } => {
                     let close = WorkspaceAction::CloseBlock(id);
-                    if !self.confirm_bulk_close(&close, false, window, cx) {
+                    if !self.confirm_bulk_close(&close, false, &mut Caller::Local, window, cx) {
                         self.send(close, cx);
                     }
                 }
@@ -699,274 +685,19 @@ impl WorkspaceUi {
             }
         }
     }
-
-    pub(super) fn context_menu_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if let Some(menu) = &mut self.context_menu {
-            menu.hover = None;
-        }
-        let Some(menu) = &self.context_menu else {
-            return false;
-        };
-        if menu.load.is_some() {
-            if event.keystroke.key == "escape" {
-                self.dismiss_context_menu(cx);
-            }
-            return true;
-        }
-        let depth = menu.levels.len() - 1;
-        let Some(items) = menu.items(self, depth) else {
-            self.dismiss_context_menu(cx);
-            return false;
-        };
-        match event.keystroke.key.as_str() {
-            "left" | "escape" if depth > 0 => {
-                if let Some(menu) = &mut self.context_menu {
-                    menu.back();
-                    cx.notify();
-                }
-            }
-            "escape" => self.dismiss_context_menu(cx),
-            "enter" | "right" => {
-                if let Some(command) = menu_command(&items, menu.selected)
-                    && (event.keystroke.key == "enter" || menu.submenu(command).is_some())
-                {
-                    self.run_menu_item(depth, command, window, cx);
-                }
-            }
-            "up" | "down" => {
-                let up = event.keystroke.key == "up";
-                let len = items.len();
-                let start = items
-                    .iter()
-                    .position(|item| item.enabled && Some(item.command) == menu.selected)
-                    .unwrap_or(if up { 0 } else { len.saturating_sub(1) });
-                if let Some(menu) = &mut self.context_menu
-                    && let Some(index) = (1..=len)
-                        .map(|step| (start + if up { len - step } else { step }) % len)
-                        .find(|&index| items[index].enabled)
-                {
-                    menu.selected = Some(items[index].command);
-                    menu.levels[depth].scroll.scroll_to_item(index);
-                }
-                cx.notify();
-            }
-            _ => {}
-        }
-        true
-    }
-
-    fn hover_menu_item(
-        &mut self,
-        depth: usize,
-        command: Command,
-        enabled: bool,
-        inside: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(menu) = &mut self.context_menu else {
-            return;
-        };
-        if !inside {
-            if menu
-                .hover
-                .as_ref()
-                .is_some_and(|(pending, _)| *pending == command)
-            {
-                menu.hover = None;
-            }
-            if menu.selected == Some(command) {
-                menu.selected = None;
-                cx.notify();
-            }
-            return;
-        }
-
-        menu.hover = None;
-        if menu.selected.take().is_some() {
-            cx.notify();
-        }
-        let child = menu.levels.get(depth + 1).and_then(|l| l.parent);
-        let next = if enabled { menu.submenu(command) } else { None };
-        if child == next {
-            return;
-        }
-        if child.is_none() {
-            menu.open_branch(depth, command);
-            cx.notify();
-            return;
-        }
-        // Don't close an open child while the pointer crosses siblings diagonally.
-        let delay = cx.spawn(async move |ui, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(220))
-                .await;
-            let _ = ui.update(cx, |ui, cx| {
-                if let Some(menu) = &mut ui.context_menu {
-                    menu.hover = None;
-                    if next.is_some() {
-                        menu.open_branch(depth, command);
-                    } else {
-                        menu.levels.truncate(depth + 1);
-                    }
-                    cx.notify();
-                }
-            });
-        });
-        menu.hover = Some((command, delay));
-    }
-
-    pub(super) fn context_menu_view(
-        &self,
-        chrome: Chrome,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        let menu = self.context_menu.as_ref()?;
-        let viewport = window.viewport_size();
-        let width = px(if menu.block_items.is_empty() {
-            172.
-        } else {
-            248.
-        })
-        .min((viewport.width - px(8.)).max(px(1.)));
-        let row_height = px(29.);
-        let mut x = menu
-            .position
-            .x
-            .min(viewport.width - width - px(4.))
-            .max(px(4.));
-        let mut y = menu.position.y;
-        // Continue in the same direction until the next panel would be clipped.
-        let mut open_left = false;
-        let mut overlay = div()
-            .absolute()
-            .inset_0()
-            .id("context-menu-dismiss")
-            .occlude()
-            .on_any_mouse_down(cx.listener(|ui, _, _, cx| {
-                ui.dismiss_context_menu(cx);
-                cx.stop_propagation();
-            }));
-        if menu.load.is_some() {
-            return Some(overlay.into_any_element());
-        }
-        for (depth, level) in menu.levels.iter().enumerate() {
-            let Some(items) = menu.items(self, depth) else {
-                break;
-            };
-            let height = row_height * items.len() + px(10.);
-            y = y.min(viewport.height - height - px(4.)).max(px(4.));
-            let child = menu
-                .levels
-                .get(depth + 1)
-                .and_then(|l| l.parent)
-                .map(Command::Block);
-            let active = child.or(menu.selected);
-            let anchor = child.and_then(|cmd| items.iter().position(|i| i.command == cmd));
-            let right_edge = viewport.width - px(4.);
-            open_left = (open_left && x - width >= px(4.)) || x + width * 2. > right_edge;
-            overlay = overlay.child(
-                div()
-                    .absolute()
-                    .left(x)
-                    .top(y)
-                    .w(width)
-                    .id(("context-menu", depth))
-                    .max_h((viewport.height - px(8.)).max(px(1.)))
-                    .track_scroll(&level.scroll)
-                    .overflow_y_scroll()
-                    .occlude()
-                    .bg(rgb(chrome.panel))
-                    .border_1()
-                    .border_color(rgb(chrome.line))
-                    .rounded(px(7.))
-                    .shadow_md()
-                    .p(px(4.))
-                    .text_size(px(13.))
-                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .children(items.into_iter().enumerate().map(|(index, item)| {
-                        let block = match item.command {
-                            Command::Block(i) => menu.block_items.get(i),
-                            _ => None,
-                        };
-                        let submenu = menu.submenu(item.command).is_some();
-                        div()
-                            .id(("context-menu-item", index))
-                            .h(row_height)
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .rounded(px(4.))
-                            .when(block.is_some_and(|b| b.divider), |row| {
-                                row.border_t_1().border_color(rgb(chrome.line))
-                            })
-                            .text_color(rgb(if !item.enabled {
-                                chrome.muted
-                            } else if block.is_some_and(|b| b.destructive) {
-                                if chrome.dark { 0xff9189 } else { 0xb42318 }
-                            } else {
-                                chrome.text
-                            }))
-                            .when(item.enabled && active == Some(item.command), |row| {
-                                row.bg(rgb(chrome.selected))
-                            })
-                            .when_some(
-                                block.and_then(|b| b.disabled_reason.clone()),
-                                |row, reason| {
-                                    row.tooltip(move |window, cx| hint(reason.clone(), window, cx))
-                                },
-                            )
-                            .on_hover(cx.listener(move |ui, inside, _, cx| {
-                                ui.hover_menu_item(depth, item.command, item.enabled, *inside, cx);
-                            }))
-                            .when(item.enabled, |row| {
-                                row.cursor_pointer()
-                                    .hover(move |row| row.bg(rgb(chrome.hover)))
-                                    .on_click(cx.listener(move |ui, _, window, cx| {
-                                        cx.stop_propagation();
-                                        ui.run_menu_item(depth, item.command, window, cx);
-                                    }))
-                            })
-                            .child(div().flex_1().min_w_0().truncate().child(item.label))
-                            .when(submenu, |row| {
-                                row.child(if open_left {
-                                    line_icon(&[&[(10, 3), (5, 8), (10, 13)]])
-                                } else {
-                                    line_icon(&[&[(6, 3), (11, 8), (6, 13)]])
-                                })
-                            })
-                    })),
-            );
-            let Some(index) = anchor else { break };
-            y += row_height * index + level.scroll.offset().y;
-            x = if open_left {
-                (x - width).max(px(4.))
-            } else {
-                x + width
-            };
-        }
-        Some(overlay.into_any_element())
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Command, ContextMenu, Item, MenuLevel, MenuTarget, block_items, content_hit, menu_command,
-    };
-    use gpui::{Bounds, Point, px};
+    use super::{BlockItems, BlockMenu, Command, Item, block_reply, content_hit};
+    use gpui::{Bounds, EntityId, px};
     use serde_json::json;
     use std::collections::HashSet;
 
     #[test]
     fn block_menu_keeps_target_arguments_and_nested_actions() -> serde_json::Result<()> {
-        let mut entries = Vec::new();
-        block_items(
+        let mut blocks = BlockItems::default();
+        let entries = blocks.rows(
             "demo",
             serde_json::from_value(json!([
                 {"title":"Rename","action":"rename","args":{"path":"here"}},
@@ -978,40 +709,27 @@ mod tests {
                 {"title":"Invalid","action":"another.action"}
             ]))?,
             &HashSet::from(["demo.rename", "demo.delete", "demo.wrap"]),
-            None,
-            &mut entries,
+            true,
         );
-        assert_eq!(entries.len(), 5);
-        assert_eq!(entries[0].action.as_deref(), Some("demo.rename"));
-        assert_eq!(entries[0].args, json!({"path":"here"}));
+        assert_eq!(entries.len(), 3);
+        assert!(entries[0].command == Command::Block(0));
+        assert_eq!(blocks.actions[0].0, "demo.rename");
+        assert_eq!(blocks.actions[0].1, json!({"path":"here"}));
         assert!(entries[1].destructive && !entries[1].divider);
         assert_eq!(entries[1].label.as_ref(), "Delete");
         assert_eq!(entries[1].disabled_reason, Some("Read only".into()));
         assert!(entries[2].divider);
         assert_eq!(entries[2].label.as_ref(), "View");
-        assert_eq!(entries[4].label.as_ref(), "✓ Wrap");
-        assert_eq!(entries[4].parent, Some(3));
-        assert_eq!(entries[3].parent, Some(2));
-        let mut menu = ContextMenu {
-            target: MenuTarget::Pane {
-                session: "s".into(),
-                id: "b".into(),
-            },
-            position: Point::default(),
-            block_items: entries,
-            selected: None,
-            levels: vec![MenuLevel::default()],
-            load: None,
-            hover: None,
+        let Command::Submenu(view) = entries[2].command else {
+            panic!("expected View")
         };
-        menu.open_branch(0, Command::Block(2));
-        menu.open_branch(1, Command::Block(3));
-        assert_eq!(menu.levels.len(), 3);
-        assert!(menu.back());
-        assert!(menu.selected == Some(Command::Block(3)));
-        assert!(menu.back());
-        assert!(menu.selected == Some(Command::Block(2)));
-        assert!(!menu.back());
+        let Command::Submenu(text) = blocks.submenus[view][0].command else {
+            panic!("expected Text")
+        };
+        let wrap = &blocks.submenus[text][0];
+        assert_eq!(wrap.label.as_ref(), "✓ Wrap");
+        assert!(wrap.command == Command::Block(2));
+        assert_eq!(blocks.actions[2].0, "demo.wrap");
         Ok(())
     }
 
@@ -1028,8 +746,8 @@ mod tests {
 
     #[test]
     fn filtered_actions_do_not_consume_dividers_or_leave_empty_groups() -> serde_json::Result<()> {
-        let mut entries = Vec::new();
-        block_items(
+        let mut blocks = BlockItems::default();
+        let entries = blocks.rows(
             "demo",
             serde_json::from_value(json!([
                 {"title":"Hidden","action":"hidden"},
@@ -1040,38 +758,50 @@ mod tests {
                 {"title":"More","items":[{"separator":true},{"title":"First","action":"first"}]}
             ]))?,
             &HashSet::from(["demo.first"]),
-            None,
-            &mut entries,
+            true,
         );
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 2);
         assert!(entries[0].divider && entries[1].divider);
-        assert!(!entries[2].divider);
-        assert_eq!(entries[2].parent, Some(1));
+        assert!(!blocks.submenus[0][0].divider);
         Ok(())
     }
 
     #[test]
-    fn keyboard_selection_survives_reordering_and_ignores_removed_commands() {
-        let rename = Item {
-            label: "Rename".into(),
-            command: Command::Rename,
-            enabled: true,
+    fn stale_reply_cannot_populate_a_reopened_pane_menu() {
+        let old = EntityId::from(1);
+        let current = EntityId::from(2);
+        let response = || {
+            serde_json::from_value::<BlockMenu>(json!({
+                "items": [{"title":"Rename","action":"rename"}]
+            }))
+            .unwrap()
         };
-        let mut transfer = Item {
-            label: "Move Tab".into(),
-            command: Command::TransferTab,
-            enabled: true,
-        };
-        let selected = Some(transfer.command);
-        let mut items = vec![rename, transfer];
-        assert!(menu_command(&items, None) == Some(Command::Rename));
-        items.swap(0, 1);
-        assert!(menu_command(&items, selected) == selected);
-        transfer = items.remove(0);
-        assert!(menu_command(&items, selected).is_none());
-        transfer.enabled = false;
-        items.push(transfer);
-        assert!(menu_command(&items, selected).is_none());
-        assert!(menu_command(&[], selected).is_none());
+        assert!(block_reply(old, current, "demo", Some("demo"), Some(response())).is_none());
+        assert!(
+            block_reply(current, current, "demo", Some("other"), Some(response()))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            block_reply(current, current, "demo", Some("demo"), None)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            block_reply(current, current, "demo", Some("demo"), Some(response()))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn vanished_target_or_disabled_command_cannot_activate() {
+        assert!(!Command::Block(0).available(None));
+        assert!(!Command::Close.available(None));
+        let mut items = [Item::new("Close", Command::Close)];
+        assert!(Command::Close.available(Some(&items)));
+        items[0].enabled = false;
+        assert!(!Command::Close.available(Some(&items)));
     }
 }

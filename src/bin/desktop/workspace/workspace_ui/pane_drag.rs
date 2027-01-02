@@ -195,7 +195,7 @@ impl WorkspaceUi {
         // is attached to the session in which this gesture started.
         if self.connection.identity.read_only
             || self.connection.identity.socket != drag.socket
-            || (self.pinned_tab.is_some() && self.connection.pane_registry.detached_from.is_none())
+            || matches!(self.role, WindowRole::QuickTerminal(_))
         {
             return;
         }

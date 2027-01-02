@@ -264,7 +264,7 @@ impl WorkspaceUi {
         }
         saved.insert(to, host);
         let order = saved.iter().map(|host| host.id.clone()).collect();
-        match self.write_preference(Change::HostOrder(order), cx) {
+        match self.write_preference(Change::HostOrder(order), None, cx) {
             Ok(()) => cx.update_global::<RemoteHosts, _>(|hosts, _| hosts.saved = saved),
             Err(error) => self.connection_notice(Some(format!("{error:#}")), cx),
         }

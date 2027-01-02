@@ -24,6 +24,10 @@ use std::{
     sync::Arc,
 };
 
+mod attached;
+pub(super) use attached::AttachedHosts;
+use attached::{Disconnect, Selection};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct HostId(pub u64);
 
@@ -53,30 +57,8 @@ impl HostIdentity {
     }
 }
 
-pub(super) struct DetachedTabs {
-    pub(super) parent: gpui::WindowHandle<WorkspaceUi>,
-    pub(super) origin: HostId,
-    pub(super) session: String,
-    pub(super) tabs: HashSet<String>,
-}
-
-impl DetachedTabs {
-    pub(super) fn register(&self, id: &str, child: gpui::WindowHandle<WorkspaceUi>, cx: &mut App) {
-        let _ = self.parent.update(cx, |ui, window, cx| {
-            if let Some(host) = ui.host_connection_mut(self.origin) {
-                host.pane_registry.detached.insert(id.to_owned(), child);
-            }
-            if ui.connection.identity.id == self.origin {
-                ui.reconcile(window, cx);
-            }
-            cx.notify();
-        });
-    }
-}
-
 #[derive(Default)]
 pub(super) struct PaneRegistry {
-    pub(super) detached_from: Option<DetachedTabs>,
     pub(super) detached: HashMap<String, gpui::WindowHandle<WorkspaceUi>>,
     pub(super) terminals: HashMap<String, Entity<TerminalPane>>,
     pub(super) output_watches:
@@ -266,12 +248,12 @@ impl PaneRegistry {
 
 impl WorkspaceUi {
     pub(super) fn host_connections(&self) -> impl Iterator<Item = &HostConnection> {
-        std::iter::once(&self.connection).chain(&self.hosts)
+        std::iter::once(&self.connection).chain(self.attached.iter())
     }
 
     pub(super) fn host_connection_mut(&mut self, id: HostId) -> Option<&mut HostConnection> {
         std::iter::once(&mut self.connection)
-            .chain(&mut self.hosts)
+            .chain(self.attached.iter_mut())
             .find(|host| host.identity.id == id)
     }
 
@@ -290,21 +272,19 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        if new_window || self.pinned_tab.is_some() {
+        if new_window || !self.role.is_workspace() {
             return crate::open_workspace_window(socket, session, read_only, cx);
         }
         let lease = cx.global::<RemoteHosts>().lease(&socket);
         let canonical = lease
             .as_ref()
             .and_then(|remote| desktop_address(remote.endpoint()).ok());
-        let existing = self
-            .host_connections()
-            .find(|host| {
-                host.identity.read_only == read_only
-                    && (host.identity.socket == socket
-                        || canonical.as_ref() == Some(&host.identity.canonical_key))
-            })
-            .map(|host| host.identity.id);
+        let existing = self.attached.matching(
+            &self.connection.identity,
+            &socket,
+            canonical.as_deref(),
+            read_only,
+        );
         if let Some(id) = existing {
             self.select_attached_host(id, window, cx);
             if let Some(session) = session {
@@ -316,8 +296,7 @@ impl WorkspaceUi {
             }
             return Ok(());
         }
-        let id = HostId(self.next_host);
-        self.next_host += 1;
+        let id = self.attached.allocate_id();
         let launch = crate::workspace::workspace_worker::WorkspaceLaunch {
             preset: self.keybind_preset,
             autostart: false,
@@ -328,7 +307,7 @@ impl WorkspaceUi {
         let work = WorkspaceWorker::start(socket.clone(), session, read_only, launch)?;
         let mut host = HostConnection::new(id, socket, read_only, cx);
         host.bind_worker(Ok(work), window, cx);
-        self.hosts.push(host);
+        self.attached.attach(host);
         self.select_attached_host(id, window, cx);
         Ok(())
     }
@@ -339,22 +318,18 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.switch_attached_host(id, false, window, cx);
+        if let Some(selection) = self.attached.selection(id) {
+            self.navigation_history.cancel_step();
+            self.switch_attached_host(&selection, window, cx);
+        }
     }
 
     pub(super) fn switch_attached_host(
         &mut self,
-        id: HostId,
-        restoring_history: bool,
+        selection: &Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.hosts.iter().position(|host| host.identity.id == id) else {
-            return;
-        };
-        if !restoring_history {
-            self.navigation_history.cancel_step();
-        }
         self.finish_divider(cx);
         self.finish_floating(cx);
         self.clear_drag_geometry();
@@ -372,11 +347,6 @@ impl WorkspaceUi {
         self.picker = None;
         self.context_menu = None;
         self.prompt = None;
-        if let Some(request) = self.external_call.take()
-            && let Some(commands) = &self.connection.session.commands
-        {
-            let _ = commands.reply_perform(request.call_id, Err(("refused", "Switched hosts")));
-        }
         self.clear_browsers(window, cx);
         for pane in self.connection.pane_registry.terminals.values() {
             pane.update(cx, |pane, cx| {
@@ -385,15 +355,11 @@ impl WorkspaceUi {
             });
         }
         self.connection.activity.pause_clock();
-        let mut next = self.hosts.remove(index);
-        next.activity.follow_view(&self.connection.activity);
-        let previous = std::mem::replace(&mut self.connection, next);
-        self.hosts.insert(0, previous);
+        self.attached.activate(&mut self.connection, selection);
         self.prune_warm_hosts(cx);
         self.connection.session.keys.reset();
         self.connection.session.focused = None;
-        self.appearance.last_tab_in_strip = None;
-        self.appearance.tab_scroll.set_offset(Default::default());
+        self.appearance.tab_strip = Default::default();
         crate::config::shortcuts::KeymapSnapshot::remove(cx.entity_id(), cx);
         if let Some(snapshot) = self.connection.session.keys.snapshot() {
             crate::config::shortcuts::KeymapSnapshot::publish(cx.entity_id(), snapshot.clone(), cx);
@@ -420,29 +386,41 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         self.navigation_history.cancel_step();
-        if self.hosts.is_empty() {
-            if id != self.connection.identity.id || self.connection.identity.is_local() {
-                return Ok(());
+        match self
+            .attached
+            .disconnect(&self.connection.identity, id, self.role.is_workspace())
+        {
+            Disconnect::Keep => return Ok(()),
+            Disconnect::Remove => (),
+            Disconnect::Activate(next) => self.select_attached_host(next, window, cx),
+            Disconnect::OpenLocal => {
+                let local = rex_api::endpoint::local_socket(None)
+                    .ok()
+                    .filter(|socket| *socket != self.connection.identity.socket);
+                let Some(local) = local else {
+                    window.remove_window();
+                    return Ok(());
+                };
+                self.open_host_here(local, None, false, false, window, cx)?;
             }
-            let local = rex_api::endpoint::local_socket(None)
-                .ok()
-                .filter(|socket| *socket != self.connection.identity.socket);
-            let Some(local) = local.filter(|_| self.pinned_tab.is_none()) else {
+            Disconnect::CloseWindow => {
                 window.remove_window();
                 return Ok(());
-            };
-            self.open_host_here(local, None, false, false, window, cx)?;
+            }
         }
-        if id == self.connection.identity.id {
-            self.select_attached_host(self.hosts[0].identity.id, window, cx);
-        }
-        if let Some(index) = self.hosts.iter().position(|host| host.identity.id == id) {
-            drop(self.hosts.remove(index));
+        if self.attached.remove(id) {
             self.update_activity(window, cx);
             cx.update_global::<ActivityChanged, _>(|_, _| ());
             cx.notify();
         }
         Ok(())
+    }
+
+    pub(super) fn refresh_all_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for host in self.attached.iter_mut() {
+            activity::update_host_activity(host, None, window, cx);
+        }
+        self.update_activity(window, cx);
     }
 
     pub(super) fn prune_warm_hosts(&mut self, cx: &mut Context<Self>) {
@@ -454,7 +432,7 @@ impl WorkspaceUi {
         } else {
             0
         };
-        for host in &mut self.hosts {
+        for host in self.attached.iter_mut() {
             host.pane_registry
                 .keep_panes(&host.session, &mut remaining, cx);
         }
@@ -502,7 +480,7 @@ impl WorkspaceUi {
             return;
         }
         if let WorkspaceUpdate::Snapshot(next) = &update
-            && self.pinned_tab.is_none()
+            && self.role.is_workspace()
             && cx
                 .global::<Preferences>()
                 .text(rex_config::options::appearance::LAST_TAB)
@@ -535,7 +513,7 @@ impl WorkspaceUi {
             self.apply_host_update(update, window, cx);
             return;
         }
-        let Some(index) = self.hosts.iter().position(|host| host.identity.id == id) else {
+        let Some(host) = self.attached.iter_mut().find(|host| host.identity.id == id) else {
             return;
         };
         if matches!(
@@ -544,7 +522,6 @@ impl WorkspaceUi {
         ) {
             self.navigation_history.cancel_host(id);
         }
-        let host = &mut self.hosts[index];
         match update {
             WorkspaceUpdate::Connected { state, commands } => {
                 host.session
@@ -594,9 +571,7 @@ impl WorkspaceUi {
                 return;
             }
             WorkspaceUpdate::Notifications(events) => {
-                std::mem::swap(&mut self.connection, &mut self.hosts[index]);
-                self.notify_terminal_events(events, window, cx);
-                std::mem::swap(&mut self.connection, &mut self.hosts[index]);
+                activity::notify_terminal_events(host, events, window, cx);
                 return;
             }
             WorkspaceUpdate::ConfigReloadFinished { call_id, outcome } => {
@@ -610,9 +585,7 @@ impl WorkspaceUi {
             }
             _ => return,
         }
-        std::mem::swap(&mut self.connection, &mut self.hosts[index]);
-        self.update_host_activity(false, window, cx);
-        std::mem::swap(&mut self.connection, &mut self.hosts[index]);
+        activity::update_host_activity(host, None, window, cx);
         self.sync_activity_badge(window, cx);
         cx.notify();
     }

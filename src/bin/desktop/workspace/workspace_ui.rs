@@ -59,7 +59,7 @@ mod host_connection;
 mod navigation_history;
 mod open_url;
 pub(crate) mod restore;
-use host_connection::{HostConnection, HostId};
+use host_connection::{AttachedHosts, HostConnection, HostId};
 pub(crate) mod system_appearance;
 pub(crate) use file_actions::run_file_task;
 mod layout_actions;
@@ -72,28 +72,31 @@ mod reconciliation;
 mod scratchpads;
 mod script_prompt;
 mod server_actions;
+use server_actions::{Caller, Invocation, PerformReply};
 mod session_layouts;
 mod setup;
 mod tab_groups;
+mod tab_order;
 mod tabs;
 mod tunnel;
 #[cfg_attr(not(target_os = "linux"), path = "workspace_ui/updates_portable.rs")]
 pub(crate) mod updates;
+mod window_role;
 pub(crate) use chrome::Chrome;
 pub(crate) use chrome::{
     SEARCH, blend, line_icon, menu_icon, paint_window_surface, sidebar_icon, window_controls,
     window_corner_radius, window_resize_handles,
 };
 use picker::{Picker, Sheet};
+pub(crate) use window_role::WindowRole;
 
 pub(crate) struct WorkspaceUi {
     pending_targets: Vec<crate::launch_target::Target>,
     connection: HostConnection,
-    hosts: Vec<HostConnection>,
-    next_host: u64,
+    attached: AttachedHosts,
     last_badge: usize,
     accessibility: crate::platform::accessibility::Bridge,
-    pub(crate) pinned_tab: Option<String>,
+    pub(super) role: WindowRole,
     developer_mode: bool,
     keybind_preset: KeybindPreset,
     focus: FocusHandle,
@@ -102,8 +105,6 @@ pub(crate) struct WorkspaceUi {
     last_tab_present: Option<Instant>,
     tab_presentation: presentation::TabPresentation,
     last_drag_present: Option<Instant>,
-    // Present until an external action hands off responsibility for replying.
-    external_call: Option<PerformReceipt>,
     picker: Option<Picker>,
     downloads: file_actions::PendingDownloads,
     pub(crate) first_launch: bool,
@@ -128,7 +129,7 @@ impl WorkspaceUi {
     pub(crate) fn matches_host(&self, socket: &std::path::Path, read_only: bool) -> bool {
         self.connection.identity.socket == socket
             && self.connection.session.commands.is_some()
-            && self.pinned_tab.is_none()
+            && self.role.is_workspace()
             && self.connection.identity.read_only == read_only
     }
 
@@ -136,6 +137,7 @@ impl WorkspaceUi {
         socket: PathBuf,
         work: anyhow::Result<crate::workspace::workspace_worker::WorkspaceStartup>,
         read_only: bool,
+        role: WindowRole,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -147,8 +149,10 @@ impl WorkspaceUi {
         .detach();
         cx.observe_global_in::<crate::config::shortcuts::Changed>(window, |ui, _, cx| {
             let overrides = cx.global::<crate::config::shortcuts::Changed>().0.clone();
-            for host in std::iter::once(&mut ui.connection).chain(&mut ui.hosts) {
-                host.session.apply_shortcuts(overrides.clone());
+            for session in
+                std::iter::once(&mut ui.connection.session).chain(ui.attached.sessions_mut())
+            {
+                session.apply_shortcuts(overrides.clone());
             }
         })
         .detach();
@@ -184,8 +188,10 @@ impl WorkspaceUi {
             let preset = prefs.client.keybind_preset;
             if ui.keybind_preset != preset {
                 ui.keybind_preset = preset;
-                for host in std::iter::once(&mut ui.connection).chain(&mut ui.hosts) {
-                    host.session.apply_defaults(preset);
+                for session in
+                    std::iter::once(&mut ui.connection.session).chain(ui.attached.sessions_mut())
+                {
+                    session.apply_defaults(preset);
                 }
             }
             cx.notify()
@@ -235,11 +241,11 @@ impl WorkspaceUi {
             }
         })
         .detach();
+        let mut attached = AttachedHosts::default();
         let mut ui = Self {
             pending_targets: Vec::new(),
-            connection: HostConnection::new(HostId(0), socket, read_only, cx),
-            hosts: Vec::new(),
-            next_host: 1,
+            connection: HostConnection::new(attached.allocate_id(), socket, read_only, cx),
+            attached,
             last_badge: 0,
             accessibility: crate::platform::accessibility::Bridge::new(
                 window,
@@ -250,14 +256,13 @@ impl WorkspaceUi {
                 .global::<Preferences>()
                 .flag("client.setting.developer.mode.enabled"),
             keybind_preset: cx.global::<Preferences>().client.keybind_preset,
-            pinned_tab: None,
+            role,
             focus,
             tab_hint_timer: None,
             tab_hints: Default::default(),
             last_tab_present: None,
             tab_presentation: Default::default(),
             last_drag_present: None,
-            external_call: None,
             picker: None,
             downloads: Default::default(),
             first_launch: false,
@@ -345,7 +350,7 @@ impl WorkspaceUi {
                 self.record_navigation();
             }
             WorkspaceUpdate::Notifications(notifications) => {
-                self.notify_terminal_events(notifications, window, cx);
+                activity::notify_terminal_events(&mut self.connection, notifications, window, cx);
             }
             WorkspaceUpdate::BlockEvents(events) => {
                 self.update_browser_events(&events, window, cx);
@@ -382,7 +387,7 @@ impl WorkspaceUi {
             }
             WorkspaceUpdate::ClientActions(actions) => {
                 for invocation in actions {
-                    self.perform(&invocation.action, &invocation.args, ActionOrigin::Api, window, cx);
+                    self.perform(Invocation::local(&invocation.action, &invocation.args, ActionOrigin::Api), window, cx);
                 }
             }
             WorkspaceUpdate::Perform(req) => self.perform_external(req, window, cx),
@@ -478,20 +483,13 @@ impl WorkspaceUi {
     }
 
     fn tab(&self) -> Option<&WorkspaceWindow> {
-        Self::tab_in(&self.connection, self.pinned_tab.as_deref())
-    }
-
-    fn shows_tab(&self, session: &str, id: &str) -> bool {
-        if let Some(group) = &self.connection.pane_registry.detached_from {
-            return group.session != session || group.tabs.contains(id);
-        }
-        self.pinned_tab.as_deref().is_none_or(|pinned| pinned == id)
+        Self::tab_in(&self.connection, &self.role)
     }
 
     fn local_tabs<'a>(&self, view: &'a SessionView) -> impl Iterator<Item = &'a WorkspaceWindow> {
         view.windows
             .iter()
-            .filter(|tab| self.shows_tab(&view.session_id, &tab.window_id))
+            .filter(|tab| self.role.shows_tab(&view.session_id, &tab.window_id))
             .filter(|tab| {
                 !self
                     .connection
@@ -503,10 +501,11 @@ impl WorkspaceUi {
 
     fn tab_in<'a>(
         connection: &'a HostConnection,
-        pinned_tab: Option<&str>,
+        role: &WindowRole,
     ) -> Option<&'a WorkspaceWindow> {
         let view = connection.session.state.as_ref()?.view.as_ref()?;
-        if let Some(id) = pinned_tab {
+        if !role.is_workspace() {
+            let id = role.selected_tab()?;
             return view.windows.iter().find(|w| w.window_id == id);
         }
         connection
@@ -634,7 +633,12 @@ impl WorkspaceUi {
     }
 
     fn reconcile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.reconcile_tab_selection() {
+        if let Some(state) = &self.connection.session.state
+            && !self.role.reconcile_tab_selection(
+                state.view.as_ref(),
+                &self.connection.pane_registry.detached,
+            )
+        {
             window.remove_window();
             return;
         }
@@ -782,7 +786,12 @@ impl WorkspaceUi {
                             window,
                             move |ui, _, _: &FilesDropped, window, cx| {
                                 if ui.connection.identity.id == origin {
-                                    ui.choose_pane(drop_target.clone(), window, cx);
+                                    ui.choose_pane(
+                                        drop_target.clone(),
+                                        &mut Caller::Local,
+                                        window,
+                                        cx,
+                                    );
                                 }
                             },
                         )
@@ -799,7 +808,12 @@ impl WorkspaceUi {
                                 if ui.connection.identity.id == origin
                                     && !ui.connection.identity.read_only
                                 {
-                                    ui.choose_pane(upload_target.clone(), window, cx);
+                                    ui.choose_pane(
+                                        upload_target.clone(),
+                                        &mut Caller::Local,
+                                        window,
+                                        cx,
+                                    );
                                     if ui.active_id() == Some(&upload_target) {
                                         ui.act("pane.insert_path", &Value::Null, window, cx);
                                     }
@@ -898,13 +912,14 @@ impl WorkspaceUi {
     }
 
     fn send(&mut self, action: WorkspaceAction, cx: &mut Context<Self>) {
-        self.send_with_hosts(action, Vec::new(), cx);
+        self.send_with_hosts(action, Vec::new(), None, cx);
     }
 
     fn send_with_hosts(
         &mut self,
         action: WorkspaceAction,
         hosts: Vec<rex_api::connection::ScriptHost>,
+        receipt: Option<PerformReceipt>,
         cx: &mut Context<Self>,
     ) {
         if self.connection.identity.read_only
@@ -982,12 +997,16 @@ impl WorkspaceUi {
                 if self.connection.session.tab_selection.is_session(session)
                     && !matches!(operation, rex_api::workspace::TabOperation::Reorder(_))
         );
-        if self.connection.session.commands.as_ref().is_none_or(|tx| {
-            match self.external_call.take() {
-                Some(request) => tx.perform_action(request, action).is_err(),
+        if self
+            .connection
+            .session
+            .commands
+            .as_ref()
+            .is_none_or(|tx| match receipt {
+                Some(receipt) => tx.perform_action(receipt, action).is_err(),
                 None => tx.send_with_hosts(action, hosts).is_err(),
-            }
-        }) {
+            })
+        {
             self.connection.session.notice = Some("Rex disconnected".into());
         } else {
             if clear_tab_selection {
@@ -1000,7 +1019,7 @@ impl WorkspaceUi {
 
     fn choose_tab_from_input(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let changed = self.tab().is_some_and(|tab| tab.window_id != id);
-        self.choose_tab(id.clone(), window, cx);
+        self.choose_tab(id.clone(), &mut Caller::Local, window, cx);
         if !changed || !window.is_window_active() {
             return;
         }
@@ -1054,7 +1073,13 @@ impl WorkspaceUi {
         });
     }
 
-    fn choose_tab(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_tab(
+        &mut self,
+        id: String,
+        caller: &mut Caller<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.navigation_history.cancel_step();
         if let Some(other) = self.connection.pane_registry.detached.get(&id) {
             let session = self
@@ -1067,6 +1092,7 @@ impl WorkspaceUi {
                 if let Some(view) = session {
                     ui.open_activity_target(
                         activity::Target::tab(view.session_id.clone(), id),
+                        &mut Caller::Local,
                         window,
                         cx,
                     );
@@ -1075,8 +1101,8 @@ impl WorkspaceUi {
             });
             return;
         }
-        if self.connection.pane_registry.detached_from.is_some() {
-            self.pinned_tab = Some(id);
+        if let WindowRole::Detached(group) = &mut self.role {
+            group.selected = Some(id);
             self.reconcile(window, cx);
             self.focus_terminal(window, cx);
             cx.notify();
@@ -1087,29 +1113,47 @@ impl WorkspaceUi {
             self.connection.session.observer_pane = None;
             self.reconcile(window, cx);
             cx.notify();
-        } else if self.external_call.is_some() {
-            self.send(WorkspaceAction::FocusWindow(id), cx);
+        } else if caller.is_external() {
+            self.send_with_hosts(
+                WorkspaceAction::FocusWindow(id),
+                Vec::new(),
+                caller.take_receipt(),
+                cx,
+            );
         } else {
             self.queue_focus(FocusTarget::Tab(id), window, cx);
         }
     }
 
-    fn choose_pane(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_pane(
+        &mut self,
+        id: String,
+        caller: &mut Caller<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.navigation_history.cancel_step();
+        let active = self.active_id() == Some(&id);
+        let focus = caller.reserve_block_focus(!active && !self.connection.identity.read_only);
         if !self.connection.identity.read_only
             && let Some(layer) = self.layer_to_raise(&id)
         {
-            self.send(WorkspaceAction::RaiseLayer(layer), cx);
+            self.send_with_hosts(
+                WorkspaceAction::RaiseLayer(layer),
+                Vec::new(),
+                caller.take_receipt(),
+                cx,
+            );
         }
-        if self.active_id() == Some(&id) {
+        if active {
             return;
         }
         if self.connection.identity.read_only {
             self.connection.session.observer_pane = Some(id);
             self.reconcile(window, cx);
             cx.notify();
-        } else if self.external_call.is_some() {
-            self.send(WorkspaceAction::FocusBlock(id), cx);
+        } else if caller.is_external() {
+            self.send_with_hosts(WorkspaceAction::FocusBlock(id), Vec::new(), focus, cx);
         } else {
             self.queue_focus(FocusTarget::Pane(id), window, cx);
         }
@@ -1150,7 +1194,13 @@ impl WorkspaceUi {
             self.picker_key(event, window, cx);
             return;
         }
-        if self.context_menu_key(event, window, cx) || self.onboarding_key(event, cx) {
+        if let Some(menu) = &self.context_menu {
+            menu.panel
+                .update(cx, |panel, cx| panel.key_down(&event.keystroke.key, cx));
+            cx.stop_propagation();
+            return;
+        }
+        if self.onboarding_key(event, cx) {
             cx.stop_propagation();
             return;
         }
@@ -1219,7 +1269,7 @@ impl WorkspaceUi {
                 .and_then(|id| self.block_creator(id)),
             forward_copy,
             |candidate| match candidate {
-                ShortcutCandidate::Command(command) => self.can_command(command),
+                ShortcutCandidate::Command(command) => self.can_command(command, false),
                 ShortcutCandidate::Binding(binding) => {
                     matches!(
                         binding.action.as_str(),
@@ -1245,11 +1295,13 @@ impl WorkspaceUi {
         }
         match shortcut {
             Some(Shortcut::Command(command)) => {
-                self.perform_command(command, ActionOrigin::Key, window, cx)
+                self.perform_command(command, ActionOrigin::Key, Caller::Local, window, cx)
             }
-            Some(Shortcut::Perform { action, args }) => {
-                self.perform(&action, &args, ActionOrigin::Key, window, cx)
-            }
+            Some(Shortcut::Perform { action, args }) => self.perform(
+                Invocation::local(&action, &args, ActionOrigin::Key),
+                window,
+                cx,
+            ),
             Some(Shortcut::Forward { prefix }) => {
                 if let Some(pane) = self
                     .connection
@@ -1307,6 +1359,7 @@ impl WorkspaceUi {
                     self.perform_command(
                         Command::Terminal(TerminalCommand::SendKey("/".into())),
                         ActionOrigin::Key,
+                        Caller::Local,
                         window,
                         cx,
                     );
@@ -1339,7 +1392,7 @@ impl Render for WorkspaceUi {
         let now = std::time::Instant::now();
         let tab = preview
             .as_ref()
-            .or_else(|| Self::tab_in(&self.connection, self.pinned_tab.as_deref()));
+            .or_else(|| Self::tab_in(&self.connection, &self.role));
         let visible_blocks = tab.map(Self::blocks).unwrap_or_default();
         let dragging = preview.is_some()
             || self.divider_drag.is_some()
@@ -1915,8 +1968,8 @@ impl Render for WorkspaceUi {
         if self.picker.is_some() {
             self.context_menu = None;
             workspace = workspace.child(self.picker_view(c, window, cx));
-        } else if let Some(menu) = self.context_menu_view(c, window, cx) {
-            workspace = workspace.child(menu);
+        } else if let Some(menu) = &self.context_menu {
+            workspace = workspace.child(menu.panel.clone());
         }
         workspace.children(window_resize_handles(window))
     }

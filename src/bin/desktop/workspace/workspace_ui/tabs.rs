@@ -193,7 +193,7 @@ impl WorkspaceUi {
     ) -> Stateful<Div> {
         if self.connection.identity.read_only
             || self.connection.session.commands.is_none()
-            || self.pinned_tab.is_some()
+            || !self.role.is_workspace()
             || self
                 .connection
                 .session
@@ -384,7 +384,7 @@ impl WorkspaceUi {
             PaneHoverTarget::ShowSidebar => {
                 !self.sidebar_visible
                     && !self.connection.identity.read_only
-                    && self.pinned_tab.is_none()
+                    && self.role.is_workspace()
                     && self.connection.identity.socket == drag.socket
                     && self.connection.session.commands.is_some()
             }
@@ -436,6 +436,7 @@ impl WorkspaceUi {
                         } => {
                             ui.open_activity_target(
                                 activity::Target::tab(session, tab),
+                                &mut Caller::Local,
                                 window,
                                 cx,
                             );
@@ -576,6 +577,7 @@ impl WorkspaceUi {
             TabOperation::Transfer {
                 to: session.to_owned(),
             },
+            None,
             cx,
         );
     }
@@ -628,7 +630,7 @@ impl WorkspaceUi {
             vertical,
             cx,
         );
-        if self.pinned_tab.is_some() || self.connection.pane_registry.detached.contains_key(&target)
+        if !self.role.is_workspace() || self.connection.pane_registry.detached.contains_key(&target)
         {
             return pill;
         }
@@ -732,6 +734,7 @@ impl WorkspaceUi {
                     session.clone(),
                     drag.windows.clone(),
                     TabOperation::Reorder(before),
+                    None,
                     cx,
                 );
             }))

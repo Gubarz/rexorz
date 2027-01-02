@@ -10,7 +10,7 @@ pub mod general;
 pub mod hosts;
 pub mod terminal;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Bool(bool),
     Choice(&'static [&'static str], &'static str),
@@ -21,7 +21,7 @@ pub enum Kind {
     Strings(&'static [&'static str]),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spec {
     pub id: &'static str,
     pub title: &'static str,
@@ -338,6 +338,9 @@ impl Spec {
         use Kind::{Bool, Choice, Color, Integer, Number, Strings, Text};
         let value = match self.kind {
             Bool(_) => json!(input.parse::<bool>()?),
+            Integer(..) if matches!(self.field, Some(Field::PaddingX | Field::PaddingY)) => {
+                json!(input.trim().parse::<u16>()?)
+            }
             Integer(..) => json!(input.trim().parse::<i64>()?),
             Number(..) => json!(input.trim().parse::<f64>()?),
             Strings(_) => {
@@ -394,6 +397,24 @@ pub fn choice_label(value: &str) -> String {
 mod tests {
     use super::{Kind, Result, Value, all, find, find_generic, generic, json};
     use std::collections::HashSet;
+
+    #[test]
+    fn padding_input_accepts_unsigned_points_within_the_catalog_limit() -> Result<()> {
+        for axis in ["horizontal", "vertical"] {
+            let spec = find(&format!("client.setting.interface.pane_padding.{axis}")).unwrap();
+            assert_eq!(spec.parse(" +12 ")?, 12);
+            assert_eq!(spec.parse("0")?, 0);
+            assert_eq!(
+                spec.parse(&super::MAX_PADDING.to_string())?,
+                super::MAX_PADDING
+            );
+            assert!(spec.parse(&(super::MAX_PADDING + 1).to_string()).is_err());
+            for invalid in ["", "-0", "-1", "1.5", "10px", "65536"] {
+                assert!(spec.parse(invalid).is_err(), "{invalid}");
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn settings_actions_toggle_only_documented_booleans() -> Result<()> {

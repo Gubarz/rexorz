@@ -1,8 +1,111 @@
 use super::*;
+use rex_api::connection::PromptResponder;
 use rex_api::prompt::{PerformRequest, Principal};
 use rex_api::workspace::action::ActionOrigin;
 
+/// Only the originating control connection can complete this call.
+pub(super) struct PerformReply {
+    responder: PromptResponder,
+    call_id: String,
+}
+
+impl PerformReply {
+    pub(super) fn finish(
+        self,
+        outcome: Result<Value, (&str, &str)>,
+    ) -> anyhow::Result<PromptResponder> {
+        self.responder.performed(self.call_id, outcome)?;
+        Ok(self.responder)
+    }
+
+    /// Preserve the error chain for both the caller and an optional desktop notice.
+    pub(super) fn complete(
+        reply: Option<Self>,
+        code: &str,
+        result: anyhow::Result<Value>,
+    ) -> Option<String> {
+        let message = result.as_ref().err().map(|error| format!("{error:#}"));
+        if let Some(reply) = reply {
+            let _ =
+                reply.finish(result.map_err(|_| (code, message.as_deref().unwrap_or_default())));
+        }
+        message
+    }
+}
+
+/// The caller's scope survives handing the reply to an asynchronous operation.
+pub(super) enum Caller<'a> {
+    Local,
+    External(&'a mut Option<(PerformReceipt, PromptResponder)>),
+}
+
+impl Caller<'_> {
+    pub(super) fn is_external(&self) -> bool {
+        matches!(self, Self::External(_))
+    }
+
+    pub(super) fn take_reply(&mut self) -> Option<PerformReply> {
+        let Self::External(pending) = self else {
+            return None;
+        };
+        let (receipt, responder) = pending.take()?;
+        Some(PerformReply {
+            responder,
+            call_id: receipt.call_id,
+        })
+    }
+
+    pub(super) fn take_receipt(&mut self) -> Option<PerformReceipt> {
+        let Self::External(pending) = self else {
+            return None;
+        };
+        pending.take().map(|(receipt, _)| receipt)
+    }
+
+    /// Reserve the response for FocusBlock before issuing a preliminary RaiseLayer or FocusWindow.
+    pub(super) fn reserve_block_focus(&mut self, changes_focus: bool) -> Option<PerformReceipt> {
+        changes_focus.then(|| self.take_receipt()).flatten()
+    }
+
+    pub(super) fn unavailable(&mut self) {
+        if let Some(reply) = self.take_reply() {
+            let _ = reply.finish(Err((
+                "not_supported",
+                "This action is unavailable in this window",
+            )));
+        }
+    }
+}
+
+pub(super) struct Invocation<'a> {
+    pub(super) action: &'a str,
+    pub(super) args: &'a Value,
+    pub(super) origin: ActionOrigin,
+    pub(super) caller: Caller<'a>,
+}
+
+impl<'a> Invocation<'a> {
+    pub(super) fn local(action: &'a str, args: &'a Value, origin: ActionOrigin) -> Self {
+        Self {
+            action,
+            args,
+            origin,
+            caller: Caller::Local,
+        }
+    }
+}
+
 impl WorkspaceUi {
+    pub(super) fn can_open_action_sheet(&self, caller: &mut Caller<'_>) -> bool {
+        if self.prompt.is_none() {
+            return true;
+        }
+        if let Some(reply) = caller.take_reply() {
+            let _ = reply.finish(Err(("refused", "A prompt is already open in this window")));
+        }
+        false
+    }
+
     pub(super) fn perform_external(
         &mut self,
         request: PerformRequest,
@@ -43,14 +146,7 @@ impl WorkspaceUi {
             self.active_id(),
             local_server,
             effective_uid,
-        )
-        .or_else(|| {
-            if !self.can(action, &request.args) {
-                Some(("not_supported", "This action is unavailable in this window"))
-            } else {
-                None
-            }
-        });
+        );
         if let Some(error) = rejection {
             let _ = commands.reply_perform(request.call_id, Err(error));
             return;
@@ -58,14 +154,23 @@ impl WorkspaceUi {
 
         let responder = commands.perform_responder();
         if action == "client.url.open" {
+            if !self.can(action, &request.args) {
+                let _ = commands.reply_perform(
+                    request.call_id,
+                    Err(("not_supported", "This action is unavailable in this window")),
+                );
+                return;
+            }
             self.open_requested_url(
                 &request.args,
                 super::open_url::UrlSource::External {
                     session: request.session_id.as_deref(),
                     block: request.block_id.as_deref(),
                     same_user: cfg!(unix) && same_user_request(&request, effective_uid),
-                    responder,
-                    call_id: request.call_id,
+                    reply: PerformReply {
+                        responder,
+                        call_id: request.call_id,
+                    },
                 },
                 window,
                 cx,
@@ -75,13 +180,25 @@ impl WorkspaceUi {
 
         // A workspace mutation is acknowledged by the actor after Rex accepts it.
         // Synchronous window actions complete in this dispatch.
-        self.external_call = Some(PerformReceipt {
-            call_id: request.call_id,
-            session_id: request.session_id,
-        });
-        self.perform(action, &request.args, ActionOrigin::Api, window, cx);
-        if let Some(done) = self.external_call.take() {
-            let _ = responder.performed(done.call_id, Ok(Value::Null));
+        let mut pending = Some((
+            PerformReceipt {
+                call_id: request.call_id,
+                session_id: request.session_id,
+            },
+            responder,
+        ));
+        self.perform(
+            Invocation {
+                action,
+                args: &request.args,
+                origin: ActionOrigin::Api,
+                caller: Caller::External(&mut pending),
+            },
+            window,
+            cx,
+        );
+        if let Some((receipt, responder)) = pending {
+            let _ = responder.performed(receipt.call_id, Ok(Value::Null));
         }
     }
 }
@@ -204,6 +321,92 @@ mod tests {
                 principal: Principal::UnixPeer { uid: 1000 },
             },
         }
+    }
+
+    #[test]
+    fn local_api_actions_can_use_local_selection_without_a_reply() {
+        let mut invocation = Invocation::local("client.tab.close", &Value::Null, ActionOrigin::Api);
+        assert_eq!(invocation.origin, ActionOrigin::Api);
+        assert!(!invocation.caller.is_external());
+        assert!(invocation.caller.take_reply().is_none());
+        assert!(invocation.caller.take_receipt().is_none());
+    }
+
+    #[tokio::test]
+    async fn ui_replies_deliver_values_and_error_context_on_the_original_connection()
+    -> anyhow::Result<()> {
+        use crate::workspace::{
+            workspace_keys::keymap_request, workspace_worker::test_server::Server,
+        };
+        use anyhow::Context as _;
+        use rex_api::workspace::Workspace;
+        use tokio::time::timeout;
+
+        let server = Server::start()?;
+        server.rex(&["new", "--shell=none", "reply", "--", "/bin/cat"])?;
+        let mut workspace = Workspace::open(&server.socket, None).await?;
+        workspace
+            .configure_keys(keymap_request(KeybindPreset::Default))
+            .await?;
+        let (responder, mut calls) = workspace.enable_perform()?;
+        let client = workspace
+            .state()
+            .client_id
+            .clone()
+            .context("missing client")?;
+        for changes_focus in [true, false] {
+            let mut pending = Some((
+                PerformReceipt {
+                    call_id: "focus".into(),
+                    session_id: Some("session".into()),
+                },
+                responder.clone(),
+            ));
+            let mut dispatch = Caller::External(&mut pending);
+            let focus = dispatch.reserve_block_focus(changes_focus);
+            let raise = dispatch.take_receipt();
+            assert_eq!(focus.is_some(), changes_focus);
+            assert_eq!(raise.is_some(), !changes_focus);
+            assert!(dispatch.is_external(), "scope survives moving the receipt");
+            assert!(dispatch.take_reply().is_none());
+        }
+        let caller = tokio::task::spawn_blocking(move || {
+            let invoke = || server.rex(&["-C", &client, "do", "--json", "session.refresh"]);
+            (invoke(), invoke())
+        });
+        let expected = json!({"status":"queued"});
+        let failure = anyhow::anyhow!("read only").context("could not save");
+        for (outcome, expected_notice) in [
+            (Ok(expected.clone()), None),
+            (Err(failure), Some("could not save: read only")),
+        ] {
+            let request = timeout(Duration::from_secs(5), calls.recv())
+                .await?
+                .context("missing call")?;
+            let mut pending = Some((
+                PerformReceipt {
+                    call_id: request.call_id,
+                    session_id: request.session_id,
+                },
+                responder.clone(),
+            ));
+            let mut dispatch = Caller::External(&mut pending);
+            assert!(dispatch.is_external());
+            let reply = dispatch.take_reply().expect("reply available");
+            assert!(dispatch.is_external());
+            assert!(dispatch.take_receipt().is_none());
+            assert!(pending.is_none(), "no synchronous success after handoff");
+            let notice = PerformReply::complete(Some(reply), "failed", outcome);
+            assert_eq!(notice.as_deref(), expected_notice);
+        }
+        let (success, refused) = timeout(Duration::from_secs(5), caller).await??;
+        assert_eq!(serde_json::from_str::<Value>(&success?)?, expected);
+        let error = refused.unwrap_err();
+        assert!(
+            error.to_string().contains("could not save: read only"),
+            "{error:#}"
+        );
+        Ok(())
     }
 
     #[test]

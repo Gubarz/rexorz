@@ -1,6 +1,6 @@
 //! Browse the terminal's filesystem and upload desktop files to its host.
 mod composer;
-use super::{HostId, Sheet, WorkspaceCommands, WorkspaceUi, picker::Choice};
+use super::{Caller, HostId, PerformReply, Sheet, WorkspaceUi, picker::Choice};
 use crate::config::preferences::{Change, Preferences};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AppContext, Context, Window};
@@ -34,36 +34,17 @@ struct Target {
     host: String,
 }
 
-struct Completion(Option<(WorkspaceCommands, String)>);
+struct Completion(Option<PerformReply>);
 impl Completion {
-    fn take(ui: &mut WorkspaceUi) -> Self {
-        Self(
-            ui.external_call
-                .take()
-                .zip(ui.connection.session.commands.clone())
-                .map(|(r, c)| (c, r.call_id)),
-        )
-    }
-    fn finish(self, result: Result<()>) -> Option<String> {
-        self.finish_with_code("failed", result)
-    }
-
-    fn finish_with_code(mut self, code: &str, result: Result<()>) -> Option<String> {
-        let error = result.err().map(|e| format!("{e:#}"));
-        if let Some((c, id)) = self.0.take() {
-            let outcome = match &error {
-                Some(message) => Err((code, message.as_str())),
-                None => Ok(Value::Null),
-            };
-            let _ = c.reply_perform(id, outcome);
-        }
-        error
+    fn finish(mut self, code: &str, result: Result<()>) -> Option<String> {
+        PerformReply::complete(self.0.take(), code, result.map(|()| Value::Null))
     }
 }
+
 impl Drop for Completion {
     fn drop(&mut self) {
-        if let Some((c, id)) = self.0.take() {
-            let _ = c.reply_perform(id, Err(("cancelled", "File selection cancelled")));
+        if let Some(reply) = self.0.take() {
+            let _ = reply.finish(Err(("cancelled", "File selection cancelled")));
         }
     }
 }
@@ -285,24 +266,28 @@ impl WorkspaceUi {
     pub(super) fn perform_file_action(
         &mut self,
         command: FileCommand,
+        caller: &mut Caller<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(target) = self.file_target(cx) else {
             return;
         };
-        let pending = Completion::take(self);
+        let pending = Completion(caller.take_reply());
         match command {
             FileCommand::ComposerOpen => {
-                let error = pending.finish(composer::open(target, cx));
+                let error = pending.finish("failed", composer::open(target, cx));
                 self.connection_notice(error, cx);
             }
             FileCommand::QuickLook => {
                 let outcome = self.open_quick_look(&target.block, window, cx);
-                self.connection_notice(pending.finish(outcome), cx);
+                self.connection_notice(pending.finish("failed", outcome), cx);
             }
             FileCommand::Invalid(message) => {
-                self.connection_notice(pending.finish(Err(anyhow::Error::msg(message))), cx);
+                self.connection_notice(
+                    pending.finish("failed", Err(anyhow::Error::msg(message))),
+                    cx,
+                );
             }
             FileCommand::Path {
                 operation,
@@ -389,7 +374,7 @@ impl WorkspaceUi {
                             ui.upload_selected(target, paths, photos, pending, window, cx)
                         }
                         Ok(_) => drop(pending),
-                        Err(e) => ui.connection_notice(pending.finish(Err(e)), cx),
+                        Err(e) => ui.connection_notice(pending.finish("failed", Err(e)), cx),
                     });
                 })
                 .detach();
@@ -470,7 +455,7 @@ impl WorkspaceUi {
                 upload.await
             }
             .await;
-            let error = pending.finish(result);
+            let error = pending.finish("failed", result);
             let _ = view.update_in(cx, |ui, _, cx| ui.connection_notice(error, cx));
         })
         .detach();
@@ -514,7 +499,7 @@ impl WorkspaceUi {
                         Ok(())
                     }
                 });
-                ui.connection_notice(pending.finish(result), cx);
+                ui.connection_notice(pending.finish("failed", result), cx);
             });
         })
         .detach();
@@ -571,7 +556,7 @@ impl WorkspaceUi {
                     }
                     Ok(_) => drop(pending),
                     Err(error) => {
-                        let message = pending.finish(Err(error));
+                        let message = pending.finish("failed", Err(error));
                         if current && let Some(message) = message {
                             ui.download_notice(choice.id.host, message, cx);
                         }
@@ -648,7 +633,7 @@ impl WorkspaceUi {
                 "failed"
             };
             let message = pending
-                .finish_with_code(code, outcome.and_then(|result| result.map_err(Into::into)))
+                .finish(code, outcome.and_then(|result| result.map_err(Into::into)))
                 .unwrap_or_else(|| format!("Saved {saved}"));
             let _ = view.update_in(cx, |ui, window, cx| {
                 ui.finish_download(id, message, window, cx);
@@ -703,8 +688,7 @@ impl WorkspaceUi {
         b.current = path.clone();
         b.loading = true;
         b.directory = None;
-        p.query = prefix.clone();
-        p.selection = p.query.encode_utf16().count()..p.query.encode_utf16().count();
+        p.field.set_text(prefix.clone());
         p.chosen = 0;
         p.key_error = None;
         let (target, generation, files_allowed) = (
@@ -752,6 +736,7 @@ impl WorkspaceUi {
     pub(super) fn file_rows(&self, cx: &gpui::App) -> Vec<Choice> {
         let Some(p) = &self.picker else { return vec![] };
         let Some(b) = &p.browser else { return vec![] };
+        let query = p.field.text();
         let row = |title: String, action: &str, path: &str| Choice {
             title,
             action: action.into(),
@@ -792,20 +777,20 @@ impl WorkspaceUi {
                     &e.path,
                 ));
             }
-            if d.truncated && !p.query.is_empty() {
+            if d.truncated && !query.is_empty() {
                 rows.push(row(
-                    format!("Search this folder for {}", p.query),
+                    format!("Search this folder for {query}"),
                     "search",
                     &d.path,
                 ));
             }
         }
-        if !b.loading && !p.query.is_empty() && (p.query.contains('/') || p.query == "~") {
-            rows.push(row(format!("Browse {}", p.query), "browse", &p.query));
+        if !b.loading && !query.is_empty() && (query.contains('/') || query == "~") {
+            rows.push(row(format!("Browse {query}"), "browse", query));
             rows.push(row(
-                format!("{} {}", b.chooser_label(), p.query),
+                format!("{} {query}", b.chooser_label()),
                 "choose",
-                &p.query,
+                query,
             ));
         }
         rows
@@ -835,7 +820,7 @@ impl WorkspaceUi {
         match row.action.as_str() {
             "browse" => self.load_directory(path, String::new(), window, cx),
             "search" => {
-                let query = p.query.clone();
+                let query = p.field.text().to_owned();
                 self.load_directory(path, query, window, cx);
             }
             "choose" => {

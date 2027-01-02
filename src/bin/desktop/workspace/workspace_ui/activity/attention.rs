@@ -97,12 +97,7 @@ impl WorkspaceUi {
             Some(ActivityDestination::Window(handle, host)) => {
                 Self::open_other_activity(handle, host, Some(target), cx);
             }
-            Some(ActivityDestination::Host(id))
-                if self
-                    .pinned_tab
-                    .as_ref()
-                    .is_some_and(|tab| *tab != target.tab) =>
-            {
+            Some(ActivityDestination::Host(id)) if !self.role.accepts_notification(&target.tab) => {
                 if let Some(host) = self.host_connections().find(|host| host.identity.id == id) {
                     let note = NotificationTarget {
                         tab: target.notification_tab(&host.identity.socket),
@@ -117,10 +112,10 @@ impl WorkspaceUi {
             Some(ActivityDestination::Host(id)) => {
                 self.select_attached_host(id, window, cx);
                 if self.connection.identity.id == id {
-                    self.open_activity_target(target, window, cx);
+                    self.open_activity_target(target, &mut Caller::Local, window, cx);
                 }
             }
-            None => self.open_activity_target(target, window, cx),
+            None => self.open_activity_target(target, &mut Caller::Local, window, cx),
         }
     }
 }
