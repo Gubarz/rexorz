@@ -1,24 +1,22 @@
 use super::{
-    ActivityChanged, Picker, Sheet, WorkspaceUi, activity, browser, floating, script_prompt,
-    tab_groups,
+    ActivityChanged, Picker, Sheet, WorkspaceUi, activity, browser,
+    connection_session::{ConnectionSession, SnapshotChange},
+    floating, script_prompt,
 };
 use crate::{
     config::preferences::Preferences,
     terminal::terminal_pane::TerminalPane,
     workspace::hosts::{RemoteHost, RemoteHosts},
-    workspace::workspace_keys::WorkspaceKeymap,
     workspace::workspace_worker::{
         WorkspaceCommands, WorkspaceStartup, WorkspaceUpdate, WorkspaceWorker,
     },
 };
-use gpui::{App, AppContext, BorrowAppContext, Context, Entity, Task, Window};
+use gpui::{App, AppContext, BorrowAppContext, Context, Entity, Window};
 use rex_api::{
     prompt::{PromptAnswer, PromptEvent},
-    workspace::{WorkspaceAction, WorkspaceState, keymap::KeymapLayer},
+    workspace::{WorkspaceAction, WorkspaceState},
 };
 use rex_client::remote::hosts::desktop_address;
-use rex_config::preferences::KeybindPreset;
-use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -53,31 +51,6 @@ impl HostIdentity {
     pub(super) fn is_local(&self) -> bool {
         self.lease.is_none()
     }
-}
-
-#[derive(Default)]
-pub(super) struct ConnectionSession {
-    pub(super) tab_selection: tab_groups::Selection,
-    pub(super) state: Option<Arc<WorkspaceState>>,
-    pub(super) pending_focus: PendingFocus,
-    pub(super) observer_tab: Option<String>,
-    pub(super) observer_pane: Option<String>,
-    pub(super) focused: Option<String>,
-    worker: Option<WorkspaceWorker>,
-    pub(super) commands: Option<WorkspaceCommands>,
-    pub(super) notice: Option<String>,
-    pub(super) keys: WorkspaceKeymap,
-    select_on_connect: Option<String>,
-    pending_defaults: Option<KeybindPreset>,
-    pending_shortcuts: Option<Vec<KeymapLayer>>,
-    update_task: Option<Task<()>>,
-}
-
-#[derive(Default)]
-pub(super) struct PendingFocus {
-    pub(super) tab: Option<String>,
-    pub(super) pane: Option<String>,
-    pub(super) request: u64,
 }
 
 pub(super) struct DetachedTabs {
@@ -174,6 +147,22 @@ impl HostConnection {
         }
     }
 
+    pub(super) fn apply_snapshot(&mut self, state: Arc<WorkspaceState>) -> SnapshotChange {
+        let change = self.session.apply_snapshot(state);
+        if change.session_changed {
+            self.pane_registry.clear_history();
+        }
+        change
+    }
+
+    pub(super) fn disconnected(&mut self, message: String) {
+        self.session.disconnected(message);
+        self.pane_registry.clear_history();
+        self.pane_registry.terminals.clear();
+        self.pane_registry.output_watches.clear();
+        self.pane_registry.browser_titles.clear();
+    }
+
     pub(super) fn bind_worker(
         &mut self,
         result: anyhow::Result<WorkspaceStartup>,
@@ -204,51 +193,13 @@ impl HostConnection {
     }
 }
 
-impl ConnectionSession {
-    pub(super) fn complete_connection(&mut self, commands: WorkspaceCommands, cx: &App) {
-        let label = cx
-            .global::<Preferences>()
-            .text(rex_config::options::general::CLIENT_LABEL);
-        if !label.is_empty() {
-            commands.set_client_label(label);
-        }
-        commands.set_undo_close_seconds(cx.global::<Preferences>().undo_close_seconds());
-        if let Some(session) = self.select_on_connect.take() {
-            let _ = commands.send(WorkspaceAction::SelectSession(session));
-        }
-        self.commands = Some(commands);
-        if let Some(preset) = self.pending_defaults.take() {
-            self.apply_defaults(preset);
-        }
-        if let Some(overrides) = self.pending_shortcuts.take() {
-            self.apply_shortcuts(overrides);
-        }
-    }
-
-    pub(super) fn apply_defaults(&mut self, preset: KeybindPreset) {
-        if let Some(commands) = &self.commands {
-            let _ = commands.send(WorkspaceAction::Layout(
-                rex_api::workspace::LayoutAction::ApplyKeymapDefaults(
-                    crate::workspace::workspace_keys::keymap_defaults(preset),
-                ),
-            ));
-        } else {
-            self.pending_defaults = Some(preset);
-        }
-    }
-
-    pub(super) fn apply_shortcuts(&mut self, overrides: Vec<KeymapLayer>) {
-        if let Some(commands) = &self.commands {
-            let _ = commands.send(WorkspaceAction::Layout(
-                rex_api::workspace::LayoutAction::ApplyShortcuts(overrides),
-            ));
-        } else {
-            self.pending_shortcuts = Some(overrides);
-        }
-    }
-}
-
 impl PaneRegistry {
+    fn clear_history(&mut self) {
+        self.recent_panes.clear();
+        self.saved_screens.clear();
+        self.pane_errors.clear();
+    }
+
     pub(super) fn prune_output_watches(
         &mut self,
         state: &WorkspaceState,
@@ -596,32 +547,12 @@ impl WorkspaceUi {
         let host = &mut self.hosts[index];
         match update {
             WorkspaceUpdate::Connected { state, commands } => {
-                host.session.complete_connection(commands, cx);
+                host.session
+                    .complete_connection(commands, state, cx.global::<Preferences>());
                 host.activity.last_event = 0;
-                host.session.keys.update(&state.keymap);
-                host.session.state = Some(state);
-                host.session.notice = None;
             }
             WorkspaceUpdate::Snapshot(state) => {
-                host.session.keys.update(&state.keymap);
                 let active = state.view.as_ref();
-                if host
-                    .session
-                    .state
-                    .as_ref()
-                    .and_then(|state| state.view.as_ref())
-                    .map(|view| &view.session_id)
-                    != active.map(|view| &view.session_id)
-                {
-                    host.session.observer_tab = None;
-                    host.session.observer_pane = None;
-                    host.session.pending_focus.tab = None;
-                    host.session.pending_focus.pane = None;
-                    host.session.tab_selection.clear();
-                    host.pane_registry.recent_panes.clear();
-                    host.pane_registry.saved_screens.clear();
-                    host.pane_registry.pane_errors.clear();
-                }
                 let live = |id: &str| {
                     active.is_some_and(|view| {
                         view.windows
@@ -633,16 +564,12 @@ impl WorkspaceUi {
                 };
                 host.pane_registry.terminals.retain(|id, _| live(id));
                 host.pane_registry.prune_output_watches(&state, live);
-                host.session.tab_selection.prune(&state);
                 host.port_forwards
                     .update(cx, |forwards, cx| forwards.reconcile_sources(&state, cx));
-                host.session.state = Some(state);
+                host.apply_snapshot(state);
             }
-            WorkspaceUpdate::FocusSettled { request }
-                if host.session.pending_focus.request == request =>
-            {
-                host.session.pending_focus.tab = None;
-                host.session.pending_focus.pane = None;
+            WorkspaceUpdate::FocusSettled { request } => {
+                host.session.pending_focus.settle(request);
                 return;
             }
             WorkspaceUpdate::Perform(request) => {
@@ -673,31 +600,13 @@ impl WorkspaceUi {
                 return;
             }
             WorkspaceUpdate::ConfigReloadFinished { call_id, outcome } => {
-                if let Some(commands) = &host.session.commands {
-                    let reply = outcome
-                        .as_ref()
-                        .map(|()| Value::Null)
-                        .map_err(|error| ("bad_config", error.as_str()));
-                    let _ = commands.reply_perform(call_id, reply);
-                }
-                host.session.notice = outcome.err();
+                host.session.config_reload_finished(call_id, outcome);
             }
             WorkspaceUpdate::Error(message) => host.session.notice = Some(message),
             WorkspaceUpdate::Disconnected(message) => {
-                host.session.commands = None;
-                host.session.state = None;
-                host.pane_registry.terminals.clear();
-                host.pane_registry.output_watches.clear();
-                host.session.tab_selection.clear();
-                host.pane_registry.saved_screens.clear();
-                host.pane_registry.pane_errors.clear();
-                host.pane_registry.recent_panes.clear();
-                host.pane_registry.browser_titles.clear();
-                host.session.pending_focus.tab = None;
-                host.session.pending_focus.pane = None;
+                host.disconnected(message);
                 host.prompts.clear();
                 host.activity.disconnected(cx);
-                host.session.notice = Some(message);
             }
             _ => return,
         }

@@ -45,6 +45,7 @@ mod browser;
 mod chrome;
 pub(crate) use chrome::{blend as blend_surface, hint};
 pub(crate) mod connection_notice;
+mod connection_session;
 mod context_menu;
 mod copy_keys;
 mod custom_actions;
@@ -302,11 +303,13 @@ impl WorkspaceUi {
                 .is_some_and(|state| state.resume_counts() != (0, 0));
         match update {
             WorkspaceUpdate::Connected { state, commands } => {
-                self.connection.session.complete_connection(commands, cx);
+                let keymap_changed = self.connection.session.complete_connection(
+                    commands,
+                    state,
+                    cx.global::<Preferences>(),
+                );
                 self.connection.activity.last_event = 0;
-                self.connection.session.notice = None;
-                self.update_keymap(&state.keymap, cx);
-                self.connection.session.state = Some(state);
+                self.update_keymap(keymap_changed, cx);
                 cx.update_global::<ActivityChanged, _>(|_, _| ());
                 self.update_activity(window, cx);
                 self.finish_activity_selection(window, cx);
@@ -321,37 +324,21 @@ impl WorkspaceUi {
             WorkspaceUpdate::Snapshot(state) => {
                 self.prune_manual_splits(&state);
                 self.autobalance_changed_layout(&state, cx);
-                self.update_keymap(&state.keymap, cx);
-                if self
-                    .connection
-                    .session
-                    .state
-                    .as_ref()
-                    .and_then(|s| s.view.as_ref())
-                    .map(|v| &v.session_id)
-                    != state.view.as_ref().map(|v| &v.session_id)
-                {
-                    self.connection.session.observer_tab = None;
-                    self.connection.session.observer_pane = None;
-                    self.connection.session.pending_focus.tab = None;
-                    self.connection.session.pending_focus.pane = None;
-                    self.connection.session.tab_selection.clear();
-                    self.clear_drag_geometry();
-                    self.connection.pane_registry.recent_panes.clear();
-                    self.connection.pane_registry.saved_screens.clear();
-                    self.connection.pane_registry.terminals.clear();
-                    self.clear_browsers(window, cx);
-                    self.connection.pane_registry.pane_errors.clear();
-                } else if !self.connection.identity.read_only {
-                    // Focusing a pane in another window can update Rex's shared
-                    // active tab. Keep our current tab until focus returns here.
+                if !self.connection.identity.read_only {
+                    // Preserve the previous tab when another window takes shared focus.
+                    // A session switch clears this override in apply_snapshot.
                     self.connection.session.observer_tab = state.view.as_ref()
                         .and_then(|v| v.active_window_id.as_ref())
                         .filter(|id| self.connection.pane_registry.detached.contains_key(*id))
                         .and_then(|_| self.tab().map(|t| t.window_id.clone()));
                 }
-                self.connection.session.tab_selection.prune(&state);
-                self.connection.session.state = Some(state);
+                let change = self.connection.apply_snapshot(state);
+                self.update_keymap(change.keymap_changed, cx);
+                if change.session_changed {
+                    self.clear_drag_geometry();
+                    self.connection.pane_registry.terminals.clear();
+                    self.clear_browsers(window, cx);
+                }
                 self.update_activity(window, cx);
                 self.finish_activity_selection(window, cx);
                 self.reconcile(window, cx);
@@ -379,9 +366,7 @@ impl WorkspaceUi {
                 }
             }
             WorkspaceUpdate::FocusSettled { request } => {
-                if request == self.connection.session.pending_focus.request {
-                    self.connection.session.pending_focus.tab = None;
-                    self.connection.session.pending_focus.pane = None;
+                if self.connection.session.pending_focus.settle(request) {
                     self.reconcile(window, cx);
                 }
             }
@@ -393,14 +378,7 @@ impl WorkspaceUi {
                 self.settle_divider(request);
             }
             WorkspaceUpdate::ConfigReloadFinished { call_id, outcome } => {
-                if let Some(commands) = &self.connection.session.commands {
-                    let reply = outcome
-                        .as_ref()
-                        .map(|()| Value::Null)
-                        .map_err(|error| ("bad_config", error.as_str()));
-                    let _ = commands.reply_perform(call_id, reply);
-                }
-                self.connection.session.notice = outcome.err();
+                self.connection.session.config_reload_finished(call_id, outcome);
             }
             WorkspaceUpdate::ClientActions(actions) => {
                 for invocation in actions {
@@ -418,28 +396,17 @@ impl WorkspaceUi {
             WorkspaceUpdate::Disconnected(message) => {
                 self.navigation_history.cancel_step();
                 crate::config::shortcuts::KeymapSnapshot::remove(cx.entity_id(), cx);
-                self.connection.session.commands = None;
+                self.connection.disconnected(message);
                 self.connection.activity.disconnected(cx);
                 self.clear_drag_geometry();
-                self.connection.session.state = None;
                 self.connection.session.focused = None;
                 self.picker = None;
                 self.copy_input = None;
                 self.connection.session.keys.set_copy_mode(false);
                 self.prompt = None;
-                self.connection.pane_registry.terminals.clear();
-                self.connection.pane_registry.output_watches.clear();
-                self.connection.session.tab_selection.clear();
                 self.clear_browsers(window, cx);
-                self.connection.pane_registry.browser_titles.clear();
-                self.connection.pane_registry.recent_panes.clear();
-                self.connection.pane_registry.saved_screens.clear();
-                self.connection.pane_registry.pane_errors.clear();
-                self.connection.session.pending_focus.tab = None;
-                self.connection.session.pending_focus.pane = None;
                 self.connection.session.keys.reset();
                 self.focus.focus(window);
-                self.connection.session.notice = Some(message);
             }
         }
         let writable = self.can_configure_server();
@@ -660,14 +627,8 @@ impl WorkspaceUi {
             .or_else(|| blocks.first().map(|(b, _)| b.block_id.as_str()))
     }
 
-    fn update_keymap(
-        &mut self,
-        keymap: &Option<std::sync::Arc<rex_api::workspace::keymap::ClientKeymap>>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.connection.session.keys.update(keymap)
-            && let Some(snapshot) = self.connection.session.keys.snapshot()
-        {
+    fn update_keymap(&self, changed: bool, cx: &mut Context<Self>) {
+        if changed && let Some(snapshot) = self.connection.session.keys.snapshot() {
             crate::config::shortcuts::KeymapSnapshot::publish(cx.entity_id(), snapshot.clone(), cx);
         }
     }
@@ -1155,38 +1116,21 @@ impl WorkspaceUi {
     }
 
     fn queue_focus(&mut self, target: FocusTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self
-            .connection
-            .session
-            .state
-            .as_ref()
-            .and_then(|s| s.view.as_ref())
-        else {
+        let session = &mut self.connection.session;
+        let Some(view) = session.state.as_ref().and_then(|s| s.view.as_ref()) else {
             return;
         };
-        let Some(commands) = &self.connection.session.commands else {
+        let Some(commands) = &session.commands else {
             return;
         };
-        let request = self
-            .connection
-            .session
-            .pending_focus
-            .request
-            .wrapping_add(1);
-        match commands.select_focus(view.session_id.clone(), target.clone(), request) {
+        match session.pending_focus.enqueue(target, |target, request| {
+            commands.select_focus(view.session_id.clone(), target, request)
+        }) {
             Ok(()) => {
-                self.connection.session.pending_focus.request = request;
-                match target {
-                    FocusTarget::Tab(id) => {
-                        self.connection.session.pending_focus.tab = Some(id);
-                        self.connection.session.pending_focus.pane = None;
-                    }
-                    FocusTarget::Pane(id) => self.connection.session.pending_focus.pane = Some(id),
-                }
-                self.connection.session.notice = None;
+                session.notice = None;
                 self.reconcile(window, cx);
             }
-            Err(error) => self.connection.session.notice = Some(error.to_string()),
+            Err(error) => session.notice = Some(error.to_string()),
         }
         cx.notify();
     }
