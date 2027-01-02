@@ -158,8 +158,7 @@ fn theme_result(
 pub(super) struct AppearanceState {
     hovered_toolbar: bool,
     pub(super) session_selector_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
-    pub(super) tab_scroll: gpui::ScrollHandle,
-    pub(super) last_tab_in_strip: Option<String>,
+    pub(super) tab_strip: super::chrome::tab_strip::TabStrip,
     hovered_header: Option<(String, &'static str)>,
     reveal_toolbar: Option<Instant>,
     reveal_header: Option<(String, Instant)>,
@@ -168,7 +167,6 @@ pub(super) struct AppearanceState {
     pub(super) sidebar_motion: Option<(f32, Instant)>,
     sidebar_drag: Option<SidebarDrag>,
     pub(super) panes: super::appearance_motion::PaneAnimations,
-    pub(super) tab_indicator: [super::appearance_motion::TabMotion; 2],
     pub(super) floating_tab_bounds: [std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>; 2],
     swipe: SidebarSwipe,
     pinch_target: Option<String>,

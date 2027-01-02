@@ -368,8 +368,7 @@ impl WorkspaceUi {
         self.prune_warm_hosts(cx);
         self.connection.session.keys.reset();
         self.connection.session.focused = None;
-        self.appearance.last_tab_in_strip = None;
-        self.appearance.tab_scroll.set_offset(Default::default());
+        self.appearance.tab_strip = Default::default();
         crate::config::shortcuts::KeymapSnapshot::remove(cx.entity_id(), cx);
         if let Some(snapshot) = self.connection.session.keys.snapshot() {
             crate::config::shortcuts::KeymapSnapshot::publish(cx.entity_id(), snapshot.clone(), cx);
