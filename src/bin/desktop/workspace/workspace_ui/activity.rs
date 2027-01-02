@@ -1596,7 +1596,7 @@ fn tab_activity_badge(
                 let overflow = f32::from(line.width - bounds.size.width);
                 let mut origin = bounds.origin;
                 if overflow > 0. && window.is_window_active() {
-                    let elapsed = window.with_global_id(text.clone().into(), |id, window| {
+                    let elapsed = window.with_global_id(text.into(), |id, window| {
                         window.with_element_state(id, |since: Option<std::time::Instant>, _| {
                             let start = since.unwrap_or_else(std::time::Instant::now);
                             (start.elapsed().as_secs_f32(), start)

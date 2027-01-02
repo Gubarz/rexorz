@@ -367,6 +367,7 @@ pub(crate) fn resolve_plugin_config(
     )
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ConfigEdit<'a> {
     Values(&'a Map<String, Value>),
     Input { key: &'a str, raw: &'a str },
