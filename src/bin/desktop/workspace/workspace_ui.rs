@@ -114,10 +114,8 @@ pub(crate) struct WorkspaceUi {
     sidebar: bool,
     sidebar_visible: bool,
     appearance: appearance::AppearanceState,
-    divider_drag: Option<divider::Drag>,
-    pending_dividers: Vec<(u64, divider::Drag)>,
-    floating_drag: Option<floating::Drag>,
-    floating_pending: Vec<floating::Pending>,
+    divider: divider::State,
+    floating: floating::State,
     plugins: plugin_slots::PluginUiState,
 }
 
@@ -269,10 +267,8 @@ impl WorkspaceUi {
             sidebar: false,
             sidebar_visible: true,
             appearance: Default::default(),
-            divider_drag: None,
-            pending_dividers: Vec::new(),
-            floating_drag: None,
-            floating_pending: Vec::new(),
+            divider: divider::State::default(),
+            floating: floating::State::default(),
             plugins: plugin_slots::PluginUiState::new(cx),
         };
         cx.observe_in(&cx.entity(), window, |ui, _, window, cx| {
@@ -376,8 +372,8 @@ impl WorkspaceUi {
                 self.settle_navigation(token, restored);
             }
             WorkspaceUpdate::GeometrySettled { request } => {
-                self.settle_floating(request);
-                self.settle_divider(request);
+                self.floating.settle(request);
+                self.divider.settle(request);
             }
             WorkspaceUpdate::ConfigReloadFinished { call_id, outcome } => {
                 self.connection.session.config_reload_finished(call_id, outcome);
@@ -431,10 +427,8 @@ impl WorkspaceUi {
     }
 
     fn clear_drag_geometry(&mut self) {
-        self.divider_drag = None;
-        self.pending_dividers.clear();
-        self.floating_drag = None;
-        self.floating_pending.clear();
+        self.divider = Default::default();
+        self.floating = Default::default();
     }
 
     fn present_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1255,20 +1249,24 @@ impl Render for WorkspaceUi {
         }
         self.apply_window_appearance(window, cx);
         self.publish_accessibility(window, cx);
-        self.retain_floating();
-        self.retain_divider();
+        let view = self
+            .connection
+            .session
+            .state
+            .as_ref()
+            .and_then(|state| state.view.as_ref());
+        if let Some(view) = view {
+            floating::retain_restores(&mut self.connection.pane_registry.floating_restore, view);
+        }
+        let windows = view.map_or(&[][..], |view| view.windows.as_slice());
         let selected = self
             .connection
             .session
             .selected_tab(&self.role, &self.connection.pane_registry.detached);
-        let preview = selected.and_then(|tab| {
-            (self.floating_preview_active(tab) || self.divider_preview_active(tab)).then(|| {
-                let mut tab = tab.clone();
-                self.preview_floating(&mut tab);
-                self.preview_divider(&mut tab);
-                tab
-            })
-        });
+        // A floating layer establishes the bounds for any split previews inside it.
+        let mut preview = None;
+        self.floating.project(windows, selected, &mut preview);
+        self.divider.project(windows, selected, &mut preview);
         let now = std::time::Instant::now();
         let tab = preview.as_ref().or(selected);
         let selection::Panes {
@@ -1276,8 +1274,8 @@ impl Render for WorkspaceUi {
             active,
         } = self.connection.session.focus.panes(tab);
         let dragging = preview.is_some()
-            || self.divider_drag.is_some()
-            || self.floating_drag.is_some()
+            || self.divider.dragging()
+            || self.floating.dragging()
             || self.appearance.sidebar_drag_active()
             || pane_drag::PaneDrag::active(cx).is_some();
         let prefs = cx.global::<Preferences>();

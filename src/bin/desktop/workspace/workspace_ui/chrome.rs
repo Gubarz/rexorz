@@ -1273,8 +1273,8 @@ impl WorkspaceUi {
                             && window.is_window_active()
                             && ui.picker.is_none()
                             && ui.prompt.is_none()
-                            && ui.divider_drag.is_none()
-                            && ui.floating_drag.is_none()
+                            && !ui.divider.dragging()
+                            && !ui.floating.dragging()
                             && super::pane_drag::PaneDrag::active(cx).is_none()
                         {
                             ui.choose_pane(hover_id.clone(), &mut Caller::Local, window, cx);

@@ -80,7 +80,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn publish_plugin_events(&mut self, window: &Window, cx: &App) {
-        if self.divider_drag.is_some() || self.floating_drag.is_some() {
+        if self.divider.dragging() || self.floating.dragging() {
             return;
         }
         let plugins = cx.global::<Plugins>();

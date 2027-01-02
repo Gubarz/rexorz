@@ -8,14 +8,18 @@ use gpui::{
     Styled, Window, canvas, div, prelude::FluentBuilder, px, relative, rgb,
 };
 use rex_api::workspace::{
-    LayoutAction, TileEdit, WorkspaceAction, WorkspaceBlock, WorkspaceLayer, WorkspaceWindow,
+    LayoutAction, SessionView, TileEdit, WorkspaceAction, WorkspaceBlock, WorkspaceLayer,
+    WorkspaceWindow,
 };
 use rex_commands::{
     direction::Direction,
     floating::{Adjustment, FloatCommand},
 };
 use rex_config::preferences::MinimizedCorner;
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone)]
 struct MinimizedDrag {
@@ -75,7 +79,7 @@ impl Placement {
     }
 }
 
-pub(super) struct Drag {
+struct Drag {
     placement: Placement,
     initial: [f32; 4],
     origin: Point<Pixels>,
@@ -111,9 +115,91 @@ pub(super) struct SnapRestore {
     size: [f32; 2],
 }
 
-pub(super) struct Pending {
-    placement: Placement,
-    receipt: u64,
+pub(super) fn retain_restores(restores: &mut HashMap<String, SnapRestore>, view: &SessionView) {
+    restores.retain(|id, restore| {
+        restore.session != view.session_id
+            || view.windows.iter().any(|tab| {
+                tab.layers
+                    .iter()
+                    .any(|layer| &layer.layer_id == id && layer.kind != "tiled")
+            })
+    });
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    active: Option<Drag>,
+    pending: Vec<(u64, Placement)>,
+}
+
+impl State {
+    pub(super) fn dragging(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub(super) fn settle(&mut self, request: u64) {
+        if let Some(drag) = &mut self.active
+            && drag.receipt == Some(request)
+        {
+            drag.receipt = None;
+        }
+        self.pending.retain(|(id, _)| *id != request);
+    }
+
+    fn bounds(&self, tab: &WorkspaceWindow, layer: &WorkspaceLayer) -> [f32; 4] {
+        self.active
+            .iter()
+            .map(|drag| &drag.placement)
+            .chain(self.pending.iter().map(|(_, placement)| placement))
+            .find(|p| p.window == tab.window_id && p.layer == layer.layer_id)
+            .map_or(layer.bounds, |p| p.bounds)
+    }
+
+    fn sent_resize(&mut self, drag: &mut Drag) {
+        let placement = &drag.placement;
+        // The worker may coalesce a prior release into this write.
+        self.pending.retain(|(_, previous)| {
+            previous.window != placement.window || previous.layer != placement.layer
+        });
+        drag.last_sent = Some((Instant::now(), placement.bounds));
+    }
+
+    fn record(&mut self, drag: Drag, done: bool) {
+        if !done {
+            self.active = Some(drag);
+        } else if let Some(request) = drag.receipt {
+            self.pending.push((request, drag.placement));
+        }
+    }
+
+    pub(super) fn project(
+        &mut self,
+        windows: &[WorkspaceWindow],
+        current: Option<&WorkspaceWindow>,
+        preview: &mut Option<WorkspaceWindow>,
+    ) {
+        self.pending
+            .retain(|(_, placement)| windows.iter().any(|tab| placement.visible_in(tab)));
+        let _ = self
+            .active
+            .take_if(|drag| current.is_none_or(|tab| !drag.placement.visible_in(tab)));
+        let Some(tab) = current else { return };
+        let active = self
+            .active
+            .iter()
+            .filter(|drag| !drag.waiting_for_pull())
+            .map(|drag| &drag.placement);
+        for placement in self
+            .pending
+            .iter()
+            .map(|(_, placement)| placement)
+            .chain(active)
+        {
+            if placement.window == tab.window_id {
+                placement.project(preview.get_or_insert_with(|| tab.clone()));
+            }
+        }
+    }
 }
 
 fn minimized(layer: &WorkspaceLayer) -> bool {
@@ -181,7 +267,8 @@ impl WorkspaceUi {
     pub(super) fn floating_tab_region(&self, index: usize, colors: Chrome) -> gpui::AnyElement {
         let region = self.appearance.floating_tab_bounds[index].clone();
         let eligible = self
-            .floating_drag
+            .floating
+            .active
             .as_ref()
             .is_some_and(|drag| drag.snap == Some(Snap::Tab));
         canvas(
@@ -217,7 +304,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn floating_snap_guide(&self, c: Chrome) -> Option<gpui::AnyElement> {
-        let rect = match self.floating_drag.as_ref()?.snap.as_ref()? {
+        let rect = match self.floating.active.as_ref()?.snap.as_ref()? {
             Snap::Tab => return None,
             Snap::Zoom => [0., 0., 1., 1.],
             Snap::Half(bounds) => *bounds,
@@ -545,7 +632,7 @@ impl WorkspaceUi {
                 }
                 WorkspaceAction::ResizeFloating {
                     layer_id: layer.layer_id.clone(),
-                    bounds: adjusted(self.floating_bounds(tab, layer), edges, delta, [0.03, 0.03]),
+                    bounds: adjusted(self.floating.bounds(tab, layer), edges, delta, [0.03, 0.03]),
                 }
             }
         };
@@ -648,7 +735,7 @@ impl WorkspaceUi {
                 let view_move = view.clone();
                 window.on_mouse_event(
                     move |event: &MouseMoveEvent, phase: DispatchPhase, window, cx| {
-                        if phase.capture() && view_move.read(cx).floating_drag.is_some() {
+                        if phase.capture() && view_move.read(cx).floating.dragging() {
                             view_move.update(cx, |ui, cx| {
                                 ui.drag_floating(
                                     event.position,
@@ -667,7 +754,7 @@ impl WorkspaceUi {
                 window.on_mouse_event(move |event: &MouseUpEvent, phase: DispatchPhase, _, cx| {
                     if phase.capture()
                         && event.button == MouseButton::Left
-                        && view_up.read(cx).floating_drag.is_some()
+                        && view_up.read(cx).floating.dragging()
                     {
                         view_up.update(cx, |ui, cx| {
                             ui.drag_floating(event.position, bounds, true, event.modifiers.alt, cx)
@@ -679,19 +766,6 @@ impl WorkspaceUi {
         .absolute()
         .inset_0()
         .into_any_element()
-    }
-
-    fn floating_bounds(&self, tab: &WorkspaceWindow, layer: &WorkspaceLayer) -> [f32; 4] {
-        self.floating_drag
-            .iter()
-            .map(|drag| &drag.placement)
-            .chain(
-                self.floating_pending
-                    .iter()
-                    .map(|pending| &pending.placement),
-            )
-            .find(|p| p.window == tab.window_id && p.layer == layer.layer_id)
-            .map_or(layer.bounds, |p| p.bounds)
     }
 
     fn begin_floating(
@@ -719,7 +793,7 @@ impl WorkspaceUi {
             return;
         };
         // A second gesture can start before Rex acknowledges the first release.
-        let initial = self.floating_bounds(tab, target);
+        let initial = self.floating.bounds(tab, target);
         let initial_size = [initial[2], initial[3]];
         let restore_size = (edges == [0, 0])
             .then(|| {
@@ -738,7 +812,7 @@ impl WorkspaceUi {
                     })
             })
             .filter(|size| *size != initial_size || tab.zoomed_block_id.is_some());
-        self.floating_drag = Some(Drag {
+        self.floating.active = Some(Drag {
             placement: Placement {
                 window: window.into(),
                 layer: layer.into(),
@@ -757,75 +831,8 @@ impl WorkspaceUi {
         });
     }
 
-    pub(super) fn preview_floating(&self, tab: &mut WorkspaceWindow) {
-        for pending in &self.floating_pending {
-            pending.placement.project(tab);
-        }
-        if let Some(drag) = &self.floating_drag
-            && !drag.waiting_for_pull()
-        {
-            drag.placement.project(tab);
-        }
-    }
-
-    pub(super) fn floating_preview_active(&self, tab: &WorkspaceWindow) -> bool {
-        self.floating_drag
-            .as_ref()
-            .is_some_and(|drag| !drag.waiting_for_pull() && drag.placement.visible_in(tab))
-            || self
-                .floating_pending
-                .iter()
-                .any(|pending| pending.placement.visible_in(tab))
-    }
-
-    pub(super) fn retain_floating(&mut self) {
-        if self
-            .floating_drag
-            .as_ref()
-            .is_some_and(|drag| self.tab().is_none_or(|tab| !drag.placement.visible_in(tab)))
-        {
-            self.floating_drag = None;
-        }
-        let view = self
-            .connection
-            .session
-            .state
-            .as_ref()
-            .and_then(|state| state.view.as_ref());
-        if let Some(view) = view {
-            self.connection
-                .pane_registry
-                .floating_restore
-                .retain(|id, restore| {
-                    restore.session != view.session_id
-                        || view.windows.iter().any(|tab| {
-                            tab.layers
-                                .iter()
-                                .any(|layer| &layer.layer_id == id && layer.kind != "tiled")
-                        })
-                });
-        }
-        self.floating_pending.retain(|pending| {
-            view.is_some_and(|view| {
-                view.windows
-                    .iter()
-                    .any(|tab| pending.placement.visible_in(tab))
-            })
-        });
-    }
-
-    pub(super) fn settle_floating(&mut self, request: u64) {
-        if let Some(drag) = &mut self.floating_drag
-            && drag.receipt == Some(request)
-        {
-            drag.receipt = None;
-        }
-        self.floating_pending
-            .retain(|pending| pending.receipt != request);
-    }
-
     pub(super) fn finish_floating(&mut self, cx: &mut Context<Self>) {
-        if let Some(mut drag) = self.floating_drag.take()
+        if let Some(mut drag) = self.floating.active.take()
             && !drag.waiting_for_pull()
             && self.tab().is_some_and(|tab| drag.placement.visible_in(tab))
         {
@@ -843,7 +850,7 @@ impl WorkspaceUi {
         disable_snap: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut drag) = self.floating_drag.take() else {
+        let Some(mut drag) = self.floating.active.take() else {
             return;
         };
         let Some(tab) = self.tab().filter(|tab| drag.placement.visible_in(tab)) else {
@@ -864,7 +871,7 @@ impl WorkspaceUi {
             // Preserve title clicks and horizontal movement while zoomed.
             if point.y - drag.origin.y < px(6.) || point.y < workspace.top() + px(SNAP_EDGE) {
                 if !done {
-                    self.floating_drag = Some(drag);
+                    self.floating.active = Some(drag);
                 }
                 return;
             }
@@ -985,37 +992,23 @@ impl WorkspaceUi {
                 cx,
             );
             if drag.receipt.is_some() {
-                drag.last_sent = Some((Instant::now(), rect));
-                // The worker may coalesce a prior release with this write.
-                // Its older receipt can no longer own a pending preview.
-                self.floating_pending.retain(|pending| {
-                    pending.placement.window != drag.placement.window
-                        || pending.placement.layer != drag.placement.layer
-                });
+                self.floating.sent_resize(&mut drag);
             }
         }
-        if done {
-            if self
+        if done
+            && self
                 .connection
                 .pane_registry
                 .floating_restore
                 .get(&drag.placement.layer)
                 .is_some_and(|restore| restore.snapped != rect)
-            {
-                self.connection
-                    .pane_registry
-                    .floating_restore
-                    .remove(&drag.placement.layer);
-            }
-            if let Some(receipt) = drag.receipt {
-                self.floating_pending.push(Pending {
-                    placement: drag.placement,
-                    receipt,
-                });
-            }
-        } else {
-            self.floating_drag = Some(drag);
+        {
+            self.connection
+                .pane_registry
+                .floating_restore
+                .remove(&drag.placement.layer);
         }
+        self.floating.record(drag, done);
         if changed || done {
             cx.notify();
         }
@@ -1142,5 +1135,117 @@ impl WorkspaceUi {
                     }
                 })),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Drag, Placement, State};
+    use gpui::px;
+    use rex_api::workspace::WorkspaceWindow;
+
+    const FREE: [f32; 4] = [0.25, 0.25, 0.5, 0.5];
+    const LEFT: [f32; 4] = [0., 0., 0.5, 1.];
+    const RIGHT: [f32; 4] = [0.5, 0., 0.5, 1.];
+
+    fn window() -> WorkspaceWindow {
+        serde_json::from_value(serde_json::json!({
+            "window_id": "tab", "layers": [{
+                "layer_id": "float", "kind": "floating", "blocks": [],
+                "bounds": FREE, "layout": {"rect": FREE, "block_id": "a"}
+            }]
+        }))
+        .unwrap()
+    }
+
+    fn drag(bounds: [f32; 4], receipt: Option<u64>) -> Drag {
+        Drag {
+            placement: Placement {
+                window: "tab".into(),
+                layer: "float".into(),
+                bounds,
+                zoomed_block: None,
+            },
+            initial: FREE,
+            origin: gpui::point(px(0.), px(0.)),
+            edges: [0, 0],
+            block: Some("a".into()),
+            restore_size: None,
+            unsnapped: false,
+            snap: None,
+            last_sent: None,
+            receipt,
+        }
+    }
+
+    #[test]
+    fn a_new_gesture_wins_over_an_unacknowledged_floating_release() {
+        let tabs = [window()];
+        let tab = &tabs[0];
+        let mut state = State::default();
+        state.record(drag(LEFT, Some(11)), true);
+        assert_eq!(state.bounds(tab, &tab.layers[0]), LEFT);
+        state.record(drag(RIGHT, None), false);
+        let mut preview = None;
+        state.project(&tabs, Some(tab), &mut preview);
+        assert_eq!(
+            preview.unwrap().layers[0].layout.as_ref().unwrap().rect,
+            RIGHT
+        );
+        assert_eq!(tab.layers[0].bounds, FREE);
+
+        let mut next = state.active.take().unwrap();
+        next.receipt = Some(12);
+        state.sent_resize(&mut next);
+        state.record(next, true);
+        assert_eq!(state.pending.len(), 1);
+        state.settle(11);
+        assert_eq!(state.bounds(tab, &tab.layers[0]), RIGHT);
+        state.settle(12);
+        assert_eq!(state.bounds(tab, &tab.layers[0]), FREE);
+    }
+
+    #[test]
+    fn zoomed_title_waits_for_pull_and_minimized_layers_cancel_previews() {
+        let mut tabs = [window()];
+        tabs[0].zoomed_block_id = Some("a".into());
+        let mut gesture = drag(LEFT, None);
+        gesture.placement.zoomed_block = tabs[0].zoomed_block_id.clone();
+        let mut state = State::default();
+        state.record(gesture, false);
+        let mut preview = None;
+        state.project(&tabs, Some(&tabs[0]), &mut preview);
+        assert!(preview.is_none());
+        state.active.as_mut().unwrap().unsnapped = true;
+        state.project(&tabs, Some(&tabs[0]), &mut preview);
+        assert_eq!(preview.take().unwrap().zoomed_block_id, None);
+
+        tabs[0].zoomed_block_id = None;
+        tabs[0].layers[0].state = Some("minimized".into());
+        state.pending.push((1, drag(RIGHT, None).placement));
+        state.project(&tabs, Some(&tabs[0]), &mut preview);
+        assert!(preview.is_none());
+        assert!(!state.dragging());
+        assert!(state.pending.is_empty());
+    }
+
+    #[test]
+    fn an_older_layer_receipt_cannot_settle_the_current_drag() {
+        let mut state = State::default();
+        let mut prior = drag(LEFT, Some(1));
+        prior.placement.layer = "other".into();
+        state.record(prior, true);
+        let mut current = drag(RIGHT, Some(2));
+        state.sent_resize(&mut current);
+        state.record(current, false);
+        state.settle(1);
+        assert!(state.pending.is_empty());
+        let current = state.active.take().unwrap();
+        assert_eq!(current.receipt, Some(2));
+        state.record(current, true);
+        let tab = window();
+        assert_eq!(state.bounds(&tab, &tab.layers[0]), RIGHT);
+        state.settle(2);
+        assert_eq!(state.bounds(&tab, &tab.layers[0]), FREE);
     }
 }

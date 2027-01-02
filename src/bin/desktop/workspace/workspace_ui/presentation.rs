@@ -65,8 +65,8 @@ impl WorkspaceUi {
             || !window.is_window_active()
             || !window.can_hold_presentation()
             || cx.has_active_drag()
-            || self.divider_drag.is_some()
-            || self.floating_drag.is_some()
+            || self.divider.dragging()
+            || self.floating.dragging()
             || self.picker.is_some()
             || self.prompt.is_some()
             || tab.is_none_or(|tab| {
