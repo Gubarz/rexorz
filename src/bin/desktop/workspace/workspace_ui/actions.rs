@@ -120,6 +120,44 @@ impl WorkspaceUi {
         }
     }
 
+    pub(super) fn can_split_plugin(&self, flavor: &str) -> bool {
+        self.connection.session.commands.is_some()
+            && !self.connection.identity.read_only
+            && self.active_id().is_some()
+            && self
+                .connection
+                .session
+                .state
+                .as_ref()
+                .is_some_and(|state| state.terminal_plugins.contains_key(flavor))
+    }
+
+    pub(super) fn split_plugin(
+        &mut self,
+        flavor: String,
+        options: serde_json::Map<String, Value>,
+        mut caller: Caller<'_>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_split_plugin(&flavor)
+            && let Some(id) = self.active_id()
+        {
+            self.send_with_hosts(
+                WorkspaceAction::SplitBlock {
+                    block_id: id.to_owned(),
+                    direction: Direction::Right,
+                    flavor,
+                    options,
+                },
+                Vec::new(),
+                caller.take_receipt(),
+                cx,
+            );
+        } else {
+            caller.unavailable();
+        }
+    }
+
     pub(super) fn can(&self, action: &str, args: &Value) -> bool {
         if let Some(builtin) = Builtin::from_id(action) {
             match Command::decode(builtin, args) {
@@ -181,17 +219,9 @@ impl WorkspaceUi {
             "client.browser.open" | "rexorz.block.detach" | "rexorz.block.reattach" => {
                 editable && pane
             }
-            "rexorz.block.split" => {
-                editable
-                    && pane
-                    && args["flavor"].as_str().is_some_and(|flavor| {
-                        self.connection
-                            .session
-                            .state
-                            .as_ref()
-                            .is_some_and(|state| state.terminal_plugins.contains_key(flavor))
-                    })
-            }
+            "rexorz.block.split" => args["flavor"]
+                .as_str()
+                .is_some_and(|flavor| self.can_split_plugin(flavor)),
             "rexorz.browser.split" => {
                 editable
                     && pane
@@ -520,7 +550,10 @@ impl WorkspaceUi {
         }
         match action {
             crate::config::custom_actions::ACTION => {
-                return self.run_custom_action(args, caller.take_reply(), window, cx);
+                let spec = cx
+                    .global::<crate::config::custom_actions::Catalog>()
+                    .resolve(args);
+                return self.run_custom_action(spec, caller.take_reply(), window, cx);
             }
             "rexorz.settings.custom_actions" => {
                 self.open_settings(Some(action), cx);
@@ -579,12 +612,7 @@ impl WorkspaceUi {
                     Some(_) => return,
                     None => Default::default(),
                 };
-                WorkspaceAction::SplitBlock {
-                    block_id: pane_id,
-                    direction: Direction::Right,
-                    flavor: flavor.to_owned(),
-                    options,
-                }
+                return self.split_plugin(flavor.to_owned(), options, caller, cx);
             }
             "client.browser.open" => {
                 let address = args["url"].as_str();
@@ -774,7 +802,12 @@ impl WorkspaceUi {
                             .map(|(b, _)| b.label.clone())
                             .unwrap_or_default(),
                     ),
-                    _ => (Sheet::Commands, String::new()),
+                    _ => (
+                        Sheet::Commands(Box::new(picker::CommandPalette::new(
+                            self.connection.identity.id,
+                        ))),
+                        String::new(),
+                    ),
                 };
                 if self.picker.as_ref().is_some_and(|p| p.kind == sheet) {
                     self.close_sheet(window, cx);

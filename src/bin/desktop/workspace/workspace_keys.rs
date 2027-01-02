@@ -16,7 +16,7 @@ use std::{
 
 mod presets;
 
-fn additional_actions() -> impl Iterator<Item = (&'static str, &'static str)> {
+pub(super) fn additional_actions() -> impl Iterator<Item = (&'static str, &'static str)> {
     options::all()
         .map(|s| (s.id, s.title))
         .chain(
@@ -45,19 +45,6 @@ pub(crate) fn action_title(name: &str) -> Option<&'static str> {
 
 pub(crate) fn declares_client_action(name: &str) -> bool {
     action_title(name).is_some()
-}
-
-/// Actions requiring a key event, a specific argument, or an active copy-mode
-/// binding have separate entry points. All other titles come from the same
-/// catalog Rex advertises, including settings and commands with their own picker.
-pub(crate) fn palette_commands() -> impl Iterator<Item = (&'static str, &'static str)> {
-    Builtin::ALL
-        .iter()
-        .filter(|command| command.in_palette())
-        .map(|command| (command.id(), command.title()))
-        .chain(additional_actions().filter(|(id, _)| {
-            !crate::workspace::workspace_ui::settings_actions::automation_action(id)
-        }))
 }
 
 #[cfg(test)]
@@ -442,23 +429,49 @@ enum ShortcutLabel<'a> {
     Block(&'a str),
 }
 
-pub(crate) struct CommandShortcuts<'a>(HashMap<(&'a str, &'a Value), ShortcutLabel<'a>>);
+/// A single string argument can be looked up directly from a typed palette row.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ShortcutArgs<'a> {
+    Text(&'a str, &'a str),
+    Other(&'a Value),
+}
+
+impl<'a> From<&'a Value> for ShortcutArgs<'a> {
+    fn from(value: &'a Value) -> Self {
+        if let Some(map) = value.as_object()
+            && map.len() == 1
+            && let Some((name, Value::String(text))) = map.iter().next()
+        {
+            return Self::Text(name, text);
+        }
+        Self::Other(shortcut_args(value))
+    }
+}
+
+pub(crate) struct CommandShortcuts<'a>(HashMap<(&'a str, ShortcutArgs<'a>), ShortcutLabel<'a>>);
 
 impl CommandShortcuts<'_> {
     pub(crate) fn session_labels(&self) -> HashMap<&str, String> {
         self.0
             .keys()
             .filter_map(|&(action, args)| {
-                if action != Builtin::SessionSelect.id() || args.as_object()?.len() != 1 {
+                let ShortcutArgs::Text("session_id", id) = args else {
+                    return None;
+                };
+                if action != Builtin::SessionSelect.id() {
                     return None;
                 }
-                Some((args["session_id"].as_str()?, self.label(action, args)?))
+                Some((id, self.label(action, args)?))
             })
             .collect()
     }
 
-    pub(crate) fn label(&self, action: &str, args: &Value) -> Option<String> {
-        Some(match self.0.get(&(action, shortcut_args(args)))? {
+    pub(crate) fn label<'a>(
+        &self,
+        action: &str,
+        args: impl Into<ShortcutArgs<'a>>,
+    ) -> Option<String> {
+        Some(match self.0.get(&(action, args.into()))? {
             ShortcutLabel::Block(key) => KeyChord::block_label(key),
             ShortcutLabel::Chords(keys) => keys
                 .iter()
@@ -555,7 +568,7 @@ impl WorkspaceKeymap {
         for (binding, chords) in keymap.bindings() {
             if binding.mode.is_none() && binding.block_type.is_none() {
                 shortcuts
-                    .entry((binding.action.as_str(), shortcut_args(&binding.args)))
+                    .entry((binding.action.as_str(), ShortcutArgs::from(&binding.args)))
                     .or_insert(ShortcutLabel::Chords(chords));
             }
         }
@@ -565,7 +578,7 @@ impl WorkspaceKeymap {
             for binding in &action.keys {
                 if !binding.key.is_empty() {
                     shortcuts
-                        .entry((action.name.as_str(), shortcut_args(&binding.args)))
+                        .entry((action.name.as_str(), ShortcutArgs::from(&binding.args)))
                         .or_insert(ShortcutLabel::Block(&binding.key));
                 }
             }
@@ -1013,12 +1026,22 @@ mod tests {
             {"keys":["cmd+,"],"action":"client.settings"},
             {"keys":["ctrl+1"],"action":"session.select","args":{"session_id":"one"}},
             {"keys":["ctrl+2"],"action":"session.select","args":{"session_id":"two","extra":true}},
+            {"keys":["ctrl+3"],"action":"client.custom_action.run","args":{"id":"build"}},
             {"keys":["f"],"action":"pane.copy_mode.find","mode":"copy_mode"}
         ]})));
         let shortcuts = map.command_shortcuts();
         let sessions = shortcuts.session_labels();
         assert_eq!(sessions.get("one").map(String::as_str), Some("Ctrl+1"));
         assert!(!sessions.contains_key("two"));
+        assert_eq!(
+            shortcuts
+                .label(
+                    "client.custom_action.run",
+                    super::ShortcutArgs::Text("id", "build")
+                )
+                .as_deref(),
+            Some("Ctrl+3")
+        );
         for (action, args, expected) in [
             ("client.tab.new", Value::Null, Some("Ctrl+F10")),
             ("session.switch", Value::Null, Some("Ctrl+B, C")),

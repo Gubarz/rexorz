@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::custom_actions::Catalog;
+use crate::config::custom_actions::{Catalog, Spec};
 use anyhow::{Context as _, Result};
 use std::process::Stdio;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -43,12 +43,12 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         window.activate_window();
-        self.run_custom_action(args, None, window, cx);
+        self.run_custom_action(cx.global::<Catalog>().resolve(args), None, window, cx);
     }
 
     pub(super) fn run_custom_action(
         &mut self,
-        args: &Value,
+        spec: Result<Spec>,
         mut reply: Option<PerformReply>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -58,7 +58,7 @@ impl WorkspaceUi {
                 self.custom_action_available(),
                 "Open a writable Rex session"
             );
-            let spec = cx.global::<Catalog>().resolve(args)?;
+            let spec = spec?;
             let state = self
                 .connection
                 .session

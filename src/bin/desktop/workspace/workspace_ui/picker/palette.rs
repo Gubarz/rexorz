@@ -1,6 +1,6 @@
 use super::navigation::{Filter, Navigator, Row, Scope, Section, Selection};
 use super::projects::ProjectRow;
-use super::{Choice, Chrome, Picker, Sheet, WorkspaceUi, hint};
+use super::{Chrome, Picker, Sheet, WorkspaceUi, commands::CommandRow, hint};
 use crate::workspace::workspace_ui::chrome::{blend, line_icon};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -52,8 +52,8 @@ pub(super) fn is_navigation(kind: &Sheet) -> bool {
     )
 }
 
-pub(super) fn section(row: &Choice) -> Section {
-    let action = row.action.as_str();
+pub(super) fn section(row: &CommandRow) -> Section {
+    let action = row.selection.id();
     if action.starts_with("client.setting.")
         || action.starts_with("client.theme.")
         || action == "client.settings"
@@ -143,7 +143,7 @@ impl WorkspaceUi {
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let command = picker.kind == Sheet::Commands;
+        let command = matches!(picker.kind, Sheet::Commands(_));
         let session_menu = matches!(picker.kind, Sheet::SessionMenu { .. });
         let active_filter = match &picker.kind {
             Sheet::Navigate(nav) => nav.filter(),
@@ -151,7 +151,7 @@ impl WorkspaceUi {
         };
         let selection = blend(c.panel, c.accent, if c.dark { 0.26 } else { 0.20 });
         let hint = match picker.kind {
-            Sheet::Commands => "Search commands…",
+            Sheet::Commands(_) => "Search commands…",
             Sheet::Sessions(_) => "Find sessions or projects…",
             Sheet::SessionMenu { .. } => "Find sessions…",
             Sheet::Navigate(_) if active_filter.is_none() => "Find tabs and panes…",
@@ -282,14 +282,10 @@ impl WorkspaceUi {
                 );
             }
         }
-        let list = if command {
-            let rows = self.choices(cx);
-            if let Some(scroll) = picker
-                .command_scroll
-                .as_ref()
-                .filter(|_| needs_virtual_list(rows.len()))
-            {
-                self.command_list(rows, scroll, c, cx)
+        let list = if let Sheet::Commands(palette) = &picker.kind {
+            let rows = self.command_rows(cx);
+            if needs_virtual_list(rows.len()) {
+                self.command_list(rows, &palette.scroll, picker.id, c, cx)
             } else {
                 let mut list = choice_list(picker, rows.is_empty(), c);
                 let shortcuts = self.connection.session.keys.command_shortcuts();
@@ -300,7 +296,7 @@ impl WorkspaceUi {
                     let heading = (previous != Some(group))
                         .then(|| div().child(group.label()).into_any_element());
                     previous = Some(group);
-                    let shortcut = shortcuts.label(&row.action, &row.args);
+                    let shortcut = row.selection.shortcut(&shortcuts);
                     let option = self.palette_option(picker, row, (i, selected), c, shortcut, cx);
                     list = list.child(grouped_option(i, heading, option, c));
                 }
@@ -414,8 +410,9 @@ impl WorkspaceUi {
 
     fn command_list(
         &self,
-        rows: Vec<Choice>,
+        rows: Vec<CommandRow>,
         scroll: &gpui::ListState,
+        id: uuid::Uuid,
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -425,12 +422,12 @@ impl WorkspaceUi {
         let shortcuts = self.connection.session.keys.command_shortcuts();
         let labels: Vec<_> = rows
             .iter()
-            .map(|row| shortcuts.label(&row.action, &row.args))
+            .map(|row| row.selection.shortcut(&shortcuts))
             .collect();
         gpui::list(
             scroll.clone(),
             cx.processor(move |ui, i: usize, _, cx| {
-                let Some(picker) = &ui.picker else {
+                let Some(picker) = ui.picker.as_ref().filter(|p| p.id == id) else {
                     return div().into_any_element();
                 };
                 let group = section(&rows[i]);
@@ -459,20 +456,18 @@ impl WorkspaceUi {
     fn palette_option(
         &self,
         picker: &Picker,
-        row: &Choice,
+        row: &CommandRow,
         (i, selected): (usize, usize),
         c: Chrome,
         shortcut: Option<String>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let disabled = picker.block_actions.disabled_reason(&row.action, &row.args);
-        let checked = picker.block_actions.checked(&row.action, &row.args);
         let option = option_row(i, selected, false, c)
             .when(
-                disabled.is_some() || !self.can(&row.action, &row.args),
+                row.disabled.is_some() || !self.can_choose_command(&row.selection),
                 |row| row.opacity(0.5),
             )
-            .when(checked, |item| {
+            .when(row.checked, |item| {
                 item.child(div().text_color(rgb(c.accent)).child(line_icon(&[&[
                     (2, 8),
                     (6, 12),
@@ -480,8 +475,7 @@ impl WorkspaceUi {
                 ]])))
             })
             .child(option_text(row.title.clone(), None, c.muted))
-            .when_some(disabled, |item, reason| {
-                let reason = reason.to_owned();
+            .when_some(row.disabled.clone(), |item, reason| {
                 item.child(
                     div()
                         .max_w(relative(0.42))
@@ -492,9 +486,14 @@ impl WorkspaceUi {
                 .tooltip(move |window, cx| hint(reason.clone(), window, cx))
             })
             .when_some(shortcut, |item, label| item.child(key_label(label, c)));
-        let choice = row.clone();
+        let id = picker.id;
+        let selection = row.selection.clone();
         option.on_click(cx.listener(move |ui, _, window, cx| {
-            ui.choose_row(choice.clone(), window, cx);
+            if ui.picker.as_ref().is_some_and(|p| p.id == id)
+                && let Some((_, current)) = selection.resolve(ui.command_rows(cx))
+            {
+                ui.choose_command(current, window, cx);
+            }
         }))
     }
 

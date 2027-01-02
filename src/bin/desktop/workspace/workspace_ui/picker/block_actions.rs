@@ -1,6 +1,6 @@
 //! The keymap describes this client's keys. Only the focused block knows which
 //! commands apply to its current selection and which toggles are on.
-use super::super::{HostId, WorkspaceUi};
+use super::{Picker, Sheet, WorkspaceUi};
 use gpui::Context;
 use rex_api::workspace::keymap::{ActionDecl, shortcut_args};
 use rex_api::workspace::queries::{BlockAction, BlockShortcuts};
@@ -9,7 +9,6 @@ use std::collections::HashMap;
 
 #[derive(PartialEq, Clone)]
 struct Target {
-    host: HostId,
     session: String,
     block: String,
     creator: String,
@@ -73,7 +72,6 @@ impl WorkspaceUi {
             return None;
         }
         Some(Target {
-            host: self.connection.identity.id,
             session: state.view.as_ref()?.session_id.clone(),
             block: block.to_owned(),
             creator: creator.to_owned(),
@@ -82,20 +80,27 @@ impl WorkspaceUi {
 
     pub(super) fn sync_block_actions(&mut self, cx: &mut Context<Self>) {
         let target = self.palette_block_target();
-        let Some(picker) = self.picker.as_mut() else {
+        let Some(Picker {
+            id,
+            kind: Sheet::Commands(palette),
+            ..
+        }) = &mut self.picker
+        else {
             return;
         };
-        if target == picker.block_actions.target {
+        let host = self.connection.identity.id;
+        if palette.host == host && target == palette.block_actions.target {
             return;
         }
-        picker.block_actions = BlockActions::default();
+        palette.host = host;
+        palette.block_actions = BlockActions::default();
         let Some(target) = target else { return };
-        let id = picker.id;
+        let id = *id;
         let Some(commands) = self.connection.session.commands.clone() else {
             return;
         };
-        picker.block_actions.target = Some(target.clone());
-        picker.block_actions._request = Some(cx.spawn(async move |ui, cx| {
+        palette.block_actions.target = Some(target.clone());
+        palette.block_actions._request = Some(cx.spawn(async move |ui, cx| {
             let Ok(shortcuts) = commands
                 .block_shortcuts(target.session.clone(), target.block.clone())
                 .await
@@ -103,21 +108,27 @@ impl WorkspaceUi {
                 return;
             };
             let _ = ui.update(cx, |ui, cx| {
-                let Some(picker) = ui
-                    .picker
-                    .as_ref()
-                    .filter(|p| p.id == id && p.block_actions.target.as_ref() == Some(&target))
+                let Some(picker) = ui.picker.as_ref().filter(|p| p.id == id) else {
+                    return;
+                };
+                let selected = ui.command_rows(cx).into_iter().nth(picker.chosen);
+                let Some(Picker {
+                    kind: Sheet::Commands(palette),
+                    ..
+                }) = &mut ui.picker
                 else {
                     return;
                 };
-                let selected = ui.choices(cx).get(picker.chosen).cloned();
-                let Some(picker) = &mut ui.picker else { return };
-                picker.block_actions.set_actions(&target.creator, shortcuts);
+                if ui.connection.identity.id != host
+                    || palette.block_actions.target.as_ref() != Some(&target)
+                {
+                    return;
+                }
+                palette
+                    .block_actions
+                    .set_actions(&target.creator, shortcuts);
                 if let Some(old) = selected
-                    && let Some(i) = ui
-                        .choices(cx)
-                        .iter()
-                        .position(|row| row.action == old.action && row.args == old.args)
+                    && let Some((i, _)) = old.selection.resolve(ui.command_rows(cx))
                     && let Some(picker) = &mut ui.picker
                 {
                     picker.chosen = i;

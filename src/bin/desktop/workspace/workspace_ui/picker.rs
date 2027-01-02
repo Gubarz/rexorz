@@ -4,6 +4,8 @@ use rex_api::workspace::action::ActionOrigin;
 use rex_commands::{Command, terminal::TerminalCommand};
 use rex_config::options::{self, Kind, terminal::FONT_FACES};
 mod block_actions;
+mod commands;
+pub(super) use commands::CommandPalette;
 mod detached;
 mod field;
 mod host;
@@ -29,7 +31,9 @@ use shortcuts::ShortcutDialog;
 pub(super) enum Sheet {
     Browser,
     BrowserAddress,
-    BlockOptions,
+    BlockOptions {
+        flavor: String,
+    },
     DownloadProgress,
     ActivityFilter,
     ActivityStatus(&'static str),
@@ -48,7 +52,7 @@ pub(super) enum Sheet {
     Host(HostDialog),
     Ports(PortDialog),
     Prompt,
-    Commands,
+    Commands(Box<CommandPalette>),
     Themes(bool),
     InterfaceSetting(InterfaceSetting),
     Option(&'static str),
@@ -68,7 +72,7 @@ pub(super) enum Sheet {
 impl Sheet {
     pub(super) fn list_mode(&self) -> Option<&'static str> {
         match self {
-            Sheet::Commands => Some("palette"),
+            Sheet::Commands(_) => Some("palette"),
             Sheet::Sessions(_) | Sheet::SessionMenu { .. } => Some("switcher"),
             Sheet::Navigate(nav) if nav.filter().is_some() => Some("switcher"),
             Sheet::ActivityFilter => Some("activity"),
@@ -82,17 +86,14 @@ pub(super) struct Picker {
     origin: gpui::WindowId,
     pub(super) browser: Option<super::file_actions::Browser>,
     pub(super) download: Option<super::file_actions::Download>,
-    block_actions: block_actions::BlockActions,
     target_rows: Vec<Choice>,
     target_request: Option<gpui::Task<()>>,
     detached: Option<Vec<Choice>>,
-    block_flavor: Option<String>,
     pub(super) confirmation: Option<super::layout_actions::CloseConfirmation>,
     pub(super) kind: Sheet,
     pub(super) field: field::Field,
     pub(super) chosen: usize,
     pub(super) scroll: ScrollHandle,
-    command_scroll: Option<gpui::ListState>,
     target_session: Option<String>,
     target_id: Option<String>,
     layouts: Vec<rex_api::workspace::SessionLayoutTemplate>,
@@ -298,93 +299,10 @@ impl WorkspaceUi {
                     args: json!({"theme":theme.id}),
                 })
                 .collect(),
-            Sheet::Commands => crate::workspace::workspace_keys::palette_commands()
-                .filter(|(action, _)| {
-                    options::find_generic(action)
-                        .is_none_or(|spec| cx.global::<Preferences>().shows_option(spec))
-                })
-                .map(|(action, title)| Choice {
-                    title: if action == "client.update.accept" {
-                        super::updates::accept_title(cx).unwrap_or_else(|| title.into())
-                    } else {
-                        title.into()
-                    },
-                    action: action.into(),
-                    args: Value::Null,
-                })
-                .collect(),
             _ => vec![],
         };
-        if picker.kind == Sheet::Commands && self.custom_action_available() {
-            items.extend(
-                cx.global::<crate::config::custom_actions::Catalog>()
-                    .actions
-                    .iter()
-                    .filter(|spec| spec.lua.is_some() || self.command_action_available())
-                    .map(|spec| Choice {
-                        title: spec.title.clone(),
-                        action: crate::config::custom_actions::ACTION.into(),
-                        args: json!({"id":spec.id}),
-                    }),
-            );
-        }
-        if picker.kind == Sheet::Commands {
-            if let Some(state) = &self.connection.session.state
-                && self.active_id().is_some()
-            {
-                items.extend(state.terminal_plugins.iter().map(|(flavor, spec)| Choice {
-                    title: format!("Open {} in Split", spec.title),
-                    action: "rexorz.block.split".into(),
-                    args: json!({"flavor": flavor}),
-                }));
-            }
-            let creator = self.active_id().and_then(|id| self.block_creator(id));
-            for action in self
-                .extra_actions()
-                .filter(|a| super::actions::palette_action(a, creator))
-            {
-                if let Some(title) = &action.title
-                    && !title.is_empty()
-                {
-                    let row = Choice {
-                        title: title.clone(),
-                        action: action.name.clone(),
-                        args: Value::Null,
-                    };
-                    if picker.block_actions.includes(action, &row.args) {
-                        items.push(row);
-                    }
-                }
-            }
-        }
-        if picker.kind == Sheet::Commands {
-            for (title, action, args) in self.plugin_palette_choices(cx) {
-                items.push(Choice {
-                    title,
-                    action,
-                    args,
-                });
-            }
-        }
         let query = picker.field.text().to_lowercase();
-        if picker.kind == Sheet::Commands {
-            let terms: Vec<_> = query.split_whitespace().collect();
-            if !terms.is_empty() {
-                items.retain(|c| {
-                    let title = c.title.to_lowercase();
-                    terms.iter().all(|term| title.contains(term))
-                });
-            }
-            // Keep each section together and let an exact command win over a prefix.
-            let exact = |row: &Choice| row.title.eq_ignore_ascii_case(query.trim());
-            let first = items.iter().find(|row| exact(row)).map(palette::section);
-            items.sort_by_key(|row| {
-                let section = palette::section(row);
-                (Some(section) != first, section, !exact(row))
-            });
-        } else {
-            items.retain(|c| c.title.to_lowercase().contains(&query));
-        }
+        items.retain(|c| c.title.to_lowercase().contains(&query));
         items
     }
 
@@ -426,7 +344,7 @@ impl WorkspaceUi {
             Sheet::MovePaneToTab
             | Sheet::ReattachPane
             | Sheet::BrowserAddress
-            | Sheet::BlockOptions
+            | Sheet::BlockOptions { .. }
             | Sheet::Find
             | Sheet::RenamePane
             | Sheet::SendKey => self.active_id().map(str::to_owned),
@@ -447,19 +365,15 @@ impl WorkspaceUi {
             origin: window.window_handle().window_id(),
             browser: None,
             download: None,
-            block_actions: Default::default(),
             target_rows: Vec::new(),
             target_request: None,
             detached: None,
-            block_flavor: None,
             confirmation: None,
             target_id,
             target_session,
             field: field::Field::new(initial),
             chosen: 0,
             scroll: ScrollHandle::new(),
-            command_scroll: (kind == Sheet::Commands)
-                .then(|| gpui::ListState::new(0, gpui::ListAlignment::Top, px(70.))),
             layouts,
             key_error: layout_error,
             pending_key: None,
@@ -467,7 +381,7 @@ impl WorkspaceUi {
         });
         if picker.kind.projects().is_some() && !self.connection.identity.read_only {
             self.load_projects(window, cx);
-        } else if picker.kind == Sheet::Commands {
+        } else if matches!(picker.kind, Sheet::Commands(_)) {
             self.sync_block_actions(cx);
         } else if picker.kind == Sheet::Targets {
             self.lookup_target(None, window, cx);
@@ -509,7 +423,7 @@ impl WorkspaceUi {
         let Some(p) = self.picker.as_ref() else {
             return;
         };
-        if p.kind == Sheet::Commands {
+        if matches!(p.kind, Sheet::Commands(_)) {
             self.sync_block_actions(cx);
             return;
         }
@@ -526,7 +440,7 @@ impl WorkspaceUi {
                     || Some(b.session()) != session.map(|s| s.session_id.as_str())
             }),
             Sheet::Targets => p.target_session.as_deref() != session.map(|s| s.session_id.as_str()),
-            Sheet::BrowserAddress | Sheet::BlockOptions | Sheet::ReattachPane => {
+            Sheet::BrowserAddress | Sheet::BlockOptions { .. } | Sheet::ReattachPane => {
                 p.target_id.as_deref() != self.active_id()
                     || p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
             }
@@ -637,19 +551,20 @@ impl WorkspaceUi {
                 }
                 return;
             }
-            Sheet::BlockOptions => {
-                let Some(flavor) = picker.block_flavor.clone() else {
-                    return;
-                };
+            Sheet::Commands(_) => {
+                let rows = self.command_rows(cx);
+                let index = picker.chosen.min(rows.len().saturating_sub(1));
+                if let Some(row) = rows.into_iter().nth(index) {
+                    self.choose_command(row, window, cx);
+                }
+                return;
+            }
+            Sheet::BlockOptions { ref flavor } => {
                 match serde_json::from_str::<serde_json::Map<String, Value>>(&new_label) {
                     Ok(options) => {
+                        let flavor = flavor.clone();
                         self.close_sheet(window, cx);
-                        self.act(
-                            "rexorz.block.split",
-                            &json!({"flavor":flavor, "options":options}),
-                            window,
-                            cx,
-                        );
+                        self.split_plugin(flavor, options, Caller::Local, cx);
                     }
                     Err(err) => {
                         if let Some(picker) = &mut self.picker {
@@ -795,12 +710,7 @@ impl WorkspaceUi {
                 }),
             _ => {
                 let choices = self.choices(cx);
-                let index = if picker.kind == Sheet::Commands {
-                    picker.chosen.min(choices.len().saturating_sub(1))
-                } else {
-                    picker.chosen
-                };
-                let Some(selected) = choices.into_iter().nth(index) else {
+                let Some(selected) = choices.into_iter().nth(picker.chosen) else {
                     return;
                 };
                 self.choose_row(selected, window, cx);
@@ -815,63 +725,6 @@ impl WorkspaceUi {
 
     fn choose_row(&mut self, row: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let kind = self.picker.as_ref().map(|p| &p.kind);
-        let disabled = self
-            .picker
-            .as_ref()
-            .and_then(|p| p.block_actions.disabled_reason(&row.action, &row.args));
-        if kind == Some(&Sheet::Commands)
-            && (disabled.is_some() || !self.can(&row.action, &row.args))
-        {
-            let reason = if let Some(reason) = disabled {
-                reason
-            } else if row.action == "client.notice.dismiss" {
-                "There is no notice to dismiss."
-            } else if self.connection.session.commands.is_none() {
-                "Connect to a Rex server to use this command."
-            } else if self.connection.identity.read_only {
-                "This window is read-only."
-            } else if row.action.starts_with("client.tab.move_to_") {
-                "Moving a tab requires an attached tab, another session, and a server that supports tab transfers."
-            } else if row.action.starts_with("client.navigate.") {
-                "There is no destination in this direction in navigation history."
-            } else if row.action.starts_with("pane.copy_mode.") {
-                "Select a terminal that supports copy mode."
-            } else if self.active_id().is_none() {
-                "Select a pane to use this command."
-            } else {
-                "The current pane or session does not support this command."
-            };
-            drop(window.prompt(
-                gpui::PromptLevel::Info,
-                &row.title,
-                Some(reason),
-                &["OK"],
-                cx,
-            ));
-            return;
-        }
-        if row.action == "rexorz.block.split"
-            && let Some(flavor) = row.args["flavor"].as_str()
-            && let Some(spec) = self
-                .connection
-                .session
-                .state
-                .as_ref()
-                .and_then(|s| s.terminal_plugins.get(flavor))
-            && !spec.required_options.is_empty()
-        {
-            let options: serde_json::Map<_, _> = spec
-                .required_options
-                .iter()
-                .cloned()
-                .map(|key| (key, Value::Null))
-                .collect();
-            self.open_sheet(Sheet::BlockOptions, json!(options).to_string(), window, cx);
-            if let Some(picker) = &mut self.picker {
-                picker.block_flavor = Some(flavor.to_owned());
-            }
-            return;
-        }
         if kind == Some(&Sheet::Targets) {
             self.lookup_target(Some(row.action), window, cx);
             return;
@@ -1133,6 +986,10 @@ impl WorkspaceUi {
         }
         let rows = match &self.picker {
             Some(Picker {
+                kind: Sheet::Commands(_),
+                ..
+            }) => self.command_rows(cx).len(),
+            Some(Picker {
                 kind: Sheet::Ports(dialog),
                 field,
                 ..
@@ -1161,11 +1018,10 @@ impl WorkspaceUi {
             return;
         };
         picker.chosen = cycle(picker.chosen, rows, previous).unwrap_or_default();
-        if let Some(scroll) = picker
-            .command_scroll
-            .as_ref()
-            .filter(|_| palette::needs_virtual_list(rows))
+        if let Sheet::Commands(palette) = &picker.kind
+            && palette::needs_virtual_list(rows)
         {
+            let scroll = &palette.scroll;
             if scroll.item_count() != rows {
                 scroll.reset(rows);
             }
@@ -1364,8 +1220,8 @@ impl WorkspaceUi {
         };
         picker.key_error = None;
         picker.chosen = 0;
-        if let Some(scroll) = &picker.command_scroll {
-            scroll.reset(0);
+        if let Sheet::Commands(palette) = &picker.kind {
+            palette.scroll.reset(0);
         }
         picker.scroll.scroll_to_item(0);
         if picker.kind == Sheet::Find
@@ -1407,7 +1263,7 @@ impl WorkspaceUi {
         match &picker.kind {
             Sheet::Prompt => return self.script_prompt_view(c, cx),
             Sheet::ConfirmClose => return self.close_confirmation_view(window, cx),
-            kind if *kind == Sheet::Commands || palette::is_navigation(kind) => {
+            kind if matches!(kind, Sheet::Commands(_)) || palette::is_navigation(kind) => {
                 return self.palette_view(picker, c, cx);
             }
             _ => (),
@@ -1416,7 +1272,7 @@ impl WorkspaceUi {
         let name = match picker.kind {
             Sheet::Browser => picker.browser.as_ref().map_or("Files", |b| b.title()),
             Sheet::BrowserAddress => "Address or search (optional)",
-            Sheet::BlockOptions => "Plugin options (JSON object)",
+            Sheet::BlockOptions { .. } => "Plugin options (JSON object)",
             Sheet::DownloadProgress => "Downloading File…",
             Sheet::Option(id) => options::find_generic(id).map_or("Setting", |s| s.title),
             Sheet::Themes(_) => "Change Theme…",
@@ -1445,7 +1301,7 @@ impl WorkspaceUi {
             }
             Sheet::Prompt
             | Sheet::ConfirmClose
-            | Sheet::Commands
+            | Sheet::Commands(_)
             | Sheet::Sessions(_)
             | Sheet::SessionMenu { .. }
             | Sheet::Navigate(_)
