@@ -890,10 +890,7 @@ impl WorkspaceUi {
             crate::config::theme::SET_COLOR | "client.theme.import" => {
                 let import = action == "client.theme.import";
                 let args = args.clone();
-                let reply = self
-                    .external_call
-                    .take()
-                    .zip(self.connection.session.commands.clone());
+                let reply = self.take_reply();
                 cx.spawn_in(window, async move |view, cx| {
                     let result = if import {
                         import_theme(args, cx).await
@@ -906,12 +903,11 @@ impl WorkspaceUi {
                             ui.connection_notice(Some(message.clone()), cx);
                         });
                     }
-                    if let Some((request, commands)) = reply {
-                        let outcome = result
-                            .as_ref()
-                            .map_err(|msg| ("failed", msg.as_str()))
-                            .cloned();
-                        let _ = commands.reply_perform(request.call_id, outcome);
+                    if let Some(reply) = reply {
+                        let _ = match result {
+                            Ok(value) => reply.finish(Ok(value)),
+                            Err(message) => reply.finish(Err(("failed", &message))),
+                        };
                     }
                 })
                 .detach();

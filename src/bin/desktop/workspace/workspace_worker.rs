@@ -186,9 +186,6 @@ impl WorkspaceCommands {
     ) -> Result<()> {
         Ok(self.2.performed(call_id, outcome)?)
     }
-    pub async fn flush_replies(&self) -> Result<()> {
-        Ok(self.2.flush().await?)
-    }
 
     pub async fn closed(&self) {
         self.0.closed().await

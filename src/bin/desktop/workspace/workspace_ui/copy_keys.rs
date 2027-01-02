@@ -144,10 +144,7 @@ impl WorkspaceUi {
             return;
         };
         let host = self.connection.identity.id;
-        let pending = self
-            .external_call
-            .take()
-            .zip(self.connection.session.commands.clone());
+        let pending = self.take_reply();
         let (reply, ready) = oneshot::channel();
         pane.update(cx, |pane, cx| {
             pane.enqueue(Command::CopyCursorLink(reply), cx)
@@ -186,12 +183,11 @@ impl WorkspaceUi {
                     outcome
                 })
                 .and_then(|result| result);
-            if let Some((request, commands)) = pending {
-                let message = outcome.err().map(|error| error.to_string());
-                let reply = message
-                    .as_deref()
-                    .map_or(Ok(Value::Null), |error| Err(("failed", error)));
-                let _ = commands.reply_perform(request.call_id, reply);
+            if let Some(reply) = pending {
+                let _ = match outcome {
+                    Ok(()) => reply.finish(Ok(Value::Null)),
+                    Err(error) => reply.finish(Err(("failed", &error.to_string()))),
+                };
             }
         })
         .detach();

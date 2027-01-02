@@ -53,38 +53,6 @@ pub(crate) fn config_action_schema(name: &str) -> Option<Value> {
         "properties":properties,"required":required}))
 }
 
-pub(super) struct ConfigReply(Option<(WorkspaceCommands, String)>);
-
-impl ConfigReply {
-    pub(super) fn take(ui: &mut WorkspaceUi) -> Self {
-        Self(ui.external_call.take().and_then(|request| {
-            ui.connection
-                .session
-                .commands
-                .clone()
-                .map(|commands| (commands, request.call_id))
-        }))
-    }
-
-    pub(super) fn finish(
-        self,
-        ui: &mut WorkspaceUi,
-        result: Result<Value>,
-        cx: &mut Context<WorkspaceUi>,
-    ) {
-        let error = result.as_ref().err().map(|error| format!("{error:#}"));
-        if let Some((commands, call)) = self.0 {
-            let response =
-                result.map_err(|_| ("configuration", error.as_deref().unwrap_or_default()));
-            let _ = commands.reply_perform(call, response);
-        }
-        if let Some(error) = error {
-            ui.connection.session.notice = Some(error);
-            cx.notify();
-        }
-    }
-}
-
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
@@ -203,13 +171,27 @@ impl WorkspaceUi {
         &mut self,
         action: &str,
         args: &Value,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !ACTIONS.iter().any(|(name, _)| *name == action) {
-            return self.perform_plugin_config(action, args, window, cx);
+            let plugin = plugins::ACTIONS.iter().find(|(name, _)| *name == action);
+            let Some(&(action, _)) = plugin.or_else(|| {
+                preference_documents::ACTIONS
+                    .iter()
+                    .find(|(name, _)| *name == action)
+            }) else {
+                return false;
+            };
+            let reply = self.take_reply();
+            let args = args.clone();
+            if plugin.is_some() {
+                Self::perform_plugin_config(action, args, reply, cx);
+            } else {
+                Self::perform_document_action(action, args, reply, cx);
+            }
+            return true;
         }
-        let reply = ConfigReply::take(self);
+        let reply = self.take_reply();
         if action == "client.shortcuts.get" {
             let result = (|| {
                 ensure!(
@@ -218,7 +200,9 @@ impl WorkspaceUi {
                 );
                 Ok(snapshot(cx.entity_id(), args["action"].as_str(), cx))
             })();
-            reply.finish(self, result, cx);
+            if let Some(message) = PerformReply::complete(reply, "configuration", result) {
+                self.connection_notice(Some(message), cx);
+            }
             return true;
         }
         let outcome: Result<_> = (|| {
@@ -234,21 +218,25 @@ impl WorkspaceUi {
         let (input, edit) = match outcome {
             Ok(input) => input,
             Err(error) => {
-                reply.finish(self, Err(error), cx);
+                self.connection_notice(
+                    PerformReply::complete(reply, "configuration", Err(error)),
+                    cx,
+                );
                 return true;
             }
         };
         let target = input.action.unwrap_or_default();
         let save = shortcuts::save_background(target.clone(), input.args, edit, cx);
         cx.spawn(async move |view, cx| {
-            let result = save.await;
-            let _ = view.update(cx, |view, cx| {
-                let result = result.map(|()| {
+            let result = save.await.and_then(|()| {
+                cx.update(|cx| {
                     json!({"saved":true,"action":target,
                     "overrides":recorded_overrides(cx)})
-                });
-                reply.finish(view, result, cx);
+                })
             });
+            if let Some(message) = PerformReply::complete(reply, "configuration", result) {
+                let _ = view.update(cx, |ui, cx| ui.connection_notice(Some(message), cx));
+            }
         })
         .detach();
         true

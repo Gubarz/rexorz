@@ -362,10 +362,8 @@ impl WorkspaceUi {
     }
 
     fn reject_send_key(&mut self, message: String, cx: &mut Context<Self>) {
-        if let (Some(request), Some(commands)) =
-            (self.external_call.take(), &self.connection.session.commands)
-        {
-            let _ = commands.reply_perform(request.call_id, Err(("bad_request", &message)));
+        if let Some(reply) = self.take_reply() {
+            let _ = reply.finish(Err(("bad_request", &message)));
         }
         self.connection_notice(Some(message), cx);
     }
@@ -435,23 +433,12 @@ impl WorkspaceUi {
                     Err(error) => return self.reject_send_key(error.to_string(), cx),
                 };
                 // The external caller needs Rex's input acknowledgement before success.
-                if let Some((request, commands)) = self
-                    .external_call
-                    .take()
-                    .zip(self.connection.session.commands.clone())
-                {
+                if let Some(reply) = self.take_reply() {
                     cx.background_spawn(async move {
-                        match accepted.await {
-                            Ok(()) => {
-                                let _ = commands.reply_perform(request.call_id, Ok(Value::Null));
-                            }
-                            Err(error) => {
-                                let _ = commands.reply_perform(
-                                    request.call_id,
-                                    Err(("refused", &error.to_string())),
-                                );
-                            }
-                        }
+                        let _ = match accepted.await {
+                            Ok(()) => reply.finish(Ok(Value::Null)),
+                            Err(error) => reply.finish(Err(("refused", &error.to_string()))),
+                        };
                     })
                     .detach();
                 }
@@ -487,8 +474,7 @@ impl WorkspaceUi {
             return;
         }
         if self.perform_settings_action(action, args, window, cx)
-            || self.perform_config_action(action, args, window, cx)
-            || self.perform_document_action(action, args, window, cx)
+            || self.perform_config_action(action, args, cx)
         {
             return;
         }
@@ -573,11 +559,8 @@ impl WorkspaceUi {
                     Ok(wire) => wire,
                     Err(error) => {
                         let message = error.to_string();
-                        if let (Some(request), Some(commands)) =
-                            (self.external_call.take(), &self.connection.session.commands)
-                        {
-                            let _ = commands
-                                .reply_perform(request.call_id, Err(("invalid_args", &message)));
+                        if let Some(reply) = self.take_reply() {
+                            let _ = reply.finish(Err(("invalid_args", &message)));
                         }
                         self.connection_notice(Some(message), cx);
                         return;
@@ -941,13 +924,7 @@ impl WorkspaceUi {
 
     pub(super) fn save_preference(&mut self, change: Change, cx: &mut Context<Self>) {
         if let Err(error) = self.write_preference(change, cx) {
-            let message = format!("{error:#}");
-            if let (Some(request), Some(commands)) =
-                (self.external_call.take(), &self.connection.session.commands)
-            {
-                let _ = commands.reply_perform(request.call_id, Err(("failed", &message)));
-            }
-            self.connection_notice(Some(message), cx);
+            self.connection_notice(Some(format!("{error:#}")), cx);
         }
     }
 
@@ -956,30 +933,24 @@ impl WorkspaceUi {
         change: Change,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let Some((request, commands)) = self
-            .external_call
-            .as_ref()
-            .zip(self.connection.session.commands.clone())
-        else {
+        let Some(reply) = self.take_reply() else {
             return cx.global::<Preferences>().set(change);
         };
-        let call_id = request.call_id.clone();
-        let receipt = cx.global::<Preferences>().set_persisted(change)?;
-        self.external_call.take();
+        let receipt = match cx.global::<Preferences>().set_persisted(change) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                let _ = reply.finish(Err(("failed", &format!("{error:#}"))));
+                return Err(error);
+            }
+        };
         cx.spawn(async move |view, cx| {
             let result = receipt
                 .await
                 .context("preference writer stopped")
-                .and_then(|result| result);
-            match result {
-                Ok(()) => {
-                    let _ = commands.reply_perform(call_id, Ok(Value::Null));
-                }
-                Err(error) => {
-                    let message = format!("{error:#}");
-                    let _ = commands.reply_perform(call_id, Err(("failed", &message)));
-                    let _ = view.update(cx, |ui, cx| ui.connection_notice(Some(message), cx));
-                }
+                .and_then(|result| result)
+                .map(|()| Value::Null);
+            if let Some(message) = PerformReply::complete(Some(reply), "failed", result) {
+                let _ = view.update(cx, |ui, cx| ui.connection_notice(Some(message), cx));
             }
         })
         .detach();

@@ -89,11 +89,13 @@ impl WorkspaceUi {
             .iter()
             .find(|(id, _, _)| *id == action)
         {
-            let reply = super::config_actions::ConfigReply::take(self);
+            let reply = self.take_reply();
             let task = crate::config::agent_skills::run_background(*operation, cx);
             cx.spawn(async move |view, cx| {
                 let result = task.await;
-                let _ = view.update(cx, |view, cx| reply.finish(view, result, cx));
+                if let Some(message) = PerformReply::complete(reply, "configuration", result) {
+                    let _ = view.update(cx, |ui, cx| ui.connection_notice(Some(message), cx));
+                }
             })
             .detach();
             return true;
@@ -157,10 +159,7 @@ impl WorkspaceUi {
                 return true;
             }
         };
-        let reply = self
-            .external_call
-            .take()
-            .zip(self.connection.session.commands.clone());
+        let reply = self.take_reply();
         cx.spawn(async move |view, cx| {
             let result = async {
                 for receipt in receipts {
@@ -169,19 +168,8 @@ impl WorkspaceUi {
                 cx.update(|cx| json!({"values":snapshot(cx.global::<Preferences>(), &specs)}))
             }
             .await;
-            match result {
-                Ok(result) => {
-                    if let Some((request, commands)) = reply {
-                        let _ = commands.reply_perform(request.call_id, Ok(result));
-                    }
-                }
-                Err(error) => {
-                    let message = format!("{error:#}");
-                    if let Some((request, commands)) = reply {
-                        let _ = commands.reply_perform(request.call_id, Err(("failed", &message)));
-                    }
-                    let _ = view.update(cx, |ui, cx| ui.connection_notice(Some(message), cx));
-                }
+            if let Some(message) = PerformReply::complete(reply, "failed", result) {
+                let _ = view.update(cx, |ui, cx| ui.connection_notice(Some(message), cx));
             }
         })
         .detach();
@@ -189,22 +177,12 @@ impl WorkspaceUi {
     }
 
     fn reply_settings(&mut self, result: Result<Value>, code: &str, cx: &mut Context<Self>) {
-        if let Some((request, commands)) = self
-            .external_call
-            .take()
-            .zip(self.connection.session.commands.clone())
+        let reply = self.take_reply();
+        let local = reply.is_none();
+        if let Some(message) = PerformReply::complete(reply, code, result)
+            && local
         {
-            match result {
-                Ok(value) => {
-                    let _ = commands.reply_perform(request.call_id, Ok(value));
-                }
-                Err(error) => {
-                    let message = format!("{error:#}");
-                    let _ = commands.reply_perform(request.call_id, Err((code, &message)));
-                }
-            }
-        } else if let Err(error) = result {
-            self.connection_notice(Some(format!("{error:#}")), cx);
+            self.connection_notice(Some(message), cx);
         }
     }
 }

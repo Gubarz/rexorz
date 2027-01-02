@@ -5,7 +5,6 @@ use crate::{
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{PromptLevel, Task};
-use rex_api::connection::PromptResponder;
 use rex_api::workspace::action::ActionOrigin;
 use serde::Deserialize;
 use url::Url;
@@ -16,8 +15,7 @@ pub(super) enum UrlSource<'a> {
         session: Option<&'a str>,
         block: Option<&'a str>,
         same_user: bool,
-        responder: PromptResponder,
-        call_id: String,
+        reply: PerformReply,
     },
 }
 
@@ -77,11 +75,8 @@ impl WorkspaceUi {
                 None,
             ),
             UrlSource::External {
-                same_user,
-                responder,
-                call_id,
-                ..
-            } => (verified_local && same_user, Some((responder, call_id))),
+                same_user, reply, ..
+            } => (verified_local && same_user, Some(reply)),
         };
         let result = (|| -> Result<Task<Result<()>>> {
             let url = parse_url(args)?;
@@ -185,15 +180,9 @@ impl WorkspaceUi {
                 Ok(task) => task.await,
                 Err(error) => Err(error),
             };
-            let error = outcome.err().map(|error| format!("{error:#}"));
-            if let Some((responder, call_id)) = pending {
-                let reply = match error.as_deref() {
-                    Some(message) => Err(("refused", message)),
-                    None => Ok(Value::Null),
-                };
-                let _ = responder.performed(call_id, reply);
-            }
-            if let Some(error) = error {
+            if let Some(error) =
+                PerformReply::complete(pending, "refused", outcome.map(|()| Value::Null))
+            {
                 let _ = view.update(cx, |ui, cx| {
                     if let Some(connection) = ui.host_connection_mut(host) {
                         connection.session.notice = Some(error);

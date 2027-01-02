@@ -316,7 +316,7 @@ impl WorkspaceUi {
             button,
             detail,
             commands,
-            request: current_host.then(|| self.external_call.take()).flatten(),
+            request: current_host.then(|| self.take_receipt()).flatten(),
             action,
             opt_out: false,
         };

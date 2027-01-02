@@ -93,22 +93,11 @@ impl WorkspaceUi {
         if let Err(error) = &outcome {
             self.connection_notice(Some(format!("{error:#}")), cx);
         }
-        if let Some((request, commands)) = self
-            .external_call
-            .take()
-            .zip(self.connection.session.commands.as_ref())
-        {
-            match outcome {
-                Ok(value) => {
-                    let _ = commands.reply_perform(request.call_id, Ok(value));
-                }
-                Err(error) => {
-                    let _ = commands.reply_perform(
-                        request.call_id,
-                        Err(("invalid_layout", &error.to_string())),
-                    );
-                }
-            }
+        if let Some(reply) = self.take_reply() {
+            let _ = match outcome {
+                Ok(value) => reply.finish(Ok(value)),
+                Err(error) => reply.finish(Err(("invalid_layout", &error.to_string()))),
+            };
         }
         true
     }

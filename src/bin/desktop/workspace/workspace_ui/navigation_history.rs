@@ -256,15 +256,9 @@ impl WorkspaceUi {
         };
         let token = self.navigation_history.begin(index, place.host);
         if place.host != self.connection.identity.id {
-            super::host_actions::reply(
-                self.connection
-                    .session
-                    .commands
-                    .clone()
-                    .zip(self.external_call.take()),
-                &Ok(()),
-                Value::Null,
-            );
+            if let Some(reply) = self.take_reply() {
+                let _ = reply.finish(Ok(Value::Null));
+            }
             self.switch_attached_host(place.host, true, window, cx);
             if self.connection.identity.id != place.host {
                 self.navigation_history.cancel_step();
@@ -273,7 +267,7 @@ impl WorkspaceUi {
         }
         self.connection.activity.restore_filter(place.activity);
         self.update_activity(window, cx);
-        let request = self.external_call.take();
+        let request = self.take_receipt();
         if self
             .connection
             .session

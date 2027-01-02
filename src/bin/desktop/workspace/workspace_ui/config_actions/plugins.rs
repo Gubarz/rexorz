@@ -1,5 +1,4 @@
 use super::super::*;
-use super::ConfigReply;
 use crate::plugins::{
     Plugins, config,
     manifest::{BarsConfig, PluginManifest, SettingKind, config_dir},
@@ -53,35 +52,27 @@ pub(super) fn schema(action: &str) -> Option<Value> {
 }
 
 impl WorkspaceUi {
-    pub(in crate::workspace::workspace_ui) fn perform_plugin_config(
-        &mut self,
-        action: &str,
-        args: &Value,
-        _window: &mut Window,
+    pub(super) fn perform_plugin_config(
+        action: &'static str,
+        args: Value,
+        reply: Option<PerformReply>,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if !ACTIONS.iter().any(|(name, _)| *name == action) {
-            return false;
-        }
-        let request = ConfigReply::take(self);
-        let action = action.to_owned();
-        let args = args.clone();
-        let changed = !matches!(action.as_str(), "client.plugins.list" | "client.bars.get");
+    ) {
+        let changed = !matches!(action, "client.plugins.list" | "client.bars.get");
         let job = cx.background_spawn(async move {
             let directory = config_dir().context("Set XDG_CONFIG_HOME or HOME")?;
-            perform(&directory, &action, &args)
+            perform(&directory, action, &args)
         });
         cx.spawn(async move |view, cx| {
             let result = job.await;
-            let _ = view.update(cx, |view, cx| {
-                if changed && result.is_ok() {
-                    cx.global::<Plugins>().refresh_configs();
-                }
-                request.finish(view, result, cx);
-            });
+            if changed && result.is_ok() {
+                let _ = cx.update(|cx| cx.global::<Plugins>().refresh_configs());
+            }
+            if let Some(message) = PerformReply::complete(reply, "configuration", result) {
+                let _ = view.update(cx, |ui, cx| ui.connection_notice(Some(message), cx));
+            }
         })
         .detach();
-        true
     }
 }
 

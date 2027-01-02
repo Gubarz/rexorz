@@ -1,6 +1,6 @@
 //! Commands that create, forward to, pair with or restart the selected host.
 use super::{
-    PerformReceipt, Sheet, WorkspaceCommands, WorkspaceUi,
+    PerformReply, Sheet, WorkspaceUi,
     actions::workspace_direction,
     picker::{HostDialog, HostList, PortDialog},
     run_file_task,
@@ -16,22 +16,6 @@ use rex_client::remote::operations;
 use rex_commands::host::{ForwardCommand, HostCommand, HostTarget, OpenMode};
 use rex_config::hosts::SavedHost;
 use serde_json::{Value, json};
-
-type Pending = Option<(WorkspaceCommands, PerformReceipt)>;
-
-pub(super) fn reply<T>(request: Pending, result: &Result<T>, success: Value) {
-    if let Some((commands, request)) = request {
-        match result {
-            Ok(_) => {
-                let _ = commands.reply_perform(request.call_id, Ok(success));
-            }
-            Err(error) => {
-                let _ = commands
-                    .reply_perform(request.call_id, Err(("refused", &format!("{error:#}"))));
-            }
-        }
-    }
-}
 
 impl WorkspaceUi {
     pub(super) fn can_host_action(&self, command: &HostCommand) -> bool {
@@ -70,11 +54,6 @@ impl WorkspaceUi {
             | HostCommand::Open { .. }
             | HostCommand::ClosePortForward => true,
         }
-    }
-
-    fn take_host_request(&mut self) -> Pending {
-        let request = self.external_call.take()?;
-        Some((self.connection.session.commands.clone()?, request))
     }
 
     pub(super) fn perform_host_action(
@@ -138,7 +117,7 @@ impl WorkspaceUi {
                 let address = host.as_deref();
                 let key = address
                     .and_then(|value| rex_client::remote::hosts::desktop_address(value).ok());
-                let pending = self.take_host_request();
+                let pending = self.take_reply();
                 let target = self
                     .host_connections()
                     .find(|host| {
@@ -150,9 +129,10 @@ impl WorkspaceUi {
                     .map(|host| host.identity.id)
                     .context("Choose a connected remote host");
                 let result = target.and_then(|id| self.disconnect_attached_host(id, window, cx));
-                reply(pending, &result, Value::Null);
-                if let Err(error) = result {
-                    self.connection_notice(Some(error.to_string()), cx);
+                if let Some(message) =
+                    PerformReply::complete(pending, "refused", result.map(|()| Value::Null))
+                {
+                    self.connection_notice(Some(message), cx);
                 }
             }
             HostCommand::ChooseSessionHost => self.open_sheet(
@@ -194,9 +174,12 @@ impl WorkspaceUi {
             HostCommand::PairDevice => {
                 let result =
                     crate::workspace::pairing::open(self.connection.identity.socket.clone(), cx);
-                reply(self.take_host_request(), &result, Value::Null);
-                if let Err(error) = result {
-                    self.connection_notice(Some(format!("{error:#}")), cx);
+                if let Some(message) = PerformReply::complete(
+                    self.take_reply(),
+                    "refused",
+                    result.map(|_| Value::Null),
+                ) {
+                    self.connection_notice(Some(message), cx);
                 }
             }
             HostCommand::RestartServer => self.confirm_server_restart(window, cx),
@@ -218,7 +201,7 @@ impl WorkspaceUi {
                 self.open_sheet(sheet, String::new(), window, cx);
             }
             Some(HostTarget::Local) => {
-                let pending = self.take_host_request();
+                let pending = self.take_reply();
                 let socket = self
                     .host_connections()
                     .find(|host| host.identity.is_local())
@@ -227,9 +210,10 @@ impl WorkspaceUi {
                 let opened = socket.and_then(|socket| {
                     self.open_host_here(socket, None, read_only, new_window, window, cx)
                 });
-                reply(pending, &opened, Value::Null);
-                if let Err(error) = opened {
-                    self.connection_notice(Some(format!("{error:#}")), cx);
+                if let Some(message) =
+                    PerformReply::complete(pending, "refused", opened.map(|()| Value::Null))
+                {
+                    self.connection_notice(Some(message), cx);
                 }
             }
             Some(HostTarget::Saved(host)) => {
@@ -305,13 +289,14 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let request = self.take_host_request();
+        let request = self.take_reply();
         let target = match target {
             Ok(target) => target,
             Err(message) => {
-                let error = anyhow::Error::msg(message);
-                self.connection_notice(Some(format!("{error:#}")), cx);
-                reply(request, &Err::<(), _>(error), Value::Null);
+                if let Some(reply) = request {
+                    let _ = reply.finish(Err(("refused", &message)));
+                }
+                self.connection_notice(Some(message), cx);
                 return;
             }
         };
@@ -349,8 +334,7 @@ impl WorkspaceUi {
         let keys = match keys {
             Ok(keys) => keys,
             Err(error) => {
-                self.connection_notice(Some(format!("{error:#}")), cx);
-                reply(request, &Err::<(), _>(error), Value::Null);
+                self.connection_notice(PerformReply::complete(request, "refused", Err(error)), cx);
                 return;
             }
         };
@@ -427,11 +411,11 @@ impl WorkspaceUi {
                     })?
                 })
                 .and_then(|result| result);
-            let value = outcome
-                .as_ref()
-                .map(|id| json!({"session_id":id}))
-                .unwrap_or_default();
-            reply(request, &outcome, value);
+            PerformReply::complete(
+                request,
+                "refused",
+                outcome.map(|id| json!({"session_id":id})),
+            );
         })
         .detach();
     }
@@ -511,28 +495,33 @@ impl WorkspaceUi {
                 return;
             }
             ForwardCommand::Close(close) => {
-                let request = self.take_host_request();
+                let request = self.take_reply();
                 let Some(forward) = close.as_deref().and_then(|url| {
                     self.connection
                         .port_forwards
                         .update(cx, |forwards, _| forwards.remove(url))
                 }) else {
-                    let result: Result<()> =
-                        Err(anyhow!("This window does not own that port forward."));
-                    reply(request, &result, Value::Null);
+                    if let Some(reply) = request {
+                        let _ = reply.finish(Err((
+                            "refused",
+                            "This window does not own that port forward.",
+                        )));
+                    }
                     return;
                 };
                 let task = crate::workspace::forwards::close_entries(vec![forward], cx);
                 cx.spawn_in(window, async move |_, _| {
                     task.await;
-                    reply(request, &Ok(()), Value::Null)
+                    if let Some(reply) = request {
+                        let _ = reply.finish(Ok(Value::Null));
+                    }
                 })
                 .detach();
                 return;
             }
             ForwardCommand::Open { target, local_port } => (target, local_port),
         };
-        let request = self.take_host_request();
+        let request = self.take_reply();
         let session = self
             .connection
             .session
@@ -581,11 +570,7 @@ impl WorkspaceUi {
                     outcome.map(|(url, _)| url)
                 })
                 .and_then(|result| result);
-            let value = outcome
-                .as_ref()
-                .map(|url| json!({"url":url}))
-                .unwrap_or_default();
-            reply(request, &outcome, value);
+            PerformReply::complete(request, "refused", outcome.map(|url| json!({"url":url})));
         })
         .detach();
     }

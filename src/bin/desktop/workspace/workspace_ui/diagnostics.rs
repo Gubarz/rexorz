@@ -177,11 +177,8 @@ impl WorkspaceUi {
                     Diagnostics::open(&cx.entity(), self.report(cx), self.metrics_target(), cx)
                 {
                     let message = format!("Could not open Rexorz Diagnostics: {error}");
-                    if let (Some(request), Some(commands)) =
-                        (self.external_call.take(), &self.connection.session.commands)
-                    {
-                        let _ = commands
-                            .reply_perform(request.call_id, Err(("action_failed", &message)));
+                    if let Some(reply) = self.take_reply() {
+                        let _ = reply.finish(Err(("action_failed", &message)));
                     }
                     self.connection_notice(Some(message), cx);
                 }

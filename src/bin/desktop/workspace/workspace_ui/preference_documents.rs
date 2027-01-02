@@ -281,24 +281,16 @@ fn edit_action(action: &str, args: &Value) -> Result<Saved> {
 
 impl WorkspaceUi {
     pub(super) fn perform_document_action(
-        &mut self,
-        action: &str,
-        args: &Value,
-        _window: &mut Window,
+        action: &'static str,
+        args: Value,
+        reply: Option<PerformReply>,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if !ACTIONS.iter().any(|(name, _)| *name == action) {
-            return false;
-        }
-        let request = self.external_call.take();
-        let commands = self.connection.session.commands.clone();
-        let action = action.to_owned();
-        let args = args.clone();
+    ) {
         let work = cx.background_spawn(async move {
             if action.starts_with("client.layout.") {
-                edit_layout(&action, &args)
+                edit_layout(action, &args)
             } else {
-                edit_action(&action, &args)
+                edit_action(action, &args)
             }
         });
         cx.spawn(async move |view, cx| {
@@ -326,27 +318,11 @@ impl WorkspaceUi {
                 }
                 Err(error) => Err(error),
             };
-            if let Some((request, commands)) = request.zip(commands) {
-                match &outcome {
-                    Ok(value) => {
-                        let _ = commands.reply_perform(request.call_id, Ok(value.clone()));
-                    }
-                    Err(error) => {
-                        let _ = commands.reply_perform(
-                            request.call_id,
-                            Err(("settings_document", &format!("{error:#}"))),
-                        );
-                    }
-                }
-            }
-            if let Err(error) = outcome {
-                let _ = view.update(cx, |ui, cx| {
-                    ui.connection_notice(Some(format!("{error:#}")), cx)
-                });
+            if let Some(message) = PerformReply::complete(reply, "settings_document", outcome) {
+                let _ = view.update(cx, |ui, cx| ui.connection_notice(Some(message), cx));
             }
         })
         .detach();
-        true
     }
 }
 

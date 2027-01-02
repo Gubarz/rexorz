@@ -199,8 +199,6 @@ pub(crate) fn start(cx: &mut App) {
     .detach();
 }
 
-type Reply = (WorkspaceCommands, String);
-
 fn run(action: &str, args: &Value, interval: Option<Duration>) -> Result<Value> {
     let location = Location::detect()?;
     if !location.config.exists() && matches!(action, "status" | "background") {
@@ -247,22 +245,18 @@ fn run(action: &str, args: &Value, interval: Option<Duration>) -> Result<Value> 
 fn dispatch(
     action: &str,
     args: Value,
-    reply: Option<Reply>,
+    reply: Option<PerformReply>,
     source: Option<gpui::WeakEntity<WorkspaceUi>>,
     cx: &mut App,
 ) {
     let updater = cx.try_global::<Updater>();
     if updater.is_none_or(|state| state.busy) {
-        if let Some((commands, call)) = reply {
-            let _ = if action == "status" {
-                let status = updater.map_or_else(unconfigured, |state| state.status.clone());
-                commands.reply_perform(call, Ok(status))
+        if let Some(reply) = reply {
+            let _ = reply.finish(if action == "status" {
+                Ok(updater.map_or_else(unconfigured, |state| state.status.clone()))
             } else {
-                commands.reply_perform(
-                    call,
-                    Err(("update_in_progress", "An update operation is in progress")),
-                )
-            };
+                Err(("update_in_progress", "An update operation is in progress"))
+            });
         }
         return;
     }
@@ -288,9 +282,10 @@ fn dispatch(
         let relaunch = result.as_ref().is_ok_and(|v| v["phase"] == "relaunching");
         let missing_config =
             result.is_err() && Location::detect().is_ok_and(|p| !p.config.exists());
-        if let Some((commands, call)) = &reply {
-            let _ = match &result {
-                Ok(value) => commands.reply_perform(call.clone(), Ok(value.clone())),
+        let local = reply.is_none();
+        if let Some(reply) = reply {
+            let sent = match &result {
+                Ok(value) => reply.finish(Ok(value.clone())),
                 Err(e) => {
                     let message = format!("{e:#}");
                     let code = if missing_config {
@@ -298,11 +293,11 @@ fn dispatch(
                     } else {
                         "update_failed"
                     };
-                    commands.reply_perform(call.clone(), Err((code, &message)))
+                    reply.finish(Err((code, &message)))
                 }
             };
-            if relaunch {
-                let _ = commands.flush_replies().await;
+            if relaunch && let Ok(responder) = sent {
+                let _ = responder.flush().await;
             }
         }
         let _ = cx.update(|cx| {
@@ -330,7 +325,7 @@ fn dispatch(
                 Err(_) => state.status["phase"] = json!("failed"),
             }
             let notice = match &result {
-                Err(e) if reply.is_none() && action != "background" && action != "check" => {
+                Err(e) if local && action != "background" && action != "check" => {
                     Some(format!("Linux update: {e:#}"))
                 }
                 Ok(s) if action == "background" => s["update"]["version"].as_str().map(|v| {
@@ -338,7 +333,7 @@ fn dispatch(
                         "Rexorz {v} is available. Open Install Update from the command palette."
                     )
                 }),
-                Ok(s) if reply.is_none() && action != "check" => Some(format!(
+                Ok(s) if local && action != "check" => Some(format!(
                     "Linux update: {} ({})",
                     s["phase"].as_str().unwrap_or("idle"),
                     s["current"].as_str().unwrap_or(rex_client::BUILD_VERSION)
@@ -394,13 +389,7 @@ impl WorkspaceUi {
         let Some(name) = action.strip_prefix("client.update.") else {
             return false;
         };
-        let reply = self.external_call.take().and_then(|r| {
-            self.connection
-                .session
-                .commands
-                .clone()
-                .map(|c| (c, r.call_id))
-        });
+        let reply = self.take_reply();
         let field = match name {
             "set_channel" => Some(("channel", CHANNELS.as_slice())),
             "set_automation" => Some(("level", LEVELS.as_slice())),

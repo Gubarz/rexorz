@@ -52,13 +52,11 @@ impl WorkspaceUi {
         if !action.starts_with("client.update.") {
             return false;
         }
-        if let Some(request) = self.external_call.take()
-            && let Some(commands) = &self.connection.session.commands
-        {
-            let _ = commands.reply_perform(
-                request.call_id,
-                Err(("unsupported_platform", "Use Releases to update this client")),
-            );
+        if let Some(reply) = self.take_reply() {
+            let _ = reply.finish(Err((
+                "unsupported_platform",
+                "Use Releases to update this client",
+            )));
         } else if action == "client.update.check" {
             check_now(cx);
         }

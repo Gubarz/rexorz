@@ -1,8 +1,51 @@
 use super::*;
+use rex_api::connection::PromptResponder;
 use rex_api::prompt::{PerformRequest, Principal};
 use rex_api::workspace::action::ActionOrigin;
 
+/// Only the originating control connection can complete this call.
+pub(super) struct PerformReply {
+    responder: PromptResponder,
+    call_id: String,
+}
+
+impl PerformReply {
+    pub(super) fn finish(
+        self,
+        outcome: Result<Value, (&str, &str)>,
+    ) -> anyhow::Result<PromptResponder> {
+        self.responder.performed(self.call_id, outcome)?;
+        Ok(self.responder)
+    }
+
+    /// Preserve the error chain for both the caller and an optional desktop notice.
+    pub(super) fn complete(
+        reply: Option<Self>,
+        code: &str,
+        result: anyhow::Result<Value>,
+    ) -> Option<String> {
+        let message = result.as_ref().err().map(|error| format!("{error:#}"));
+        if let Some(reply) = reply {
+            let _ =
+                reply.finish(result.map_err(|_| (code, message.as_deref().unwrap_or_default())));
+        }
+        message
+    }
+}
+
 impl WorkspaceUi {
+    pub(super) fn take_reply(&mut self) -> Option<PerformReply> {
+        let (receipt, responder) = self.external_call.take()?;
+        Some(PerformReply {
+            responder,
+            call_id: receipt.call_id,
+        })
+    }
+
+    pub(super) fn take_receipt(&mut self) -> Option<PerformReceipt> {
+        self.external_call.take().map(|(receipt, _)| receipt)
+    }
+
     pub(super) fn perform_external(
         &mut self,
         request: PerformRequest,
@@ -64,8 +107,10 @@ impl WorkspaceUi {
                     session: request.session_id.as_deref(),
                     block: request.block_id.as_deref(),
                     same_user: cfg!(unix) && same_user_request(&request, effective_uid),
-                    responder,
-                    call_id: request.call_id,
+                    reply: PerformReply {
+                        responder,
+                        call_id: request.call_id,
+                    },
                 },
                 window,
                 cx,
@@ -75,13 +120,16 @@ impl WorkspaceUi {
 
         // A workspace mutation is acknowledged by the actor after Rex accepts it.
         // Synchronous window actions complete in this dispatch.
-        self.external_call = Some(PerformReceipt {
-            call_id: request.call_id,
-            session_id: request.session_id,
-        });
+        self.external_call = Some((
+            PerformReceipt {
+                call_id: request.call_id,
+                session_id: request.session_id,
+            },
+            responder,
+        ));
         self.perform(action, &request.args, ActionOrigin::Api, window, cx);
-        if let Some(done) = self.external_call.take() {
-            let _ = responder.performed(done.call_id, Ok(Value::Null));
+        if let Some(reply) = self.take_reply() {
+            let _ = reply.finish(Ok(Value::Null));
         }
     }
 }
@@ -204,6 +252,58 @@ mod tests {
                 principal: Principal::UnixPeer { uid: 1000 },
             },
         }
+    }
+
+    #[tokio::test]
+    async fn ui_replies_deliver_values_and_error_context_on_the_original_connection()
+    -> anyhow::Result<()> {
+        use crate::workspace::{
+            workspace_keys::keymap_request, workspace_worker::test_server::Server,
+        };
+        use anyhow::Context as _;
+        use rex_api::workspace::Workspace;
+        use tokio::time::timeout;
+
+        let server = Server::start()?;
+        server.rex(&["new", "--shell=none", "reply", "--", "/bin/cat"])?;
+        let mut workspace = Workspace::open(&server.socket, None).await?;
+        workspace
+            .configure_keys(keymap_request(KeybindPreset::Default))
+            .await?;
+        let (responder, mut calls) = workspace.enable_perform()?;
+        let client = workspace
+            .state()
+            .client_id
+            .clone()
+            .context("missing client")?;
+        let caller = tokio::task::spawn_blocking(move || {
+            let invoke = || server.rex(&["-C", &client, "do", "--json", "session.refresh"]);
+            (invoke(), invoke())
+        });
+        let expected = json!({"status":"queued"});
+        let failure = anyhow::anyhow!("read only").context("could not save");
+        for (outcome, expected_notice) in [
+            (Ok(expected.clone()), None),
+            (Err(failure), Some("could not save: read only")),
+        ] {
+            let request = timeout(Duration::from_secs(5), calls.recv())
+                .await?
+                .context("missing call")?;
+            let reply = PerformReply {
+                responder: responder.clone(),
+                call_id: request.call_id,
+            };
+            let notice = PerformReply::complete(Some(reply), "failed", outcome);
+            assert_eq!(notice.as_deref(), expected_notice);
+        }
+        let (success, refused) = timeout(Duration::from_secs(5), caller).await??;
+        assert_eq!(serde_json::from_str::<Value>(&success?)?, expected);
+        let error = refused.unwrap_err();
+        assert!(
+            error.to_string().contains("could not save: read only"),
+            "{error:#}"
+        );
+        Ok(())
     }
 
     #[test]

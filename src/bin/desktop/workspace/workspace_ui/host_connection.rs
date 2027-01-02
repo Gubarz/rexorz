@@ -372,10 +372,8 @@ impl WorkspaceUi {
         self.picker = None;
         self.context_menu = None;
         self.prompt = None;
-        if let Some(request) = self.external_call.take()
-            && let Some(commands) = &self.connection.session.commands
-        {
-            let _ = commands.reply_perform(request.call_id, Err(("refused", "Switched hosts")));
+        if let Some(reply) = self.take_reply() {
+            let _ = reply.finish(Err(("refused", "Switched hosts")));
         }
         self.clear_browsers(window, cx);
         for pane in self.connection.pane_registry.terminals.values() {

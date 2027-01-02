@@ -72,6 +72,7 @@ mod reconciliation;
 mod scratchpads;
 mod script_prompt;
 mod server_actions;
+use server_actions::PerformReply;
 mod session_layouts;
 mod setup;
 mod tab_groups;
@@ -104,7 +105,7 @@ pub(crate) struct WorkspaceUi {
     tab_presentation: presentation::TabPresentation,
     last_drag_present: Option<Instant>,
     // Present until an external action hands off responsibility for replying.
-    external_call: Option<PerformReceipt>,
+    external_call: Option<(PerformReceipt, rex_api::connection::PromptResponder)>,
     picker: Option<Picker>,
     downloads: file_actions::PendingDownloads,
     pub(crate) first_launch: bool,
@@ -985,7 +986,7 @@ impl WorkspaceUi {
         );
         if self.connection.session.commands.as_ref().is_none_or(|tx| {
             match self.external_call.take() {
-                Some(request) => tx.perform_action(request, action).is_err(),
+                Some((receipt, _)) => tx.perform_action(receipt, action).is_err(),
                 None => tx.send_with_hosts(action, hosts).is_err(),
             }
         }) {

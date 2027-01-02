@@ -95,15 +95,12 @@ impl WorkspaceUi {
             self.connection.identity.is_local(),
         );
         if action == "client.shells.list" {
-            if let (Some(request), Some(commands)) = (
-                self.external_call.take(),
-                self.connection.session.commands.as_ref(),
-            ) {
+            if let Some(reply) = self.take_reply() {
                 let shells: Vec<_> = profiles
                     .iter()
                     .map(|p| json!({"name":p.name,"command":p.command}))
                     .collect();
-                let _ = commands.reply_perform(request.call_id, Ok(json!({"shells":shells})));
+                let _ = reply.finish(Ok(json!({"shells":shells})));
             } else {
                 self.connection_notice(
                     Some(
@@ -128,12 +125,8 @@ impl WorkspaceUi {
                     cx,
                 );
             } else {
-                if let (Some(r), Some(c)) = (
-                    self.external_call.take(),
-                    self.connection.session.commands.as_ref(),
-                ) {
-                    let _ =
-                        c.reply_perform(r.call_id, Err(("invalid_args", "Unknown shell profile")));
+                if let Some(reply) = self.take_reply() {
+                    let _ = reply.finish(Err(("invalid_args", "Unknown shell profile")));
                 }
                 self.connection_notice(Some("Unknown shell profile".into()), cx);
             }
@@ -164,8 +157,7 @@ impl WorkspaceUi {
             .and_then(|s| s.view.as_ref())
             .map(|v| v.session_id.clone());
         let pending = self
-            .external_call
-            .take()
+            .take_receipt()
             .zip(self.connection.session.commands.clone());
         cx.spawn_in(window, async move |view, cx| {
             let index = choice.await.ok().and_then(|i| i.checked_sub(1));
@@ -379,8 +371,7 @@ impl WorkspaceUi {
     }
 
     pub(super) fn install_agent_skill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let request = self.external_call.take();
-        let commands = self.connection.session.commands.clone();
+        let reply = self.take_reply();
         let task = cx.background_spawn(async {
             let output = rex_client::server_install::command()?
                 .args(["--color", "never", "skill", "setup"])
@@ -399,12 +390,13 @@ impl WorkspaceUi {
         });
         cx.spawn_in(window, async move |ui, cx| {
             let outcome = task.await.map_err(|error| error.to_string());
-            if let (Some(request), Some(commands)) = (request, commands) {
-                let reply = outcome
-                    .as_ref()
-                    .map(|_| Value::Null)
-                    .map_err(|e| ("setup_failed", e.as_str()));
-                let _ = commands.reply_perform(request.call_id, reply);
+            if let Some(reply) = reply {
+                let _ = reply.finish(
+                    outcome
+                        .as_ref()
+                        .map(|_| Value::Null)
+                        .map_err(|e| ("setup_failed", e.as_str())),
+                );
             }
             let message = match outcome {
                 Ok(text) if text.is_empty() => "Rex agent setup completed".into(),

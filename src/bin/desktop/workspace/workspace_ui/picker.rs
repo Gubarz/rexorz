@@ -408,14 +408,8 @@ impl WorkspaceUi {
             kind => kind,
         };
         if self.prompt.is_some() && kind != Sheet::Prompt {
-            if let (Some(request), Some(commands)) = (
-                self.external_call.take(),
-                self.connection.session.commands.as_ref(),
-            ) {
-                let _ = commands.reply_perform(
-                    request.call_id,
-                    Err(("refused", "A prompt is already open in this window")),
-                );
+            if let Some(reply) = self.take_reply() {
+                let _ = reply.finish(Err(("refused", "A prompt is already open in this window")));
             }
             return;
         }
