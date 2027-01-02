@@ -1,6 +1,6 @@
 use super::{
     ActivityChanged, Picker, Sheet, WorkspaceUi, activity, browser,
-    connection_session::{ConnectionSession, SnapshotChange},
+    connection_session::ConnectionSession,
     floating, script_prompt,
     terminal_registry::{TerminalRegistry, WarmBudget},
 };
@@ -14,19 +14,20 @@ use crate::{
 use gpui::{AppContext, BorrowAppContext, Context, Entity, Window};
 use rex_api::{
     prompt::{PromptAnswer, PromptEvent},
-    workspace::{WorkspaceAction, WorkspaceState},
+    workspace::WorkspaceAction,
 };
 use rex_client::remote::hosts::desktop_address;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
 };
 
 mod attached;
+mod snapshot;
 pub(super) use attached::AttachedHosts;
 use attached::{Disconnect, Selection};
+pub(super) use snapshot::SnapshotTarget;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct HostId(pub u64);
@@ -122,14 +123,6 @@ impl HostConnection {
                 lease,
             },
         }
-    }
-
-    pub(super) fn apply_snapshot(&mut self, state: Arc<WorkspaceState>) -> SnapshotChange {
-        let change = self.session.apply_snapshot(state);
-        if change.session_changed {
-            self.pane_registry.terminals.session_changed();
-        }
-        change
     }
 
     pub(super) fn disconnected(&mut self, message: String) {
@@ -411,36 +404,6 @@ impl WorkspaceUi {
             self.connection_notice(Some(format!("Same server as {name}")), cx);
             return;
         }
-        if let WorkspaceUpdate::Snapshot(next) = &update
-            && self.role.is_workspace()
-            && cx
-                .global::<Preferences>()
-                .text(rex_config::options::appearance::LAST_TAB)
-                == "close_session"
-            && let Some(host) = self.host_connection_mut(id)
-            && !host.identity.read_only
-            && let (Some(previous), Some(commands)) = (&host.session.state, &host.session.commands)
-        {
-            for session in &next.sessions {
-                let id = &session.session_id;
-                if next
-                    .session_view(id)
-                    .is_some_and(|view| view.windows.is_empty())
-                    && previous
-                        .session_view(id)
-                        .is_some_and(|view| !view.windows.is_empty())
-                {
-                    // Recheck the empty pane set on the worker in case a new tab arrived.
-                    let close = rex_api::workspace::LayoutAction::CloseSession {
-                        session: id.clone(),
-                        confirmed: Some(HashSet::new()),
-                    };
-                    if let Err(error) = commands.send(WorkspaceAction::Layout(close)) {
-                        host.session.notice = Some(error.to_string());
-                    }
-                }
-            }
-        }
         if self.connection.identity.id == id {
             self.apply_host_update(update, window, cx);
             return;
@@ -461,10 +424,7 @@ impl WorkspaceUi {
                 host.activity.last_event = 0;
             }
             WorkspaceUpdate::Snapshot(state) => {
-                host.pane_registry.terminals.background_snapshot(&state);
-                host.port_forwards
-                    .update(cx, |forwards, cx| forwards.reconcile_sources(&state, cx));
-                host.apply_snapshot(state);
+                host.apply_snapshot(state, SnapshotTarget::Background, &self.role, cx);
             }
             WorkspaceUpdate::FocusSettled { request } => {
                 host.session.focus.settle(request);

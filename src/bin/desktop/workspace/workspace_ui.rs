@@ -287,18 +287,10 @@ impl WorkspaceUi {
         cx: &mut Context<Self>,
     ) {
         let can_configure_server = self.can_configure_server();
-        let connection_changed = matches!(
+        let mut notify_resume = matches!(
             update,
             WorkspaceUpdate::Connected { .. } | WorkspaceUpdate::Disconnected(_)
         );
-        let resume_snapshot = matches!(update, WorkspaceUpdate::Snapshot(_));
-        let had_records = resume_snapshot
-            && self
-                .connection
-                .session
-                .state
-                .as_ref()
-                .is_some_and(|state| state.resume_counts() != (0, 0));
         match update {
             WorkspaceUpdate::Connected { state, commands } => {
                 let keymap_changed = self.connection.session.complete_connection(
@@ -320,18 +312,12 @@ impl WorkspaceUi {
                 }
             }
             WorkspaceUpdate::Snapshot(state) => {
-                self.prune_manual_splits(&state);
-                self.autobalance_changed_layout(&state, cx);
-                if !self.connection.identity.read_only {
-                    // Preserve the previous tab when another window takes shared focus.
-                    // A session switch clears this override in apply_snapshot.
-                    let previous = state.view.as_ref()
-                        .and_then(|v| v.active_window_id.as_ref())
-                        .filter(|id| self.connection.pane_registry.detached.contains_key(*id))
-                        .and_then(|_| self.tab().map(|t| t.window_id.clone()));
-                    self.connection.session.focus.preserve_tab(previous);
-                }
-                let change = self.connection.apply_snapshot(state);
+                notify_resume = self.connection.session.state.as_ref()
+                    .is_some_and(|previous| previous.resume_counts() != (0, 0))
+                    || state.resume_counts() != (0, 0);
+                let change = self.connection.apply_snapshot(
+                    state, host_connection::SnapshotTarget::Foreground, &self.role, cx,
+                );
                 self.update_keymap(change.keymap_changed, cx);
                 if change.session_changed {
                     self.clear_drag_geometry();
@@ -411,16 +397,7 @@ impl WorkspaceUi {
         if can_configure_server != writable {
             crate::settings::refresh_server_access(cx.entity_id(), writable, cx);
         }
-        if connection_changed
-            || resume_snapshot
-                && (had_records
-                    || self
-                        .connection
-                        .session
-                        .state
-                        .as_ref()
-                        .is_some_and(|state| state.resume_counts() != (0, 0)))
-        {
+        if notify_resume {
             cx.emit(ProgramResumeUpdated);
         }
         cx.notify();
