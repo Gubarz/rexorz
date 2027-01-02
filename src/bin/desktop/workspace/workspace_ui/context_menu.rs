@@ -1,8 +1,14 @@
-use super::activity_hosts::SidebarHostAction;
-use super::*;
+use super::{
+    Chrome, HostId, Sheet, WorkspaceUi, activity_hosts::SidebarHostAction, hint, line_icon,
+};
 use futures_util::future::{Either, select};
-use gpui::{Div, MouseDownEvent, SharedString, Stateful};
-use rex_api::workspace::client::WorkspaceQuery;
+use gpui::{
+    Bounds, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
+    SharedString, Stateful, Window, div, prelude::*, px, rgb,
+};
+use rex_api::workspace::{Direction, WorkspaceAction, action::ActionOrigin, queries::MenuItem};
+use serde_json::Value;
+use std::{collections::HashSet, time::Duration};
 
 #[derive(Clone)]
 pub(super) enum MenuTarget {
@@ -52,28 +58,25 @@ struct BlockMenuItem {
 
 fn block_items(
     creator: &str,
-    items: &Value,
+    items: Vec<MenuItem>,
     allowed: &HashSet<&str>,
     parent: Option<usize>,
     out: &mut Vec<BlockMenuItem>,
 ) {
     let start = out.len();
     let mut divider = parent.is_none();
-    for item in items.as_array().into_iter().flatten() {
-        if item["separator"] == true {
+    for item in items {
+        if item.separator {
             divider = parent.is_none() || out.len() > start;
             continue;
         }
-        let Some(title) = item["title"].as_str().filter(|s| !s.is_empty()) else {
+        if item.title.is_empty() {
             continue;
-        };
-        let action = if item["items"].is_array() {
+        }
+        let action = if item.items.is_some() {
             None
         } else {
-            let Some(name) = item["action"]
-                .as_str()
-                .filter(|s| !s.is_empty() && !s.contains('.'))
-            else {
+            let Some(name) = item.name() else {
                 continue;
             };
             let action = format!("{creator}.{name}");
@@ -82,20 +85,23 @@ fn block_items(
             }
             Some(action)
         };
-        let checked = if item["checked"] == true { "✓ " } else { "" };
-        let reason = item["disabled_reason"].as_str().filter(|s| !s.is_empty());
+        let label = if item.state.checked {
+            format!("✓ {}", item.title)
+        } else {
+            item.title
+        };
         let index = out.len();
         out.push(BlockMenuItem {
-            label: format!("{checked}{title}").into(),
+            label: label.into(),
             parent,
             action,
-            args: item["args"].clone(),
-            disabled_reason: reason.map(|s| s.to_owned().into()),
-            destructive: item["destructive"] == true,
+            args: item.state.args,
+            disabled_reason: item.state.disabled_reason.map(Into::into),
+            destructive: item.destructive,
             divider,
         });
-        if item["items"].is_array() {
-            block_items(creator, &item["items"], allowed, Some(index), out);
+        if let Some(children) = item.items {
+            block_items(creator, children, allowed, Some(index), out);
             if out.len() == index + 1 {
                 out.pop();
                 continue;
@@ -207,7 +213,7 @@ impl WorkspaceUi {
         let creator = self.block_creator(id)?;
         let method = format!("{creator}.menu");
         self.extra_actions()
-            .any(|a| a["name"] == method)
+            .any(|a| a.name == method)
             .then_some(creator)
     }
 
@@ -238,25 +244,22 @@ impl WorkspaceUi {
         let cell = pane.hit_cell(position)?;
         let creator = self.block_menu_creator(id)?.to_owned();
         let commands = self.connection.session.commands.clone()?;
-        let query = WorkspaceQuery::Menu {
-            session: session.clone(),
-            block: id.clone(),
-            col: cell.col,
-            row: cell.row,
-        };
+        let session = session.clone();
+        let block = id.clone();
         Some(cx.spawn(async move |ui, cx| {
             // Lay out the menu once. A slow block gets the standard pane menu.
             let timeout = cx.background_executor().timer(Duration::from_millis(200));
-            let reply = select(Box::pin(commands.query(query)), timeout).await;
+            let query = commands.block_menu(session, block, cell.col, cell.row);
+            let reply = select(Box::pin(query), timeout).await;
             let _ = ui.update(cx, |ui, cx| {
                 let mut items = Vec::new();
                 if let Either::Left((Ok(response), _)) = reply {
                     let allowed = ui
                         .extra_actions()
                         .filter(|a| super::actions::palette_action(a, Some(&creator)))
-                        .filter_map(|a| a["name"].as_str())
+                        .map(|a| a.name.as_str())
                         .collect();
-                    block_items(&creator, &response["items"], &allowed, None, &mut items);
+                    block_items(&creator, response.items, &allowed, None, &mut items);
                 }
                 if let Some(menu) = &mut ui.context_menu {
                     menu.load = None;
@@ -505,14 +508,14 @@ impl WorkspaceUi {
                     && let Some(action) = &item.action
                     && let Some(creator) = self.block_menu_creator(&id)
                     && self.extra_actions().any(|a| {
-                        a["name"] == *action && super::actions::palette_action(a, Some(creator))
+                        a.name == *action && super::actions::palette_action(a, Some(creator))
                     })
                 {
                     self.send(
                         WorkspaceAction::PerformServer {
                             action: action.clone(),
                             args: item.args.clone(),
-                            origin: "palette".into(),
+                            origin: ActionOrigin::Palette,
                             block_id: Some(id),
                         },
                         cx,
@@ -953,21 +956,27 @@ impl WorkspaceUi {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        Command, ContextMenu, Item, MenuLevel, MenuTarget, block_items, content_hit, menu_command,
+    };
+    use gpui::{Bounds, Point, px};
+    use serde_json::json;
+    use std::collections::HashSet;
 
     #[test]
-    fn block_menu_keeps_target_arguments_and_nested_actions() {
+    fn block_menu_keeps_target_arguments_and_nested_actions() -> serde_json::Result<()> {
         let mut entries = Vec::new();
         block_items(
             "demo",
-            &json!([
+            serde_json::from_value(json!([
                 {"title":"Rename","action":"rename","args":{"path":"here"}},
                 {"title":"Delete","action":"delete","destructive":true,"disabled_reason":"Read only"},
                 {"separator":true},
                 {"title":"View","items":[{"title":"Text","items":[{"title":"Wrap","action":"wrap","checked":true}]}]},
                 {"title":"Empty","items":[]},
+                {"title":"Method only","method":"rename"},
                 {"title":"Invalid","action":"another.action"}
-            ]),
+            ]))?,
             &HashSet::from(["demo.rename", "demo.delete", "demo.wrap"]),
             None,
             &mut entries,
@@ -1003,6 +1012,7 @@ mod tests {
         assert!(menu.back());
         assert!(menu.selected == Some(Command::Block(2)));
         assert!(!menu.back());
+        Ok(())
     }
 
     #[test]
@@ -1017,18 +1027,18 @@ mod tests {
     }
 
     #[test]
-    fn filtered_actions_do_not_consume_dividers_or_leave_empty_groups() {
+    fn filtered_actions_do_not_consume_dividers_or_leave_empty_groups() -> serde_json::Result<()> {
         let mut entries = Vec::new();
         block_items(
             "demo",
-            &json!([
+            serde_json::from_value(json!([
                 {"title":"Hidden","action":"hidden"},
                 {"title":"First","action":"first"},
                 {"separator":true},
                 {"title":"Empty","items":[{"title":"Hidden","action":"hidden"}]},
                 {"title":"Hidden","action":"hidden"},
                 {"title":"More","items":[{"separator":true},{"title":"First","action":"first"}]}
-            ]),
+            ]))?,
             &HashSet::from(["demo.first"]),
             None,
             &mut entries,
@@ -1037,6 +1047,7 @@ mod tests {
         assert!(entries[0].divider && entries[1].divider);
         assert!(!entries[2].divider);
         assert_eq!(entries[2].parent, Some(1));
+        Ok(())
     }
 
     #[test]

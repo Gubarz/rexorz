@@ -312,16 +312,23 @@ mod tests {
     #[tokio::test]
     async fn inspect_and_perform_use_the_selected_id_even_with_duplicate_labels() -> Result<()> {
         use crate::workspace::workspace_worker::test_server::Server;
-        use rex_api::{raw::call_api, workspace::Workspace};
+        use rex_api::{
+            raw::call_api,
+            workspace::{
+                Workspace,
+                keymap::{ActionDecl, KeymapRequest},
+            },
+        };
         let server = Server::start()?;
         let mut target = Workspace::open(&server.socket, None).await?;
         let mut other = Workspace::open(&server.socket, None).await?;
         for client in [&mut target, &mut other] {
             client.set_client_label("studio").await?;
             client
-                .configure_keys(
-                    json!({"actions":[{"name":"pane.zoom","kind":"client","title":"Zoom"}]}),
-                )
+                .configure_keys(KeymapRequest {
+                    actions: vec![ActionDecl::client("pane.zoom", "Zoom")],
+                    ..Default::default()
+                })
                 .await?;
         }
         let (responder, mut requests) = target.enable_perform()?;

@@ -4935,6 +4935,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rex-commands"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "rexorz"
 version = "0.1.0"
 dependencies = [
@@ -4961,6 +4968,7 @@ dependencies = [
  "qrcodegen",
  "raw-window-handle",
  "rex-api",
+ "rex-commands",
  "ring",
  "rustix 1.1.6",
  "rustls-native-certs",

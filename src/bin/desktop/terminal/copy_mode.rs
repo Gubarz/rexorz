@@ -10,7 +10,7 @@ use ghostty_vt::{
     terminal::{Point, PointCoordinate, PointSpace, ScrollViewport},
 };
 use rex_client::terminal::restore_snapshot;
-use serde_json::Value;
+use rex_commands::copy::{CopyCommand, Mode, Motion};
 
 const MAX_LINK_LINE: u32 = 65536;
 
@@ -28,12 +28,6 @@ impl Position {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Mode {
-    Character,
-    Line,
-    Block,
-}
 #[derive(Clone, Copy)]
 struct Visual {
     anchor: Position,
@@ -95,16 +89,15 @@ impl CopyMode {
     pub(crate) async fn dispatch(
         mode: &mut Option<Self>,
         live: &Terminal,
-        action: &str,
-        args: &Value,
+        command: CopyCommand,
         count: u32,
     ) -> Result<Option<String>> {
-        match action {
-            "enter" => {
+        match command {
+            CopyCommand::Enter => {
                 *mode = Some(Self::enter(live)?);
                 Ok(None)
             }
-            "exit" => {
+            CopyCommand::Exit => {
                 *mode = None;
                 Ok(None)
             }
@@ -112,7 +105,7 @@ impl CopyMode {
                 let result = match mode.as_mut() {
                     Some(m) => {
                         let terminal = m.snapshot.as_ref().map_or(live, |saved| &saved.terminal);
-                        m.view.apply(terminal, action, args, count).await?
+                        m.view.apply(terminal, command, count).await?
                     }
                     None => None,
                 };
@@ -389,10 +382,13 @@ impl CopyView {
         })
     }
 
-    fn word(&self, terminal: &Terminal, motion: &str) -> Result<Position> {
-        let back = motion.ends_with("backward");
-        let end = motion.ends_with("end");
-        let big = motion.starts_with("big");
+    fn word(&self, terminal: &Terminal, motion: Motion) -> Result<Position> {
+        let back = matches!(motion, Motion::WordBackward | Motion::BigWordBackward);
+        let end = matches!(motion, Motion::WordEnd | Motion::BigWordEnd);
+        let big = matches!(
+            motion,
+            Motion::BigWordForward | Motion::BigWordBackward | Motion::BigWordEnd
+        );
         let mut p = self.cursor;
         let mut phase = u8::from(back || end);
         let mut class = self.word_class(terminal, p, big)?;
@@ -476,87 +472,88 @@ impl CopyView {
         }
     }
 
-    fn motion(&mut self, terminal: &Terminal, motion: &str, count: u32) -> Result<()> {
+    fn motion(&mut self, terminal: &Terminal, motion: Motion, count: u32) -> Result<()> {
         let row = self.cursor.row;
-        let distance = |n: u32| n.saturating_mul(count);
+        let half = (self.height / 2).max(1);
+        let up = |step: u32| row.saturating_sub(step.saturating_mul(count));
+        let down = |step: u32| {
+            row.saturating_add(step.saturating_mul(count))
+                .min(self.rows - 1)
+        };
         match motion {
-            "up" | "down" | "half_page_up" | "half_page_down" | "page_up" | "page_down" => {
-                let n = if motion.starts_with("half") {
-                    (self.height / 2).max(1)
-                } else if motion.starts_with("page") {
-                    self.height
-                } else {
-                    1
-                };
-                self.cursor.row = if motion.ends_with("up") {
-                    row.saturating_sub(distance(n))
-                } else {
-                    row.saturating_add(distance(n)).min(self.rows - 1)
-                };
-            }
-            "screen_top" => {
+            Motion::Up => self.cursor.row = up(1),
+            Motion::Down => self.cursor.row = down(1),
+            Motion::HalfPageUp => self.cursor.row = up(half),
+            Motion::HalfPageDown => self.cursor.row = down(half),
+            Motion::PageUp => self.cursor.row = up(self.height),
+            Motion::PageDown => self.cursor.row = down(self.height),
+            Motion::ScreenTop => {
                 self.cursor.row = (self.top + count - 1).min(self.top + self.height - 1)
             }
-            "screen_middle" => self.cursor.row = self.top + self.height / 2,
-            "screen_bottom" => {
+            Motion::ScreenMiddle => self.cursor.row = self.top + self.height / 2,
+            Motion::ScreenBottom => {
                 self.cursor.row = (self.top + self.height - 1)
                     .saturating_sub(count - 1)
                     .max(self.top)
             }
-            "history_top" => self.cursor = Position { row: 0, col: 0 },
-            "history_bottom" => {
+            Motion::HistoryTop => self.cursor = Position { row: 0, col: 0 },
+            Motion::HistoryBottom => {
                 self.cursor = Position {
                     row: self.rows - 1,
                     col: 0,
                 }
             }
-            "line_start" => self.cursor.col = 0,
-            "matching_bracket" => self.cursor = self.matching_bracket(terminal)?,
-            "line_end" | "line_first_non_blank" => {
-                self.cursor.col = self.line_edge(terminal, row, motion != "line_end")?
-            }
-            _ => {
+            Motion::LineStart => self.cursor.col = 0,
+            Motion::MatchingBracket => self.cursor = self.matching_bracket(terminal)?,
+            Motion::LineEnd => self.cursor.col = self.line_edge(terminal, row, false)?,
+            Motion::LineFirstNonBlank => self.cursor.col = self.line_edge(terminal, row, true)?,
+            Motion::Left | Motion::Right => {
                 for _ in 0..count {
-                    let old = self.cursor;
-                    match motion {
-                        "left" | "right" => {
-                            let next = self.step(terminal, old, motion == "left")?;
-                            if next.row == old.row {
-                                self.cursor = next;
-                            }
-                        }
-                        "word_forward" | "word_backward" | "word_end" | "big_word_forward"
-                        | "big_word_backward" | "big_word_end" => {
-                            self.cursor = self.word(terminal, motion)?
-                        }
-                        "paragraph_forward" | "paragraph_backward" => {
-                            let back = motion.ends_with("backward");
-                            let mut saw_text = !self.blank(terminal, old.row)?;
-                            loop {
-                                let r = self.cursor.row;
-                                let next = if back {
-                                    r.saturating_sub(1)
-                                } else {
-                                    (r + 1).min(self.rows - 1)
-                                };
-                                if r == next {
-                                    break;
-                                }
-                                self.cursor = Position { row: next, col: 0 };
-                                let blank = self.blank(terminal, next)?;
-                                if blank && saw_text {
-                                    break;
-                                }
-                                saw_text |= !blank;
-                            }
-                        }
-                        _ => break,
-                    }
-                    if self.cursor == old {
+                    let next = self.step(terminal, self.cursor, motion == Motion::Left)?;
+                    if next.row != row || next == self.cursor {
                         break;
+                    }
+                    self.cursor = next;
+                }
+            }
+            Motion::WordForward
+            | Motion::WordBackward
+            | Motion::WordEnd
+            | Motion::BigWordForward
+            | Motion::BigWordBackward
+            | Motion::BigWordEnd => {
+                for _ in 0..count {
+                    let next = self.word(terminal, motion)?;
+                    if next == self.cursor {
+                        break;
+                    }
+                    self.cursor = next;
+                }
+            }
+            Motion::ParagraphForward | Motion::ParagraphBackward => {
+                let back = motion == Motion::ParagraphBackward;
+                for _ in 0..count {
+                    let mut saw_text = !self.blank(terminal, self.cursor.row)?;
+                    loop {
+                        let r = self.cursor.row;
+                        let next = if back {
+                            r.saturating_sub(1)
+                        } else {
+                            (r + 1).min(self.rows - 1)
+                        };
+                        if r == next {
+                            return self.reveal(terminal);
+                        }
+                        self.cursor = Position { row: next, col: 0 };
+                        let blank = self.blank(terminal, next)?;
+                        if blank && saw_text {
+                            break;
+                        }
+                        saw_text |= !blank;
                     }
                 }
             }
+            Motion::Unknown => (),
         }
         self.reveal(terminal)
     }
@@ -595,7 +592,7 @@ impl CopyView {
     async fn search(
         &mut self,
         terminal: &Terminal,
-        text: &str,
+        text: String,
         back: bool,
         count: u32,
     ) -> Result<()> {
@@ -609,7 +606,7 @@ impl CopyView {
             last.back = back;
         } else {
             let mut search = Search::new(terminal)?;
-            search.set_needle(terminal, Some(text))?;
+            search.set_needle(terminal, Some(&text))?;
             search.feed(terminal)?;
             while !super::worker::search_slice(&mut search, terminal)? {
                 tokio::task::yield_now().await;
@@ -629,11 +626,7 @@ impl CopyView {
                     }
                 }
             }
-            self.last_search = Some(CopySearch {
-                text: text.to_owned(),
-                hits,
-                back,
-            });
+            self.last_search = Some(CopySearch { text, hits, back });
         }
         self.search_again(terminal, false, count)
     }
@@ -657,36 +650,29 @@ impl CopyView {
     async fn apply(
         &mut self,
         terminal: &Terminal,
-        action: &str,
-        args: &Value,
+        command: CopyCommand,
         count: u32,
     ) -> Result<Option<String>> {
         let count = count.clamp(1, 9999);
-        let back = args["direction"] == "backward";
-        let opposite = args["direction"] == "opposite";
-        match action {
-            "move" => {
+        match command {
+            CopyCommand::Enter | CopyCommand::Exit => (), // Handled by CopyMode::dispatch.
+            CopyCommand::Move { motion, extend } => {
                 let anchor = self.cursor;
-                self.motion(terminal, args["motion"].as_str().unwrap_or(""), count)?;
-                if args["extend"] == true && self.visual.is_none() && self.cursor != anchor {
+                self.motion(terminal, motion, count)?;
+                if extend && self.visual.is_none() && self.cursor != anchor {
                     self.visual = Some(Visual {
                         anchor,
                         mode: Mode::Character,
                     });
                 }
             }
-            "swap_ends" => {
+            CopyCommand::SwapEnds => {
                 if let Some(v) = &mut self.visual {
                     std::mem::swap(&mut v.anchor, &mut self.cursor);
                     self.reveal(terminal)?;
                 }
             }
-            "select" => {
-                let mode = match args["mode"].as_str() {
-                    Some("line") => Mode::Line,
-                    Some("block") => Mode::Block,
-                    _ => Mode::Character,
-                };
+            CopyCommand::Select(mode) => {
                 self.visual = if self.visual.is_some_and(|v| v.mode == mode) {
                     None
                 } else {
@@ -696,25 +682,25 @@ impl CopyView {
                     })
                 };
             }
-            "find" => {
-                if let Some(ch) = args["text"].as_str().and_then(|t| t.chars().next()) {
-                    let till = args["till"].as_bool().unwrap_or(false);
-                    self.last_find = Some((ch, back, till));
-                    self.find(terminal, ch, back, till, count, false)?;
+            CopyCommand::Find { ch, backward, till } => {
+                if let Some(ch) = ch {
+                    self.last_find = Some((ch, backward, till));
+                    self.find(terminal, ch, backward, till, count, false)?;
                 }
             }
-            "find_again" => {
+            CopyCommand::FindAgain { opposite } => {
                 if let Some((ch, back, till)) = self.last_find {
                     self.find(terminal, ch, back ^ opposite, till, count, true)?;
                 }
             }
-            "search" => {
-                self.search(terminal, args["text"].as_str().unwrap_or(""), back, count)
-                    .await?
+            CopyCommand::Search { text, backward } => {
+                self.search(terminal, text, backward, count).await?
             }
-            "search_again" => self.search_again(terminal, opposite, count)?,
-            "copy_to_line_end" | "yank" => {
-                let (a, b, mode) = if action == "copy_to_line_end" {
+            CopyCommand::SearchAgain { opposite } => {
+                self.search_again(terminal, opposite, count)?
+            }
+            CopyCommand::CopyToLineEnd | CopyCommand::Yank => {
+                let (a, b, mode) = if matches!(command, CopyCommand::CopyToLineEnd) {
                     (
                         self.cursor,
                         Position {
@@ -734,7 +720,6 @@ impl CopyView {
                 );
                 return Ok(Some(selected_text(terminal, &selection)?));
             }
-            _ => (),
         }
         Ok(None)
     }
@@ -744,7 +729,6 @@ impl CopyView {
 mod tests {
     use super::*;
     use ghostty_vt::terminal::Options;
-    use serde_json::json;
 
     fn fixture(cols: u16, rows: u16, text: &str) -> Result<Terminal> {
         let mut terminal = Terminal::new(Options {
@@ -761,13 +745,13 @@ mod tests {
         let term = fixture(20, 4, "fn (a, (b),\r\n界) [")?;
         let mut copy = CopyMode::enter(&term)?;
         let view = &mut copy.view;
-        view.motion(&term, "history_top", 1)?;
-        view.motion(&term, "matching_bracket", 1)?;
+        view.motion(&term, Motion::HistoryTop, 1)?;
+        view.motion(&term, Motion::MatchingBracket, 1)?;
         assert_eq!(view.cursor, Position { row: 1, col: 2 });
-        view.motion(&term, "matching_bracket", 1)?;
+        view.motion(&term, Motion::MatchingBracket, 1)?;
         assert_eq!(view.cursor, Position { row: 0, col: 3 });
         view.cursor = Position { row: 1, col: 4 };
-        view.motion(&term, "matching_bracket", 1)?;
+        view.motion(&term, Motion::MatchingBracket, 1)?;
         assert_eq!(view.cursor, Position { row: 1, col: 4 });
         Ok(())
     }
@@ -778,34 +762,43 @@ mod tests {
         live.scroll_viewport(ScrollViewport::Top);
         let saved = live.scrollbar()?.offset;
         let mut copy = CopyMode::enter(&live)?;
-        copy.view.motion(&live, "history_top", 1)?;
-        copy.view.motion(&live, "down", 1)?;
+        copy.view.motion(&live, Motion::HistoryTop, 1)?;
+        copy.view.motion(&live, Motion::Down, 1)?;
         copy.view
-            .apply(&live, "select", &json!({"mode":"block"}), 1)
+            .apply(&live, CopyCommand::Select(Mode::Block), 1)
             .await?;
-        copy.view.motion(&live, "right", 2)?;
-        copy.view.motion(&live, "down", 1)?;
+        copy.view.motion(&live, Motion::Right, 2)?;
+        copy.view.motion(&live, Motion::Down, 1)?;
         assert_eq!(
-            copy.view
-                .apply(&live, "yank", &Value::Null, 1)
-                .await?
-                .unwrap(),
+            copy.view.apply(&live, CopyCommand::Yank, 1).await?.unwrap(),
             "abc\nxyz"
         );
-        copy.view.apply(&live, "swap_ends", &Value::Null, 1).await?;
+        copy.view.apply(&live, CopyCommand::SwapEnds, 1).await?;
         assert_eq!(copy.view.cursor, Position { row: 1, col: 0 });
         copy.view
-            .apply(&live, "select", &json!({"mode":"line"}), 1)
+            .apply(&live, CopyCommand::Select(Mode::Line), 1)
             .await?;
-        let text = copy
-            .view
-            .apply(&live, "yank", &Value::Null, 1)
-            .await?
-            .unwrap();
+        let text = copy.view.apply(&live, CopyCommand::Yank, 1).await?.unwrap();
         assert_eq!(text.trim_end_matches('\n'), "abcde\nxyz12");
         assert_eq!(live.scrollbar()?.offset, saved);
-        copy.view.motion(&live, "history_bottom", 1)?;
+        copy.view.motion(&live, Motion::HistoryBottom, 1)?;
         assert_eq!(live.scrollbar()?.offset, saved);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn counted_big_word_motion_extends_through_punctuation_and_yank_exits() -> Result<()> {
+        let term = fixture(24, 3, "one.two three four\r")?;
+        let mut mode = None;
+        CopyMode::dispatch(&mut mode, &term, CopyCommand::Enter, 1).await?;
+        let extend = CopyCommand::Move {
+            motion: Motion::BigWordEnd,
+            extend: true,
+        };
+        CopyMode::dispatch(&mut mode, &term, extend, 2).await?;
+        let text = CopyMode::dispatch(&mut mode, &term, CopyCommand::Yank, 1).await?;
+        assert_eq!(text.as_deref(), Some("one.two three"));
+        assert!(mode.is_none());
         Ok(())
     }
 
@@ -813,37 +806,37 @@ mod tests {
     async fn word_character_and_text_search_use_ghostty_screen_coordinates() -> Result<()> {
         let term = fixture(24, 3, "one two.界x\r\nblank\r\none other\r\ndone")?;
         let mut copy = CopyMode::enter(&term)?;
-        copy.view.motion(&term, "history_top", 1)?;
-        copy.view.motion(&term, "word_forward", 1)?;
+        copy.view.motion(&term, Motion::HistoryTop, 1)?;
+        copy.view.motion(&term, Motion::WordForward, 1)?;
         assert_eq!(copy.view.cursor.col, 4);
-        copy.view.motion(&term, "word_end", 1)?;
+        copy.view.motion(&term, Motion::WordEnd, 1)?;
         assert_eq!(copy.view.cursor.col, 6);
         copy.view
             .apply(
                 &term,
-                "find",
-                &json!({"text":"界","direction":"forward","till":true}),
+                CopyCommand::Find {
+                    ch: Some('界'),
+                    backward: false,
+                    till: true,
+                },
                 1,
             )
             .await?;
         assert_eq!(copy.view.cursor.col, 7);
-        copy.view.motion(&term, "right", 1)?;
+        copy.view.motion(&term, Motion::Right, 1)?;
         assert_eq!(copy.view.cursor.col, 8);
-        copy.view.motion(&term, "right", 1)?;
+        copy.view.motion(&term, Motion::Right, 1)?;
         assert_eq!(copy.view.cursor.col, 10);
-        copy.view.search(&term, "one", false, 1).await?;
+        copy.view.search(&term, "one".into(), false, 1).await?;
         assert_eq!(copy.view.cursor, Position { row: 2, col: 0 });
         copy.view.search_again(&term, true, 1)?;
         assert_eq!(copy.view.cursor, Position { row: 0, col: 0 });
         copy.view
-            .apply(&term, "select", &json!({"mode":"char"}), 1)
+            .apply(&term, CopyCommand::Select(Mode::Character), 1)
             .await?;
-        copy.view.motion(&term, "word_end", 1)?;
+        copy.view.motion(&term, Motion::WordEnd, 1)?;
         assert_eq!(
-            copy.view
-                .apply(&term, "yank", &Value::Null, 1)
-                .await?
-                .unwrap(),
+            copy.view.apply(&term, CopyCommand::Yank, 1).await?.unwrap(),
             "one"
         );
         Ok(())
@@ -865,17 +858,17 @@ mod tests {
     {
         let mut live = fixture(24, 3, &format!("{}tail", "word word\r\n".repeat(1_200)))?;
         let mut copy = CopyMode::enter(&live)?;
-        copy.view.motion(&live, "history_top", 1)?;
-        copy.view.search(&live, "tail", false, 1).await?;
+        copy.view.motion(&live, Motion::HistoryTop, 1)?;
+        copy.view.search(&live, "tail".into(), false, 1).await?;
         let before = copy.view.cursor;
         {
-            let search = copy.view.search(&live, "word", true, 1);
+            let search = copy.view.search(&live, "word".into(), true, 1);
             tokio::pin!(search);
             assert!(futures_util::poll!(search.as_mut()).is_pending());
         }
         assert_eq!(copy.view.cursor, before);
         assert_eq!(copy.view.last_search.as_ref().unwrap().text, "tail");
-        copy.view.search(&live, "word", true, 1).await?;
+        copy.view.search(&live, "word".into(), true, 1).await?;
         let hits = &copy.view.last_search.as_ref().unwrap().hits;
         assert_eq!(hits.len(), 2_400);
         assert!(hits.is_sorted());
@@ -883,17 +876,38 @@ mod tests {
         copy.freeze(&live)?;
         live.vt_write(b"\x1b[3J\x1b[2J\x1b[Hchanged");
         let mut mode = Some(copy);
-        CopyMode::dispatch(&mut mode, &live, "search_again", &Value::Null, 2).await?;
+        CopyMode::dispatch(
+            &mut mode,
+            &live,
+            CopyCommand::SearchAgain { opposite: false },
+            2,
+        )
+        .await?;
         assert_eq!(
             mode.as_ref().unwrap().view.cursor,
             Position { row: 1_198, col: 5 }
         );
-        CopyMode::dispatch(&mut mode, &live, "search", &json!({"text":"word"}), 3).await?;
+        CopyMode::dispatch(
+            &mut mode,
+            &live,
+            CopyCommand::Search {
+                text: "word".into(),
+                backward: false,
+            },
+            3,
+        )
+        .await?;
         assert_eq!(
             mode.as_ref().unwrap().view.cursor,
             Position { row: 0, col: 0 }
         );
-        CopyMode::dispatch(&mut mode, &live, "search_again", &Value::Null, 1).await?;
+        CopyMode::dispatch(
+            &mut mode,
+            &live,
+            CopyCommand::SearchAgain { opposite: false },
+            1,
+        )
+        .await?;
         assert_eq!(mode.unwrap().view.cursor, Position { row: 0, col: 5 });
         Ok(())
     }
@@ -903,12 +917,12 @@ mod tests {
         let url = "https://example.test/alpha/bravo/charlie?x=1";
         let term = fixture(14, 2, &format!("界 {url}\r\nlast line\r\nend"))?;
         let mut copy = CopyMode::enter(&term)?;
-        copy.view.search(&term, "charlie", false, 1).await?;
+        copy.view.search(&term, "charlie".into(), false, 1).await?;
         assert!(copy.view.top > 0);
         let cursor = copy.view.cursor;
         assert_eq!(copy.link_at_cursor(&term)?.as_deref(), Some(url));
         assert_eq!(copy.view.cursor, cursor);
-        copy.view.motion(&term, "history_bottom", 1)?;
+        copy.view.motion(&term, Motion::HistoryBottom, 1)?;
         assert!(copy.link_at_cursor(&term)?.is_none());
         Ok(())
     }
@@ -921,14 +935,14 @@ mod tests {
             "\x1b]8;;https://example.test/target\x1b\\visible.txt\x1b]8;;\x1b\\ ./界.txt\r\nend",
         )?;
         let mut copy = CopyMode::enter(&term)?;
-        copy.view.search(&term, "visible", false, 1).await?;
+        copy.view.search(&term, "visible".into(), false, 1).await?;
         assert_eq!(
             copy.link_at_cursor(&term)?.as_deref(),
             Some("https://example.test/target")
         );
-        copy.view.motion(&term, "right", 11)?;
+        copy.view.motion(&term, Motion::Right, 11)?;
         assert!(copy.link_at_cursor(&term)?.is_none());
-        copy.view.motion(&term, "right", 2)?;
+        copy.view.motion(&term, Motion::Right, 2)?;
         assert_eq!(copy.link_at_cursor(&term)?.as_deref(), Some("./界.txt"));
         Ok(())
     }
@@ -949,8 +963,10 @@ mod tests {
         CopyMode::dispatch(
             &mut copy,
             &live,
-            "move",
-            &json!({"motion":"history_top"}),
+            CopyCommand::Move {
+                motion: Motion::HistoryTop,
+                extend: false,
+            },
             1,
         )
         .await?;

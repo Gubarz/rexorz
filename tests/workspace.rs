@@ -2,7 +2,11 @@ mod common;
 
 use anyhow::{Context, Result, ensure};
 use common::Server;
-use rex_api::workspace::{Direction, Workspace, WorkspaceAction, WorkspaceState};
+use rex_api::workspace::{
+    Direction, LayoutAction, Workspace, WorkspaceAction, WorkspaceState,
+    action::ActionOrigin,
+    keymap::{ActionDecl, KeyBinding, KeymapLayer, KeymapRequest},
+};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -279,11 +283,11 @@ async fn creator_actions_use_the_displayed_block_when_another_window_is_active()
     let (_, written) = workspace.begin_routed_action(
         "com.superlogical.terminal.write",
         &args,
-        "key",
+        ActionOrigin::Key,
         Some(&other),
         Vec::new(),
     )?;
-    written.await??;
+    written.await?;
     tokio::time::timeout(Duration::from_secs(3), async {
         while !capture(&other)?.contains(marker) {
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -298,7 +302,7 @@ async fn creator_actions_use_the_displayed_block_when_another_window_is_active()
         .apply(WorkspaceAction::PerformServer {
             action: "com.superlogical.terminal.clear".into(),
             args: Value::Null,
-            origin: "palette".into(),
+            origin: ActionOrigin::Palette,
             block_id: Some(other.clone()),
         })
         .await?;
@@ -310,36 +314,94 @@ async fn creator_actions_use_the_displayed_block_when_another_window_is_active()
 async fn reload_uses_the_selected_servers_config_and_keeps_last_good_bindings() -> Result<()> {
     let server = Server::start()?;
     let mut workspace = Workspace::open(&server.socket, None).await?;
-    let defaults = serde_json::json!({"actions":[{"kind":"client","name":"client.tab.new","title":"New Tab"}]});
+    let defaults = KeymapRequest {
+        actions: vec![ActionDecl::client("client.tab.new", "New Tab")],
+        ..Default::default()
+    };
     workspace.configure_keys(defaults).await?;
     let path = server.socket.with_file_name("empty.lua");
-    assert_eq!(
-        workspace.state().keymap["config"]["path"].as_str(),
-        path.to_str()
-    );
+    let config = workspace
+        .state()
+        .keymap
+        .as_ref()
+        .and_then(|map| map.config.as_ref())
+        .context("initial config")?;
+    assert_eq!(config.path.as_deref(), path.to_str());
     std::fs::write(&path, "rex.bind('ctrl+f7', 'client.tab.new')\n")?;
     workspace.apply(WorkspaceAction::ReloadConfig).await?;
-    let good_bindings = workspace.state().keymap["bindings"].clone();
-    assert!(good_bindings.as_array().context("merged bindings")?.iter().any(|b|
-        b["keys"] == serde_json::json!(["ctrl+f7"]) && b["action"] == "client.tab.new"));
-    let generation = workspace.state().keymap["config"]["generation"]
-        .as_u64()
-        .unwrap();
+    let good = workspace.state().keymap.clone().context("merged keymap")?;
+    assert!(
+        good.bindings
+            .iter()
+            .any(|b| b.keys == ["ctrl+f7"] && b.action == "client.tab.new")
+    );
+    let generation = good
+        .config
+        .as_ref()
+        .and_then(|c| c.generation)
+        .context("config generation")?;
     std::fs::write(&path, "this isn't valid Lua")?;
     let error = workspace
         .apply(WorkspaceAction::ReloadConfig)
         .await
         .unwrap_err();
     assert!(error.rejection().is_some());
-    assert_eq!(workspace.state().keymap["bindings"], good_bindings);
+    let current = workspace
+        .state()
+        .keymap
+        .as_deref()
+        .context("keymap after failed reload")?;
+    assert_eq!(current.bindings, good.bindings);
     assert!(
-        workspace.state().keymap["config"]["generation"]
-            .as_u64()
-            .unwrap()
-            > generation
+        current
+            .config
+            .as_ref()
+            .and_then(|c| c.generation)
+            .is_some_and(|g| g > generation)
     );
     workspace.close().await?;
     anyhow::Ok(())
+}
+
+#[tokio::test]
+async fn resetting_recorded_shortcuts_restores_the_default_binding() -> Result<()> {
+    let server = Server::start()?;
+    let mut workspace = Workspace::open(&server.socket, None).await?;
+    let action = "client.tab.new";
+    let original = KeyBinding::new(action, ["ctrl+f7"]);
+    workspace
+        .configure_keys(KeymapRequest {
+            actions: vec![ActionDecl::client(action, "New Tab")],
+            defaults: vec![KeymapLayer {
+                name: "default".into(),
+                bindings: vec![original.clone()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await?;
+
+    let reset = KeymapLayer {
+        name: "recorded-shortcuts".into(),
+        ..Default::default()
+    };
+    let edited = KeymapLayer {
+        bindings: vec![KeyBinding::new(action, ["ctrl+f8"])],
+        removals: vec![original.into()],
+        ..reset.clone()
+    };
+    for (layer, expected) in [(edited, "ctrl+f8"), (reset, "ctrl+f7")] {
+        let change = LayoutAction::ApplyShortcuts(vec![layer]);
+        workspace.apply(WorkspaceAction::Layout(change)).await?;
+        let map = workspace.state().keymap.as_deref().context("keymap")?;
+        ensure!(map.config.is_some(), "expected a server-resolved keymap");
+        let mut matches = map.bindings.iter().filter(|b| b.action == action);
+        let binding = matches.next().context("missing tab binding")?;
+        assert_eq!(binding.keys, [expected]);
+        assert!(matches.next().is_none(), "stale tab binding");
+    }
+    workspace.close().await?;
+    Ok(())
 }
 
 async fn wait_until(

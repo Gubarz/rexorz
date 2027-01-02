@@ -14,6 +14,7 @@ use ghostty_vt::{
 use rex_api::Result as ApiResult;
 use rex_api::connection::{Attachment, DataInterruption, Input, PaneControl, TerminalData};
 use rex_client::terminal::{TerminalMirror, TerminalProgress};
+use rex_commands::copy::CopyCommand;
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -38,8 +39,7 @@ use scrollback::ScrollbackCompression;
 pub enum Command {
     Visible(bool),
     Copy {
-        action: String,
-        args: serde_json::Value,
+        command: CopyCommand,
         count: u32,
     },
     CopyCursorLink(oneshot::Sender<Result<Option<String>>>),
@@ -1190,22 +1190,22 @@ async fn follow(
                         Err(error)=>output.send(Update::CopyStopped(Some(error.to_string()))).await?,
                     }
                 }
-                Some(Command::Copy {action,args,count})=>{
+                Some(Command::Copy { command, count }) => {
                     compression.history_accessed();
-                    let live=mirror.terminal().context("terminal missing after snapshot")?;
+                    let live = mirror.terminal().context("terminal missing after snapshot")?;
                     let result = tokio::select! {
-                        _ = output.closed(), if action == "search" => continue,
-                        result = CopyMode::dispatch(&mut copy, live, &action, &args, count) => result,
+                        _ = output.closed(), if matches!(command, CopyCommand::Search { .. }) => continue,
+                        result = CopyMode::dispatch(&mut copy, live, command, count) => result,
                     };
                     match result {
-                        Ok(Some(text))=>output.send(Update::Clipboard(text)).await?,
-                        Ok(None)=>(),
-                        Err(error)=>{
-                            copy=None;
+                        Ok(Some(text)) => output.send(Update::Clipboard(text)).await?,
+                        Ok(None) => (),
+                        Err(error) => {
+                            copy = None;
                             output.send(Update::CopyStopped(Some(format!("{error:#}")))).await?;
                         }
                     }
-                    dirty=true;
+                    dirty = true;
                 }
                 Some(Command::CopyCursorLink(reply)) => {
                     compression.history_accessed();

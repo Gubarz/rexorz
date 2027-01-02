@@ -6,6 +6,7 @@ use crate::{
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{PromptLevel, Task};
 use rex_api::prompt::PerformRequest;
+use rex_api::workspace::action::ActionOrigin;
 use serde::Deserialize;
 use url::Url;
 
@@ -37,7 +38,7 @@ impl WorkspaceUi {
     pub(super) fn open_requested_url(
         &mut self,
         args: &Value,
-        origin: &str,
+        origin: ActionOrigin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -89,7 +90,7 @@ impl WorkspaceUi {
                 false
             }
         } else {
-            matches!(origin, "key" | "palette")
+            matches!(origin, ActionOrigin::Key | ActionOrigin::Palette)
         };
         let result = (|| -> Result<Task<Result<()>>> {
             let url = parse_url(args)?;

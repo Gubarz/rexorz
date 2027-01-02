@@ -14,7 +14,13 @@ use rex_api::{
     prompt::{PerformRequest, PromptAnswer, PromptEvent},
     workspace::{
         ActionPane, BlockEvent, DesktopNotification, FocusTarget, Workspace, WorkspaceAction,
-        WorkspaceState, client::WorkspaceQuery,
+        WorkspaceState,
+        action::{ActionReply, ClientInvocation},
+        keymap::KeymapRequest,
+        queries::{
+            BlockMenu, BlockShortcuts, QueryReceipt, ServerDiagnostics, TargetCompletions,
+            TargetResolution,
+        },
     },
 };
 use std::{
@@ -59,15 +65,24 @@ impl Drop for Delivery {
     }
 }
 
-type TargetReceipt = oneshot::Receiver<ApiResult<serde_json::Value>>;
+type QueryReply<T> = oneshot::Sender<ApiResult<QueryReceipt<T>>>;
 
 enum Command {
-    Query(WorkspaceQuery, oneshot::Sender<ApiResult<TargetReceipt>>),
-    TargetLookup {
-        query: String,
-        resolve: bool,
-        reply: oneshot::Sender<ApiResult<TargetReceipt>>,
+    BlockShortcuts {
+        session: String,
+        block: String,
+        reply: QueryReply<BlockShortcuts>,
     },
+    BlockMenu {
+        session: String,
+        block: String,
+        col: u16,
+        row: u16,
+        reply: QueryReply<BlockMenu>,
+    },
+    ServerDiagnostics(QueryReply<ServerDiagnostics>),
+    CompleteTarget(String, QueryReply<TargetCompletions>),
+    ResolveTarget(String, QueryReply<TargetResolution>),
     SetClientLabel(String),
     SetClientScripts(Vec<(String, String)>, oneshot::Sender<Result<()>>),
     SetUndoCloseSeconds(u64),
@@ -101,7 +116,7 @@ enum Command {
     ScriptFinished {
         id: u64,
         call_id: Option<String>,
-        result: ApiResult<serde_json::Value>,
+        result: ApiResult<ActionReply>,
     },
     Open(String, String, DataReply),
     Opened {
@@ -289,24 +304,52 @@ impl WorkspaceCommands {
             .ok_or_else(|| ApiError::Protocol("terminal stream already received".into()))
     }
 
-    pub async fn query(&self, query: WorkspaceQuery) -> ApiResult<serde_json::Value> {
-        let receipt = self.request(|reply| Command::Query(query, reply)).await?;
-        receipt.await?
+    pub async fn block_shortcuts(
+        &self,
+        session: String,
+        block: String,
+    ) -> ApiResult<BlockShortcuts> {
+        self.request(|reply| Command::BlockShortcuts {
+            session,
+            block,
+            reply,
+        })
+        .await?
+        .await
     }
 
-    pub async fn lookup_target(
+    pub async fn block_menu(
         &self,
-        query: String,
-        resolve: bool,
-    ) -> ApiResult<serde_json::Value> {
-        let receipt = self
-            .request(|reply| Command::TargetLookup {
-                query,
-                resolve,
-                reply,
-            })
-            .await?;
-        receipt.await?
+        session: String,
+        block: String,
+        col: u16,
+        row: u16,
+    ) -> ApiResult<BlockMenu> {
+        self.request(|reply| Command::BlockMenu {
+            session,
+            block,
+            col,
+            row,
+            reply,
+        })
+        .await?
+        .await
+    }
+
+    pub async fn server_diagnostics(&self) -> ApiResult<ServerDiagnostics> {
+        self.request(Command::ServerDiagnostics).await?.await
+    }
+
+    pub async fn complete_target(&self, prefix: String) -> ApiResult<TargetCompletions> {
+        self.request(|reply| Command::CompleteTarget(prefix, reply))
+            .await?
+            .await
+    }
+
+    pub async fn resolve_target(&self, query: String) -> ApiResult<TargetResolution> {
+        self.request(|reply| Command::ResolveTarget(query, reply))
+            .await?
+            .await
     }
 
     pub async fn check_control(&self) -> ApiResult<()> {
@@ -365,7 +408,7 @@ pub enum WorkspaceUpdate {
         call_id: String,
         outcome: Result<(), String>,
     },
-    ClientActions(Vec<(String, serde_json::Value)>),
+    ClientActions(Vec<ClientInvocation>),
     Prompt(PromptEvent),
     Perform(PerformRequest),
     Connecting(String),
@@ -453,10 +496,10 @@ impl Drop for WorkspaceWorker {
 async fn load_keymap(
     preset: crate::config::preferences::KeybindPreset,
     updates: &async_channel::Sender<WorkspaceUpdate>,
-) -> Result<serde_json::Value, tokio::task::JoinError> {
+) -> Result<KeymapRequest, tokio::task::JoinError> {
     let mut keymap = keymap_request(preset);
     match tokio::task::spawn_blocking(crate::config::shortcuts::load).await? {
-        Ok(overrides) => keymap["overrides"] = overrides,
+        Ok(overrides) => keymap.overrides = overrides,
         Err(error) => {
             let _ = updates
                 .send(WorkspaceUpdate::Error(format!(
@@ -510,8 +553,6 @@ async fn maintain(
                 start_error = None;
                 let setup = async {
                     workspace.set_terminal_compression(launch.remote);
-                    workspace
-                        .set_local_keymap_resolver(crate::config::shortcuts::resolve_local_keymap);
                     if connected_before {
                         restore_session(&mut workspace, preferred_session.as_deref()).await?;
                         launch.preset = tokio::task::spawn_blocking(
@@ -1105,7 +1146,7 @@ async fn follow_workspace(
                             let (id, reply) = workspace.begin_routed_action(
                                 &action,
                                 &args,
-                                &origin,
+                                origin,
                                 block_id.as_deref(),
                                 hosts,
                             )?;
@@ -1117,14 +1158,10 @@ async fn follow_workspace(
                                 deadline: time::Instant::now() + Duration::from_secs(35),
                             });
                             scripts.push(async move {
-                                let result = reply
-                                    .await
-                                    .map_err(ApiError::from)
-                                    .and_then(|result| result);
                                 Command::ScriptFinished {
                                     id,
                                     call_id,
-                                    result,
+                                    result: reply.await,
                                 }
                             });
                             continue;
@@ -1235,19 +1272,44 @@ async fn follow_workspace(
                         }
                         false
                     }
-                    Command::Query(query, reply) => {
-                        if !reply.is_closed() {
-                            let _ = reply.send(workspace.begin_query(query));
-                        }
-                        false
-                    }
-                    Command::TargetLookup {
-                        query,
-                        resolve,
+                    Command::BlockShortcuts {
+                        session,
+                        block,
                         reply,
                     } => {
                         if !reply.is_closed() {
-                            let _ = reply.send(workspace.begin_target_lookup(query, resolve));
+                            let _ = reply.send(workspace.begin_block_shortcuts(&session, &block));
+                        }
+                        false
+                    }
+                    Command::BlockMenu {
+                        session,
+                        block,
+                        col,
+                        row,
+                        reply,
+                    } => {
+                        if !reply.is_closed() {
+                            let _ =
+                                reply.send(workspace.begin_block_menu(&session, &block, col, row));
+                        }
+                        false
+                    }
+                    Command::ServerDiagnostics(reply) => {
+                        if !reply.is_closed() {
+                            let _ = reply.send(workspace.begin_server_diagnostics());
+                        }
+                        false
+                    }
+                    Command::CompleteTarget(prefix, reply) => {
+                        if !reply.is_closed() {
+                            let _ = reply.send(workspace.begin_target_completion(&prefix));
+                        }
+                        false
+                    }
+                    Command::ResolveTarget(query, reply) => {
+                        if !reply.is_closed() {
+                            let _ = reply.send(workspace.begin_target_resolution(&query));
                         }
                         false
                     }
@@ -2043,7 +2105,7 @@ mod tests {
         let yielded = next_script(&mut scripts, None);
         tokio::pin!(yielded);
         assert!(time::timeout(Duration::ZERO, &mut yielded).await.is_err());
-        respond.send(serde_json::Value::Null).unwrap();
+        respond.send(ActionReply::default()).unwrap();
         assert!(matches!(
             yielded.await?,
             Some(super::Command::ScriptFinished {
@@ -2057,6 +2119,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn lua_prompt_yields_ordered_requests_on_the_same_window() -> Result<()> {
+        use rex_api::workspace::action::ActionOrigin;
         use rex_client::terminal::TerminalMirror;
         use serde_json::Value;
         if Command::new("rex")
@@ -2102,7 +2165,7 @@ end }
         let script = |name: &str| WorkspaceAction::PerformServer {
             action: name.into(),
             args: Value::Null,
-            origin: "palette".into(),
+            origin: ActionOrigin::Palette,
             block_id: None,
         };
         commands.send(script("asking"))?;
@@ -2140,7 +2203,7 @@ end }
             WorkspaceUpdate::ClientActions(actions) => Some(
                 actions
                     .into_iter()
-                    .map(|(action, _)| action)
+                    .map(|invocation| invocation.action)
                     .collect::<Vec<_>>(),
             ),
             _ => None,

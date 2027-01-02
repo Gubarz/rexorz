@@ -3,6 +3,10 @@ use crate::{
     config::shortcuts::{self as bindings, KeymapSnapshot, RecordOutcome},
     workspace::workspace_keys::Chord,
 };
+use rex_api::workspace::{
+    chord::same_chord,
+    keymap::{KeymapLayer, shortcut_args},
+};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -103,25 +107,21 @@ fn key_label(keys: &[String]) -> String {
         .join(", ")
 }
 
-fn override_layer(cx: &App) -> &Value {
-    cx.try_global::<bindings::Changed>()
-        .map_or(&Value::Null, |changed| &changed.0[0])
+fn override_layer(cx: &App) -> Option<&KeymapLayer> {
+    cx.try_global::<bindings::Changed>()?.0.first()
 }
 
 pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> Vec<ShortcutAction> {
     let keymap = KeymapSnapshot::current(owner, prefs.keybind_preset, cx);
-    let overrides = override_layer(cx);
     let declarations = bindings::action_declarations(&keymap);
     let mut rows = BTreeMap::new();
     for (id, action) in &declarations {
         if !crate::workspace::workspace_ui::settings_actions::automation_action(id)
             && *id != crate::config::custom_actions::ACTION
             && (!id.starts_with("pane.copy_mode.") || *id == "pane.copy_mode.enter")
-            && bindings::items(&action["args"]["required"])
-                .next()
-                .is_none()
+            && !action.requires_args()
         {
-            let title = action["title"].as_str().unwrap_or(id);
+            let title = action.title.as_deref().unwrap_or(id);
             rows.insert(
                 ((*id).to_owned(), "null".into()),
                 ShortcutAction::new(id, title, Value::Null),
@@ -139,31 +139,38 @@ pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> V
             ShortcutAction::new(action, &spec.title, args),
         );
     }
-    for (binding, removed) in bindings::items(&keymap["bindings"])
-        .map(|binding| (binding, false))
-        .chain(bindings::items(&overrides["removals"]).map(|binding| (binding, true)))
-    {
-        if !binding["mode"].is_null() {
-            continue;
-        }
-        let Some(id) = binding["action"].as_str() else {
-            continue;
-        };
-        let args = bindings::args(&binding["args"]);
+    let mut add_binding = |id: &str, args: &Value, keys: &[String], modified: bool| {
+        let args = shortcut_args(args);
         let row = rows
             .entry((id.into(), args.to_string()))
             .or_insert_with(|| {
                 let title = declarations
                     .get(id)
-                    .and_then(|action| action["title"].as_str())
+                    .and_then(|action| action.title.as_deref())
                     .unwrap_or(id);
                 ShortcutAction::new(id, title, args.clone())
             });
-        row.modified |= removed || binding["source"] == "recorded-shortcuts";
-        if !removed {
-            let keys = bindings::chord_strings(binding);
-            if !keys.is_empty() && !row.keys.iter().any(|old| bindings::same_chord(old, &keys)) {
-                row.keys.push(keys);
+        row.modified |= modified;
+        if !keys.is_empty() && !row.keys.iter().any(|old| same_chord(old, keys)) {
+            row.keys.push(keys.to_vec());
+        }
+    };
+    for binding in &keymap.bindings {
+        if binding.mode.is_none() {
+            add_binding(
+                &binding.action,
+                &binding.args,
+                &binding.keys,
+                binding.source.as_deref() == Some("recorded-shortcuts"),
+            );
+        }
+    }
+    if let Some(layer) = override_layer(cx) {
+        for removal in &layer.removals {
+            if removal.mode.is_none()
+                && let Some(action) = &removal.action
+            {
+                add_binding(action, &removal.args, &[], true);
             }
         }
     }
@@ -172,7 +179,7 @@ pub(super) fn actions(owner: gpui::EntityId, prefs: &Preferences, cx: &App) -> V
         let original = binding.original;
         let title = declarations
             .get(original.action.as_str())
-            .and_then(|action| action["title"].as_str())
+            .and_then(|action| action.title.as_deref())
             .unwrap_or(&original.action);
         let title = format!("{title} · {}", key_label(&original.keys));
         let mut row = ShortcutAction::new(&original.action, &title, original.args.clone());
@@ -245,11 +252,11 @@ impl Record {
                 key_label(&conflict.keys)
             ));
         }
-        let action = json!(self.action.id);
-        let other = bindings::conflicts(&keymap, &self.keys, &action, &self.action.args).next()?;
-        let id = other["action"].as_str()?;
+        let other =
+            bindings::conflicts(&keymap, &self.keys, &self.action.id, &self.action.args).next()?;
+        let id = other.action.as_str();
         let title = (id == crate::config::custom_actions::ACTION)
-            .then(|| other["args"]["id"].as_str())
+            .then(|| other.args["id"].as_str())
             .flatten()
             .and_then(|id| {
                 cx.global::<crate::config::custom_actions::Catalog>()
@@ -259,9 +266,11 @@ impl Record {
                     .map(|spec| spec.title.as_str())
             })
             .or_else(|| {
-                bindings::items(&keymap["actions"])
-                    .find(|action| action["name"] == id)
-                    .and_then(|action| action["title"].as_str())
+                keymap
+                    .actions
+                    .iter()
+                    .find(|action| action.name == id)
+                    .and_then(|action| action.title.as_deref())
                     .filter(|title| !title.is_empty())
             })
             .or_else(|| crate::workspace::workspace_keys::action_title(id))
@@ -443,8 +452,10 @@ impl Settings {
             cx.global::<Preferences>().keybind_preset,
             cx,
         );
-        self.error = match keymap["config"]["path"]
-            .as_str()
+        self.error = match keymap
+            .config
+            .as_ref()
+            .and_then(|config| config.path.as_deref())
             .filter(|path| !path.is_empty())
         {
             Some(path) => {
@@ -847,10 +858,7 @@ impl Settings {
 }
 
 pub(super) fn has_overrides(cx: &App) -> bool {
-    let layer = override_layer(cx);
-    ["bindings", "removals"]
-        .into_iter()
-        .any(|field| bindings::items(&layer[field]).next().is_some())
+    override_layer(cx).is_some_and(|layer| !layer.bindings.is_empty() || !layer.removals.is_empty())
 }
 
 impl ShortcutAction {

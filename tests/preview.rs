@@ -6,7 +6,7 @@ use common::Server;
 use rex_api::{
     connection::Input,
     prompt::{PromptAnswer, PromptEvent, PromptKind},
-    workspace::{Workspace, client::WorkspaceQuery},
+    workspace::{Workspace, action::ActionOrigin, keymap::KeymapRequest},
 };
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
@@ -53,13 +53,15 @@ async fn local_diagnostics_use_the_existing_workspace_client() -> Result<()> {
     server.rex(&["new", "local"])?;
     let mut workspace = Workspace::open(&server.socket, None).await?;
     assert_eq!(workspace.state().server.transport.as_deref(), Some("unix"));
-    let first = workspace.begin_query(WorkspaceQuery::Diagnostics)?;
-    let second = workspace.begin_query(WorkspaceQuery::Diagnostics)?;
-    for snapshot in [first.await??, second.await??] {
-        assert_eq!(snapshot["counts"]["sessions"], 1);
-        assert_eq!(snapshot["counts"]["clients"], 1);
-        assert_eq!(snapshot["counts"]["blocks"], 1);
-        assert!(snapshot["queues"]["client_events"].is_u64());
+    // Abandon one request and await the other two out of order on the same socket.
+    drop(workspace.begin_server_diagnostics()?);
+    let first = workspace.begin_server_diagnostics()?;
+    let second = workspace.begin_server_diagnostics()?;
+    for snapshot in [second.await?, first.await?] {
+        assert_eq!(snapshot.counts.sessions, Some(1));
+        assert_eq!(snapshot.counts.clients, Some(1));
+        assert_eq!(snapshot.counts.blocks, Some(1));
+        assert!(snapshot.queues.client_events.is_some());
     }
     workspace.close().await?;
     Ok(())
@@ -69,28 +71,26 @@ async fn local_diagnostics_use_the_existing_workspace_client() -> Result<()> {
 async fn client_keymap_preserves_palette_visibility_and_effective_keys() -> Result<()> {
     let server = Server::start()?;
     let (mut workspace, _, _) = browser(&server).await?;
-    workspace.configure_keys(json!({})).await?;
-    let actions = workspace.state().keymap["actions"]
-        .as_array()
-        .context("missing actions")?;
+    workspace.configure_keys(KeymapRequest::default()).await?;
+    let keymap = workspace
+        .state()
+        .keymap
+        .as_deref()
+        .context("missing keymap")?;
+    let actions = &keymap.actions;
     for (method, key) in [
         ("filter", "/"),
         ("page_up", "pgup"),
         ("page_down", "pgdown"),
     ] {
         let name = format!("com.superlogical.fs.{method}");
-        let action = actions.iter().find(|a| a["name"] == name).context(name)?;
-        assert!(
-            action["keys"]
-                .as_array()
-                .is_some_and(|keys| keys.iter().any(|k| k["key"] == key)),
-            "{action}"
-        );
+        let action = actions.iter().find(|a| a.name == name).context(name)?;
+        assert!(action.keys.iter().any(|k| k.key == key), "{action:?}");
     }
     assert!(
         actions
             .iter()
-            .any(|a| a["name"] == "com.superlogical.fs.select_next" && a["no_palette"] == true)
+            .any(|a| a.name == "com.superlogical.fs.select_next" && a.no_palette)
     );
     workspace.close().await?;
     Ok(())
@@ -100,19 +100,25 @@ async fn client_keymap_preserves_palette_visibility_and_effective_keys() -> Resu
 async fn live_shortcuts_follow_the_filter_and_hidden_toggle() -> Result<()> {
     let server = Server::start()?;
     let (mut workspace, session, block) = browser(&server).await?;
-    let shortcuts = || WorkspaceQuery::Shortcuts {
-        session: session.clone(),
-        block: block.clone(),
-    };
-    let before = workspace.begin_query(shortcuts())?.await??;
-    let actions = before["actions"].as_array().context("missing shortcuts")?;
-    assert!(actions.iter().any(|a| a["method"] == "filter"));
+    let before = workspace.begin_block_shortcuts(&session, &block)?.await?;
     assert!(
-        actions
+        before
+            .actions
             .iter()
-            .any(|a| a["action"] == "toggle_hidden" && a["checked"] != true)
+            .any(|a| a.method.as_deref() == Some("filter"))
     );
-    assert!(!actions.iter().any(|a| a["action"] == "clear_filter"));
+    assert!(
+        before
+            .actions
+            .iter()
+            .any(|a| a.action.as_deref() == Some("toggle_hidden") && !a.checked)
+    );
+    assert!(
+        !before
+            .actions
+            .iter()
+            .any(|a| a.action.as_deref() == Some("clear_filter"))
+    );
     for (method, args) in [
         ("filter", json!({"text":"fixture"})),
         ("toggle_hidden", json!({})),
@@ -120,21 +126,24 @@ async fn live_shortcuts_follow_the_filter_and_hidden_toggle() -> Result<()> {
         let (_, action) = workspace.begin_routed_action(
             &format!("com.superlogical.fs.{method}"),
             &args,
-            "palette",
+            ActionOrigin::Palette,
             Some(&block),
             vec![],
         )?;
-        workspace.finish_server_action(action.await??).await?;
+        workspace.finish_server_action(action.await?).await?;
     }
-    let after = workspace.begin_query(shortcuts())?.await??;
-    let actions = after["actions"]
-        .as_array()
-        .context("missing updated shortcuts")?;
-    assert!(actions.iter().any(|a| a["action"] == "clear_filter"));
+    let after = workspace.begin_block_shortcuts(&session, &block)?.await?;
     assert!(
-        actions
+        after
+            .actions
             .iter()
-            .any(|a| a["action"] == "toggle_hidden" && a["checked"] == true)
+            .any(|a| a.action.as_deref() == Some("clear_filter"))
+    );
+    assert!(
+        after
+            .actions
+            .iter()
+            .any(|a| a.action.as_deref() == Some("toggle_hidden") && a.checked)
     );
     let mut data = workspace.open_terminal(&session, &block).await?;
     let mut mirror = rex_client::terminal::TerminalMirror::new(data.channel_nonce());
@@ -162,21 +171,15 @@ async fn menu_targets_the_clicked_row_and_prompts_on_the_same_connection() -> Re
     let mut paths = Vec::new();
     for row in [1, 2] {
         let menu = workspace
-            .begin_query(WorkspaceQuery::Menu {
-                session: session.clone(),
-                block: block.clone(),
-                col: 4,
-                row,
-            })?
-            .await??;
-        let rename = menu["items"]
-            .as_array()
-            .context("missing menu")?
+            .begin_block_menu(&session, &block, 4, row)?
+            .await?;
+        let rename = menu
+            .items
             .iter()
-            .find(|a| a["action"] == "rename")
+            .find(|item| item.state.action.as_deref() == Some("rename"))
             .context("missing rename")?;
         paths.push(
-            rename["args"]["path"]
+            rename.state.args["path"]
                 .as_str()
                 .context("missing path")?
                 .to_owned(),
@@ -187,7 +190,7 @@ async fn menu_targets_the_clicked_row_and_prompts_on_the_same_connection() -> Re
     let (_, action) = workspace.begin_routed_action(
         "com.superlogical.fs.rename",
         &json!({"path": paths[1]}),
-        "palette",
+        ActionOrigin::Palette,
         Some(&block),
         vec![],
     )?;
@@ -199,9 +202,48 @@ async fn menu_targets_the_clicked_row_and_prompts_on_the_same_connection() -> Re
         assert!(matches!(request.kind, PromptKind::Input { value } if value == name.to_string_lossy()));
         replies.reply(request.call_id.clone(), PromptAnswer::Cancel)?;
         assert!(matches!(prompts.recv().await, Some(PromptEvent::Ended { call_id, .. }) if call_id == request.call_id));
-        workspace.finish_server_action(action.await??).await?;
+        workspace.finish_server_action(action.await?).await?;
         anyhow::Ok(())
     }).await.context("waiting for the block's rename prompt and reply")??;
+    workspace.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn target_ordinal_uses_the_workspace_session_for_completion_and_resolution() -> Result<()> {
+    use rex_api::workspace::{
+        LayoutAction,
+        queries::{TargetKind, TargetResolution},
+    };
+
+    let server = Server::start()?;
+    let created: Value = serde_json::from_str(&server.rex(&["new", "--json", "local"])?)?;
+    let session = created["session_id"].as_str().context("missing session")?;
+    let window = created["initial_windows"][0]["window_id"]
+        .as_str()
+        .context("missing window")?;
+    // Both sessions have a window numbered 1.
+    server.rex(&["new", "other"])?;
+    let mut workspace = Workspace::open(&server.socket, Some(session)).await?;
+    let completion = workspace.begin_target_completion("1")?;
+    let resolution = workspace.begin_target_resolution("1")?;
+    let TargetResolution::Resolved(action) = resolution.await? else {
+        anyhow::bail!("expected a unique window in the workspace session");
+    };
+    assert_eq!(
+        action,
+        LayoutAction::Navigate {
+            session: session.into(),
+            window: Some(window.into()),
+            block: None,
+        }
+    );
+    let completions = completion.await?;
+    let mut exact = completions.completions.iter().filter(|entry| {
+        entry.value.as_deref() == Some("1") && matches!(entry.target.kind, TargetKind::Window(1))
+    });
+    assert_eq!(exact.next().context("missing ordinal")?.target.id, window);
+    assert!(exact.next().is_none());
     workspace.close().await?;
     Ok(())
 }

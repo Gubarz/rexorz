@@ -1,9 +1,11 @@
 //! Searchable session and command pickers and their native text input.
 use super::*;
+use rex_api::workspace::action::ActionOrigin;
 use rex_client::remote::{
     hosts::{SavedHost, saved_hosts},
     operations::SessionForward,
 };
+use rex_commands::{Command, terminal::TerminalCommand};
 mod block_actions;
 mod detached;
 mod field;
@@ -648,13 +650,12 @@ impl WorkspaceUi {
                 .extra_actions()
                 .filter(|a| super::actions::palette_action(a, creator))
             {
-                if let (Some(name), Some(title)) =
-                    (action["name"].as_str(), action["title"].as_str())
+                if let Some(title) = &action.title
                     && !title.is_empty()
                 {
                     let row = Choice {
-                        title: title.to_owned(),
-                        action: name.to_owned(),
+                        title: title.clone(),
+                        action: action.name.clone(),
                         args: Value::Null,
                     };
                     if picker.block_actions.includes(action, &row.args) {
@@ -1707,10 +1708,17 @@ impl WorkspaceUi {
                 event,
                 window.modifiers().shift,
                 cx.keyboard_layout().name() == "English (US)",
-                |action, _| matches!(action, "client.find.next" | "client.find.previous"),
+                |shortcut| {
+                    matches!(
+                        shortcut,
+                        ShortcutCandidate::Command(Command::Terminal(
+                            TerminalCommand::FindNext { .. }
+                        ))
+                    )
+                },
             );
-            if let Some(Shortcut::Perform { action, args }) = shortcut {
-                self.perform(&action, &args, "key", window, cx);
+            if let Some(Shortcut::Command(command)) = shortcut {
+                self.perform_command(command, ActionOrigin::Key, window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1733,8 +1741,14 @@ impl WorkspaceUi {
                 cx.keyboard_layout().name() == "English (US)",
             )
         {
-            if let Shortcut::Perform { action, args } = shortcut {
-                self.perform(&action, &args, "key", window, cx);
+            match shortcut {
+                Shortcut::Command(command) => {
+                    self.perform_command(command, ActionOrigin::Key, window, cx)
+                }
+                Shortcut::Perform { action, args } => {
+                    self.perform(&action, &args, ActionOrigin::Key, window, cx)
+                }
+                Shortcut::Forward { .. } | Shortcut::ForwardCopy | Shortcut::Consumed => (),
             }
             cx.stop_propagation();
             return;

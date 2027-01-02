@@ -8,24 +8,26 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use gpui::{App, EntityId, KeyDownEvent};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    sync::{Arc, OnceLock},
+use rex_api::workspace::{
+    chord::{equivalent_chord, same_chord},
+    keymap::{
+        ActionDecl, ClientKeymap, KeyBinding, KeyRemoval, KeymapLayer, shortcut_args as args,
+    },
 };
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 #[derive(Default)]
-pub(crate) struct Changed(pub Value, Vec<CopyOverride>);
+pub(crate) struct Changed(pub Vec<KeymapLayer>, Vec<CopyOverride>);
 impl gpui::Global for Changed {}
 
 #[derive(Default)]
-pub(crate) struct KeymapSnapshot(Vec<(EntityId, Arc<Value>)>);
+pub(crate) struct KeymapSnapshot(Vec<(EntityId, Arc<ClientKeymap>)>);
 impl gpui::Global for KeymapSnapshot {}
 
 impl KeymapSnapshot {
-    pub(crate) fn publish(owner: EntityId, value: Arc<Value>, cx: &mut App) {
+    pub(crate) fn publish(owner: EntityId, value: Arc<ClientKeymap>, cx: &mut App) {
         let snapshots = &mut cx.default_global::<Self>().0;
         snapshots.retain(|(id, _)| *id != owner);
         snapshots.push((owner, value));
@@ -40,7 +42,7 @@ impl KeymapSnapshot {
         }
     }
 
-    pub(crate) fn current(owner: EntityId, preset: KeybindPreset, cx: &App) -> Arc<Value> {
+    pub(crate) fn current(owner: EntityId, preset: KeybindPreset, cx: &App) -> Arc<ClientKeymap> {
         cx.try_global::<Self>()
             .and_then(|snapshots| {
                 snapshots
@@ -50,126 +52,57 @@ impl KeymapSnapshot {
                     .or_else(|| snapshots.0.last())
                     .map(|(_, value)| value.clone())
             })
-            .unwrap_or_else(|| Arc::new(offline_keymap(preset, &overrides(cx))))
+            .unwrap_or_else(|| Arc::new(offline_keymap(preset, overrides(cx))))
     }
 }
 
-pub(crate) fn overrides(cx: &App) -> Value {
+pub(crate) fn overrides(cx: &App) -> Vec<KeymapLayer> {
     cx.try_global::<Changed>()
         .map(|changed| changed.0.clone())
-        .unwrap_or(Value::Null)
+        .unwrap_or_default()
 }
 
-fn offline_keymap(preset: KeybindPreset, overrides: &Value) -> Value {
+fn offline_keymap(preset: KeybindPreset, overrides: Vec<KeymapLayer>) -> ClientKeymap {
     let mut request = workspace_keys::keymap_request(preset);
-    request["overrides"] = overrides.clone();
-    resolve_local_keymap(&request)
+    request.overrides = overrides;
+    request.resolve_local()
 }
 
-pub(crate) fn resolve_local_keymap(request: &Value) -> Value {
-    let mut bindings: Vec<Value> = Vec::new();
-    let mut modes = Vec::new();
-    for layer in items(&request["defaults"]).chain(items(&request["overrides"])) {
-        modes.extend(items(&layer["modes"]).cloned());
-        for removal in items(&layer["removals"]) {
-            bindings.retain(|binding| {
-                !same_slot(binding, removal)
-                    || !matches_action(binding, &removal["action"], &removal["args"])
-            });
-        }
-        for binding in items(&layer["bindings"]) {
-            let mut binding = binding.clone();
-            binding["source"] = layer["name"].clone();
-            bindings.push(binding);
-        }
-    }
-    bindings.reverse();
-    json!({"actions":request["actions"], "bindings":bindings, "modes":modes})
-}
-
-pub(crate) fn items(value: &Value) -> impl Iterator<Item = &Value> {
-    value.as_array().into_iter().flatten()
-}
-
-pub(crate) fn action_declarations(keymap: &Value) -> BTreeMap<&str, &Value> {
-    static BUILTIN: OnceLock<Value> = OnceLock::new();
-    let builtin = BUILTIN.get_or_init(workspace_keys::default_keymap_request);
+pub(crate) fn action_declarations(keymap: &ClientKeymap) -> BTreeMap<&str, &ActionDecl> {
     let mut declarations = BTreeMap::new();
-    for action in items(&builtin["actions"]).chain(items(&keymap["actions"])) {
-        if let Some(id) = action["name"].as_str() {
-            declarations.entry(id).or_insert(action);
-        }
+    for action in workspace_keys::builtin_actions()
+        .iter()
+        .chain(&keymap.actions)
+    {
+        declarations.entry(action.name.as_str()).or_insert(action);
     }
     declarations
 }
 
-pub(crate) fn chord_strings(value: &Value) -> Vec<String> {
-    items(&value["keys"])
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
+fn same_slot(a: &KeyBinding, b: &KeyBinding) -> bool {
+    a.mode == b.mode && same_chord(&a.keys, &b.keys)
 }
 
-pub(crate) fn same_chord(a: &[String], b: &[String]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equivalent_chord(a, b))
+fn same_binding(a: &KeyBinding, b: &KeyBinding) -> bool {
+    a.action == b.action && args(&a.args) == args(&b.args) && same_slot(a, b)
 }
 
-fn equivalent_chord(a: &str, b: &str) -> bool {
-    fn key(key: &str) -> &str {
-        match key {
-            "return" => "enter",
-            "escape" => "esc",
-            "arrow_up" => "up",
-            "arrow_down" => "down",
-            "arrow_left" => "left",
-            "arrow_right" => "right",
-            "page_up" => "pageup",
-            "page_down" => "pagedown",
-            key => key
-                .strip_prefix('[')
-                .and_then(|key| key.strip_suffix(']'))
-                .and_then(|key| {
-                    key.strip_prefix("key")
-                        .or_else(|| key.strip_prefix("digit"))
-                })
-                .filter(|key| key.len() == 1)
-                .unwrap_or(key),
-        }
-    }
-    let a = Chord::parse(a);
-    let b = Chord::parse(b);
-    a.modifiers == b.modifiers && key(&a.key) == key(&b.key)
-}
-
-fn same_slot(a: &Value, b: &Value) -> bool {
-    a["mode"] == b["mode"] && same_chord(&chord_strings(a), &chord_strings(b))
-}
-
-pub(crate) fn args(value: &Value) -> &Value {
-    if value.as_object().is_some_and(serde_json::Map::is_empty) {
-        &Value::Null
-    } else {
-        value
-    }
-}
-
-pub(crate) fn matches_action(binding: &Value, action: &Value, arguments: &Value) -> bool {
-    binding["action"] == *action && args(&binding["args"]) == args(arguments)
+fn exact_removal(removal: &KeyRemoval, binding: &KeyBinding) -> bool {
+    !removal.is_wildcard() && removal.matches(binding)
 }
 
 pub(crate) fn conflicts<'a>(
-    keymap: &'a Value,
+    keymap: &'a ClientKeymap,
     keys: &'a [String],
-    action: &'a Value,
+    action: &'a str,
     arguments: &'a Value,
-) -> impl Iterator<Item = &'a Value> {
-    items(&keymap["bindings"]).filter(move |binding| {
-        let bound = chord_strings(binding);
-        !keys.is_empty()
-            && !bound.is_empty()
-            && binding["mode"].is_null()
-            && (!matches_action(binding, action, arguments) || keys.len() != bound.len())
-            && keys.iter().zip(&bound).all(|(a, b)| equivalent_chord(a, b))
+) -> impl Iterator<Item = &'a KeyBinding> {
+    keymap.bindings.iter().filter(move |binding| {
+        binding.mode.is_none()
+            && (binding.action != action
+                || args(&binding.args) != args(arguments)
+                || keys.len() != binding.keys.len())
+            && overlapping_keys(keys, &binding.keys)
     })
 }
 
@@ -254,40 +187,31 @@ pub(crate) fn record_in_scope(
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Layer {
-    bindings: Vec<Value>,
-    removals: Vec<Value>,
+    bindings: Vec<KeyBinding>,
+    removals: Vec<KeyRemoval>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     copy_mode: Vec<CopyOverride>,
 }
 
-fn wire(layer: &Layer) -> Value {
-    let bindings: Vec<_> = layer
-        .bindings
-        .iter()
-        .cloned()
-        .chain(
-            layer
-                .copy_mode
-                .iter()
-                .filter(|edit| !edit.keys.is_empty())
-                .map(|edit| edit.original.wire(&edit.keys)),
-        )
-        .collect();
-    let removals: Vec<_> = layer
-        .removals
-        .iter()
-        .cloned()
-        .chain(
-            layer
-                .copy_mode
-                .iter()
-                .map(|edit| edit.original.wire(&edit.original.keys)),
-        )
-        .collect();
-    json!([{"name":"recorded-shortcuts","bindings":bindings,"removals":removals}])
+fn wire(layer: &Layer) -> Vec<KeymapLayer> {
+    let mut recorded = KeymapLayer {
+        name: "recorded-shortcuts".into(),
+        bindings: layer.bindings.clone(),
+        removals: layer.removals.clone(),
+        ..Default::default()
+    };
+    for edit in &layer.copy_mode {
+        recorded
+            .removals
+            .push(edit.original.wire(&edit.original.keys).into());
+        if !edit.keys.is_empty() {
+            recorded.bindings.push(edit.original.wire(&edit.keys));
+        }
+    }
+    vec![recorded]
 }
 
-pub(crate) fn load() -> Result<Value> {
+pub(crate) fn load() -> Result<Vec<KeymapLayer>> {
     Ok(load_changed()?.0)
 }
 
@@ -310,22 +234,20 @@ pub(crate) struct CopyBinding {
 }
 
 impl CopyBinding {
-    fn from_wire(binding: &Value) -> Option<Self> {
-        let keys = chord_strings(binding);
-        (binding["mode"] == workspace_keys::COPY_MODE && !keys.is_empty()).then_some(())?;
+    fn from_wire(binding: &KeyBinding) -> Option<Self> {
+        (binding.mode.as_deref() == Some(workspace_keys::COPY_MODE) && !binding.keys.is_empty())
+            .then_some(())?;
         Some(Self {
-            action: binding["action"].as_str()?.into(),
-            args: args(&binding["args"]).clone(),
-            keys,
+            action: binding.action.clone(),
+            args: args(&binding.args).clone(),
+            keys: binding.keys.clone(),
         })
     }
 
-    fn wire(&self, keys: &[String]) -> Value {
-        let mut binding =
-            json!({"mode":workspace_keys::COPY_MODE,"action":self.action,"keys":keys});
-        if !self.args.is_null() {
-            binding["args"] = self.args.clone();
-        }
+    fn wire(&self, keys: &[String]) -> KeyBinding {
+        let mut binding = KeyBinding::new(&self.action, keys);
+        binding.mode = Some(workspace_keys::COPY_MODE.into());
+        binding.args = self.args.clone();
         binding
     }
 
@@ -358,7 +280,7 @@ impl CopyBindingRow {
     }
 }
 
-fn active_copy_rows(keymap: &Value, edits: &[CopyOverride]) -> Vec<CopyBindingRow> {
+fn active_copy_rows(keymap: &ClientKeymap, edits: &[CopyOverride]) -> Vec<CopyBindingRow> {
     let mut rows: Vec<_> = edits
         .iter()
         .map(|edit| CopyBindingRow {
@@ -367,8 +289,10 @@ fn active_copy_rows(keymap: &Value, edits: &[CopyOverride]) -> Vec<CopyBindingRo
             modified: true,
         })
         .collect();
-    let defaults = items(&keymap["bindings"])
-        .filter(|binding| binding["source"] != "recorded-shortcuts")
+    let defaults = keymap
+        .bindings
+        .iter()
+        .filter(|binding| binding.source.as_deref() != Some("recorded-shortcuts"))
         .filter_map(CopyBinding::from_wire);
     for binding in defaults {
         if rows.iter().any(|row| row.original.same_binding(&binding)) {
@@ -383,7 +307,7 @@ fn active_copy_rows(keymap: &Value, edits: &[CopyOverride]) -> Vec<CopyBindingRo
     rows
 }
 
-pub(crate) fn copy_rows(keymap: &Value, cx: &App) -> Vec<CopyBindingRow> {
+pub(crate) fn copy_rows(keymap: &ClientKeymap, cx: &App) -> Vec<CopyBindingRow> {
     active_copy_rows(
         keymap,
         cx.try_global::<Changed>().map_or(&[], |changed| &changed.1),
@@ -397,7 +321,7 @@ fn overlapping_keys(a: &[String], b: &[String]) -> bool {
 pub(crate) fn copy_conflicts(
     original: &CopyBinding,
     keys: &[String],
-    keymap: &Value,
+    keymap: &ClientKeymap,
     cx: &App,
 ) -> Vec<CopyBinding> {
     copy_rows(keymap, cx)
@@ -412,7 +336,7 @@ pub(crate) enum Edit {
     Rebind {
         keys: Vec<String>,
         previous: Option<Vec<String>>,
-        displaced: Vec<Value>,
+        displaced: Vec<KeyBinding>,
     },
     Remove(Vec<String>),
     CopyMode {
@@ -449,7 +373,7 @@ pub(crate) fn prepare_edit(
     arguments: &Value,
     original: Option<CopyBinding>,
     change: BindingChange,
-    keymap: &Value,
+    keymap: &ClientKeymap,
     cx: &App,
 ) -> Result<Edit> {
     ensure!(
@@ -486,7 +410,7 @@ pub(crate) fn prepare_edit(
     }
     Ok(match change {
         BindingChange::Assign { keys, previous } => Edit::Rebind {
-            displaced: conflicts(keymap, &keys, &json!(action), arguments)
+            displaced: conflicts(keymap, &keys, action, arguments)
                 .cloned()
                 .collect(),
             keys,
@@ -573,45 +497,36 @@ fn save(action: &str, args: &Value, edit: Edit) -> Result<Changed> {
     .map(Changed::from)
 }
 
-fn save_at(path: &Path, action: &str, args: &Value, edit: Edit) -> Result<Layer> {
-    let args = self::args(args);
+fn save_at(path: &Path, action: &str, arguments: &Value, edit: Edit) -> Result<Layer> {
+    let arguments = args(arguments);
+    let binding = |keys: Vec<String>| {
+        let mut binding = KeyBinding::new(action, keys);
+        binding.args = arguments.clone();
+        binding
+    };
     let (layer, ()) = crate::config::config_file::edit(path, |layer: &mut Layer| {
-        let mut binding = json!({"action":action});
-        if !args.is_null() {
-            binding["args"] = args.clone();
-        }
         match edit {
-            Edit::Bind(keys) => layer.bind(binding, &keys)?,
+            Edit::Bind(keys) => layer.bind(binding(keys))?,
             Edit::Rebind {
                 keys,
                 previous,
                 displaced,
             } => {
                 if let Some(previous) = previous.filter(|previous| !same_chord(previous, &keys)) {
-                    let mut removal = binding.clone();
-                    removal["keys"] = json!(previous);
-                    layer.remove(removal);
+                    layer.remove(binding(previous));
                 }
-                for mut conflict in displaced {
-                    let recorded = conflict["source"] == "recorded-shortcuts";
-                    if let Some(fields) = conflict.as_object_mut() {
-                        fields.retain(|key, value| {
-                            matches!(key.as_str(), "action" | "keys")
-                                || key == "args" && !self::args(value).is_null()
-                        });
-                    }
-                    if recorded {
+                for conflict in displaced {
+                    if conflict.source.as_deref() == Some("recorded-shortcuts") {
                         layer.bindings.retain(|v| !same_slot(v, &conflict));
                     } else {
-                        layer.remove(conflict);
+                        let mut removal = KeyBinding::new(conflict.action, conflict.keys);
+                        removal.args = args(&conflict.args).clone();
+                        layer.remove(removal);
                     }
                 }
-                layer.bind(binding, &keys)?;
+                layer.bind(binding(keys))?;
             }
-            Edit::Remove(keys) => {
-                binding["keys"] = json!(keys);
-                layer.remove(binding);
-            }
+            Edit::Remove(keys) => layer.remove(binding(keys)),
             Edit::CopyMode {
                 original,
                 keys,
@@ -620,9 +535,12 @@ fn save_at(path: &Path, action: &str, args: &Value, edit: Edit) -> Result<Layer>
                 layer.edit_copy_mode(original, keys, displaced);
             }
             Edit::Reset => {
-                let matches = |v: &Value| matches_action(v, &binding["action"], args);
-                layer.bindings.retain(|v| !matches(v));
-                layer.removals.retain(|v| !matches(v));
+                layer
+                    .bindings
+                    .retain(|v| v.action != action || args(&v.args) != arguments);
+                layer
+                    .removals
+                    .retain(|v| v.action.as_deref() != Some(action) || args(&v.args) != arguments);
             }
             Edit::ResetAll => *layer = Layer::default(),
         }
@@ -659,25 +577,21 @@ impl Layer {
         }
     }
 
-    fn bind(&mut self, mut binding: Value, keys: &[String]) -> Result<()> {
-        ensure!(!keys.is_empty(), "record at least one key");
-        binding["keys"] = json!(keys);
+    fn bind(&mut self, binding: KeyBinding) -> Result<()> {
+        ensure!(!binding.keys.is_empty(), "record at least one key");
         self.bindings.retain(|v| !same_slot(v, &binding));
-        self.removals.retain(|v| {
-            !same_slot(v, &binding) || !matches_action(v, &binding["action"], &binding["args"])
-        });
+        self.removals.retain(|v| !exact_removal(v, &binding));
         self.bindings.push(binding);
         Ok(())
     }
 
-    fn remove(&mut self, binding: Value) {
+    fn remove(&mut self, binding: KeyBinding) {
         let before = self.bindings.len();
-        let matches = |v: &Value| {
-            same_slot(v, &binding) && matches_action(v, &binding["action"], &binding["args"])
-        };
-        self.bindings.retain(|v| !matches(v));
-        if before == self.bindings.len() && !self.removals.iter().any(matches) {
-            self.removals.push(binding);
+        self.bindings.retain(|v| !same_binding(v, &binding));
+        if before == self.bindings.len()
+            && !self.removals.iter().any(|v| exact_removal(v, &binding))
+        {
+            self.removals.push(binding.into());
         }
     }
 }
@@ -686,31 +600,72 @@ impl Layer {
 mod tests {
     use super::*;
     use gpui::{Keystroke, Modifiers};
+    use rex_api::workspace::keymap::KeymapRequest;
+    use serde_json::json;
 
     #[test]
-    fn declarations_keep_client_actions_when_the_server_omits_them() {
-        let keymap = json!({"actions":[
+    fn declarations_keep_client_actions_when_the_server_omits_them() -> Result<()> {
+        let keymap = serde_json::from_value(json!({"actions":[
             {"name":"server.custom","title":"Server Custom"},
             {"name":"client.settings","title":"Server Replacement"}
-        ]});
+        ]}))?;
         let declarations = action_declarations(&keymap);
-        assert_eq!(declarations["client.settings"]["title"], "Settings…");
-        assert_eq!(declarations["server.custom"]["title"], "Server Custom");
+        assert_eq!(
+            declarations["client.settings"].title.as_deref(),
+            Some("Settings…")
+        );
+        assert_eq!(
+            declarations["server.custom"].title.as_deref(),
+            Some("Server Custom")
+        );
+        Ok(())
     }
 
-    fn save_at(path: &Path, action: &str, args: &Value, edit: Edit) -> Result<Value> {
-        super::save_at(path, action, args, edit).map(|layer| wire(&layer))
+    #[test]
+    fn offline_bindings_keep_priority_and_source_after_a_targeted_removal() -> Result<()> {
+        let recorded: Layer = serde_json::from_value(json!({
+            "removals":[{"action":"first","keys":["ctrl+a"],"args":{}}],
+            "bindings":[{"action":"third","keys":["ctrl+a"]}]
+        }))?;
+        let map = KeymapRequest {
+            defaults: vec![KeymapLayer {
+                name: "default".into(),
+                bindings: vec![
+                    KeyBinding::new("first", ["ctrl+a"]),
+                    KeyBinding::new("second", ["ctrl+a"]),
+                ],
+                ..Default::default()
+            }],
+            overrides: wire(&recorded),
+            ..Default::default()
+        }
+        .resolve_local();
+        let order: Vec<_> = map
+            .bindings
+            .iter()
+            .map(|b| (b.action.as_str(), b.source.as_deref()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("third", Some("recorded-shortcuts")),
+                ("second", Some("default"))
+            ]
+        );
+        Ok(())
     }
 
     #[test]
     fn prefixes_displace_logically_equivalent_bindings_and_unbinds_drop_recordings() -> Result<()> {
-        let keymap = json!({"bindings": [
+        let keymap = serde_json::from_value(json!({"bindings": [
             {"keys":["super+[Digit1]", "return"], "action":"pane.zoom"},
             {"keys":["cmd+[KeyX]", "escape"], "action":"pane.close"}
-        ]});
-        let action = json!("session.new");
+        ]}))?;
         let short = vec!["cmd+1".to_owned()];
-        assert_eq!(conflicts(&keymap, &short, &action, &Value::Null).count(), 1);
+        assert_eq!(
+            conflicts(&keymap, &short, "session.new", &Value::Null).count(),
+            1
+        );
         assert!(same_chord(
             &["super+[KeyX]".into(), "escape".into()],
             &["cmd+x".into(), "esc".into()]
@@ -720,8 +675,39 @@ mod tests {
         let path = directory.path().join("shortcuts.json");
         save_at(&path, "session.new", &json!({}), Edit::Bind(short.clone()))?;
         let layer = save_at(&path, "session.new", &Value::Null, Edit::Remove(short))?;
-        assert_eq!(layer[0]["bindings"], json!([]));
-        assert_eq!(layer[0]["removals"], json!([]));
+        assert!(layer.bindings.is_empty());
+        assert!(layer.removals.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn edits_preserve_actionless_removals() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("shortcuts.json");
+        let keys = vec!["ctrl+a".to_owned()];
+        let wildcard = json!({"keys":keys});
+        let empty = json!({"keys":keys,"action":""});
+        let exact = json!({"keys":keys,"action":"pane.zoom"});
+        std::fs::write(
+            &path,
+            json!({"removals":[wildcard,empty,exact]}).to_string(),
+        )?;
+        let bound = save_at(&path, "pane.zoom", &Value::Null, Edit::Bind(keys.clone()))?;
+        assert_eq!(
+            serde_json::to_value(&bound.removals)?,
+            json!([wildcard, empty])
+        );
+        save_at(&path, "pane.zoom", &Value::Null, Edit::Reset)?;
+        let removed = save_at(&path, "pane.zoom", &Value::Null, Edit::Remove(keys))?;
+        assert_eq!(
+            serde_json::to_value(&removed.removals)?,
+            json!([wildcard, empty, exact])
+        );
+        save_at(&path, "pane.zoom", &Value::Null, Edit::Reset)?;
+        assert_eq!(
+            crate::config::config_file::read::<Value>(&path)?,
+            json!({"bindings":[],"removals":[wildcard,empty]})
+        );
         Ok(())
     }
 
@@ -732,21 +718,28 @@ mod tests {
         let args = json!({"index":1});
         let keys = vec!["cmd+[Digit1]".into()];
         let saved = save_at(&path, "client.tab.goto", &args, Edit::Remove(keys.clone()))?;
-        assert_eq!(saved[0]["removals"][0]["args"], args);
-        let default = offline_keymap(KeybindPreset::Default, &saved);
+        assert_eq!(saved.removals[0].args, args);
+        let default = offline_keymap(KeybindPreset::Default, wire(&saved));
         assert!(
-            !items(&default["bindings"])
-                .any(|item| item["action"] == "client.tab.goto" && item["args"] == args)
+            !default
+                .bindings
+                .iter()
+                .any(|item| item.action == "client.tab.goto" && item.args == args)
         );
         assert!(
-            items(&default["bindings"])
-                .any(|item| item["action"] == "client.tab.goto"
-                    && item["args"] == json!({"index":2}))
+            default
+                .bindings
+                .iter()
+                .any(|item| item.action == "client.tab.goto" && item.args == json!({"index":2}))
         );
         save_at(&path, "client.tab.goto", &args, Edit::Bind(keys))?;
         let reset = save_at(&path, "", &Value::Null, Edit::ResetAll)?;
-        assert_eq!(reset[0]["bindings"], json!([]));
-        assert_eq!(reset[0]["removals"], json!([]));
+        assert!(reset.bindings.is_empty());
+        assert!(reset.removals.is_empty());
+        assert_eq!(
+            crate::config::config_file::read::<Value>(&path)?,
+            json!({"bindings":[],"removals":[]})
+        );
         Ok(())
     }
 
@@ -754,14 +747,13 @@ mod tests {
     fn a_normalized_chord_displaces_its_global_owner() -> Result<()> {
         let fixture = tempfile::tempdir()?;
         let path = fixture.path().join("shortcuts.json");
-        let keymap = json!({"bindings": [
-            {"keys":["super+t"], "action":"client.tab.new", "source":"default"},
+        let keymap = serde_json::from_value(json!({"bindings": [
+            {"keys":["super+t"], "action":"client.tab.goto", "source":"default", "args":{"index":1}, "extra":"metadata"},
             {"keys":["cmd+t"], "action":"pane.zoom", "source":"recorded-shortcuts"},
             {"keys":["cmd+t"], "action":"mode.action", "mode":"test"}
-        ]});
-        let action = json!("session.new");
+        ]}))?;
         let keys = vec!["cmd+t".to_owned()];
-        let displaced: Vec<Value> = conflicts(&keymap, &keys, &action, &Value::Null)
+        let displaced: Vec<_> = conflicts(&keymap, &keys, "session.new", &Value::Null)
             .cloned()
             .collect();
         assert_eq!(displaced.len(), 2);
@@ -776,13 +768,17 @@ mod tests {
                 displaced,
             },
         )?;
+        assert_eq!(saved.bindings, [KeyBinding::new("session.new", ["cmd+t"])]);
         assert_eq!(
-            saved[0]["bindings"],
-            json!([{"keys":["cmd+t"], "action":"session.new"}])
+            crate::config::config_file::read::<Value>(&path)?,
+            json!({
+                "bindings": [{"keys":["cmd+t"], "action":"session.new"}],
+                "removals": [
+                    {"action":"session.new","keys":["shift+cmd+n"]},
+                    {"action":"client.tab.goto","keys":["super+t"],"args":{"index":1}}
+                ]
+            })
         );
-        let removals = &saved[0]["removals"];
-        assert!(items(removals).any(|item| item["keys"] == json!(["super+t"])));
-        assert!(items(removals).any(|item| item["keys"] == json!(["shift+cmd+n"])));
         Ok(())
     }
 
@@ -790,7 +786,6 @@ mod tests {
     fn copy_mode_edits_preserve_action_arguments_and_track_each_alias() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("shortcuts.json");
-        let mode = json!(workspace_keys::COPY_MODE);
         let left = json!({"motion":"left"});
         let action = "pane.copy_mode.move";
         let binding = |keys: &str| CopyBinding {
@@ -817,27 +812,42 @@ mod tests {
             Edit::Bind(vec!["h".into()]),
         )?;
         let changed = edit(binding("h"), Some(vec!["a".into()]), vec![])?;
-        let expected = json!({"action":action,"args":left,"keys":["a"],"mode":mode});
-        assert!(items(&changed[0]["bindings"]).any(|row| *row == expected));
         assert_eq!(
-            changed[0]["removals"],
-            json!([{"action":action,"args":left,"keys":["h"],"mode":mode}])
+            crate::config::config_file::read::<Value>(&path)?,
+            json!({
+                "bindings":[{"action":"pane.zoom","keys":["h"]}],
+                "removals":[],
+                "copy_mode":[{"original":{"action":action,"args":left,"keys":["h"]},"keys":["a"]}]
+            })
         );
+        let overrides = wire(&changed);
+        let mut expected = KeyBinding::new(action, ["a"]);
+        expected.mode = Some(workspace_keys::COPY_MODE.into());
+        expected.args = left.clone();
+        assert!(overrides[0].bindings.contains(&expected));
+        expected.keys = vec!["h".into()];
+        assert_eq!(overrides[0].removals, [KeyRemoval::from(expected)]);
         let changed = edit(binding("left"), Some(vec![]), vec![])?;
-        let live = offline_keymap(KeybindPreset::Default, &changed);
-        let left_chords = |keymap: &Value| {
-            items(&keymap["bindings"])
-                .filter(|row| row["mode"] == mode && row["args"] == left)
-                .map(chord_strings)
+        let live = offline_keymap(KeybindPreset::Default, wire(&changed));
+        let left_chords = |keymap: &ClientKeymap| {
+            keymap
+                .bindings
+                .iter()
+                .filter(|row| {
+                    row.mode.as_deref() == Some(workspace_keys::COPY_MODE) && row.args == left
+                })
+                .map(|row| row.keys.clone())
                 .collect::<Vec<_>>()
         };
         assert_eq!(left_chords(&live), vec![vec![String::from("a")]]);
         let reset = edit(binding("h"), None, vec![])?;
-        let live = offline_keymap(KeybindPreset::Default, &reset);
+        let live = offline_keymap(KeybindPreset::Default, wire(&reset));
         assert_eq!(left_chords(&live), vec![vec![String::from("h")]]);
-        assert!(items(&live["bindings"]).any(|row| {
-            row["action"] == "pane.zoom" && row["mode"].is_null() && row["keys"] == json!(["h"])
-        }));
+        assert!(
+            live.bindings.iter().any(|row| {
+                row.action == "pane.zoom" && row.mode.is_none() && row.keys == ["h"]
+            })
+        );
         let changed = crate::config::config_file::read::<Layer>(&path)?;
         let rows = active_copy_rows(&live, &changed.copy_mode);
         assert!(rows.iter().any(|row| {
@@ -859,16 +869,19 @@ mod tests {
         layer.edit_copy_mode(left.clone(), Some(vec!["a".into()]), vec![]);
         layer.edit_copy_mode(right.clone(), Some(vec!["a".into()]), vec![left.clone()]);
         let overrides = wire(&layer);
-        assert_eq!(overrides[0]["bindings"], json!([right.wire(&["a".into()])]));
-        assert_eq!(overrides[0]["removals"].as_array().map(Vec::len), Some(2));
+        assert_eq!(overrides[0].bindings, [right.wire(&["a".into()])]);
+        assert_eq!(overrides[0].removals.len(), 2);
         layer.edit_copy_mode(left, None, vec![]);
         let overrides = wire(&layer);
-        assert_eq!(overrides[0]["removals"], json!([right.wire(&right.keys)]));
+        assert_eq!(
+            overrides[0].removals,
+            [KeyRemoval::from(right.wire(&right.keys))]
+        );
     }
 
     #[test]
     fn restoring_zero_keeps_the_shared_copy_mode_default() {
-        let keymap = offline_keymap(KeybindPreset::Default, &Value::Null);
+        let keymap = offline_keymap(KeybindPreset::Default, vec![]);
         let rows = active_copy_rows(&keymap, &[]);
         let keys = vec![String::from("0")];
         let zero_rows: Vec<_> = rows

@@ -1,0 +1,39 @@
+name: Architecture guardrails
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  guardrails:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      RUSTUP_TOOLCHAIN: '1.99.0'
+      IMPORT_BASE: HEAD^1
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          # The PR merge checkout needs its base parent for the import check.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Cache guardrail dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/registry/src
+            ~/.cargo/git/db
+            ~/.cache/rexorz/zig-0.17.0
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+          key: rexorz-guardrails-ubuntu24-x64-rust${{ env.RUSTUP_TOOLCHAIN }}-zig0.17.0-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'compat/**/Cargo.toml', 'crates/**/Cargo.toml', 'vendor/**', 'scripts/setup-linux-ci.sh') }}
+          restore-keys: rexorz-guardrails-ubuntu24-x64-rust${{ env.RUSTUP_TOOLCHAIN }}-zig0.17.0-v1-
+      - run: bash scripts/setup-linux-ci.sh --component clippy
+      - run: make guardrails

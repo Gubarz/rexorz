@@ -19,7 +19,7 @@ path = "src/bin/desktop/main.rs"
 required-features = ["desktop"]
 
 [features]
-desktop = ["dep:shlex", "dep:image", "dep:x11rb", "dep:raw-window-handle", "dep:html5ever", "dep:ashpd", "dep:plist", "dep:zbus", "dep:gpui", "dep:ring", "dep:ureq", "dep:async-channel", "dep:qrcodegen", "dep:time", "dep:rustls-native-certs", "dep:tokio-rustls", "dep:accesskit", "dep:accesskit_unix", "dep:unicode-segmentation", "dep:httparse", "dep:notify", "dep:bytes", "tokio/process"]
+desktop = ["dep:shlex", "dep:image", "dep:x11rb", "dep:raw-window-handle", "dep:html5ever", "dep:ashpd", "dep:plist", "dep:zbus", "dep:gpui", "dep:rex-commands", "dep:ring", "dep:ureq", "dep:async-channel", "dep:qrcodegen", "dep:time", "dep:rustls-native-certs", "dep:tokio-rustls", "dep:accesskit", "dep:accesskit_unix", "dep:unicode-segmentation", "dep:httparse", "dep:notify", "dep:bytes", "tokio/process"]
 
 [dependencies]
 accesskit = { version = "0.25.2", optional = true }
@@ -45,6 +45,7 @@ ring = { version = "0.17", optional = true }
 ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
 qrcodegen = { version = "1.8", optional = true }
 rex-api = { path = "crates/rex-api" }
+rex-commands = { path = "crates/rex-commands", optional = true }
 rustix = { workspace = true, features = ["event", "net"] }
 rustls-native-certs = { version = "0.8", optional = true }
 serde.workspace = true
@@ -84,7 +85,7 @@ serde_json.workspace = true
 workspace = true
 
 [workspace]
-members = ["compat/xim-ctext", "crates/rex-api"]
+members = ["compat/xim-ctext", "crates/*"]
 
 [workspace.dependencies]
 anyhow = "1"
@@ -101,21 +102,21 @@ uuid = { version = "1", features = ["v4"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }
 
 [workspace.lints.clippy]
-await_holding_lock = "warn"
+await_holding_lock = "deny"
 cloned_instead_of_copied = "warn"
-expect_used = "warn"
+expect_used = "deny"
 dbg_macro = "warn"
 inefficient_to_string = "warn"
 large_futures = "warn"
 needless_collect = "warn"
 needless_pass_by_value = "warn"
-panic = "warn"
+panic = "deny"
 redundant_clone = "warn"
 todo = "warn"
 trivially_copy_pass_by_ref = "warn"
 unnecessary_wraps = "warn"
 unused_async = "warn"
-unwrap_used = "warn"
+unwrap_used = "deny"
 
 [patch.crates-io]
 ghostty-vt = { path = "vendor/ghostty-vt" }

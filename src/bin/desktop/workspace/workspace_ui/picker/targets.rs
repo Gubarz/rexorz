@@ -1,46 +1,43 @@
-use super::*;
-use rex_api::workspace::LayoutAction;
+use super::super::WorkspaceUi;
+use super::Choice;
+use gpui::{Context, Window};
+use rex_api::workspace::queries::{
+    TargetCandidate, TargetCompletions, TargetKind, TargetResolution,
+};
+use rex_api::workspace::{LayoutAction, WorkspaceAction};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::time::Duration;
 
-fn target_choice(target: &Value) -> Option<Choice> {
-    let (kind, id) = match target["kind"].as_str()? {
-        "session" => ("Session".to_owned(), target["session_id"].as_str()?),
-        "window" => (
-            format!("Tab {}", target["ordinal"].as_u64()?),
-            target["window_id"].as_str()?,
-        ),
-        "block" if target["window_id"].is_string() => {
-            ("Pane".to_owned(), target["block_id"].as_str()?)
-        }
-        _ => return None,
+fn target_choice(target: &TargetCandidate) -> Choice {
+    let kind = match target.kind {
+        TargetKind::Session => "Session".to_owned(),
+        TargetKind::Window(ordinal) => format!("Tab {ordinal}"),
+        TargetKind::Block => "Pane".to_owned(),
     };
+    let id = target.id.as_str();
     let short = id.get(id.len().saturating_sub(6)..).unwrap_or(id);
-    let title = [
-        kind.as_str(),
-        target["label"].as_str().unwrap_or_default(),
-        target["where"].as_str().unwrap_or_default(),
-        short,
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join(" · ");
-    Some(Choice {
+    let title = [kind.as_str(), &target.label, &target.location, short]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    Choice {
         title,
-        action: id.into(),
+        action: target.id.clone(),
         args: Value::Null,
-    })
+    }
 }
 
-fn completions(response: &Value, query: &str) -> Vec<Choice> {
+fn completions(response: &TargetCompletions, query: &str) -> Vec<Choice> {
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
     let mut exact = 0;
-    for entry in response["completions"].as_array().into_iter().flatten() {
-        let Some(row) = target_choice(&entry["target"]) else {
-            continue;
-        };
-        if entry["value"]
-            .as_str()
+    for entry in &response.completions {
+        let row = target_choice(&entry.target);
+        if entry
+            .value
+            .as_ref()
             .is_some_and(|v| v.eq_ignore_ascii_case(query))
         {
             exact += 1;
@@ -68,21 +65,27 @@ fn completions(response: &Value, query: &str) -> Vec<Choice> {
     rows
 }
 
-fn navigation(target: &Value) -> Option<LayoutAction> {
-    let (window, block) = match target["kind"].as_str()? {
-        "session" => (None, None),
-        "window" => (Some(target["window_id"].as_str()?.to_owned()), None),
-        "block" => (
-            Some(target["window_id"].as_str()?.to_owned()),
-            Some(target["block_id"].as_str()?.to_owned()),
+enum TargetUpdate {
+    Rows(Vec<Choice>, Option<String>),
+    Navigate(LayoutAction),
+}
+
+fn resolution(result: TargetResolution) -> TargetUpdate {
+    match result {
+        TargetResolution::Resolved(action) => TargetUpdate::Navigate(action),
+        TargetResolution::Ambiguous(candidates) => TargetUpdate::Rows(
+            candidates.iter().map(target_choice).collect(),
+            Some("Several targets match. Choose one by ID.".into()),
         ),
-        _ => return None,
-    };
-    Some(LayoutAction::Navigate {
-        session: target["session_id"].as_str()?.to_owned(),
-        window,
-        block,
-    })
+        TargetResolution::Unavailable => TargetUpdate::Rows(
+            Vec::new(),
+            Some("This target is unavailable or detached.".into()),
+        ),
+        TargetResolution::NotFound(reason) => TargetUpdate::Rows(
+            Vec::new(),
+            Some(reason.unwrap_or_else(|| "No matching target.".into())),
+        ),
+    }
 }
 
 impl WorkspaceUi {
@@ -101,19 +104,26 @@ impl WorkspaceUi {
         };
         let host = self.connection.identity.id;
         let id = picker.id;
-        let resolve = selection.is_some();
-        let query = selection.unwrap_or_else(|| picker.query.trim().to_owned());
+        let query = picker.query.trim().to_owned();
         picker.chosen = 0;
         picker.scroll.scroll_to_item(0);
         picker.target_rows.clear();
         picker.key_error = None;
         picker.target_request = Some(cx.spawn_in(window, async move |view, cx| {
-            if !resolve && !query.is_empty() {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
+            let update = if let Some(selected) = selection {
+                commands.resolve_target(selected).await.map(resolution)
+            } else {
+                if !query.is_empty() {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                }
+                commands
+                    .complete_target(query.clone())
+                    .await
+                    .map(|response| TargetUpdate::Rows(completions(&response, &query), None))
             }
-            let reply = commands.lookup_target(query.clone(), resolve).await;
+            .unwrap_or_else(|error| TargetUpdate::Rows(Vec::new(), Some(error.to_string())));
             let _ = view.update_in(cx, |ui, window, cx| {
                 let Some(picker) = ui.picker.as_mut().filter(|p| p.id == id) else {
                     return;
@@ -123,44 +133,17 @@ impl WorkspaceUi {
                     return;
                 }
                 picker.target_request = None;
-                match reply {
-                    Err(error) => picker.key_error = Some(error.to_string()),
-                    Ok(response) if !resolve => picker.target_rows = completions(&response, &query),
-                    Ok(response) => {
-                        let result = &response["results"][0];
-                        match result["status"].as_str() {
-                            Some("resolved") => {
-                                if let Some(action) = navigation(&result["target"]) {
-                                    ui.close_sheet(window, cx);
-                                    ui.send(WorkspaceAction::Layout(action), cx);
-                                    return;
-                                }
-                                picker.key_error =
-                                    Some("This target is unavailable or detached.".into());
-                            }
-                            Some("ambiguous") => {
-                                picker.target_rows = result["candidates"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(target_choice)
-                                    .collect();
-                                picker.key_error =
-                                    Some("Several targets match. Choose one by ID.".into());
-                            }
-                            _ => {
-                                picker.key_error = Some(
-                                    result["reason"]
-                                        .as_str()
-                                        .filter(|r| !r.is_empty())
-                                        .unwrap_or("No matching target.")
-                                        .into(),
-                                )
-                            }
-                        }
+                match update {
+                    TargetUpdate::Rows(rows, error) => {
+                        picker.target_rows = rows;
+                        picker.key_error = error;
+                        cx.notify();
+                    }
+                    TargetUpdate::Navigate(action) => {
+                        ui.close_sheet(window, cx);
+                        ui.send(WorkspaceAction::Layout(action), cx);
                     }
                 }
-                cx.notify();
             });
         }));
         cx.notify();
@@ -169,51 +152,53 @@ impl WorkspaceUi {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{TargetCandidate, TargetCompletions, TargetKind, completions};
+    use rex_api::workspace::queries::TargetCompletion;
 
     #[test]
     fn completions_collapse_aliases_and_leave_collisions_to_rex() {
-        let tab = json!({"kind":"window","session_id":"s","window_id":"window:abcdef","ordinal":2,"label":"dev"});
-        let response = json!({"completions":[
-            {"value":"2","target":tab},
-            {"value":"abcdef","target":tab},
-            {"value":"2","target":{"kind":"session","session_id":"session:abcdef","label":"2"}},
-            {"value":"shell","target":{"kind":"block","block_id":"block:detached"}},
-            {"value":"extra","target":{"kind":"other"}}
-        ]});
+        let tab = |value: &str| TargetCompletion {
+            value: Some(value.into()),
+            target: TargetCandidate {
+                id: "window:abcdef".into(),
+                label: "dev".into(),
+                location: "local".into(),
+                kind: TargetKind::Window(2),
+            },
+        };
+        let response = TargetCompletions {
+            completions: vec![
+                tab("2"),
+                tab("abcdef"),
+                TargetCompletion {
+                    value: Some("2".into()),
+                    target: TargetCandidate {
+                        id: "session:abcdef".into(),
+                        label: "2".into(),
+                        location: String::new(),
+                        kind: TargetKind::Session,
+                    },
+                },
+            ],
+        };
         let rows = completions(&response, "2");
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].action, "2");
-        assert!(
-            rows.iter()
-                .any(|r| r.action == "window:abcdef" && r.title.contains("Tab 2"))
-        );
-        assert_eq!(
-            completions(&json!({}), "window:abcdef")[0].action,
-            "window:abcdef"
-        );
+        assert_eq!(rows[1].title, "Session · 2 · abcdef");
+        assert_eq!(rows[2].title, "Tab 2 · dev · local · abcdef");
+        assert_eq!(rows[2].action, "window:abcdef");
+        assert_eq!(completions(&response, "abcdef")[0].action, "abcdef");
     }
 
     #[test]
-    fn a_missing_window_never_redirects_a_pane_to_the_active_tab() {
-        let mut pane = json!({"kind":"block","session_id":"s","block_id":"p"});
-        assert_eq!(navigation(&pane), None);
-        pane["window_id"] = json!("w");
+    fn only_nonempty_queries_offer_lookup_when_no_rows_match() {
+        let empty = TargetCompletions {
+            completions: vec![],
+        };
+        assert!(completions(&empty, "").is_empty());
         assert_eq!(
-            navigation(&pane),
-            Some(LayoutAction::Navigate {
-                session: "s".into(),
-                window: Some("w".into()),
-                block: Some("p".into())
-            })
-        );
-        assert_eq!(
-            navigation(&json!({"kind":"session","session_id":"s"})),
-            Some(LayoutAction::Navigate {
-                session: "s".into(),
-                window: None,
-                block: None
-            })
+            completions(&empty, "window:abcdef")[0].action,
+            "window:abcdef"
         );
     }
 }

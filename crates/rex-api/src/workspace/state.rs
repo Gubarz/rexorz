@@ -2,14 +2,15 @@
 
 use super::{
     BlockEvent, DesktopNotification, ProgramResumeSummary, ProgramStatus, ServerIdentity,
-    SessionInfo, SessionView, TerminalExit, WorkspaceBlock, WorkspaceWindow, program_resume,
-    program_status,
+    SessionInfo, SessionView, TerminalExit, WorkspaceBlock, WorkspaceWindow, keymap::ClientKeymap,
+    program_resume, program_status,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::Path,
+    sync::Arc,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -17,7 +18,7 @@ pub struct WorkspaceState {
     pub client_id: Option<String>,
     pub sessions: Vec<SessionInfo>,
     pub view: Option<SessionView>,
-    pub keymap: Value,
+    pub keymap: Option<Arc<ClientKeymap>>,
     pub server: ServerIdentity,
     pub block_flavors: HashSet<String>,
     pub terminal_plugins: std::collections::BTreeMap<String, TerminalPluginFlavor>,

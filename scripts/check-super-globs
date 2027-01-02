@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Compare added lines, so deleting an old glob never buys a new one elsewhere.
+base=$(git rev-parse --verify --end-of-options "${1:?expected a base revision}^{tree}")
+paths=('*.rs' ':(exclude)vendor/**')
+{
+    git diff --no-color --no-ext-diff --dst-prefix=b/ --unified=64 "$base" -- "${paths[@]}"
+    git ls-files --others --exclude-standard -z -- "${paths[@]}" |
+        while IFS= read -r -d '' file; do
+            printf '+++ b/%s\n' "$file"
+            sed 's/^/+/' < "$file"
+            printf '\n'
+        done
+} | awk '
+    /^\+\+\+ b\// { path = substr($0, 7); line = 0; start = 0; next }
+    /^@@ / { line = int($3) - 1; start = 0; next }
+    # Include context so adding just a star to an existing group is checked.
+    /^[ +]/ {
+        line++
+        text = substr($0, 2)
+        sub(/\/\/.*/, "", text)
+        if (text ~ /(^|[;{}])[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?use([[:space:]]|$)/) {
+            start = line
+            added = 0
+            stmt = ""
+        }
+        if (!start) next
+        if (/^\+/) added = 1
+        gsub(/[[:space:]]/, "", text)
+        stmt = stmt text
+        if (text !~ /;/) next
+        if (added && stmt ~ /use(super::)+(\*;|\{([^{}]*,)?\*[,}])/) {
+            print path ":" start ": import parent names explicitly instead of use super::*;"
+            failed = 1
+        }
+        start = 0
+    }
+    END { exit failed }
+'

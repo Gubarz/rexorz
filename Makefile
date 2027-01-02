@@ -1,19 +1,19 @@
 PREFIX ?= $(HOME)/.local
 DESTDIR ?=
 DUPLICATE_BASE ?= HEAD
-RUST_PACKAGES = -p rexorz -p rex-api -p xim-ctext@0.3.1
+IMPORT_BASE ?= HEAD
 JSCPD = pnpm dlx jscpd@5.4.3
-DUPLICATE_ARGS = src crates/rex-api/src compat tests shell-integration packaging \
+DUPLICATE_ARGS = src crates compat tests shell-integration packaging \
 	--format rust,python,javascript,bash,lua,c --min-lines 8 --min-tokens 70 --fail-on-empty
 PYTHON_SOURCES = tests packaging
-SECURITY_SOURCES = build.rs src crates/rex-api/src compat/xim-ctext/src
+SECURITY_SOURCES = build.rs src crates compat/xim-ctext/src
 SEMGREP_SCAN = semgrep scan --metrics=off --disable-version-check --strict
 MUTATION_TARGETS = mutation-workspace mutation-terminal mutation-remote mutation-workflows mutation-desktop
 MUTATION_OUTPUT ?= target/mutation
 MUTATION_PACKAGES = --package rexorz
 MUTATION_FLAGS ?=
 
-.PHONY: build dev check-dev install share check lint lint-fast clippy test duplicates duplicate-check security security-static security-deps mutation $(MUTATION_TARGETS) install-hooks
+.PHONY: build dev check-dev install share check guardrails check-imports lint lint-fast clippy test duplicates duplicate-check security security-static security-deps mutation $(MUTATION_TARGETS) install-hooks
 
 build:
 	cargo build --release --locked --features desktop --bins
@@ -22,7 +22,7 @@ dev:
 	cargo build --locked --features desktop --bins
 
 check-dev: lint-fast
-	cargo check --locked --all-targets --all-features $(RUST_PACKAGES)
+	cargo check --locked --workspace --all-targets --all-features
 
 share: build
 	bash packaging/share.sh
@@ -30,19 +30,25 @@ share: build
 check: security-static lint duplicate-check test
 
 test:
-	cargo test --release --locked --all-features $(RUST_PACKAGES) -- --test-threads=1
+	cargo test --release --locked --workspace --all-features -- --test-threads=1
 
 lint: lint-fast clippy
 
-lint-fast:
+guardrails: check-imports
+	cargo clippy --locked --workspace --all-features --lib --bins --no-deps
+
+check-imports:
+	bash scripts/check-super-globs "$(IMPORT_BASE)"
+
+lint-fast: check-imports
 	cargo fmt --all --check
 	ruff check --no-cache $(PYTHON_SOURCES)
 	ruff format --no-cache --check $(PYTHON_SOURCES)
 	bash scripts/check-syntax
 
 clippy:
-	cargo clippy --release --locked --all-targets --all-features $(RUST_PACKAGES) -- -D warnings
-	cargo clippy --release --locked --no-default-features $(RUST_PACKAGES) -- -D warnings
+	cargo clippy --release --locked --workspace --all-targets --all-features -- -D warnings
+	cargo clippy --release --locked --workspace --no-default-features -- -D warnings
 
 duplicates:
 	$(JSCPD) $(DUPLICATE_ARGS) --reporters console,json --output target/jscpd

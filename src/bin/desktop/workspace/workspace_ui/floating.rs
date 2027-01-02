@@ -1,8 +1,18 @@
 //! Floating layers use the server's window-coordinate space and stacking order.
-use super::*;
-use crate::config::preferences::MinimizedCorner;
-use gpui::{DispatchPhase, MouseMoveEvent, MouseUpEvent};
-use rex_api::workspace::{LayoutAction, TileEdit, WorkspaceLayer};
+use super::{Chrome, WorkspaceUi, actions::workspace_direction, hint, label, line_icon};
+use crate::config::preferences::{Change, MinimizedCorner, Preferences};
+use gpui::{
+    AppContext, Bounds, Context, DispatchPhase, InteractiveElement, IntoElement, MouseButton,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, StatefulInteractiveElement,
+    Styled, Window, canvas, div, prelude::FluentBuilder, px, relative, rgb,
+};
+use rex_api::workspace::{
+    LayoutAction, TileEdit, WorkspaceAction, WorkspaceBlock, WorkspaceLayer, WorkspaceWindow,
+};
+use rex_commands::{
+    direction::Direction,
+    floating::{Adjustment, FloatCommand},
+};
 use std::time::{Duration, Instant};
 
 #[derive(Clone)]
@@ -132,13 +142,6 @@ fn floating_snap(workspace: Bounds<Pixels>, point: Point<Pixels>) -> Option<Snap
     }
 }
 
-fn direction<'a>(action: &'a str, args: &'a Value) -> Option<&'a str> {
-    args["direction"]
-        .as_str()
-        .or_else(|| action.strip_prefix("pane.move."))
-        .filter(|s| matches!(*s, "left" | "right" | "up" | "down"))
-}
-
 fn adjusted(initial: [f32; 4], edges: [i8; 2], delta: [f32; 2], minimum: [f32; 2]) -> [f32; 4] {
     let mut result = initial;
     for axis in 0..2 {
@@ -158,29 +161,18 @@ fn adjusted(initial: [f32; 4], edges: [i8; 2], delta: [f32; 2], minimum: [f32; 2
     result
 }
 
-fn tile_edit(action: &str, args: &Value) -> Option<TileEdit> {
-    let direction = match direction(action, args)? {
-        "left" => Direction::Left,
-        "right" => Direction::Right,
-        "up" => Direction::Up,
-        "down" => Direction::Down,
-        _ => return None,
-    };
-    if action == "pane.resize" {
-        let amount = args.get("amount").map_or(Some(5.), Value::as_f64)?;
-        if !(amount.is_finite() && amount > 0.) {
-            return None;
-        }
-        Some(TileEdit::Resize {
+fn tile_edit(direction: Direction, operation: Adjustment) -> Option<TileEdit> {
+    let direction = workspace_direction(direction);
+    Some(match operation {
+        Adjustment::Resize { percent } => TileEdit::Resize {
             direction,
-            amount: amount as f32,
-        })
-    } else {
-        Some(TileEdit::Swap {
+            amount: percent?,
+        },
+        Adjustment::Move { wrap } => TileEdit::Swap {
             direction,
-            wrap: args.get("wrap").map_or(Some(true), Value::as_bool)?,
-        })
-    }
+            wrap: wrap?,
+        },
+    })
 }
 
 impl WorkspaceUi {
@@ -390,113 +382,105 @@ impl WorkspaceUi {
             .into_any_element()
     }
 
-    pub(super) fn can_float_action(&self, action: &str, args: &Value) -> Option<bool> {
-        if !matches!(
-            action,
-            "pane.float"
-                | "pane.new_floating"
-                | "rexorz.layer.lower"
-                | "rexorz.layer.close"
-                | "pane.minimize_floating"
-                | "pane.minimize_all_floating"
-                | "pane.move"
-                | "pane.move.left"
-                | "pane.move.right"
-                | "pane.move.up"
-                | "pane.move.down"
-                | "pane.resize"
-        ) {
-            return None;
-        }
+    pub(super) fn can_float_action(&self, command: &FloatCommand) -> bool {
         if self.connection.identity.read_only || self.connection.session.commands.is_none() {
-            return Some(false);
+            return false;
         }
         let Some(tab) = self.tab() else {
-            return Some(false);
+            return false;
         };
-        let active = self.active_id().and_then(|id| owner(tab, id));
-        let tiled = tab
-            .layers
-            .iter()
-            .find(|l| l.kind == "tiled" && !l.blocks.is_empty());
-        let hidden = tab.layers.iter().any(minimized);
-        let visible = tab
-            .layers
-            .iter()
-            .filter(|l| !minimized(l) && !l.blocks.is_empty())
-            .count();
-        Some(match action {
-            "pane.new_floating" => true,
-            "rexorz.layer.lower" | "rexorz.layer.close" => {
-                active.is_some_and(|l| l.kind != "tiled" && !minimized(l))
+        let active = || self.active_id().and_then(|id| owner(tab, id));
+        let can_hide = || {
+            tab.layers
+                .iter()
+                .filter(|l| !minimized(l) && !l.blocks.is_empty())
+                .nth(1)
+                .is_some()
+        };
+        match *command {
+            FloatCommand::InvalidDirection => false,
+            FloatCommand::New => true,
+            FloatCommand::Lower | FloatCommand::Close => {
+                active().is_some_and(|l| l.kind != "tiled" && !minimized(l))
             }
-            "pane.float" => self
+            FloatCommand::Toggle => self
                 .active_id()
                 .and_then(|block| self.floating_toggle(block))
                 .is_some(),
-            "pane.minimize_floating" => {
-                (visible > 1 && active.is_some_and(|l| l.kind != "tiled")) || hidden
+            FloatCommand::Minimize => {
+                tab.layers.iter().any(minimized)
+                    || (can_hide() && active().is_some_and(|l| l.kind != "tiled"))
             }
-            "pane.minimize_all_floating" => hidden || (tiled.is_some() && visible > 1),
-            _ => active.is_some_and(|layer| {
+            FloatCommand::MinimizeAll => {
+                tab.layers.iter().any(minimized)
+                    || (can_hide()
+                        && tab
+                            .layers
+                            .iter()
+                            .any(|l| l.kind == "tiled" && !l.blocks.is_empty()))
+            }
+            FloatCommand::Adjust {
+                direction,
+                operation,
+                ..
+            } => active().is_some_and(|layer| {
                 if layer.kind != "tiled" {
-                    return direction(action, args).is_some();
+                    return true;
                 }
                 layer
                     .layout
                     .as_ref()
                     .zip(self.active_id())
-                    .and_then(|(root, block)| tile_edit(action, args)?.request(root, block))
+                    .and_then(|(root, block)| tile_edit(direction, operation)?.request(root, block))
                     .is_some()
             }),
-        })
+        }
     }
 
     pub(super) fn perform_float_action(
         &mut self,
-        action: &str,
-        args: &Value,
+        command: FloatCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if self.can_float_action(action, args) != Some(true) {
-            return false;
-        }
-        let Some(tab) = self.tab() else {
-            return false;
-        };
+    ) {
+        let Some(tab) = self.tab() else { return };
         let block = self.active_id().unwrap_or_default();
-        let current = owner(tab, block);
-        let wire = match action {
-            "rexorz.layer.lower" | "rexorz.layer.close" => {
-                let Some(layer) = current else { return false };
-                let id = layer.layer_id.clone();
-                if action == "rexorz.layer.close" {
-                    return self.confirm_bulk_close(
-                        &WorkspaceAction::CloseLayer(id),
-                        true,
-                        window,
-                        cx,
-                    );
-                }
-                WorkspaceAction::LowerLayer(id)
+        let wire = match command {
+            FloatCommand::InvalidDirection => return,
+            FloatCommand::Lower => {
+                let Some(layer) = owner(tab, block) else {
+                    return;
+                };
+                WorkspaceAction::LowerLayer(layer.layer_id.clone())
             }
-            "pane.new_floating" => WorkspaceAction::NewFloating {
+            FloatCommand::Close => {
+                let Some(layer) = owner(tab, block) else {
+                    return;
+                };
+                self.confirm_bulk_close(
+                    &WorkspaceAction::CloseLayer(layer.layer_id.clone()),
+                    true,
+                    window,
+                    cx,
+                );
+                return;
+            }
+            FloatCommand::New => WorkspaceAction::NewFloating {
                 window_id: tab.window_id.clone(),
                 bounds: [0.1, 0.1, 0.8, 0.6],
             },
-            "pane.float" => {
+            FloatCommand::Toggle => {
                 let Some((_, action)) = self.floating_toggle(block) else {
-                    return false;
+                    return;
                 };
                 action
             }
-            "pane.minimize_floating" => {
+            FloatCommand::Minimize => {
                 if let Some(action) = self.minimize_floating_pane(block) {
                     action
                 } else {
                     let Some(layer) = tab.layers.iter().rev().find(|l| minimized(l)) else {
-                        return false;
+                        return;
                     };
                     WorkspaceAction::SetFloating {
                         layer_id: layer.layer_id.clone(),
@@ -505,7 +489,7 @@ impl WorkspaceUi {
                     }
                 }
             }
-            "pane.minimize_all_floating" => {
+            FloatCommand::MinimizeAll => {
                 let hide = !tab.layers.iter().any(minimized);
                 WorkspaceAction::SetFloatingGroup {
                     layers: tab
@@ -517,11 +501,17 @@ impl WorkspaceUi {
                     minimized: hide,
                 }
             }
-            _ => {
-                let Some(layer) = current else { return false };
+            FloatCommand::Adjust {
+                direction,
+                pixels,
+                operation,
+            } => {
+                let Some(layer) = owner(tab, block) else {
+                    return;
+                };
                 if layer.kind == "tiled" {
-                    let Some(edit) = tile_edit(action, args) else {
-                        return false;
+                    let Some(edit) = tile_edit(direction, operation) else {
+                        return;
                     };
                     let mutation = LayoutAction::EditTile {
                         window: tab.window_id.clone(),
@@ -529,29 +519,19 @@ impl WorkspaceUi {
                         edit,
                     };
                     self.send(WorkspaceAction::Layout(mutation), cx);
-                    return true;
+                    return;
                 }
-                let Some(dir) = direction(action, args) else {
-                    return false;
-                };
                 let size = window.viewport_size();
-                let amount = args["amount"]
-                    .as_f64()
-                    .filter(|v| v.is_finite() && *v > 0.)
-                    .unwrap_or(12.) as f32;
-                let axis = if matches!(dir, "left" | "right") {
-                    0
-                } else {
-                    1
+                let (axis, step) = match direction {
+                    Direction::Left => (0, -pixels),
+                    Direction::Right => (0, pixels),
+                    Direction::Up => (1, -pixels),
+                    Direction::Down => (1, pixels),
                 };
                 let mut delta = [0., 0.];
-                delta[axis] =
-                    amount / f32::from(if axis == 0 { size.width } else { size.height }).max(1.);
-                if matches!(dir, "left" | "up") {
-                    delta[axis] = -delta[axis];
-                }
+                delta[axis] = step / f32::from([size.width, size.height][axis]).max(1.);
                 let mut edges = [0, 0];
-                if action == "pane.resize" {
+                if matches!(operation, Adjustment::Resize { .. }) {
                     edges[axis] = 1;
                 }
                 WorkspaceAction::ResizeFloating {
@@ -561,7 +541,6 @@ impl WorkspaceUi {
             }
         };
         self.send(wire, cx);
-        true
     }
 
     pub(super) fn layer_to_raise(&self, block: &str) -> Option<String> {
@@ -1040,7 +1019,7 @@ impl WorkspaceUi {
         c: Chrome,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        use MinimizedCorner::*;
+        use MinimizedCorner::{BottomLeft, BottomRight, TopLeft, TopRight};
         let mut layers = tab
             .layers
             .iter()

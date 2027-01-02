@@ -1,5 +1,5 @@
 //! Local workspace chrome, session navigation and pane placement.
-use super::workspace_keys::Shortcut;
+use super::workspace_keys::{Shortcut, ShortcutCandidate};
 use super::workspace_worker::{WorkspaceCommands, WorkspaceUpdate};
 use crate::config::preferences::{Appearance, Change, KeybindPreset, Preferences, ToolbarLayout};
 use crate::terminal::terminal_pane::{
@@ -12,8 +12,9 @@ use gpui::{
 };
 use rex_api::workspace::{
     Direction, FocusTarget, LayoutNode, SessionView, WorkspaceAction, WorkspaceBlock,
-    WorkspaceState, WorkspaceWindow,
+    WorkspaceState, WorkspaceWindow, action::ActionOrigin,
 };
+use rex_commands::{Command, terminal::TerminalCommand};
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -398,8 +399,8 @@ impl WorkspaceUi {
                 self.connection.session.notice = outcome.err();
             }
             WorkspaceUpdate::ClientActions(actions) => {
-                for (action, args) in actions {
-                    self.perform(&action, &args, "api", window, cx);
+                for invocation in actions {
+                    self.perform(&invocation.action, &invocation.args, ActionOrigin::Api, window, cx);
                 }
             }
             WorkspaceUpdate::Perform(req) => self.perform_external(req, window, cx),
@@ -655,7 +656,11 @@ impl WorkspaceUi {
             .or_else(|| blocks.first().map(|(b, _)| b.block_id.as_str()))
     }
 
-    fn update_keymap(&mut self, keymap: &Value, cx: &mut Context<Self>) {
+    fn update_keymap(
+        &mut self,
+        keymap: &Option<std::sync::Arc<rex_api::workspace::keymap::ClientKeymap>>,
+        cx: &mut Context<Self>,
+    ) {
         if self.connection.session.keys.update(keymap)
             && let Some(snapshot) = self.connection.session.keys.snapshot()
         {
@@ -1265,14 +1270,17 @@ impl WorkspaceUi {
                 .filter(|_| !self.connection.identity.read_only)
                 .and_then(|id| self.block_creator(id)),
             forward_copy,
-            |action, args| {
-                matches!(
-                    action,
-                    "client.mode.enter"
-                        | "client.mode.exit"
-                        | "client.mode.exit_all"
-                        | "client.key_hints.show"
-                ) || self.can(action, args)
+            |candidate| match candidate {
+                ShortcutCandidate::Command(command) => self.can_command(command),
+                ShortcutCandidate::Binding(binding) => {
+                    matches!(
+                        binding.action.as_str(),
+                        "client.mode.enter"
+                            | "client.mode.exit"
+                            | "client.mode.exit_all"
+                            | "client.key_hints.show"
+                    ) || self.can(&binding.action, &binding.args)
+                }
             },
         );
         if let Some(delay) = keys.hint_delay() {
@@ -1288,8 +1296,11 @@ impl WorkspaceUi {
             cx.notify();
         }
         match shortcut {
+            Some(Shortcut::Command(command)) => {
+                self.perform_command(command, ActionOrigin::Key, window, cx)
+            }
             Some(Shortcut::Perform { action, args }) => {
-                self.perform(&action, &args, "key", window, cx)
+                self.perform(&action, &args, ActionOrigin::Key, window, cx)
             }
             Some(Shortcut::Forward { prefix }) => {
                 if let Some(pane) = self
@@ -1345,10 +1356,9 @@ impl WorkspaceUi {
                     }) =>
             {
                 if !event.is_held {
-                    self.perform(
-                        "pane.send_key",
-                        &serde_json::json!({"key": "/"}),
-                        "key",
+                    self.perform_command(
+                        Command::Terminal(TerminalCommand::SendKey("/".into())),
+                        ActionOrigin::Key,
                         window,
                         cx,
                     );

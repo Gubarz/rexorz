@@ -2,6 +2,7 @@ use super::chrome::{ACTION_HEIGHT, ACTION_INSET, ACTION_WIDTH, line_icon};
 use super::*;
 use crate::workspace::hosts::RemoteHosts;
 use gpui::Div;
+use rex_api::workspace::action::ActionOrigin;
 use rex_client::remote::hosts::SavedHost;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -156,7 +157,7 @@ impl WorkspaceUi {
             SidebarHostAction::NewSession => {
                 self.select_attached_host(id, window, cx);
                 if self.connection.identity.id == id {
-                    self.perform("session.new", &Value::Null, "click", window, cx);
+                    self.perform("session.new", &Value::Null, ActionOrigin::Click, window, cx);
                 }
             }
             SidebarHostAction::OpenWindow => {
@@ -394,7 +395,13 @@ impl WorkspaceUi {
                             })
                             .child(div().min_w_0().truncate().child(label))
                             .on_click(cx.listener(move |ui, _, window, cx| {
-                                ui.perform("client.host.switch", &args, "click", window, cx)
+                                ui.perform(
+                                    "client.host.switch",
+                                    &args,
+                                    ActionOrigin::Click,
+                                    window,
+                                    cx,
+                                )
                             })),
                     )
                     .child(
@@ -403,7 +410,7 @@ impl WorkspaceUi {
                                 ui.perform(
                                     "client.host.open_in_new_window",
                                     &open,
-                                    "click",
+                                    ActionOrigin::Click,
                                     window,
                                     cx,
                                 )

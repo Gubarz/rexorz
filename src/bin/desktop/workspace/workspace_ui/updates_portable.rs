@@ -25,7 +25,7 @@ pub(crate) fn keep_alive(_: &App) -> bool {
 pub(super) fn accept_title(_: &App) -> Option<String> {
     None
 }
-pub(crate) fn update_schema(_: &str) -> Option<Value> {
+pub(crate) fn update_schema(_: rex_commands::Builtin) -> Option<Value> {
     None
 }
 
