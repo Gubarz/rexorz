@@ -12,12 +12,9 @@ mod graphics;
 mod images;
 use ghostty_vt::{
     Terminal,
-    render::{
-        CellIteration, CellIterator, Colors, CursorVisualStyle, Dirty, ImageLayer, RenderState,
-        RowId, RowIteration, RowIterator,
-    },
-    screen::{CellContentTag, CellWide, GridRef, Screen},
-    style::{RgbColor, Style, StyleColor, Underline},
+    render::{Colors, CursorVisualStyle, Dirty, ImageLayer, RenderState, RowId, RowIterator},
+    screen::{CellWide, Screen},
+    style::Underline,
     terminal::{Mode, Scrollbar},
 };
 use gpui::{
@@ -25,6 +22,7 @@ use gpui::{
     StrikethroughStyle, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, rgb, size,
 };
 use rex_terminal_model::{
+    grid::{CapturedRow, Cell, CellStyle, RowReader, color},
     search::FindMarks,
     selection::{GridPoint, MouseSelectionUnit},
 };
@@ -154,26 +152,6 @@ fn display_color(color: u32, display_p3: bool) -> u32 {
     }
 }
 
-fn color(c: RgbColor) -> u32 {
-    u32::from_be_bytes([0, c.r, c.g, c.b])
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CellStyle {
-    foreground: u32,
-    background: u32,
-    bold: bool,
-    italic: bool,
-    underline: Underline,
-    underline_color: Option<u32>,
-    strike: bool,
-    overline: bool,
-    hidden: bool,
-    bright_fg: Option<u32>,
-    extended_fg: bool,
-    selected: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ShapingStyle {
     foreground: u32,
@@ -198,24 +176,18 @@ impl From<CellStyle> for ShapingStyle {
 }
 
 #[derive(Debug)]
-struct Cell {
-    end: usize, // UTF-8 offset in the row's shared string
-    wide: CellWide,
-    empty: bool,
-    style: CellStyle,
+pub(crate) struct GridRow {
+    data: CapturedRow,
+    shapes: Mutex<RowShapes>,
 }
 
-#[derive(Default, Debug)]
-pub(crate) struct GridRow {
-    links: Vec<(Range<u16>, String)>,
-    selection: Option<(u16, u16)>,
-    text: String,
-    cells: Vec<Cell>,
-    // Everything after this column is already painted by the viewport's background fill.
-    painted_columns: usize,
-    has_background: bool,
-    soft_wrap: bool,
-    shapes: Mutex<RowShapes>,
+impl GridRow {
+    fn new(data: CapturedRow) -> Self {
+        Self {
+            data,
+            shapes: Mutex::default(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -299,344 +271,12 @@ impl RenderConfig {
     }
 }
 
-impl CellStyle {
-    fn default_for(colors: &Colors) -> Self {
-        Self {
-            foreground: color(colors.foreground),
-            background: color(colors.background),
-            bold: false,
-            italic: false,
-            underline: Underline::None,
-            underline_color: None,
-            strike: false,
-            overline: false,
-            hidden: false,
-            bright_fg: None,
-            extended_fg: false,
-            selected: false,
-        }
-    }
-
-    fn from_style(style: Style, inline_bg: Option<RgbColor>, colors: &Colors) -> Self {
-        let mut fg = match style.fg_color {
-            StyleColor::None => colors.foreground,
-            StyleColor::Rgb(c) => c,
-            StyleColor::Palette(i) => colors.palette[usize::from(i.0)],
-        };
-        let mut bg = inline_bg.unwrap_or_else(|| match style.bg_color {
-            StyleColor::None => colors.background,
-            StyleColor::Rgb(c) => c,
-            StyleColor::Palette(i) => colors.palette[usize::from(i.0)],
-        });
-        if style.inverse {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        if style.faint {
-            let mix = |a: u8, b: u8| ((u16::from(a) + u16::from(b)) / 2) as u8;
-            fg = RgbColor {
-                r: mix(fg.r, bg.r),
-                g: mix(fg.g, bg.g),
-                b: mix(fg.b, bg.b),
-            };
-        }
-        let underline_color = match style.underline_color {
-            StyleColor::None => None,
-            StyleColor::Rgb(c) => Some(color(c)),
-            StyleColor::Palette(i) => Some(color(colors.palette[usize::from(i.0)])),
-        };
-        Self {
-            foreground: color(fg),
-            background: color(bg),
-            bold: style.bold,
-            italic: style.italic,
-            underline: style.underline,
-            underline_color,
-            strike: style.strikethrough,
-            overline: style.overline,
-            hidden: style.invisible,
-            bright_fg: match style.fg_color {
-                StyleColor::Palette(i) if i.0 < 8 && style.bold && !style.inverse => {
-                    let mut bright = colors.palette[usize::from(i.0) + 8];
-                    if style.faint {
-                        let mix = |a: u8, b: u8| ((u16::from(a) + u16::from(b)) / 2) as u8;
-                        bright = RgbColor {
-                            r: mix(bright.r, bg.r),
-                            g: mix(bright.g, bg.g),
-                            b: mix(bright.b, bg.b),
-                        };
-                    }
-                    Some(color(bright))
-                }
-                _ => None,
-            },
-            extended_fg: match if style.inverse {
-                style.bg_color
-            } else {
-                style.fg_color
-            } {
-                StyleColor::Rgb(_) => true,
-                StyleColor::Palette(i) => i.0 >= 16,
-                _ => false,
-            },
-            selected: false,
-        }
-    }
-}
-
-struct HyperlinkBuffer {
-    inline: [u8; 512],
-    overflow: Vec<u8>,
-}
-
-impl HyperlinkBuffer {
-    fn new() -> Self {
-        Self {
-            inline: [0; 512],
-            overflow: Vec::new(),
-        }
-    }
-
-    fn bytes(&mut self) -> &mut [u8] {
-        if self.overflow.is_empty() {
-            &mut self.inline
-        } else {
-            &mut self.overflow
-        }
-    }
-
-    fn read(&mut self, grid: &GridRef<'_>) -> Option<&[u8]> {
-        let len = match grid.hyperlink_uri(self.bytes()) {
-            Ok(n) => n,
-            Err(ghostty_vt::Error::OutOfSpace { required }) if required <= 65536 => {
-                self.overflow.resize(required, 0);
-                grid.hyperlink_uri(&mut self.overflow).ok()?
-            }
-            _ => return None,
-        };
-        (len != 0).then_some(&self.bytes()[..len])
-    }
-}
-
-pub(crate) fn hyperlink_at(grid: &GridRef<'_>) -> Option<String> {
-    std::str::from_utf8(HyperlinkBuffer::new().read(grid)?)
-        .ok()
-        .map(str::to_owned)
-}
-
-impl GridRow {
-    #[allow(clippy::too_many_arguments)]
-    fn capture(
-        iter: &mut CellIterator,
-        uri_buffer: &mut HyperlinkBuffer,
-        style_cache: &mut Vec<(ghostty_vt::style::Id, CellStyle)>,
-        row: &RowIteration<'_>,
-        cols: u16,
-        colors: &Colors,
-        default_style: CellStyle,
-        selection: Option<(u16, u16)>,
-        terminal: &Terminal,
-        y: u16,
-    ) -> Result<Self> {
-        let mut links: Vec<(Range<u16>, String)> = Vec::new();
-        let mut text = String::with_capacity(cols.into());
-        let mut cells = Vec::with_capacity(cols.into());
-        let mut painted_columns = 0;
-        let mut has_background = false;
-        let raw_row = row.raw_row()?;
-        let row_has_links = raw_row.has_hyperlink()?;
-        let row_styled = raw_row.is_styled()?;
-        let default_background = default_style.background;
-        style_cache.clear();
-        let raw_cells = row.raw_cells()?;
-        struct LazyCells<'a, 'b> {
-            pending: Option<&'a mut CellIterator>,
-            active: Option<CellIteration<'a>>,
-            row: &'a RowIteration<'b>,
-        }
-        impl<'a> LazyCells<'a, '_> {
-            fn select(&mut self, col: u16) -> Result<&mut CellIteration<'a>> {
-                let iter = match &mut self.active {
-                    Some(active) => active,
-                    slot @ None => {
-                        let pending = self.pending.take().ok_or(ghostty_vt::Error::InvalidValue)?;
-                        slot.insert(pending.update(self.row)?)
-                    }
-                };
-                iter.select(col)?;
-                Ok(iter)
-            }
-        }
-        let mut lazy_cells = LazyCells {
-            pending: Some(iter),
-            active: None,
-            row,
-        };
-        // Plain cells (non-grapheme, non-hyperlink) are fully determined by their raw cell value.
-        let mut last_plain: Option<(
-            ghostty_vt::screen::Cell,
-            CellWide,
-            Option<char>,
-            bool,
-            CellStyle,
-        )> = None;
-        let mut last_style_raw: Option<(ghostty_vt::screen::Cell, CellStyle)> = None;
-        let mut push_cell = |wide: CellWide, empty: bool, style: CellStyle, end: usize| {
-            has_background |= style.background != default_background;
-            if !empty
-                || style.background != default_background
-                || style.underline != Underline::None
-                || style.strike
-                || style.overline
-            {
-                painted_columns = cells.len() + if wide == CellWide::Wide { 2 } else { 1 };
-            }
-            cells.push(Cell {
-                end,
-                wide,
-                empty,
-                style,
-            });
-        };
-        for (col_index, &raw) in raw_cells.iter().enumerate() {
-            if let Some((last_raw, wide, ch, empty, style)) = last_plain
-                && raw == last_raw
-            {
-                if let Some(ch) = ch {
-                    text.push(ch);
-                } else if wide == CellWide::Narrow {
-                    text.push(' ');
-                }
-                push_cell(wide, empty, style, text.len());
-                continue;
-            }
-            let has_hyperlink = row_has_links && raw.has_hyperlink()?;
-            if has_hyperlink {
-                use ghostty_vt::terminal::{Point, PointCoordinate};
-                let x = col_index as u16;
-                let grid =
-                    terminal.grid_ref(Point::Viewport(PointCoordinate { x, y: u32::from(y) }))?;
-                if let Some(uri) = uri_buffer.read(&grid) {
-                    if let Some((span, last)) = links.last_mut()
-                        && span.end == x
-                        && last.as_bytes() == uri
-                    {
-                        span.end = x + 1;
-                    } else if let Ok(uri) = std::str::from_utf8(uri) {
-                        links.push((x..x + 1, uri.to_owned()));
-                    }
-                }
-            }
-            let wide = raw.wide()?;
-            let tag = raw.content_tag()?;
-            let before = text.len();
-            let mut single_char = None;
-            // Kitty encodes image coordinates in a placeholder and its combining marks.
-            // Ghostty already supplies those placements to the image renderer.
-            const KITTY_PLACEHOLDER: char = '\u{10eeee}';
-            match tag {
-                CellContentTag::Codepoint => {
-                    let cp = raw.codepoint()?;
-                    if cp != 0 && cp != KITTY_PLACEHOLDER as u32 {
-                        let ch = char::from_u32(cp).ok_or(ghostty_vt::Error::InvalidValue)?;
-                        text.push(ch);
-                        single_char = Some(ch);
-                    }
-                }
-                CellContentTag::CodepointGrapheme => {
-                    lazy_cells
-                        .select(col_index as u16)?
-                        .graphemes_utf8(&mut text)?;
-                    if text[before..].starts_with(KITTY_PLACEHOLDER) {
-                        text.truncate(before);
-                    }
-                }
-                CellContentTag::BgColorPalette | CellContentTag::BgColorRgb => {}
-            }
-            let empty = text.len() == before;
-            if empty && wide == CellWide::Narrow {
-                text.push(' ');
-            }
-            let inline_bg = match tag {
-                CellContentTag::BgColorPalette => {
-                    Some(colors.palette[usize::from(raw.bg_color_palette()?.0)])
-                }
-                CellContentTag::BgColorRgb => Some(raw.bg_color_rgb()?),
-                _ => None,
-            };
-            let style = if !row_styled && inline_bg.is_none() {
-                default_style
-            } else if let Some((last_raw, style)) = last_style_raw
-                && last_raw == raw
-            {
-                style
-            } else {
-                let has_styling = row_styled && raw.has_styling()?;
-                let style = if !has_styling {
-                    match inline_bg {
-                        Some(bg) => CellStyle {
-                            background: color(bg),
-                            ..default_style
-                        },
-                        None => default_style,
-                    }
-                } else if inline_bg.is_none() {
-                    let id = raw.style_id()?;
-                    if let Some((_, cached)) = style_cache.iter().find(|(k, _)| *k == id) {
-                        *cached
-                    } else {
-                        let resolved = CellStyle::from_style(
-                            lazy_cells.select(col_index as u16)?.style()?,
-                            None,
-                            colors,
-                        );
-                        style_cache.push((id, resolved));
-                        resolved
-                    }
-                } else {
-                    CellStyle::from_style(
-                        lazy_cells.select(col_index as u16)?.style()?,
-                        inline_bg,
-                        colors,
-                    )
-                };
-                last_style_raw = Some((raw, style));
-                style
-            };
-            if tag != CellContentTag::CodepointGrapheme && !has_hyperlink {
-                last_plain = Some((raw, wide, single_char, empty, style));
-            }
-            push_cell(wide, empty, style, text.len());
-        }
-        Ok(Self {
-            links,
-            text,
-            cells,
-            painted_columns,
-            has_background,
-            soft_wrap: raw_row.is_wrapped()?,
-            selection,
-            shapes: Mutex::default(),
-        })
-    }
-
-    fn text_at(&self, cols: Range<usize>) -> &str {
-        let offset = |col: usize| col.checked_sub(1).map_or(0, |i| self.cells[i].end);
-        &self.text[offset(cols.start)..offset(cols.end)]
-    }
-
-    fn single_ascii(&self, col: usize) -> bool {
-        self.cells[col].wide == CellWide::Narrow && self.text_at(col..col + 1).len() == 1
-    }
-}
-
 /// Created and kept on the thread that owns the Ghostty terminal. Only GridFrame crosses threads.
 pub struct GridRenderer {
     state: RenderState,
     rows: RowIterator,
-    cells: CellIterator,
+    reader: RowReader,
     images: images::Images,
-    uri_buffer: HyperlinkBuffer,
-    style_cache: Vec<(ghostty_vt::style::Id, CellStyle)>,
     previous: Vec<Arc<GridRow>>,
     previous_ids: Vec<RowId>,
     previous_lookup: HashMap<RowId, Arc<GridRow>>,
@@ -654,10 +294,8 @@ impl GridRenderer {
         Ok(Self {
             state: RenderState::new()?,
             rows: RowIterator::new()?,
-            cells: CellIterator::new()?,
+            reader: RowReader::new()?,
             images: images::Images::new()?,
-            uri_buffer: HyperlinkBuffer::new(),
-            style_cache: Vec::new(),
             previous: Vec::new(),
             previous_ids: Vec::new(),
             previous_lookup: HashMap::new(),
@@ -681,7 +319,6 @@ impl GridRenderer {
             slot @ None => slot.insert(RenderState::new()?),
         };
         let snapshot = state.update(terminal)?;
-        let cols = snapshot.cols()?;
         let rows = snapshot.rows()?;
         if rows == 0 {
             return Ok(None);
@@ -696,18 +333,10 @@ impl GridRenderer {
             };
             if index == y {
                 let selection = row.selection()?.map(|s| (s.start_x, s.end_x));
-                return Ok(Some(Arc::new(GridRow::capture(
-                    &mut self.cells,
-                    &mut self.uri_buffer,
-                    &mut self.style_cache,
-                    row,
-                    cols,
-                    &colors,
-                    default_style,
-                    selection,
-                    terminal,
-                    y,
-                )?)));
+                let data =
+                    self.reader
+                        .capture(terminal, row, y, &colors, default_style, selection)?;
+                return Ok(Some(Arc::new(GridRow::new(data))));
             }
         }
         Ok(None)
@@ -783,7 +412,7 @@ impl GridRenderer {
                     && !id.is_none()
                     && !self.pre_dirty[y]
                     && let Some(cached) = self.previous_lookup.get(&id)
-                    && cached.selection == selection
+                    && cached.data.selection() == selection
                 {
                     Some(Arc::clone(cached))
                 } else {
@@ -791,18 +420,17 @@ impl GridRenderer {
                 };
                 let captured = match reused {
                     Some(cached) => cached,
-                    None => Arc::new(GridRow::capture(
-                        &mut self.cells,
-                        &mut self.uri_buffer,
-                        &mut self.style_cache,
-                        row,
-                        cols,
-                        &colors,
-                        default_style,
-                        selection,
-                        terminal,
-                        y as u16,
-                    )?),
+                    None => {
+                        let data = self.reader.capture(
+                            terminal,
+                            row,
+                            y as u16,
+                            &colors,
+                            default_style,
+                            selection,
+                        )?;
+                        Arc::new(GridRow::new(data))
+                    }
                 };
                 lines.push(captured);
                 ids.push(id);
@@ -814,18 +442,10 @@ impl GridRenderer {
             while let Some((y, row)) = iter.next_dirty() {
                 let selection = row.selection()?.map(|s| (s.start_x, s.end_x));
                 let id = row.id()?;
-                self.previous[usize::from(y)] = Arc::new(GridRow::capture(
-                    &mut self.cells,
-                    &mut self.uri_buffer,
-                    &mut self.style_cache,
-                    row,
-                    cols,
-                    &colors,
-                    default_style,
-                    selection,
-                    terminal,
-                    y,
-                )?);
+                let data =
+                    self.reader
+                        .capture(terminal, row, y, &colors, default_style, selection)?;
+                self.previous[usize::from(y)] = Arc::new(GridRow::new(data));
                 self.previous_ids[usize::from(y)] = id;
             }
         }
@@ -974,7 +594,8 @@ struct PaintRow<'a> {
 impl PaintRow<'_> {
     fn selected_at(&self, p: GridPoint, selection: Option<(GridPoint, GridPoint)>) -> bool {
         self.row
-            .selection
+            .data
+            .selection()
             .is_some_and(|(a, b)| (a..=b).contains(&p.col))
             || selection.is_some_and(|(a, b)| (a..=b).contains(&p))
             || self.copied.is_some_and(|(a, b)| (a..=b).contains(&p))
@@ -1127,6 +748,7 @@ impl GridFrame {
     ) -> impl Iterator<Item = AccessibleRow> + '_ {
         use unicode_segmentation::UnicodeSegmentation;
         self.lines.iter().enumerate().map(move |(index, row)| {
+            let row = &row.data;
             let needed = [
                 self.cursor,
                 selection.map(|(start, _)| start),
@@ -1139,14 +761,14 @@ impl GridFrame {
             .max()
             .unwrap_or_default();
             let occupied = row
-                .cells
+                .cells()
                 .iter()
                 .rposition(|cell| !cell.empty)
                 .map_or(0, |last| last + 1);
-            let width = if row.soft_wrap {
-                row.cells.len()
+            let width = if row.soft_wrap() {
+                row.cells().len()
             } else {
-                occupied.max(needed).min(row.cells.len())
+                occupied.max(needed).min(row.cells().len())
             };
             let mut line = AccessibleRow {
                 text: row.text_at(0..width).to_owned(),
@@ -1166,7 +788,7 @@ impl GridFrame {
                     }
                 }
             }
-            if !row.soft_wrap || line.text.is_empty() {
+            if !row.soft_wrap() || line.text.is_empty() {
                 line.text.push('\n');
                 line.lengths.push(1);
                 line.columns.push(width as u16);
@@ -1191,7 +813,7 @@ impl GridFrame {
     pub(crate) fn visible_links(&self) -> Vec<String> {
         let mut result = Vec::new();
         for row in self.lines.iter() {
-            for (_, uri) in &row.links {
+            for (_, uri) in row.data.links() {
                 if !result.contains(uri) {
                     result.push(uri.clone());
                 }
@@ -1216,11 +838,11 @@ impl GridFrame {
 
     fn logical_line_rows(&self, row: usize) -> Range<usize> {
         let mut start = row;
-        while start > 0 && self.lines[start - 1].soft_wrap {
+        while start > 0 && self.lines[start - 1].data.soft_wrap() {
             start -= 1;
         }
         let mut end = row + 1;
-        while end < self.lines.len() && self.lines[end - 1].soft_wrap {
+        while end < self.lines.len() && self.lines[end - 1].data.soft_wrap() {
             end += 1;
         }
         start..end
@@ -1236,7 +858,7 @@ impl GridFrame {
             2 if !self.selected_text(point, point).is_empty() => Some(MouseSelectionUnit::Word),
             3 if self.lines[self.logical_line_rows(usize::from(point.row))]
                 .iter()
-                .any(|row| !row.text.trim_matches([' ', '\t']).is_empty()) =>
+                .any(|row| !row.data.text().trim_matches([' ', '\t']).is_empty()) =>
             {
                 Some(MouseSelectionUnit::Line)
             }
@@ -1248,15 +870,16 @@ impl GridFrame {
         let Some(row) = self.lines.get(usize::from(point.row)) else {
             return Vec::new();
         };
+        let row = &row.data;
         if let Some((_, url)) = row
-            .links
+            .links()
             .iter()
             .find(|(range, _)| range.contains(&point.col))
         {
             return vec![url.clone()];
         }
         let mut col = usize::from(point.col);
-        let Some(cell) = row.cells.get(col) else {
+        let Some(cell) = row.cells().get(col) else {
             return Vec::new();
         };
         if cell.wide == CellWide::SpacerTail {
@@ -1266,11 +889,11 @@ impl GridFrame {
         let visual_rows = self.logical_line_rows(y);
         let mut line = String::new();
         for previous in &self.lines[visual_rows.start..y] {
-            line.push_str(&previous.text);
+            line.push_str(previous.data.text());
         }
         let i = line.len() + row.text_at(0..col).len();
         for next in &self.lines[y..visual_rows.end] {
-            line.push_str(&next.text);
+            line.push_str(next.data.text());
         }
         crate::terminal::preview::links_at(&line, i)
     }
@@ -1286,7 +909,8 @@ impl GridFrame {
         let color = self
             .lines
             .first()?
-            .cells
+            .data
+            .cells()
             .get(usize::from(self.cols.saturating_sub(1)) / 2)?
             .style
             .background;
@@ -1326,7 +950,8 @@ impl GridFrame {
     fn cell_at(&self, pos: GridPoint) -> Option<&Cell> {
         self.lines
             .get(usize::from(pos.row))?
-            .cells
+            .data
+            .cells()
             .get(usize::from(pos.col))
     }
 
@@ -1366,11 +991,11 @@ impl GridFrame {
     fn selected_rows(&self, a: GridPoint, b: GridPoint) -> impl Iterator<Item = (&str, bool)> {
         let (start, end) = self.endpoints(a, b);
         (start.row..=end.row).map_while(move |y| {
-            let row = self.lines.get(usize::from(y))?;
+            let row = &self.lines.get(usize::from(y))?.data;
             let last = if y == end.row {
-                (usize::from(end.col) + 1).min(row.cells.len())
+                (usize::from(end.col) + 1).min(row.cells().len())
             } else {
-                row.cells.len()
+                row.cells().len()
             };
             let first = if y == start.row {
                 usize::from(start.col).min(last)
@@ -1378,16 +1003,16 @@ impl GridFrame {
                 0
             };
             // Stop at the last occupied cell to avoid copying screen padding. Keep typed spaces.
-            let occupied = row.cells[first..last]
+            let occupied = row.cells()[first..last]
                 .iter()
                 .rposition(|c| !c.empty)
                 .map_or(first, |last| first + last + 1);
-            let limit = if row.soft_wrap && y < end.row {
+            let limit = if row.soft_wrap() && y < end.row {
                 last
             } else {
                 occupied
             };
-            Some((row.text_at(first..limit), y < end.row && !row.soft_wrap))
+            Some((row.text_at(first..limit), y < end.row && !row.soft_wrap()))
         })
     }
 
@@ -1441,7 +1066,8 @@ impl GridFrame {
                 let row_number = u16::try_from(y).unwrap_or(u16::MAX);
                 let cursor_on_row =
                     block_at_cell && self.cursor.is_some_and(|cursor| i32::from(cursor.row) == y);
-                let row_has_marks = has_marks || row.selection.is_some() || cursor_on_row;
+                let selected = row.data.selection().is_some();
+                let row_has_marks = has_marks || selected || cursor_on_row;
                 let copied = if self.copy_rows.is_empty() {
                     None
                 } else {
@@ -1450,12 +1076,12 @@ impl GridFrame {
                         .ok()
                         .map(|index| self.copy_rows[index])
                 };
-                let mut columns = row.cells.len().min(visible_cols);
-                if !full_row && !has_marks && row.selection.is_none() {
+                let mut columns = row.data.cells().len().min(visible_cols);
+                if !full_row && !has_marks && !selected {
                     let cursor_end = block_cursor
                         .filter(|p| i32::from(p.row) == y)
                         .map_or(0, |p| usize::from(p.col) + 1);
-                    columns = columns.min(row.painted_columns.max(cursor_end));
+                    columns = columns.min(row.data.painted_columns().max(cursor_end));
                 }
                 PaintRow {
                     columns,
@@ -1502,8 +1128,8 @@ impl GridFrame {
         let background = device(self.background);
         let translucent = background_alpha < 255;
         for entry in self.paint_rows(area.viewport, metrics, overlay, translucent) {
-            let row = entry.row;
-            if !translucent && !entry.row_has_marks && !row.has_background {
+            let row = &entry.row.data;
+            if !translucent && !entry.row_has_marks && !row.has_background() {
                 continue;
             }
             let columns = entry.columns;
@@ -1546,7 +1172,7 @@ impl GridFrame {
                 };
                 Bounds::from_corners(point(left, y0), point(right, y1))
             };
-            if translucent && !entry.row_has_marks && !row.has_background {
+            if translucent && !entry.row_has_marks && !row.has_background() {
                 area.fill(
                     run(0, columns, area.extend),
                     background,
@@ -1561,7 +1187,7 @@ impl GridFrame {
                     col: col as u16,
                     row: row_number,
                 };
-                let raw_bg = row.cells[col].style.background;
+                let raw_bg = row.cells()[col].style.background;
                 let mut bg = device(raw_bg);
                 let mut marked = false;
                 let mut is_selected = false;
@@ -1575,7 +1201,7 @@ impl GridFrame {
                                 (col as f32 / f32::from(self.cols.max(1)) - progress).abs();
                             device(colors::blend(
                                 selection_bg.unwrap_or(raw_bg),
-                                selection_fg.unwrap_or(row.cells[col].style.foreground),
+                                selection_fg.unwrap_or(row.cells()[col].style.foreground),
                                 (1. - distance * 4.).clamp(0., 1.) * 0.55,
                             ))
                         } else {
@@ -1595,7 +1221,7 @@ impl GridFrame {
             let mut col = 0;
             let mut next_bg = None;
             while col < columns {
-                let cell = &row.cells[col];
+                let cell = &row.cells()[col];
                 if cell.wide == CellWide::SpacerTail {
                     col += 1;
                     continue;
@@ -1606,7 +1232,7 @@ impl GridFrame {
                 let can_merge = !is_cursor && !(is_selected && overlay.copy_flash.is_some());
                 if can_merge {
                     while col + span < columns {
-                        let next_cell = &row.cells[col + span];
+                        let next_cell = &row.cells()[col + span];
                         if next_cell.wide == CellWide::SpacerTail {
                             span += 1;
                             continue;
@@ -1684,7 +1310,7 @@ impl GridFrame {
                         &mut emit,
                     );
                 }
-                col = (col + span).min(row.cells.len());
+                col = (col + span).min(row.cells().len());
             }
         }
     }
@@ -1767,7 +1393,7 @@ impl GridFrame {
             window.with_glyph_rasterization(antialias, false, |window| {
                 window.paint_layer(viewport, |window| {
                     for entry in self.paint_rows(viewport, metrics, overlay, false) {
-                        let row = entry.row;
+                        let row = &entry.row.data;
                         let columns = entry.columns;
                         if columns == 0 {
                             continue;
@@ -1798,24 +1424,24 @@ impl GridFrame {
                         };
                         let mut last_raw_style: Option<(CellStyle, CellStyle)> = None;
                         let mut style_at = |col: usize| {
-                            let raw = row.cells[col].style;
+                            let raw = row.cells()[col].style;
                             if !row_has_marks {
                                 if let Some((prev_raw, resolved)) = last_raw_style
                                     && prev_raw == raw
                                 {
-                                    return resolved;
+                                    return (resolved, false);
                                 }
                                 let resolved = resolve_base(raw);
                                 last_raw_style = Some((raw, resolved));
-                                return resolved;
+                                return (resolved, false);
                             }
                             let p = GridPoint {
                                 col: col as u16,
                                 row: row_number,
                             };
                             let mut style = resolve_base(raw);
-                            if entry.selected_at(p, selection) {
-                                style.selected = true;
+                            let selected = entry.selected_at(p, selection);
+                            if selected {
                                 style.background = device_selection_bg.unwrap_or(style.background);
                                 style.foreground = device_selection_fg.unwrap_or(style.foreground);
                             } else if has_find && let Some(found) = color_at(&self.find, p) {
@@ -1840,31 +1466,33 @@ impl GridFrame {
                                 style.foreground = fg;
                                 style.background = bg;
                             }
-                            style
+                            (style, selected)
                         };
                         let row_y = bounds.origin.y + metrics.height * y as f32;
                         let mut col = 0;
                         let mut next_style = None;
                         while col < columns {
-                            let cell = &row.cells[col];
+                            let cell = &row.cells()[col];
                             if cell.wide == CellWide::SpacerTail {
                                 col += 1;
                                 continue;
                             }
                             let mut span = if cell.wide == CellWide::Wide { 2 } else { 1 };
-                            let style = next_style.take().unwrap_or_else(|| style_at(col));
+                            // A selection boundary splits a run even if its colors match.
+                            let (style, selected) =
+                                next_style.take().unwrap_or_else(|| style_at(col));
                             let ascii = row.single_ascii(col);
                             if ascii && (metrics.monospaced || ligatures) {
                                 while col + span < columns && row.single_ascii(col + span) {
                                     let next = style_at(col + span);
-                                    if next != style {
+                                    if next != (style, selected) {
                                         next_style = Some(next);
                                         break;
                                     }
                                     span += 1;
                                 }
                             }
-                            let end = (col + span).min(row.cells.len());
+                            let end = (col + span).min(row.cells().len());
                             if !style.hidden {
                                 let rect = Bounds::new(
                                     point(
@@ -1874,7 +1502,7 @@ impl GridFrame {
                                     size(metrics.width * span, metrics.height),
                                 );
                                 let text = row.text_at(col..end);
-                                style.paint_underline(rect, metrics, window);
+                                paint_underline(style, rect, metrics, window);
                                 if style.overline {
                                     window.paint_quad(fill(
                                         Bounds::new(rect.origin, size(rect.size.width, px(1.))),
@@ -1942,8 +1570,11 @@ impl GridFrame {
                                     window.paint_quad(fill(shape, rgb(style.foreground)));
                                 } else if !text.is_empty() {
                                     let shapes = shapes.get_or_insert_with(|| {
-                                        let mut shapes =
-                                            row.shapes.lock().unwrap_or_else(|e| e.into_inner());
+                                        let mut shapes = entry
+                                            .row
+                                            .shapes
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner());
                                         if shapes.font.as_ref() != Some(overlay.font)
                                             || shapes.metrics != Some(metrics)
                                             || shapes.synthesize != synthesize
@@ -2213,34 +1844,37 @@ fn draw_cursor_trail(
     }
 }
 
-impl CellStyle {
-    // GPUI shapes single and wavy underlines. The remaining SGR variants
-    // are cell decorations and must also cover empty cells in a styled run.
-    fn paint_underline(self, rect: Bounds<Pixels>, metrics: CellMetrics, window: &mut Window) {
-        let color = rgb(self.underline_color.unwrap_or(self.foreground));
-        let y = rect.bottom() - px(2.);
-        let mut stroke = |x, y, width| {
-            window.paint_quad(fill(Bounds::new(point(x, y), size(width, px(1.))), color));
-        };
-        match self.underline {
-            Underline::Double => {
-                stroke(rect.origin.x, y - px(2.), rect.size.width);
-                stroke(rect.origin.x, y, rect.size.width);
-            }
-            Underline::Dotted | Underline::Dashed => {
-                let (width, step) = if self.underline == Underline::Dotted {
-                    (px(1.), px(3.))
-                } else {
-                    (metrics.width * 0.6, metrics.width)
-                };
-                let mut x = rect.origin.x;
-                while x < rect.right() {
-                    stroke(x, y, width.min(rect.right() - x));
-                    x += step;
-                }
-            }
-            _ => {}
+// GPUI shapes single and wavy underlines. The remaining SGR variants
+// are cell decorations and must also cover empty cells in a styled run.
+fn paint_underline(
+    style: CellStyle,
+    rect: Bounds<Pixels>,
+    metrics: CellMetrics,
+    window: &mut Window,
+) {
+    let color = rgb(style.underline_color.unwrap_or(style.foreground));
+    let y = rect.bottom() - px(2.);
+    let mut stroke = |x, y, width| {
+        window.paint_quad(fill(Bounds::new(point(x, y), size(width, px(1.))), color));
+    };
+    match style.underline {
+        Underline::Double => {
+            stroke(rect.origin.x, y - px(2.), rect.size.width);
+            stroke(rect.origin.x, y, rect.size.width);
         }
+        Underline::Dotted | Underline::Dashed => {
+            let (width, step) = if style.underline == Underline::Dotted {
+                (px(1.), px(3.))
+            } else {
+                (metrics.width * 0.6, metrics.width)
+            };
+            let mut x = rect.origin.x;
+            while x < rect.right() {
+                stroke(x, y, width.min(rect.right() - x));
+                x += step;
+            }
+        }
+        _ => {}
     }
 }
 
@@ -2290,6 +1924,7 @@ impl ShapingStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ghostty_vt::style::RgbColor;
     use ghostty_vt::terminal::{Options, ScrollViewport};
     use rex_terminal_model::selection::{copy_selected, select_all};
 
@@ -2380,16 +2015,16 @@ mod tests {
         let first = renderer.capture(&term)?;
         term.vt_write(b"\r\nline4");
         let scrolled = renderer.capture(&term)?;
-        assert_eq!(scrolled.lines[0].text.trim_end(), "line1");
-        assert_eq!(scrolled.lines[1].text.trim_end(), "line2");
-        assert_eq!(scrolled.lines[2].text.trim_end(), "line3");
-        assert_eq!(scrolled.lines[3].text.trim_end(), "line4");
+        assert_eq!(scrolled.lines[0].data.text().trim_end(), "line1");
+        assert_eq!(scrolled.lines[1].data.text().trim_end(), "line2");
+        assert_eq!(scrolled.lines[2].data.text().trim_end(), "line3");
+        assert_eq!(scrolled.lines[3].data.text().trim_end(), "line4");
         assert!(Arc::ptr_eq(&first.lines[1], &scrolled.lines[0]));
         assert!(Arc::ptr_eq(&first.lines[2], &scrolled.lines[1]));
         // Modifying a row and scrolling in the same batch must rebuild the edited row.
         term.vt_write(b"\x1b[2;1HEDIT\x1b[4;1H\r\nline5");
         let edited_and_scrolled = renderer.capture(&term)?;
-        assert_eq!(edited_and_scrolled.lines[0].text.trim_end(), "EDIT2");
+        assert_eq!(edited_and_scrolled.lines[0].data.text().trim_end(), "EDIT2");
         assert!(!Arc::ptr_eq(
             &scrolled.lines[1],
             &edited_and_scrolled.lines[0]
@@ -2401,7 +2036,7 @@ mod tests {
         // Viewport scrollback should also reuse unchanged rows.
         term.scroll_viewport(ScrollViewport::Top);
         let top = renderer.capture(&term)?;
-        assert_eq!(top.lines[0].text.trim_end(), "line0");
+        assert_eq!(top.lines[0].data.text().trim_end(), "line0");
         assert!(Arc::ptr_eq(&edited_and_scrolled.lines[0], &top.lines[2]));
         assert!(Arc::ptr_eq(&edited_and_scrolled.lines[1], &top.lines[3]));
         // Alternate screen switch must not reuse primary screen rows even when RowIds overlap.
@@ -2409,18 +2044,18 @@ mod tests {
         let bottom = renderer.capture(&term)?;
         term.vt_write(b"\x1b[?1049h\x1b[HALT0");
         let alt = renderer.capture(&term)?;
-        assert_eq!(alt.lines[0].text.trim_end(), "ALT0");
+        assert_eq!(alt.lines[0].data.text().trim_end(), "ALT0");
         term.vt_write(b"\x1b[?1049l");
         let back = renderer.capture(&term)?;
         assert_eq!(
-            back.lines[0].text.trim_end(),
-            bottom.lines[0].text.trim_end()
+            back.lines[0].data.text().trim_end(),
+            bottom.lines[0].data.text().trim_end()
         );
         assert!(!Arc::ptr_eq(&alt.lines[0], &back.lines[0]));
         // Changing selection or palette colors must not reuse stale rows.
         term.vt_write(b"\x1b[2;1H\x1b[31mRED\x1b[0m");
         let red = renderer.capture(&term)?;
-        let before_red = red.lines[1].cells[0].style.foreground;
+        let before_red = red.lines[1].data.cells()[0].style.foreground;
         let mut palette = term.default_color_palette()?;
         palette.set(
             ghostty_vt::style::PaletteIndex(1),
@@ -2434,11 +2069,14 @@ mod tests {
         let recolored = renderer.capture(&term)?;
         assert!(!Arc::ptr_eq(&red.lines[1], &recolored.lines[1]));
         assert_ne!(before_red, 0x112233);
-        assert_eq!(recolored.lines[1].cells[0].style.foreground, 0x112233);
+        assert_eq!(
+            recolored.lines[1].data.cells()[0].style.foreground,
+            0x112233
+        );
         select_all(&term)?;
         let selected = renderer.capture(&term)?;
         assert!(!Arc::ptr_eq(&recolored.lines[1], &selected.lines[1]));
-        assert!(selected.lines[1].selection.is_some());
+        assert!(selected.lines[1].data.selection().is_some());
         Ok(())
     }
 
@@ -2787,44 +2425,6 @@ mod tests {
     }
 
     #[test]
-    fn paint_extent_keeps_wide_glyphs_and_erased_backgrounds() -> Result<()> {
-        let mut term = Terminal::new(Options {
-            cols: 80,
-            rows: 3,
-            ..Default::default()
-        })?;
-        term.vt_write("x界\r\n\x1b[41m\x1b[K".as_bytes());
-        let frame = GridRenderer::new()?.capture(&term)?;
-        assert_eq!(frame.lines[0].painted_columns, 3);
-        assert_eq!(frame.lines[1].painted_columns, 80);
-        assert_eq!(frame.lines[2].painted_columns, 0);
-        Ok(())
-    }
-
-    #[test]
-    fn adjacent_erased_colors_and_linked_graphemes_keep_their_attributes() -> Result<()> {
-        let mut term = Terminal::new(Options {
-            cols: 18,
-            rows: 2,
-            ..Default::default()
-        })?;
-        // Erase the first two cells with inline RGB and the next two with a palette color.
-        term.vt_write(b"\x1b[48;2;1;2;3m\x1b[2X\x1b[3G\x1b[44m\x1b[2X\x1b[0m");
-        term.vt_write("\r\nA\x1b]8;;https://example.org\x1b\\e\u{301}z\x1b]8;;\x1b\\B".as_bytes());
-        let frame = GridRenderer::new()?.capture(&term)?;
-        let cells = &frame.lines[0].cells;
-        assert_eq!(cells[0].style.background, 0x010203);
-        assert_eq!(cells[1].style, cells[0].style);
-        assert_eq!(cells[2].style.background, frame.palette[4]);
-        assert_eq!(cells[3].style, cells[2].style);
-        assert_eq!(cells[4].style.background, frame.background);
-        assert_eq!(frame.lines[0].painted_columns, 4);
-        assert_eq!(frame.lines[1].text_at(1..3), "e\u{301}z");
-        assert_eq!(frame.lines[1].links, [(1..3, "https://example.org".into())]);
-        Ok(())
-    }
-
-    #[test]
     fn hyperlink_runs_keep_distinct_targets_gaps_and_old_frames() -> Result<()> {
         let mut term = Terminal::new(Options {
             cols: 18,
@@ -2848,14 +2448,14 @@ mod tests {
         );
         let frame = renderer.capture(&term)?;
         assert_eq!(
-            frame.lines[0].links,
+            frame.lines[0].data.links(),
             [(0..2, a), (2..6, b.clone()), (7..9, b.clone())]
         );
         let saved = frame.for_saved_screen();
         assert!(Arc::ptr_eq(&frame.lines, &saved.lines));
         term.vt_write(b"\r\x1b[2K");
         let cleared = renderer.capture(&term)?;
-        assert!(cleared.lines[0].links.is_empty());
+        assert!(cleared.lines[0].data.links().is_empty());
         assert_eq!(saved.links_at(GridPoint { row: 0, col: 5 }), [b]);
         Ok(())
     }
@@ -2875,8 +2475,8 @@ mod tests {
         let mut history = render.capture(&term)?;
         term.scroll_viewport(ScrollViewport::Bottom);
         history.add_scroll_edge(render.capture_scroll_edge(&term, 1)?, 0.5);
-        assert_eq!(live.overscan.unwrap().text.trim(), "alpha");
-        assert_eq!(history.overscan.unwrap().text.trim(), "gamma");
+        assert_eq!(live.overscan.unwrap().data.text().trim(), "alpha");
+        assert_eq!(history.overscan.unwrap().data.text().trim(), "gamma");
         assert_eq!(history.scroll_fraction, 0.5);
         Ok(())
     }
@@ -2924,12 +2524,12 @@ mod tests {
         renderer.capture(&terminal)?;
         select_all(&terminal)?;
         let selected = renderer.capture(&terminal)?;
-        assert!(selected.lines[0].selection.is_some());
+        assert!(selected.lines[0].data.selection().is_some());
         terminal.vt_write(b"later");
         assert!(!copy_selected(&terminal)?.unwrap().contains("later"));
         terminal.set_selection(None)?;
         let cleared = renderer.capture(&terminal)?;
-        assert!(cleared.lines.iter().all(|r| r.selection.is_none()));
+        assert!(cleared.lines.iter().all(|r| r.data.selection().is_none()));
         Ok(())
     }
 
@@ -2958,21 +2558,6 @@ mod tests {
     }
 
     #[test]
-    fn kitty_placeholders_reserve_cells_without_painting_glyphs() -> Result<()> {
-        let mut term = Terminal::new(Options {
-            cols: 10,
-            rows: 2,
-            ..Default::default()
-        })?;
-        term.vt_write("a\u{10eeee}\u{305}\u{305}\u{10eeee}\u{10eeee}e\u{301}".as_bytes());
-        let frame = GridRenderer::new()?.capture(&term)?;
-        let row = &frame.lines[0];
-        assert_eq!(row.text_at(0..5), "a   e\u{301}");
-        assert!(row.cells[1..4].iter().all(|cell| cell.empty));
-        Ok(())
-    }
-
-    #[test]
     fn captures_graphemes_styles_and_mouse_modes_across_updates() -> Result<()> {
         let mut term = Terminal::new(Options {
             cols: 5,
@@ -2988,10 +2573,13 @@ mod tests {
         term.vt_write(b"\x1b[?1003h\x1b[31;4mQ");
         let updated = renderer.capture(&term)?;
         assert!(updated.mouse_reporting && updated.mouse_motion && updated.mouse_drag);
-        assert_eq!(updated.lines[2].cells[1].style.underline, Underline::Single);
+        assert_eq!(
+            updated.lines[2].data.cells()[1].style.underline,
+            Underline::Single
+        );
         assert_ne!(
-            updated.lines[2].cells[0].style.foreground,
-            updated.lines[2].cells[1].style.foreground
+            updated.lines[2].data.cells()[0].style.foreground,
+            updated.lines[2].data.cells()[1].style.foreground
         );
         assert_eq!(updated.selected_text(p(2, 0), p(2, 1)), "zQ");
         assert_eq!(frame.selected_text(p(2, 0), p(2, 1)), "z");

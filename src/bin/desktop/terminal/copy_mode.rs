@@ -1,6 +1,6 @@
 //! Copy-mode lifecycle, frozen terminal rendering and desktop link detection.
 
-use crate::terminal::grid::{GridFrame, GridRenderer, hyperlink_at};
+use crate::terminal::grid::{GridFrame, GridRenderer};
 use anyhow::Result;
 use ghostty_vt::{
     Terminal,
@@ -9,7 +9,7 @@ use ghostty_vt::{
     terminal::{Point, PointCoordinate, ScrollViewport},
 };
 use rex_commands::copy::CopyCommand;
-use rex_terminal_model::{copy::CopyView, restore_snapshot};
+use rex_terminal_model::{copy::CopyView, grid::hyperlink_at, restore_snapshot};
 
 const MAX_LINK_LINE: u32 = 65536;
 
