@@ -2,6 +2,7 @@ mod client_scripts;
 mod custom_actions;
 mod publication;
 mod startup;
+mod streams;
 use crate::workspace::workspace_keys::keymap_request;
 use anyhow::{Context, Result};
 pub(crate) use custom_actions::Run as CustomActionRun;
@@ -27,7 +28,6 @@ use rex_api::{
 };
 use rex_config::preferences::KeybindPreset;
 use std::{
-    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{
         Arc,
@@ -35,38 +35,13 @@ use std::{
     },
     time::Duration,
 };
+use streams::{DataReply, Streams};
 use tokio::{
     sync::{mpsc, oneshot, watch},
-    task::JoinSet,
     time,
 };
 
-type DataReply = oneshot::Sender<ApiResult<Delivery>>;
 pub(crate) const MAX_PENDING_INPUTS: usize = 64;
-struct Delivery {
-    data: Option<TerminalData>,
-    release: Option<(String, String)>,
-    actor: mpsc::WeakUnboundedSender<Command>,
-}
-
-impl Drop for Delivery {
-    fn drop(&mut self) {
-        // A pane may close after a send succeeds and before it picks up the reply.
-        if let Some(data) = self.data.take()
-            && let Some(sender) = self.actor.upgrade()
-        {
-            let command = match self.release.take() {
-                Some(target) => Command::Release {
-                    target,
-                    abandoned: Some(Box::new(data)),
-                    reply: None,
-                },
-                None => Command::CloseData(Box::new(data)),
-            };
-            let _ = sender.send(command);
-        }
-    }
-}
 
 type QueryReply<T> = oneshot::Sender<ApiResult<QueryReceipt<T>>>;
 
@@ -122,12 +97,7 @@ enum Command {
         result: ApiResult<ActionReply>,
     },
     Open(String, String, DataReply),
-    Opened {
-        key: (String, String),
-        reply: DataReply,
-        result: ApiResult<Box<TerminalData>>,
-        prefetched: bool,
-    },
+    Opened(streams::Opened),
     Replace(String, String, DataReply),
     CheckControl(oneshot::Sender<ApiResult<()>>),
     CloseData(Box<TerminalData>),
@@ -294,17 +264,13 @@ impl WorkspaceCommands {
     pub async fn open_terminal(&self, session: String, block: String) -> ApiResult<TerminalData> {
         self.request(|reply| Command::Open(session, block, reply))
             .await?
-            .data
-            .take()
-            .ok_or_else(|| ApiError::Protocol("terminal stream already received".into()))
+            .into_data()
     }
 
     pub async fn replace_terminal(&self, session: &str, block: &str) -> ApiResult<TerminalData> {
         self.request(|reply| Command::Replace(session.into(), block.into(), reply))
             .await?
-            .data
-            .take()
-            .ok_or_else(|| ApiError::Protocol("terminal stream already received".into()))
+            .into_data()
     }
 
     pub async fn block_shortcuts(
@@ -706,55 +672,6 @@ async fn next_workspace_command(
     Some(command)
 }
 
-struct Preopened {
-    key: (String, String),
-    task: oneshot::Receiver<ApiResult<TerminalData>>,
-}
-
-impl Preopened {
-    fn start(workspace: &mut Workspace, pinned_tab: Option<&str>) -> Option<Self> {
-        let view = workspace.state().view.as_ref()?;
-        let id = pinned_tab.or(view.active_window_id.as_deref())?;
-        let tab = view.windows.iter().find(|tab| tab.window_id == id)?;
-        let key = (view.session_id.clone(), tab.focused_block_id.clone()?);
-        let request = workspace.begin_open_terminal(&key.0, &key.1).ok()?;
-        let (ready, task) = oneshot::channel();
-        tokio::spawn(async move {
-            if let Err(Ok(mut data)) = ready.send(request.await) {
-                let _ = data.close().await;
-            }
-        });
-        Some(Self { key, task })
-    }
-
-    fn take_for(pending: &mut Option<Self>, key: &(String, String)) -> Option<Self> {
-        if pending.as_ref().is_some_and(|pane| &pane.key == key) {
-            pending.take()
-        } else {
-            None
-        }
-    }
-
-    fn unused_data(&mut self) -> Option<TerminalData> {
-        self.task.close();
-        self.task.try_recv().ok().and_then(ApiResult::ok)
-    }
-
-    async fn finish(mut self) -> ApiResult<TerminalData> {
-        (&mut self.task).await?
-    }
-}
-
-impl Drop for Preopened {
-    fn drop(&mut self) {
-        if let Some(mut data) = self.unused_data() {
-            tokio::spawn(async move {
-                let _ = data.close().await;
-            });
-        }
-    }
-}
-
 struct OrderedScript {
     id: u64,
     action: String,
@@ -803,14 +720,12 @@ async fn follow_workspace(
     let initial_tab = launch.pinned_tab.as_ref().map(|pin| match pin {
         PinnedTab::Detached(id) | PinnedTab::QuickTerminal(id) => id.as_str(),
     });
-    let mut prefetched = remote
-        .then(|| Preopened::start(workspace, initial_tab))
-        .flatten();
+    let mut streams = Streams::default();
+    if remote {
+        streams.prefetch(workspace, initial_tab);
+    }
     let mut registering = remote && !read_only;
-    let target = prefetched
-        .as_ref()
-        .filter(|_| registering)
-        .map(|pane| pane.key.clone());
+    let target = streams.prefetched_key().filter(|_| registering).cloned();
     let claim = target
         .as_ref()
         .map(|(session, block)| workspace.preclaim_terminal(session, block))
@@ -890,17 +805,12 @@ async fn follow_workspace(
         let mut draining = false;
         let mut deferred = None;
         let mut publication = publication::Publication::new(last);
-        let mut streams = HashMap::<(String, String), VecDeque<DataReply>>::new();
-        let mut openings = JoinSet::new();
         loop {
             // Data sockets opened on this runtime may still be read by pane workers.
             // Finish their pending input, close handshakes and disown requests before
             // shutting down the reactor they use.
-            if draining && let Some(mut pane) = prefetched.take() {
-                if let Some(mut data) = pane.unused_data() {
-                    let _ = data.close().await;
-                }
-                workspace.release_terminal(&pane.key.0, &pane.key.1).await?;
+            if draining {
+                streams.release_prefetch(workspace).await?;
             }
             if draining
                 && streams.is_empty()
@@ -912,7 +822,7 @@ async fn follow_workspace(
             }
             let mut initialize = false;
             let command = tokio::select! {
-                _ = &mut startup, if !draining && setup.is_some() && ordered_script.is_none() && focus_replies.is_empty() && openings.is_empty() => {
+                _ = &mut startup, if !draining && setup.is_some() && ordered_script.is_none() && focus_replies.is_empty() && streams.openings.is_empty() => {
                     initialize = true;
                     None
                 }
@@ -921,7 +831,7 @@ async fn follow_workspace(
                     continue;
                 }
                 script = next_script(&mut scripts, ordered_script.as_ref()), if !scripts.is_empty() => script?,
-                Some(opened) = openings.join_next(), if !openings.is_empty() => Some(opened?),
+                Some(opened) = streams.openings.join_next(), if !streams.openings.is_empty() => Some(Command::Opened(opened?)),
                 Some(capture) = custom.captures.join_next(), if !custom.captures.is_empty() => {
                     capture?;
                     continue;
@@ -1210,64 +1120,17 @@ async fn follow_workspace(
                         if reply.is_closed() {
                             continue;
                         }
-                        let key = (session, block);
-                        // Rex allows a single live data socket per viewer and block. A rapid
-                        // tab switch can request a new pane before the previous one releases it.
-                        if let Some(waiting) = streams.get_mut(&key) {
-                            waiting.retain(|request| !request.is_closed());
-                            waiting.push_back(reply);
-                        } else {
-                            let mut waiting = VecDeque::from([reply]);
-                            let pending = Preopened::take_for(&mut prefetched, &key);
-                            if open_next(workspace, &mut openings, &key, &mut waiting, pending)? {
-                                streams.insert(key, waiting);
-                            }
-                        }
+                        streams.open(workspace, (session, block), reply)?;
                         false
                     }
-                    Command::Opened {
-                        key,
-                        reply,
-                        result,
-                        prefetched,
-                    } => {
-                        let opened = result.is_ok();
-                        if prefetched && !opened {
-                            workspace.release_terminal(&key.0, &key.1).await?;
-                        }
-                        let delivery = result.map(|data| Delivery {
-                            data: Some(*data),
-                            release: Some(key.clone()),
-                            actor: actor.clone(),
-                        });
-                        acknowledge(reply, delivery)?;
-                        if !opened
-                            && let Some(mut waiting) = streams.remove(&key)
-                            && open_next(workspace, &mut openings, &key, &mut waiting, None)?
-                        {
-                            streams.insert(key, waiting);
-                        }
+                    Command::Opened(opened) => {
+                        streams.opened(workspace, &actor, opened).await?;
                         false
                     }
                     Command::Replace(session, block, reply) => {
-                        if !reply.is_closed() {
-                            let target = (session, block);
-                            if streams.contains_key(&target) {
-                                let replacement = workspace
-                                    .open_terminal(&target.0, &target.1)
-                                    .await
-                                    .map(|data| Delivery {
-                                        data: Some(data),
-                                        release: None,
-                                        actor: actor.clone(),
-                                    });
-                                acknowledge(reply, replacement)?;
-                            } else {
-                                let _ = reply.send(Err(ApiError::Protocol(
-                                    "pane no longer owns its data stream".into(),
-                                )));
-                            }
-                        }
+                        streams
+                            .replace(workspace, &actor, (session, block), reply)
+                            .await?;
                         false
                     }
                     Command::BlockShortcuts {
@@ -1332,9 +1195,7 @@ async fn follow_workspace(
                             if accepted {
                                 workspace.accept_preclaim(&key.0, &key.1);
                             }
-                            if !streams.contains_key(&key)
-                                && prefetched.as_ref().is_none_or(|pane| pane.key != key)
-                            {
+                            if !streams.reserves(&key) {
                                 workspace.release_terminal(&key.0, &key.1).await?;
                             }
                         }
@@ -1364,22 +1225,7 @@ async fn follow_workspace(
                         abandoned,
                         reply,
                     } => {
-                        if let Some(mut data) = abandoned {
-                            let _ = data.close().await;
-                        }
-                        if let Some(mut waiting) = streams.remove(&key) {
-                            let released = workspace.release_terminal(&key.0, &key.1).await;
-                            if let Some(reply) = reply {
-                                acknowledge(reply, released)?;
-                            } else {
-                                released?;
-                            }
-                            if open_next(workspace, &mut openings, &key, &mut waiting, None)? {
-                                streams.insert(key, waiting);
-                            }
-                        } else if let Some(reply) = reply {
-                            let _ = reply.send(Ok(()));
-                        }
+                        streams.release(workspace, key, abandoned, reply).await?;
                         false
                     }
                 };
@@ -1526,43 +1372,6 @@ async fn report_action(
         Err(error) => return Err(error.into()),
     }
     Ok(())
-}
-
-fn open_next(
-    workspace: &mut Workspace,
-    openings: &mut JoinSet<Command>,
-    key: &(String, String),
-    waiting: &mut VecDeque<DataReply>,
-    mut preopened: Option<Preopened>,
-) -> Result<bool> {
-    while let Some(reply) = waiting.pop_front() {
-        let prefetched = preopened.is_some();
-        if reply.is_closed() && !prefetched {
-            continue;
-        }
-        let request = if let Some(pane) = preopened.take() {
-            Either::Left(pane.finish())
-        } else {
-            match workspace.begin_open_terminal(&key.0, &key.1) {
-                Ok(request) => Either::Right(request),
-                Err(error) => {
-                    acknowledge(reply, Err(error))?;
-                    continue;
-                }
-            }
-        };
-        let key = key.clone();
-        openings.spawn(async move {
-            Command::Opened {
-                key,
-                reply,
-                result: request.await.map(Box::new),
-                prefetched,
-            }
-        });
-        return Ok(true);
-    }
-    Ok(false)
 }
 
 fn acknowledge<T>(reply: oneshot::Sender<ApiResult<T>>, result: ApiResult<T>) -> Result<()> {
@@ -2203,25 +2012,5 @@ end }
         new_commands.send(WorkspaceAction::NewSession)?;
         assert_ne!(next_update(&changes, created).await?, initial_id);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod prefetch_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn another_pane_does_not_consume_the_focused_prefetch() {
-        let (ready, task) = oneshot::channel();
-        let focused = ("session".into(), "focused".into());
-        let other = ("session".into(), "other".into());
-        let mut pending = Some(Preopened {
-            key: focused.clone(),
-            task,
-        });
-        assert!(Preopened::take_for(&mut pending, &other).is_none());
-        assert!(!ready.is_closed());
-        assert!(Preopened::take_for(&mut pending, &focused).is_some());
-        assert!(ready.is_closed());
     }
 }
