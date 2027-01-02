@@ -14,7 +14,8 @@ use gpui::{
     canvas, div, prelude::FluentBuilder, px, rgb,
 };
 use rex_api::workspace::{
-    DesktopNotification, ProgramStatus, WorkspaceAction, WorkspaceState, WorkspaceWindow,
+    DesktopNotification, FocusTarget, ProgramStatus, WorkspaceAction, WorkspaceState,
+    WorkspaceWindow,
 };
 use rex_config::options::activity as opt;
 use rex_config::theme::blend;
@@ -1015,7 +1016,10 @@ impl WorkspaceUi {
                 cx,
             );
         } else if !target.block.is_empty() {
-            self.connection.session.observer_pane = Some(target.block);
+            self.connection
+                .session
+                .focus
+                .observe(FocusTarget::Pane(target.block));
             self.reconcile(window, cx);
         }
     }

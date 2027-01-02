@@ -61,7 +61,7 @@ impl WorkspaceUi {
                 } else if let Some(pane) = self
                     .tab()
                     .into_iter()
-                    .flat_map(Self::blocks)
+                    .flat_map(selection::blocks)
                     .find(|(block, _)| node_id("pane", &block.block_id, 0) == request.target_node)
                     .map(|(block, _)| block.block_id.clone())
                 {
@@ -160,7 +160,8 @@ impl WorkspaceUi {
             nodes.push((tab_list_id, tab_list));
             children.push(tab_list_id);
 
-            for (block, _) in Self::blocks(tab) {
+            let panes = self.connection.session.focus.panes(Some(tab));
+            for (block, _) in panes.visible {
                 let id = node_id("pane", &block.block_id, 0);
                 let terminal = self
                     .connection
@@ -189,7 +190,7 @@ impl WorkspaceUi {
                 if let Some(pane) = terminal {
                     terminal_text(&block.block_id, pane, &mut node, &mut nodes);
                 }
-                if Some(block.block_id.as_str()) == self.active_id()
+                if Some(block.block_id.as_str()) == panes.active
                     && self.picker.is_none()
                     && self.prompt.is_none()
                 {

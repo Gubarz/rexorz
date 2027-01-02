@@ -202,14 +202,11 @@ impl PaneRegistry {
 
     fn keep_panes(&mut self, session: &ConnectionSession, remaining: &mut usize, cx: &mut App) {
         let view = session.state.as_ref().and_then(|state| state.view.as_ref());
-        let active = session
-            .observer_tab
-            .as_ref()
-            .or_else(|| view.and_then(|view| view.active_window_id.as_ref()));
+        let active = session.focus.warm_tab(view);
         let visible = view
             .into_iter()
             .flat_map(|view| &view.windows)
-            .filter(|tab| Some(&tab.window_id) == active)
+            .filter(|tab| Some(tab.window_id.as_str()) == active)
             .flat_map(|tab| &tab.layers)
             .flat_map(|layer| &layer.blocks)
             .map(|block| &block.block_id);
@@ -546,7 +543,7 @@ impl WorkspaceUi {
                 host.apply_snapshot(state);
             }
             WorkspaceUpdate::FocusSettled { request } => {
-                host.session.pending_focus.settle(request);
+                host.session.focus.settle(request);
                 return;
             }
             WorkspaceUpdate::Perform(request) => {

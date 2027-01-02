@@ -212,7 +212,7 @@ impl WorkspaceUi {
             return false;
         };
         if !self.tab().is_some_and(|tab| {
-            Self::blocks(tab).iter().any(|(b, _)| {
+            selection::blocks(tab).iter().any(|(b, _)| {
                 b.block_id == block && b.creator_name == "com.superlogical.onboarding"
             })
         }) {

@@ -1,6 +1,7 @@
 //! Floating layers use the server's window-coordinate space and stacking order.
 use super::{Caller, Chrome, WorkspaceUi, actions::workspace_direction, hint, label, line_icon};
 use crate::config::preferences::{Change, Preferences};
+use crate::workspace::selection;
 use gpui::{
     AppContext, Bounds, Context, DispatchPhase, InteractiveElement, IntoElement, MouseButton,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, StatefulInteractiveElement,
@@ -267,7 +268,7 @@ impl WorkspaceUi {
         let layer = owner(tab, block).filter(|layer| !minimized(layer))?;
         if layer.kind == "tiled" {
             let zoomed = tab.zoomed_block_id.as_deref();
-            let (_, mut bounds) = Self::unzoomed_blocks(tab)
+            let (_, mut bounds) = selection::unzoomed_blocks(tab)
                 .into_iter()
                 .find(|(pane, _)| pane.block_id == block && zoomed.is_none_or(|id| id == block))?;
             if zoomed.is_some() {

@@ -1,4 +1,5 @@
 use super::{HostId, WorkspaceUi};
+use crate::workspace::selection;
 use gpui::{Context, Pixels, Size, Window};
 use std::time::{Duration, Instant};
 
@@ -69,7 +70,7 @@ impl WorkspaceUi {
             || self.picker.is_some()
             || self.prompt.is_some()
             || tab.is_none_or(|tab| {
-                Self::blocks(tab).into_iter().all(|(block, _)| {
+                selection::blocks(tab).into_iter().all(|(block, _)| {
                     !block.is_terminal()
                         || self
                             .connection

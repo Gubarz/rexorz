@@ -1,4 +1,5 @@
 use super::{Caller, HostId, Sheet, WorkspaceUi, activity_hosts::SidebarHostAction};
+use crate::workspace::selection;
 use futures_util::future::{Either, select};
 use gpui::{
     AppContext, Bounds, Context, Div, Entity, EntityId, InteractiveElement, MouseButton,
@@ -353,7 +354,7 @@ impl WorkspaceUi {
                 if state.view.as_ref()?.session_id != *session {
                     return None;
                 }
-                Self::blocks(self.tab()?)
+                selection::blocks(self.tab()?)
                     .into_iter()
                     .find(|(block, _)| &block.block_id == id)
                     .map(|(block, _)| (Sheet::RenamePane, block.label.clone()))

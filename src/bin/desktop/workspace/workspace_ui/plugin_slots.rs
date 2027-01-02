@@ -99,7 +99,7 @@ impl WorkspaceUi {
             && snapshot.has_block_renderers()
             && let Some(tab) = *active_tab
         {
-            for (block, _) in Self::blocks(tab) {
+            for (block, _) in selection::blocks(tab) {
                 if block.is_terminal()
                     || matches!(
                         block.creator_name.as_str(),

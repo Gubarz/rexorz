@@ -2,6 +2,7 @@
 mod composer;
 use super::{Caller, HostId, PerformReply, Sheet, WorkspaceUi, picker::Choice};
 use crate::config::preferences::{Change, Preferences};
+use crate::workspace::selection;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AppContext, Context, Window};
 use rex_api::files;
@@ -302,7 +303,7 @@ impl WorkspaceUi {
                 let cwd = self
                     .tab()
                     .and_then(|t| {
-                        Self::blocks(t)
+                        selection::blocks(t)
                             .into_iter()
                             .find(|(b, _)| b.block_id == target.block)
                     })

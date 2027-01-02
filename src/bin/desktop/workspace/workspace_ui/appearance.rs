@@ -995,7 +995,7 @@ impl WorkspaceUi {
         match event.phase {
             TouchPhase::Started => {
                 self.appearance.pinch_target = self.tab().and_then(|tab| {
-                    Self::blocks(tab)
+                    selection::blocks(tab)
                         .into_iter()
                         .rev()
                         .find(|(_, r)| {

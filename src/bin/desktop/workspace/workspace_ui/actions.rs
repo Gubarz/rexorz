@@ -585,8 +585,10 @@ impl WorkspaceUi {
             );
             return;
         }
-        let tab_id = self.tab().map(|t| t.window_id.clone()).unwrap_or_default();
-        let pane_id = self.active_id().unwrap_or_default().to_owned();
+        let tab = self.tab();
+        let panes = self.connection.session.focus.panes(tab);
+        let tab_id = tab.map(|t| t.window_id.clone()).unwrap_or_default();
+        let pane_id = panes.active.unwrap_or_default().to_owned();
         let wire = match action {
             "rexorz.block.detach" => WorkspaceAction::DetachBlock(pane_id),
             "rexorz.block.reattach" => {
@@ -718,15 +720,13 @@ impl WorkspaceUi {
                 return;
             }
             "pane.focus_next" | "pane.focus_previous" => {
-                if let Some(tab) = self.tab() {
-                    let panes = Self::blocks(tab);
-                    let index = panes
-                        .iter()
-                        .position(|(b, _)| b.block_id == pane_id)
-                        .unwrap_or_default();
-                    if let Some(i) = cycle(index, panes.len(), action.ends_with("previous")) {
-                        self.choose_pane(panes[i].0.block_id.clone(), &mut caller, window, cx);
-                    }
+                let index = panes
+                    .visible
+                    .iter()
+                    .position(|(b, _)| b.block_id == pane_id)
+                    .unwrap_or_default();
+                if let Some(i) = cycle(index, panes.visible.len(), action.ends_with("previous")) {
+                    self.choose_pane(panes.visible[i].0.block_id.clone(), &mut caller, window, cx);
                 }
                 return;
             }
@@ -787,16 +787,14 @@ impl WorkspaceUi {
                     ),
                     "client.tab.rename" => (
                         Sheet::RenameTab,
-                        self.tab().map(|t| t.label.clone()).unwrap_or_default(),
+                        tab.map(|t| t.label.clone()).unwrap_or_default(),
                     ),
                     "pane.rename" => (
                         Sheet::RenamePane,
-                        self.tab()
-                            .and_then(|t| {
-                                Self::blocks(t)
-                                    .into_iter()
-                                    .find(|(b, _)| b.block_id == pane_id)
-                            })
+                        panes
+                            .visible
+                            .into_iter()
+                            .find(|(b, _)| b.block_id == pane_id)
                             .map(|(b, _)| b.label.clone())
                             .unwrap_or_default(),
                     ),

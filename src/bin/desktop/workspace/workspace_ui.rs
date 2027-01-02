@@ -1,4 +1,5 @@
 //! Local workspace chrome, session navigation and pane placement.
+use super::selection;
 use super::workspace_keys::{Shortcut, ShortcutCandidate};
 use super::workspace_worker::{PerformReceipt, WorkspaceCommands, WorkspaceUpdate};
 use crate::config::preferences::{Change, Preferences};
@@ -327,10 +328,11 @@ impl WorkspaceUi {
                 if !self.connection.identity.read_only {
                     // Preserve the previous tab when another window takes shared focus.
                     // A session switch clears this override in apply_snapshot.
-                    self.connection.session.observer_tab = state.view.as_ref()
+                    let previous = state.view.as_ref()
                         .and_then(|v| v.active_window_id.as_ref())
                         .filter(|id| self.connection.pane_registry.detached.contains_key(*id))
                         .and_then(|_| self.tab().map(|t| t.window_id.clone()));
+                    self.connection.session.focus.preserve_tab(previous);
                 }
                 let change = self.connection.apply_snapshot(state);
                 self.update_keymap(change.keymap_changed, cx);
@@ -366,7 +368,7 @@ impl WorkspaceUi {
                 }
             }
             WorkspaceUpdate::FocusSettled { request } => {
-                if self.connection.session.pending_focus.settle(request) {
+                if self.connection.session.focus.settle(request) {
                     self.reconcile(window, cx);
                 }
             }
@@ -478,7 +480,9 @@ impl WorkspaceUi {
     }
 
     fn tab(&self) -> Option<&WorkspaceWindow> {
-        Self::tab_in(&self.connection, &self.role)
+        self.connection
+            .session
+            .selected_tab(&self.role, &self.connection.pane_registry.detached)
     }
 
     fn local_tabs<'a>(&self, view: &'a SessionView) -> impl Iterator<Item = &'a WorkspaceWindow> {
@@ -494,131 +498,8 @@ impl WorkspaceUi {
             })
     }
 
-    fn tab_in<'a>(
-        connection: &'a HostConnection,
-        role: &WindowRole,
-    ) -> Option<&'a WorkspaceWindow> {
-        let view = connection.session.state.as_ref()?.view.as_ref()?;
-        if !role.is_workspace() {
-            let id = role.selected_tab()?;
-            return view.windows.iter().find(|w| w.window_id == id);
-        }
-        connection
-            .session
-            .pending_focus
-            .tab
-            .as_ref()
-            .or(connection.session.observer_tab.as_ref())
-            .and_then(|id| {
-                view.windows.iter().find(|w| {
-                    &w.window_id == id && !connection.pane_registry.detached.contains_key(id)
-                })
-            })
-            .or_else(|| {
-                view.windows.iter().find(|w| {
-                    Some(&w.window_id) == view.active_window_id.as_ref()
-                        && !connection.pane_registry.detached.contains_key(&w.window_id)
-                })
-            })
-            .or_else(|| {
-                view.windows
-                    .iter()
-                    .find(|w| !connection.pane_registry.detached.contains_key(&w.window_id))
-            })
-    }
-
-    fn blocks(tab: &WorkspaceWindow) -> Vec<(&WorkspaceBlock, [f32; 4])> {
-        let mut ordered = Self::unzoomed_blocks(tab);
-        if let Some(id) = &tab.zoomed_block_id
-            && ordered.iter().any(|(block, _)| block.block_id == *id)
-        {
-            let overlay = tab.layers.iter().find(|layer| {
-                layer.is_quick_terminal() && !layer.blocks.iter().any(|block| block.block_id == *id)
-            });
-            ordered.retain_mut(|(block, rect)| {
-                if block.block_id == *id {
-                    *rect = [0., 0., 1., 1.];
-                    true
-                } else {
-                    overlay.is_some_and(|layer| {
-                        layer
-                            .blocks
-                            .iter()
-                            .any(|item| item.block_id == block.block_id)
-                    })
-                }
-            });
-            return ordered;
-        }
-        if let Some(zoomed) = &tab.tiled_zoomed_block_id
-            && let Some(tiled) = tab.layers.iter().find(|layer| layer.kind == "tiled")
-            && tiled.blocks.iter().any(|block| block.block_id == *zoomed)
-        {
-            ordered.retain_mut(|(block, rect)| {
-                if block.block_id == *zoomed {
-                    *rect = [0., 0., 1., 1.];
-                    true
-                } else {
-                    !tiled
-                        .blocks
-                        .iter()
-                        .any(|other| other.block_id == block.block_id)
-                }
-            });
-        }
-        ordered
-    }
-
-    fn unzoomed_blocks(tab: &WorkspaceWindow) -> Vec<(&WorkspaceBlock, [f32; 4])> {
-        fn leaves<'a>(
-            node: &'a LayoutNode,
-            blocks: &'a [WorkspaceBlock],
-            out: &mut Vec<(&'a WorkspaceBlock, [f32; 4])>,
-        ) {
-            if let Some(id) = &node.block_id {
-                if let Some(block) = blocks.iter().find(|b| b.block_id == *id) {
-                    out.push((block, node.rect));
-                }
-            } else if let Some(split) = &node.split {
-                leaves(&split.before, blocks, out);
-                leaves(&split.after, blocks, out);
-            }
-        }
-        let mut ordered = Vec::new();
-        for layer in &tab.layers {
-            if layer.state.as_deref() != Some("minimized")
-                && let Some(root) = &layer.layout
-            {
-                leaves(root, &layer.blocks, &mut ordered);
-            }
-        }
-        ordered
-    }
-
     fn active_id(&self) -> Option<&str> {
-        let tab = self.tab()?;
-        let blocks = Self::blocks(tab);
-        Self::active_id_in(&self.connection, tab, &blocks)
-    }
-
-    fn active_id_in<'a>(
-        connection: &'a HostConnection,
-        tab: &'a WorkspaceWindow,
-        blocks: &[(&'a WorkspaceBlock, [f32; 4])],
-    ) -> Option<&'a str> {
-        connection
-            .session
-            .pending_focus
-            .pane
-            .as_deref()
-            .or(connection.session.observer_pane.as_deref())
-            .filter(|id| blocks.iter().any(|(b, _)| b.block_id == *id))
-            .or_else(|| {
-                tab.focused_block_id
-                    .as_deref()
-                    .filter(|id| blocks.iter().any(|(b, _)| b.block_id == *id))
-            })
-            .or_else(|| blocks.first().map(|(b, _)| b.block_id.as_str()))
+        self.connection.session.focus.panes(self.tab()).active
     }
 
     fn update_keymap(&self, changed: bool, cx: &mut Context<Self>) {
@@ -650,7 +531,11 @@ impl WorkspaceUi {
             .as_ref()
             .and_then(|s| s.view.as_ref())
             .map(|v| v.session_id.clone());
-        let visible_blocks = self.tab().map(Self::blocks).unwrap_or_default();
+        let selection::Panes {
+            visible: visible_blocks,
+            active,
+        } = self.connection.session.focus.panes(self.tab());
+        let focused = active.map(str::to_owned);
         let browsers = visible_blocks
             .iter()
             .filter(|(block, _)| block.creator_name == browser::CREATOR)
@@ -877,11 +762,10 @@ impl WorkspaceUi {
                 }
             }
         }
-        let id = self.active_id().map(str::to_owned);
-        self.leave_previous_copy(id.as_deref(), cx);
-        if self.connection.session.focused != id || remount_focused {
+        self.leave_previous_copy(focused.as_deref(), cx);
+        if self.connection.session.focused != focused || remount_focused {
             self.connection.session.keys.reset();
-            self.connection.session.focused = id;
+            self.connection.session.focused = focused;
             self.focus_terminal(window, cx);
         }
         self.sync_sheet_target(window, cx);
@@ -1104,8 +988,7 @@ impl WorkspaceUi {
             return;
         }
         if self.connection.identity.read_only {
-            self.connection.session.observer_tab = Some(id);
-            self.connection.session.observer_pane = None;
+            self.connection.session.focus.observe(FocusTarget::Tab(id));
             self.reconcile(window, cx);
             cx.notify();
         } else if caller.is_external() {
@@ -1144,7 +1027,7 @@ impl WorkspaceUi {
             return;
         }
         if self.connection.identity.read_only {
-            self.connection.session.observer_pane = Some(id);
+            self.connection.session.focus.observe(FocusTarget::Pane(id));
             self.reconcile(window, cx);
             cx.notify();
         } else if caller.is_external() {
@@ -1162,7 +1045,7 @@ impl WorkspaceUi {
         let Some(commands) = &session.commands else {
             return;
         };
-        match session.pending_focus.enqueue(target, |target, request| {
+        match session.focus.enqueue(target, |target, request| {
             commands.select_focus(view.session_id.clone(), target, request)
         }) {
             Ok(()) => {
@@ -1374,7 +1257,11 @@ impl Render for WorkspaceUi {
         self.publish_accessibility(window, cx);
         self.retain_floating();
         self.retain_divider();
-        let preview = self.tab().and_then(|tab| {
+        let selected = self
+            .connection
+            .session
+            .selected_tab(&self.role, &self.connection.pane_registry.detached);
+        let preview = selected.and_then(|tab| {
             (self.floating_preview_active(tab) || self.divider_preview_active(tab)).then(|| {
                 let mut tab = tab.clone();
                 self.preview_floating(&mut tab);
@@ -1383,10 +1270,11 @@ impl Render for WorkspaceUi {
             })
         });
         let now = std::time::Instant::now();
-        let tab = preview
-            .as_ref()
-            .or_else(|| Self::tab_in(&self.connection, &self.role));
-        let visible_blocks = tab.map(Self::blocks).unwrap_or_default();
+        let tab = preview.as_ref().or(selected);
+        let selection::Panes {
+            visible: visible_blocks,
+            active,
+        } = self.connection.session.focus.panes(tab);
         let dragging = preview.is_some()
             || self.divider_drag.is_some()
             || self.floating_drag.is_some()
@@ -1402,7 +1290,6 @@ impl Render for WorkspaceUi {
             window,
             prefs,
         );
-        let active = tab.and_then(|tab| Self::active_id_in(&self.connection, tab, &visible_blocks));
         self.appearance
             .track_rects(tab, &visible_blocks, preview.is_some(), active, prefs);
         let c = Chrome::appearance(window, cx);
@@ -1428,7 +1315,7 @@ impl Render for WorkspaceUi {
             .and_then(|tab| tab.zoomed_block_id.as_deref())
             .filter(|id| self.appearance.panes.moving(id));
         let blocks = if zooming.is_some() {
-            tab.map(Self::unzoomed_blocks).unwrap_or_default()
+            tab.map(selection::unzoomed_blocks).unwrap_or_default()
         } else {
             visible_blocks
         };
