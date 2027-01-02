@@ -7,9 +7,7 @@ use super::{
 use crate::{
     config::preferences::Preferences,
     workspace::hosts::{RemoteHost, RemoteHosts},
-    workspace::workspace_worker::{
-        WorkspaceCommands, WorkspaceStartup, WorkspaceUpdate, WorkspaceWorker,
-    },
+    workspace::workspace_worker::{WorkspaceStartup, WorkspaceUpdate, WorkspaceWorker},
 };
 use gpui::{AppContext, BorrowAppContext, Context, Entity, Window};
 use rex_api::{
@@ -75,14 +73,13 @@ struct PromptQueue {
 }
 
 impl PromptQueue {
-    fn defer(&mut self, event: PromptEvent, commands: Option<&WorkspaceCommands>) {
+    fn defer(&mut self, event: PromptEvent) -> Option<(String, PromptAnswer)> {
         if self.deferred.len() < 64 {
             self.deferred.push_back(event);
-        } else if let PromptEvent::Requested(request) = event
-            && let Some(commands) = commands
-        {
-            let _ = commands.reply_prompt(request.call_id, PromptAnswer::Cancel);
+        } else if let PromptEvent::Requested(request) = event {
+            return Some((request.call_id, PromptAnswer::Cancel));
         }
+        None
     }
 
     fn clear(&mut self) {
@@ -443,7 +440,11 @@ impl WorkspaceUi {
                 return;
             }
             WorkspaceUpdate::Prompt(event) => {
-                host.prompts.defer(event, host.session.commands.as_ref());
+                if let Some((call_id, answer)) = host.prompts.defer(event)
+                    && let Some(commands) = &host.session.commands
+                {
+                    let _ = commands.reply_prompt(call_id, answer);
+                }
                 return;
             }
             WorkspaceUpdate::BlockEvents(events) => {
@@ -469,5 +470,46 @@ impl WorkspaceUi {
         activity::update_host_activity(host, None, window, cx);
         self.sync_activity_badge(window, cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PromptAnswer, PromptEvent, PromptQueue};
+    use rex_api::prompt::{PromptKind, PromptRequest};
+
+    #[test]
+    fn background_prompts_keep_fifo_order_and_cancel_only_overflow_requests() {
+        let mut queue = PromptQueue::default();
+        for i in 0..64 {
+            let ended = PromptEvent::Ended {
+                call_id: i.to_string(),
+                reason: "timeout".into(),
+            };
+            assert_eq!(queue.defer(ended), None);
+        }
+        let overflow = PromptEvent::Requested(PromptRequest {
+            call_id: "extra".into(),
+            action: "test".into(),
+            title: "Type".into(),
+            placeholder: None,
+            confirm: None,
+            kind: PromptKind::Input {
+                value: String::new(),
+            },
+            timeout_ms: 1000,
+        });
+        assert_eq!(
+            queue.defer(overflow),
+            Some(("extra".into(), PromptAnswer::Cancel))
+        );
+        assert_eq!(queue.deferred.len(), 64);
+        for (i, event) in queue.deferred.iter().enumerate() {
+            assert!(
+                matches!(event, PromptEvent::Ended { call_id, .. } if call_id == &i.to_string())
+            );
+        }
+        queue.clear();
+        assert!(queue.deferred.is_empty());
     }
 }

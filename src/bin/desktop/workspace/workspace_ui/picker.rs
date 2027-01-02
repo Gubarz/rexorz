@@ -328,7 +328,7 @@ impl WorkspaceUi {
                 .as_ref()
                 .is_some_and(|p| p.kind == Sheet::Prompt)
         {
-            self.cancel_script_prompt(cx);
+            self.script_prompt_action(script_prompt::Action::Cancel, cx);
             return;
         }
         if self.picker.as_ref().is_some_and(|p| p.kind == Sheet::Find)
@@ -999,7 +999,7 @@ impl WorkspaceUi {
             .picker
             .as_ref()
             .is_some_and(|p| p.kind == Sheet::Prompt)
-            && self.script_prompt_key(event, window, cx)
+            && self.script_prompt_key(event, cx)
         {
             cx.stop_propagation();
             return;
@@ -1142,6 +1142,9 @@ impl WorkspaceUi {
         };
         picker.key_error = None;
         picker.chosen = 0;
+        if let Some(prompt) = &mut self.prompt {
+            prompt.filter_changed();
+        }
         if let Sheet::Commands(palette) = &picker.kind {
             palette.scroll.reset(0);
         }

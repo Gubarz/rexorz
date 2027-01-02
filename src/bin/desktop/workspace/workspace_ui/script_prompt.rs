@@ -1,23 +1,54 @@
 //! Script questions use the same text field, focus and input method as the workspace palette.
-use super::*;
-use gpui::{Div, ScrollStrategy, UniformListScrollHandle, uniform_list};
+use super::{Chrome, Sheet, WorkspaceUi, cycle};
+use gpui::{
+    Context, Div, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, ScrollStrategy,
+    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, canvas, div,
+    prelude::FluentBuilder, px, rgb, uniform_list,
+};
 use rex_api::prompt::{PromptAnswer, PromptEvent, PromptItem, PromptKind, PromptRequest};
-use std::collections::VecDeque;
+use std::{
+    collections::{HashSet, VecDeque},
+    ops::Range,
+};
 
 pub(super) struct ScriptPrompt {
     request: PromptRequest,
     checked: HashSet<String>,
+    chosen: usize,
     waiting: VecDeque<PromptRequest>,
     sending: bool,
     error: Option<String>,
     scroll: UniformListScrollHandle,
-    last_filter: std::cell::RefCell<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Row {
+pub(super) enum Row {
     Item(usize),
     Text,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Update {
+    Unchanged,
+    Refresh,
+    Replace,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Cancel,
+    Confirm,
+    Submit,
+    Click { index: usize, row: Row },
+    Move { previous: bool },
+}
+
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Unchanged,
+    Refresh,
+    Center(usize),
+    Reply(String, PromptAnswer),
 }
 
 impl ScriptPrompt {
@@ -37,12 +68,60 @@ impl ScriptPrompt {
         Self {
             request,
             checked,
+            chosen: 0,
             waiting,
             sending: false,
             error: None,
             scroll: UniformListScrollHandle::new(),
-            last_filter: Default::default(),
         }
+    }
+
+    fn receive(active: &mut Option<Self>, event: PromptEvent) -> Update {
+        match event {
+            PromptEvent::Requested(request) => {
+                if let Some(current) = active {
+                    if current.request.call_id != request.call_id
+                        && !current.waiting.iter().any(|p| p.call_id == request.call_id)
+                    {
+                        current.waiting.push_back(request);
+                    }
+                    return Update::Unchanged;
+                }
+                *active = Some(Self::new(request, VecDeque::new()));
+                Update::Replace
+            }
+            PromptEvent::Ended { call_id, .. } => {
+                let Some(current) = active else {
+                    return Update::Unchanged;
+                };
+                if current.request.call_id != call_id {
+                    current.waiting.retain(|p| p.call_id != call_id);
+                    return Update::Unchanged;
+                }
+                let mut waiting = std::mem::take(&mut current.waiting);
+                *active = waiting
+                    .pop_front()
+                    .map(|request| Self::new(request, waiting));
+                Update::Replace
+            }
+            PromptEvent::Error { call_id, message } => {
+                let Some(prompt) = active.as_mut().filter(|p| p.request.call_id == call_id) else {
+                    return Update::Unchanged;
+                };
+                prompt.failed(message);
+                Update::Refresh
+            }
+        }
+    }
+
+    fn failed(&mut self, message: String) {
+        self.error = Some(message);
+        self.sending = false;
+    }
+
+    pub(super) fn filter_changed(&mut self) {
+        self.chosen = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     fn rows(&self, query: &str) -> Vec<Row> {
@@ -86,6 +165,70 @@ impl ScriptPrompt {
             _ => Vec::new(),
         }
     }
+
+    fn reply(&mut self, answer: PromptAnswer) -> Outcome {
+        self.sending = true;
+        self.error = None;
+        Outcome::Reply(self.request.call_id.clone(), answer)
+    }
+
+    fn act(&mut self, action: Action, text: &str) -> Outcome {
+        if self.sending {
+            return Outcome::Unchanged;
+        }
+        let row = match action {
+            Action::Cancel => return self.reply(PromptAnswer::Cancel),
+            Action::Move { previous } => {
+                let Some(index) = cycle(self.chosen, self.rows(text).len(), previous) else {
+                    return Outcome::Unchanged;
+                };
+                self.chosen = index;
+                return Outcome::Center(index);
+            }
+            Action::Confirm
+                if matches!(self.request.kind, PromptKind::Pick { multiple: true, .. }) =>
+            {
+                return self.reply(PromptAnswer::Ids(self.checked_ids()));
+            }
+            Action::Confirm | Action::Submit => {
+                let Some(row) = self.rows(text).get(self.chosen).copied() else {
+                    return Outcome::Unchanged;
+                };
+                row
+            }
+            Action::Click { index, row } => {
+                self.chosen = index;
+                row
+            }
+        };
+        match (&self.request.kind, row) {
+            (
+                PromptKind::Input { .. }
+                | PromptKind::Pick {
+                    allow_other: true, ..
+                },
+                Row::Text,
+            ) => self.reply(PromptAnswer::Text(text.to_owned())),
+            (
+                PromptKind::Pick {
+                    items, multiple, ..
+                },
+                Row::Item(i),
+            ) => {
+                let Some(item) = items.get(i) else {
+                    return Outcome::Unchanged;
+                };
+                if !*multiple {
+                    return self.reply(PromptAnswer::Ids(vec![item.id.clone()]));
+                }
+                if !self.checked.remove(&item.id) {
+                    self.checked.insert(item.id.clone());
+                }
+                Outcome::Refresh
+            }
+            _ => Outcome::Unchanged,
+        }
+    }
 }
 
 impl WorkspaceUi {
@@ -95,170 +238,77 @@ impl WorkspaceUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event {
-            PromptEvent::Requested(request) => {
-                if let Some(current) = &mut self.prompt {
-                    if current.request.call_id != request.call_id
-                        && !current.waiting.iter().any(|p| p.call_id == request.call_id)
-                    {
-                        current.waiting.push_back(request);
-                    }
-                } else {
-                    self.present_script_prompt(request, VecDeque::new(), window, cx);
+        match ScriptPrompt::receive(&mut self.prompt, event) {
+            Update::Unchanged => (),
+            Update::Refresh => cx.notify(),
+            Update::Replace => {
+                // close_sheet would otherwise send cancellation to the new request.
+                let next = self.prompt.take();
+                if self.picker.is_some() {
+                    self.close_sheet(window, cx);
                 }
-            }
-            PromptEvent::Ended { call_id, .. } => {
-                let Some(current) = &mut self.prompt else {
-                    return;
-                };
-                if current.request.call_id != call_id {
-                    current.waiting.retain(|p| p.call_id != call_id);
-                    return;
-                }
-                let mut waiting = std::mem::take(&mut current.waiting);
-                self.prompt = None;
-                self.close_sheet(window, cx);
-                if let Some(request) = waiting.pop_front() {
-                    self.present_script_prompt(request, waiting, window, cx);
-                }
-            }
-            PromptEvent::Error { call_id, message } => {
-                if let Some(current) = &mut self.prompt
-                    && current.request.call_id == call_id
-                {
-                    current.error = Some(message);
-                    current.sending = false;
-                    cx.notify();
+                if let Some(prompt) = next {
+                    let initial = match &prompt.request.kind {
+                        PromptKind::Input { value } | PromptKind::Pick { value, .. } => {
+                            value.clone()
+                        }
+                    };
+                    self.prompt = Some(prompt);
+                    self.open_sheet(Sheet::Prompt, initial, window, cx);
                 }
             }
         }
     }
 
-    fn present_script_prompt(
-        &mut self,
-        request: PromptRequest,
-        waiting: VecDeque<PromptRequest>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.picker.is_some() {
-            self.close_sheet(window, cx);
-        }
-        let value = match &request.kind {
-            PromptKind::Input { value } | PromptKind::Pick { value, .. } => value.clone(),
-        };
-        self.prompt = Some(ScriptPrompt::new(request, waiting));
-        self.open_sheet(Sheet::Prompt, value, window, cx);
-    }
-
-    fn answer_script_prompt(&mut self, answer: PromptAnswer, cx: &mut Context<Self>) {
-        let Some(prompt) = &mut self.prompt else {
-            return;
-        };
-        if prompt.sending {
-            return;
-        }
-        match self
-            .connection
-            .session
-            .commands
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Disconnected from Rex"))
-            .and_then(|commands| commands.reply_prompt(prompt.request.call_id.clone(), answer))
-        {
-            Ok(()) => {
-                prompt.sending = true;
-                prompt.error = None;
-            }
-            Err(error) => prompt.error = Some(error.to_string()),
-        }
-        cx.notify();
-    }
-
-    pub(super) fn cancel_script_prompt(&mut self, cx: &mut Context<Self>) {
-        self.answer_script_prompt(PromptAnswer::Cancel, cx);
-    }
-
-    fn submit_script_row(&mut self, row: Row, cx: &mut Context<Self>) {
+    pub(super) fn script_prompt_action(&mut self, action: Action, cx: &mut Context<Self>) {
         let (Some(prompt), Some(picker)) = (&mut self.prompt, &self.picker) else {
             return;
         };
-        if prompt.sending {
-            return;
-        }
-        let answer = match (&prompt.request.kind, row) {
-            (PromptKind::Input { .. }, Row::Text)
-            | (
-                PromptKind::Pick {
-                    allow_other: true, ..
-                },
-                Row::Text,
-            ) => PromptAnswer::Text(picker.field.text().to_owned()),
-            (
-                PromptKind::Pick {
-                    items, multiple, ..
-                },
-                Row::Item(i),
-            ) => {
-                let Some(item) = items.get(i) else { return };
-                if *multiple {
-                    if !prompt.checked.remove(&item.id) {
-                        prompt.checked.insert(item.id.clone());
-                    }
-                    cx.notify();
-                    return;
+        match prompt.act(action, picker.field.text()) {
+            Outcome::Unchanged => return,
+            Outcome::Refresh => (),
+            Outcome::Center(index) => prompt.scroll.scroll_to_item(index, ScrollStrategy::Center),
+            Outcome::Reply(call_id, answer) => {
+                if let Err(error) = self
+                    .connection
+                    .session
+                    .commands
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("Disconnected from Rex"))
+                    .and_then(|commands| commands.reply_prompt(call_id, answer))
+                {
+                    prompt.failed(error.to_string());
                 }
-                PromptAnswer::Ids(vec![item.id.clone()])
             }
-            _ => return,
-        };
-        self.answer_script_prompt(answer, cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn script_prompt_key(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (Some(prompt), Some(picker)) = (&self.prompt, &mut self.picker) else {
+        let (Some(prompt), Some(picker)) = (&self.prompt, &self.picker) else {
             return false;
         };
-        let stroke = &event.keystroke;
         if picker.field.is_composing() {
             return false;
         }
-        if !prompt.sending {
-            match stroke.key.as_str() {
-                "escape" => self.cancel_script_prompt(cx),
-                "enter"
-                    if stroke.modifiers.platform
-                        && matches!(
-                            &prompt.request.kind,
-                            PromptKind::Pick { multiple: true, .. }
-                        ) =>
-                {
-                    self.answer_script_prompt(PromptAnswer::Ids(prompt.checked_ids()), cx);
-                }
-                "enter" => {
-                    if let Some(row) = prompt.rows(picker.field.text()).get(picker.chosen).copied()
-                    {
-                        self.submit_script_row(row, cx);
-                    }
-                }
-                "up" | "down" => {
-                    let count = prompt.rows(picker.field.text()).len();
-                    if count > 0 {
-                        let next = cycle(picker.chosen, count, stroke.key == "up").unwrap_or(0);
-                        picker.chosen = next;
-                        prompt.scroll.scroll_to_item(next, ScrollStrategy::Center);
-                        cx.notify();
-                    }
-                }
-                _ => return false,
-            }
+        if prompt.sending {
+            return true;
         }
-        cx.stop_propagation();
+        let stroke = &event.keystroke;
+        let action = match stroke.key.as_str() {
+            "escape" => Action::Cancel,
+            "enter" if stroke.modifiers.platform => Action::Confirm,
+            "enter" => Action::Submit,
+            "up" | "down" => Action::Move {
+                previous: stroke.key == "up",
+            },
+            _ => return false,
+        };
+        self.script_prompt_action(action, cx);
         true
     }
 
@@ -276,10 +326,6 @@ impl WorkspaceUi {
         });
         let query = picker.field.text();
         let rows = prompt.rows(query);
-        if *prompt.last_filter.borrow() != query {
-            query.clone_into(&mut prompt.last_filter.borrow_mut());
-            prompt.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        }
         let mut menu = div()
             .id("script-prompt")
             .pb(px(5.))
@@ -292,7 +338,9 @@ impl WorkspaceUi {
             .shadow_lg()
             .overflow_hidden()
             .occlude()
-            .on_mouse_down_out(cx.listener(|ui, _, _, cx| ui.cancel_script_prompt(cx)))
+            .on_mouse_down_out(
+                cx.listener(|ui, _, _, cx| ui.script_prompt_action(Action::Cancel, cx)),
+            )
             .child(
                 div()
                     .px(px(12.))
@@ -353,9 +401,7 @@ impl WorkspaceUi {
                     .child(format!("{caption} ({})", prompt.checked.len()))
                     .child("Super + Return")
                     .on_click(cx.listener(|ui, _, _, cx| {
-                        if let Some(prompt) = &ui.prompt {
-                            ui.answer_script_prompt(PromptAnswer::Ids(prompt.checked_ids()), cx);
-                        }
+                        ui.script_prompt_action(Action::Confirm, cx);
                     })),
             );
         }
@@ -399,13 +445,10 @@ impl WorkspaceUi {
             .gap(px(8.))
             .items_center()
             .cursor_pointer()
-            .when(picker.chosen == index, |s| s.bg(rgb(c.selected)))
+            .when(prompt.chosen == index, |s| s.bg(rgb(c.selected)))
             .hover(move |s| s.bg(rgb(c.hover)))
             .on_click(cx.listener(move |ui, _, _, cx| {
-                if let Some(picker) = &mut ui.picker {
-                    picker.chosen = index;
-                }
-                ui.submit_script_row(row, cx);
+                ui.script_prompt_action(Action::Click { index, row }, cx);
             }));
         match (&prompt.request.kind, row) {
             (
@@ -665,7 +708,11 @@ fn icon_view(lines: Icon, c: Chrome) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        Action, Outcome, PromptAnswer, PromptEvent, PromptRequest, Row, ScriptPrompt, Update,
+        VecDeque,
+    };
+    use serde_json::json;
 
     fn prompt(multiple: bool, other: bool) -> ScriptPrompt {
         let kind = serde_json::from_value(json!({"kind":"pick","items":[
@@ -699,9 +746,113 @@ mod tests {
 
     #[test]
     fn free_text_remains_available_alongside_matches() {
-        let prompt = prompt(false, true);
+        let mut prompt = prompt(false, true);
         assert_eq!(prompt.rows("First"), [Row::Item(0), Row::Text]);
         assert_eq!(prompt.rows("custom"), [Row::Text]);
         assert!(prompt.checked.is_empty());
+        assert_eq!(
+            prompt.act(Action::Submit, "custom"),
+            Outcome::Reply("id".into(), PromptAnswer::Text("custom".into()))
+        );
+    }
+
+    #[test]
+    fn queued_prompts_advance_in_order_without_duplicates_or_expired_calls() {
+        let mut active = None;
+        let request = |id: &str| {
+            PromptEvent::Requested(PromptRequest {
+                call_id: id.into(),
+                ..prompt(false, false).request
+            })
+        };
+        let end = |id: &str| PromptEvent::Ended {
+            call_id: id.into(),
+            reason: "ended".into(),
+        };
+        assert_eq!(
+            ScriptPrompt::receive(&mut active, request("a")),
+            Update::Replace
+        );
+        for id in ["a", "b", "c", "b", "d"] {
+            assert_eq!(
+                ScriptPrompt::receive(&mut active, request(id)),
+                Update::Unchanged
+            );
+        }
+        assert_eq!(
+            ScriptPrompt::receive(&mut active, end("c")),
+            Update::Unchanged
+        );
+        for id in ["a", "b", "d"] {
+            assert_eq!(active.as_ref().unwrap().request.call_id, id);
+            assert_eq!(ScriptPrompt::receive(&mut active, end(id)), Update::Replace);
+        }
+        assert!(active.is_none());
+    }
+
+    #[test]
+    fn only_a_matching_error_allows_retry_after_cancellation() {
+        let mut active = Some(prompt(false, false));
+        let error = |id: &str| PromptEvent::Error {
+            call_id: id.into(),
+            message: "retry".into(),
+        };
+        let current = active.as_mut().unwrap();
+        assert_eq!(
+            current.act(Action::Cancel, ""),
+            Outcome::Reply("id".into(), PromptAnswer::Cancel)
+        );
+        assert_eq!(
+            ScriptPrompt::receive(&mut active, error("other")),
+            Update::Unchanged
+        );
+        assert_eq!(
+            active.as_mut().unwrap().act(Action::Submit, ""),
+            Outcome::Unchanged
+        );
+        assert_eq!(
+            ScriptPrompt::receive(&mut active, error("id")),
+            Update::Refresh
+        );
+        let current = active.as_mut().unwrap();
+        assert_eq!(current.error.as_deref(), Some("retry"));
+        assert_eq!(
+            current.act(Action::Submit, "DOCS"),
+            Outcome::Reply("id".into(), PromptAnswer::Ids(vec!["two".into()]))
+        );
+        assert!(current.error.is_none());
+        current.failed("disconnected".into());
+        assert!(!current.sending);
+    }
+
+    #[test]
+    fn filtered_navigation_and_clicks_keep_hidden_checks_in_server_order() {
+        let mut current = prompt(true, false);
+        assert_eq!(
+            current.act(Action::Move { previous: true }, "Source"),
+            Outcome::Center(1)
+        );
+        assert_eq!(current.act(Action::Submit, "Source"), Outcome::Refresh);
+        assert_eq!(current.checked_ids(), ["one"]);
+        current.filter_changed();
+        assert_eq!(current.chosen, 0);
+        assert_eq!(current.act(Action::Submit, "unknown"), Outcome::Unchanged);
+        assert_eq!(
+            current.act(
+                Action::Click {
+                    index: 0,
+                    row: Row::Item(1)
+                },
+                "Docs"
+            ),
+            Outcome::Refresh
+        );
+        assert_eq!(
+            current.act(Action::Confirm, "Docs"),
+            Outcome::Reply(
+                "id".into(),
+                PromptAnswer::Ids(vec!["one".into(), "two".into()])
+            )
+        );
     }
 }
