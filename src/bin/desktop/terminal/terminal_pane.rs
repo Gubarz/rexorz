@@ -27,6 +27,7 @@ use gpui::{
 };
 use raw_window_handle::RawWindowHandle;
 use rex_api::connection::Input;
+use rex_terminal_model::TerminalProgress;
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -152,7 +153,7 @@ pub(crate) struct TerminalPane {
     input_presentation: Option<InputPresentation>,
     pub(crate) focus: FocusHandle,
     pub(crate) frame: Option<GridFrame>,
-    progress: Option<rex_client::terminal::TerminalProgress>,
+    progress: Option<TerminalProgress>,
     // Paint the last known viewport while a previously evicted replica reconnects.
     // Input, geometry requests and selection use the live frame.
     saved_screen: Option<GridFrame>,
@@ -187,7 +188,7 @@ pub(crate) struct TerminalPane {
 }
 
 impl TerminalPane {
-    pub(crate) fn progress(&self) -> Option<rex_client::terminal::TerminalProgress> {
+    pub(crate) fn progress(&self) -> Option<TerminalProgress> {
         self.progress
     }
 

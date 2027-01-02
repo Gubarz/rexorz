@@ -81,9 +81,10 @@ mutation-workspace: MUTATION_FILES = crates/rex-api/src/workspace/{layout,sessio
 	crates/rex-api/src/workspace/{navigation,program_resume,scratchpads}.rs
 mutation-workspace: MUTATION_TESTS = --lib --test workspace --test layout_actions --test floating --test workspace_setup
 
-mutation-terminal: MUTATION_PACKAGES = --package rexorz --package rex-api --test-package rex-api --test-package rexorz
+mutation-terminal: MUTATION_PACKAGES = --package rexorz --package rex-api --package rex-terminal-model \
+	--test-package rex-api --test-package rexorz --test-package rex-terminal-model
 mutation-terminal: MUTATION_FILES = crates/rex-api/src/connection.rs crates/rex-api/src/connection/terminal_socket.rs \
-	src/terminal.rs src/stream.rs crates/rex-api/src/history.rs src/main.rs
+	crates/rex-terminal-model/src/{lib,stream}.rs crates/rex-api/src/history.rs src/main.rs
 mutation-terminal: MUTATION_TESTS = --lib --test headless --test history --test replay --test terminal_preferences
 
 mutation-remote: MUTATION_PACKAGES = --package rexorz --package rex-config --test-package rexorz --test-package rex-config

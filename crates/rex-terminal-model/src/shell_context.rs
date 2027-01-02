@@ -334,8 +334,10 @@ impl<const CHECK_PREFIX: bool> Perform for Observer<CHECK_PREFIX> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Phase, ShellContext};
+    use anyhow::Result;
     use ghostty_vt::{
+        Terminal,
         screen::CellSemanticContent,
         terminal::{Options, Point, PointCoordinate},
     };

@@ -4,7 +4,7 @@ use crate::settings::options::appearance as opt;
 use ghostty_vt::terminal::ProgressState;
 use gpui::SharedString;
 use gpui::{App, fill, img, point, size};
-use rex_client::terminal::TerminalProgress;
+use rex_terminal_model::TerminalProgress;
 use std::sync::{Arc, OnceLock};
 
 pub(super) const TOOLBAR_SIZE: f32 = 42.;

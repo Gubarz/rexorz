@@ -9,8 +9,8 @@ use ghostty_vt::{
     snapshot,
     terminal::{Point, PointCoordinate, PointSpace, ScrollViewport},
 };
-use rex_client::terminal::restore_snapshot;
 use rex_commands::copy::{CopyCommand, Mode, Motion};
+use rex_terminal_model::restore_snapshot;
 
 const MAX_LINK_LINE: u32 = 65536;
 

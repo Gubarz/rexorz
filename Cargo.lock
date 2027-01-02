@@ -4953,6 +4953,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rex-terminal-model"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ghostty-vt",
+ "image",
+ "memchr",
+ "serde",
+ "serde_json",
+ "vte",
+]
+
+[[package]]
 name = "rexorz"
 version = "0.1.0"
 dependencies = [
@@ -4981,6 +4994,7 @@ dependencies = [
  "rex-api",
  "rex-commands",
  "rex-config",
+ "rex-terminal-model",
  "ring",
  "rustix 1.1.6",
  "rustls-native-certs",
@@ -4997,7 +5011,6 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
- "vte",
  "windows-sys 0.61.2",
  "x11rb",
  "zbus 6.5.0",

@@ -702,7 +702,7 @@ async fn workspace_controls() -> Result<()> {
 #[tokio::test]
 async fn terminal_streams_share_workspace_owner() -> Result<()> {
     use rex_api::connection::Input;
-    use rex_client::terminal::TerminalMirror;
+    use rex_terminal_model::TerminalMirror;
     use serde_json::json;
     let server = Server::start()?;
     let cat = "stty -echo; printf 'ready\\n'; exec /bin/cat";

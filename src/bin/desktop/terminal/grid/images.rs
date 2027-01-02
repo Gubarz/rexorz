@@ -8,7 +8,7 @@ use ghostty_vt::{
 };
 use gpui::{Bounds, Corners, Pixels, Point, RenderImage, Window, point, size};
 use image::{Frame, RgbaImage};
-use rex_client::terminal::inline_images::{MAX_BYTES, MAX_EDGE};
+use rex_terminal_model::inline_images::{MAX_BYTES, MAX_EDGE};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

@@ -13,8 +13,8 @@ use ghostty_vt::{
 };
 use rex_api::Result as ApiResult;
 use rex_api::connection::{Attachment, DataInterruption, Input, PaneControl, TerminalData};
-use rex_client::terminal::{TerminalMirror, TerminalProgress};
 use rex_commands::copy::CopyCommand;
+use rex_terminal_model::{TerminalMirror, TerminalProgress};
 use std::{
     cell::RefCell,
     path::PathBuf,

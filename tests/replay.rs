@@ -4,7 +4,7 @@ use ghostty_vt::{
     style::{PaletteIndex, StyleColor},
     terminal::{Point, PointCoordinate},
 };
-use rex_client::terminal::TerminalMirror;
+use rex_terminal_model::TerminalMirror;
 
 // Captured from the data socket of an isolated Rex 2506 server. The synthetic
 // program wrote 40 numbered lines, entered the alternate screen, wrote bold

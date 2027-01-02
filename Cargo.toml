@@ -19,7 +19,7 @@ path = "src/bin/desktop/main.rs"
 required-features = ["desktop"]
 
 [features]
-desktop = ["dep:shlex", "dep:image", "dep:x11rb", "dep:raw-window-handle", "dep:html5ever", "dep:ashpd", "dep:plist", "dep:zbus", "dep:gpui", "dep:rex-commands", "dep:ring", "dep:ureq", "dep:async-channel", "dep:qrcodegen", "dep:time", "dep:rustls-native-certs", "dep:tokio-rustls", "dep:accesskit", "dep:accesskit_unix", "dep:unicode-segmentation", "dep:httparse", "dep:notify", "dep:bytes", "tokio/process"]
+desktop = ["dep:shlex", "dep:image", "dep:x11rb", "dep:raw-window-handle", "dep:html5ever", "dep:ashpd", "dep:plist", "dep:zbus", "dep:gpui", "dep:rex-commands", "dep:ring", "dep:ureq", "dep:async-channel", "dep:qrcodegen", "dep:time", "dep:rustls-native-certs", "dep:tokio-rustls", "dep:accesskit", "dep:accesskit_unix", "dep:unicode-segmentation", "dep:httparse", "dep:notify", "dep:bytes", "rex-terminal-model/interactive", "tokio/process"]
 
 [dependencies]
 accesskit = { version = "0.25.2", optional = true }
@@ -34,11 +34,11 @@ base64.workspace = true
 bytes = { version = "1", optional = true }
 clap = { version = "4", features = ["derive"] }
 futures-util.workspace = true
-ghostty-vt = "=0.9.0"
+ghostty-vt.workspace = true
 httparse = { version = "1", optional = true }
-memchr = "2"
+memchr.workspace = true
 notify = { version = "9", optional = true }
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+image = { workspace = true, optional = true }
 percent-encoding.workspace = true
 plist = { version = "1.8", optional = true }
 ring = { version = "0.17", optional = true }
@@ -47,6 +47,7 @@ qrcodegen = { version = "1.8", optional = true }
 rex-api = { path = "crates/rex-api" }
 rex-commands = { path = "crates/rex-commands", optional = true }
 rex-config = { path = "crates/rex-config" }
+rex-terminal-model = { path = "crates/rex-terminal-model" }
 rustix = { workspace = true, features = ["event", "net"] }
 rustls-native-certs = { version = "0.8", optional = true }
 serde.workspace = true
@@ -56,7 +57,6 @@ time = { version = "0.3", features = ["parsing"], optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 uuid.workspace = true
-vte = { version = "0.15", default-features = false }
 
 [dev-dependencies]
 tokio-tungstenite.workspace = true
@@ -92,6 +92,9 @@ members = ["compat/xim-ctext", "crates/*"]
 anyhow = "1"
 base64 = "0.23.1"
 futures-util = { version = "0.3", features = ["sink"] }
+ghostty-vt = "=0.9.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
+memchr = "2"
 percent-encoding = "2"
 rustix = { version = "1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive", "rc"] }

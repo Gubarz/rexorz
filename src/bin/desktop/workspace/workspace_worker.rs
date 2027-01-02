@@ -1893,7 +1893,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn pane_streams_share_control_and_release_the_last_size_claim() -> Result<()> {
-        use rex_client::terminal::TerminalMirror;
+        use rex_terminal_model::TerminalMirror;
         use serde_json::{Value, json};
         if let Err(error) = Command::new("rex").arg("version").output() {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -2120,7 +2120,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn lua_prompt_yields_ordered_requests_on_the_same_window() -> Result<()> {
         use rex_api::workspace::action::ActionOrigin;
-        use rex_client::terminal::TerminalMirror;
+        use rex_terminal_model::TerminalMirror;
         use serde_json::Value;
         if Command::new("rex")
             .arg("version")

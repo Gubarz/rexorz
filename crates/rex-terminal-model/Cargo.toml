@@ -1,0 +1,21 @@
+[package]
+name = "rex-terminal-model"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+interactive = ["dep:image"]
+
+[dependencies]
+anyhow.workspace = true
+ghostty-vt.workspace = true
+image = { workspace = true, optional = true }
+memchr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+vte = { version = "0.15", default-features = false }

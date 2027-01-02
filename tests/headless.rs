@@ -2,6 +2,7 @@ mod common;
 
 use anyhow::{Context, Result, ensure};
 use common::Server;
+use rex_terminal_model::TerminalMirror;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -58,7 +59,7 @@ async fn displays_and_resizes_a_file_browser_terminal() -> Result<()> {
         (Some(73), Some(18))
     );
     let mut data = workspace.open_terminal(session, block).await?;
-    let mut browser = rex_client::terminal::TerminalMirror::new(data.channel_nonce());
+    let mut browser = TerminalMirror::new(data.channel_nonce());
     tokio::time::timeout(Duration::from_secs(5), async {
         while !browser.is_ready() || !browser.viewport()?.contains("protocol-fixture") {
             browser.push(&data.next_chunk().await?.context("file browser closed")?)?;
@@ -215,7 +216,6 @@ async fn interactive_controls() -> Result<()> {
         Attachment, Input, KeyInput, MouseAction, MouseButton, MouseInput, WheelDeltaMode,
         WheelInput,
     };
-    use rex_client::terminal::TerminalMirror;
     use serde_json::json;
 
     let server = Server::start()?;
