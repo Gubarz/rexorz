@@ -14,7 +14,9 @@ pub(super) use host::{HostDialog, HostList};
 mod listening_ports;
 mod navigation;
 mod palette;
+mod placement;
 use navigation::{Filter, Navigator, Scope};
+pub(super) use placement::{Placement, pane_move_targets};
 mod ports;
 mod project_actions;
 mod projects;
@@ -58,9 +60,7 @@ pub(super) enum Sheet {
     },
     RenameSession,
     RenameTab,
-    ReattachPane,
-    MovePaneToTab,
-    TransferTab,
+    Placement(Placement),
     ConfirmClose,
     RenamePane,
     Find,
@@ -98,7 +98,6 @@ pub(super) struct Picker {
     origin: gpui::WindowId,
     target_rows: Vec<Choice>,
     target_request: Option<gpui::Task<()>>,
-    detached: Option<Vec<Choice>>,
     pub(super) confirmation: Option<super::layout_actions::CloseConfirmation>,
     pub(super) kind: Sheet,
     pub(super) field: field::Field,
@@ -155,40 +154,6 @@ pub(super) fn setting(action: &str) -> Option<&'static str> {
 }
 
 impl WorkspaceUi {
-    pub(super) fn open_pane_transfer(
-        &mut self,
-        block: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_sheet(Sheet::MovePaneToTab, String::new(), window, cx);
-        if let Some(picker) = self
-            .picker
-            .as_mut()
-            .filter(|p| p.kind == Sheet::MovePaneToTab)
-        {
-            picker.target_id = Some(block);
-        }
-    }
-
-    pub(super) fn open_tab_transfer(
-        &mut self,
-        session: String,
-        tab: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_sheet(Sheet::TransferTab, String::new(), window, cx);
-        if let Some(picker) = self
-            .picker
-            .as_mut()
-            .filter(|picker| picker.kind == Sheet::TransferTab)
-        {
-            picker.target_session = Some(session);
-            picker.target_id = Some(tab);
-        }
-    }
-
     pub(super) fn open_context_rename(
         &mut self,
         sheet: Sheet,
@@ -262,20 +227,6 @@ impl WorkspaceUi {
                 rows
             }
             Sheet::NavigationHistory(forward) => self.history_rows(forward, cx),
-            Sheet::TransferTab => {
-                let (Some(state), Some(session), Some(tab)) = (
-                    &self.connection.session.state,
-                    &picker.target_session,
-                    &picker.target_id,
-                ) else {
-                    return vec![];
-                };
-                state.sessions.iter().enumerate().filter(|(_, other)| other.session_id != *session).map(|(index, other)| Choice {
-                    title: label(&other.label, &format!("Session {}", index + 1)),
-                    action: "client.tab.move_to_session".into(),
-                    args: json!({"session_id":session,"window_id":tab,"to_session_id":other.session_id}),
-                }).collect()
-            }
             Sheet::Scratchpads => self.scratchpad_rows(picker.field.text()),
             Sheet::SessionLayouts => picker
                 .layouts
@@ -287,26 +238,6 @@ impl WorkspaceUi {
                 })
                 .collect(),
             Sheet::Targets => return picker.target_rows.clone(),
-            Sheet::ReattachPane => picker.detached.clone().unwrap_or_default(),
-            Sheet::MovePaneToTab => {
-                let Some(active) = self.tab() else {
-                    return vec![];
-                };
-                self.pane_move_targets(&active.window_id)
-                    .map(|(session, tab)| {
-                        let title = label(&tab.label, "Tab");
-                        Choice {
-                            title: if picker.target_session.as_ref() == Some(&session.session_id) {
-                                title
-                            } else {
-                                format!("{} / {title}", label(&session.label, "Session"))
-                            },
-                            action: "pane.move_to_tab".into(),
-                            args: json!({"session_id":session.session_id,"window_id":tab.window_id}),
-                        }
-                    })
-                    .collect()
-            }
             Sheet::Option { spec, title } => {
                 option_choices(spec, title, cx.global::<Preferences>())
             }
@@ -353,17 +284,18 @@ impl WorkspaceUi {
             Sheet::Host(dialog) => dialog.initial(),
             _ => initial,
         };
-        let target_session = self
-            .connection
-            .session
-            .state
-            .as_ref()
-            .and_then(|s| s.view.as_ref())
-            .map(|v| v.session_id.clone());
+        let target_session = if matches!(kind, Sheet::Placement(_)) {
+            None
+        } else {
+            self.connection
+                .session
+                .state
+                .as_ref()
+                .and_then(|s| s.view.as_ref())
+                .map(|view| view.session_id.clone())
+        };
         let target_id = match kind {
-            Sheet::MovePaneToTab
-            | Sheet::ReattachPane
-            | Sheet::BrowserAddress
+            Sheet::BrowserAddress
             | Sheet::BlockOptions { .. }
             | Sheet::Find
             | Sheet::RenamePane
@@ -385,7 +317,6 @@ impl WorkspaceUi {
             origin: window.window_handle().window_id(),
             target_rows: Vec::new(),
             target_request: None,
-            detached: None,
             confirmation: None,
             target_id,
             target_session,
@@ -403,7 +334,7 @@ impl WorkspaceUi {
             self.sync_block_actions(cx);
         } else if picker.kind == Sheet::Targets {
             self.lookup_target(None, window, cx);
-        } else if picker.kind == Sheet::ReattachPane {
+        } else if matches!(picker.kind, Sheet::Placement(Placement::Reattach { .. })) {
             self.load_detached_panes(cx);
         } else if let Sheet::Host(dialog) = &mut picker.kind {
             dialog.load(&self.connection.identity.socket, window, cx);
@@ -458,28 +389,19 @@ impl WorkspaceUi {
                     || Some(b.session()) != session.map(|s| s.session_id.as_str())
             }
             Sheet::Targets => p.target_session.as_deref() != session.map(|s| s.session_id.as_str()),
-            Sheet::BrowserAddress | Sheet::BlockOptions { .. } | Sheet::ReattachPane => {
+            Sheet::BrowserAddress | Sheet::BlockOptions { .. } => {
                 p.target_id.as_deref() != self.active_id()
                     || p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
             }
-            Sheet::MovePaneToTab => {
-                p.target_session.as_deref() != session.map(|s| s.session_id.as_str())
-                    || p.target_id.as_deref().is_none_or(|block| {
-                        self.tab().is_none_or(|tab| {
-                            !tab.layers
-                                .iter()
-                                .flat_map(|layer| &layer.blocks)
-                                .any(|pane| pane.block_id == block)
-                        })
-                    })
-            }
-            Sheet::TransferTab => p
-                .target_session
-                .as_deref()
-                .zip(p.target_id.as_deref())
-                .is_none_or(|(session, tab)| {
-                    !self.can_transfer_tabs(session, &self.tab_group(session, tab))
-                }),
+            Sheet::Placement(Placement::Transfer {
+                ref session,
+                ref window,
+            }) => !self.can_transfer_tabs(session, &self.tab_group(session, window)),
+            Sheet::Placement(ref dialog) => !dialog.source_matches(
+                session.map(|s| s.session_id.as_str()),
+                self.tab(),
+                self.active_id(),
+            ),
             Sheet::Find | Sheet::SendKey => p.target_id.as_deref() != self.active_id(),
             Sheet::RenameSession => p.target_session.as_ref().is_none_or(|id| {
                 self.connection
@@ -551,6 +473,16 @@ impl WorkspaceUi {
                     .map_or(new_label, |row| row.action.clone());
                 if !query.is_empty() {
                     self.lookup_target(Some(query), window, cx);
+                }
+                return;
+            }
+            Sheet::Placement(ref dialog) => {
+                if let Some((_, target)) = dialog
+                    .rows(self.connection.session.state.as_deref(), self.tab(), query)
+                    .into_iter()
+                    .nth(picker.chosen)
+                {
+                    self.choose_placement(picker.id, &target.into_owned(), window, cx);
                 }
                 return;
             }
@@ -777,82 +709,46 @@ impl WorkspaceUi {
             }
             return;
         }
-        if kind == Some(&Sheet::ReattachPane) {
-            let action = self.picker.as_ref().and_then(|picker| {
-                let anchor = picker.target_id.as_deref()?;
-                let view = self.connection.session.state.as_ref()?.view.as_ref()?;
-                if Some(anchor) != self.active_id()
-                    || picker.target_session.as_ref() != Some(&view.session_id)
-                {
-                    return None;
-                }
-                Some(WorkspaceAction::DockBlock {
-                    block_id: row.args["block_id"].as_str()?.to_owned(),
-                    anchor: anchor.to_owned(),
-                })
-            });
-            self.close_sheet(window, cx);
-            if let Some(action) = action {
-                self.send(action, cx);
-            }
-            return;
-        }
-        if kind == Some(&Sheet::MovePaneToTab) {
-            let mutation = self.picker.as_ref().and_then(|p| {
-                use rex_api::workspace::LayoutAction;
-
-                let session = self
-                    .connection
-                    .session
-                    .state
-                    .as_ref()?
-                    .view
-                    .as_ref()?
-                    .session_id
-                    .as_str();
-                let block_id = p.target_id.as_ref()?;
-                let tab = self.tab()?;
-                let to_session = row.args["session_id"].as_str()?;
-                let to_window = row.args["window_id"].as_str()?;
-                if p.target_session.as_deref() != Some(session)
-                    || !tab
-                        .layers
-                        .iter()
-                        .flat_map(|layer| &layer.blocks)
-                        .any(|pane| &pane.block_id == block_id)
-                    || !self
-                        .pane_move_targets(&tab.window_id)
-                        .any(|(session, tab)| {
-                            session.session_id == to_session && tab.window_id == to_window
-                        })
-                {
-                    return None;
-                }
-                Some(if session == to_session {
-                    LayoutAction::MovePane {
-                        window_id: tab.window_id.clone(),
-                        block_id: block_id.clone(),
-                        destination: Some(to_window.to_owned()),
-                    }
-                } else {
-                    LayoutAction::TransferPane {
-                        session: session.to_owned(),
-                        window_id: tab.window_id.clone(),
-                        block_id: block_id.clone(),
-                        to_session: to_session.to_owned(),
-                        to_window: to_window.to_owned(),
-                        placement: None,
-                    }
-                })
-            });
-            self.close_sheet(window, cx);
-            if let Some(mutation) = mutation {
-                self.send(WorkspaceAction::Layout(mutation), cx);
-            }
-            return;
-        }
         self.close_sheet(window, cx);
         self.act(&row.action, &row.args, window, cx);
+    }
+
+    fn choose_placement(
+        &mut self,
+        request: uuid::Uuid,
+        target: &placement::Target<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Picker {
+            id,
+            kind: Sheet::Placement(dialog),
+            ..
+        }) = &self.picker
+        else {
+            return;
+        };
+        if *id != request {
+            return;
+        }
+        let effect = self
+            .connection
+            .session
+            .state
+            .as_deref()
+            .and_then(|state| dialog.select(state, self.tab(), self.active_id(), target));
+        self.close_sheet(window, cx);
+        match effect {
+            Some(placement::Effect::Run(command)) => self.perform_command(
+                Command::Layout(command),
+                ActionOrigin::Palette,
+                Caller::Local,
+                window,
+                cx,
+            ),
+            Some(placement::Effect::Send(action)) => self.send(action, cx),
+            None => (),
+        }
     }
 
     pub(super) fn open_pair_link(
@@ -1028,6 +924,17 @@ impl WorkspaceUi {
                 field,
                 ..
             }) => dialog.rows(self.project_sources(), field.text()).len(),
+            Some(Picker {
+                kind: Sheet::Placement(dialog),
+                field,
+                ..
+            }) => dialog
+                .rows(
+                    self.connection.session.state.as_deref(),
+                    self.tab(),
+                    field.text(),
+                )
+                .len(),
             Some(picker) if palette::is_navigation(&picker.kind) => {
                 self.navigation_rows(picker, cx).len()
             }
@@ -1303,9 +1210,7 @@ impl WorkspaceUi {
             Sheet::Shortcuts(ref dialog) => dialog.hint(),
             Sheet::RenameSession => "Rename Session",
             Sheet::RenameTab => "Rename Tab",
-            Sheet::ReattachPane => "Reattach Pane…",
-            Sheet::MovePaneToTab => "Move Pane to Tab…",
-            Sheet::TransferTab => "Move Tab to Session…",
+            Sheet::Placement(ref dialog) => dialog.hint(),
             Sheet::Host(ref dialog) => dialog.hint(),
             Sheet::Ports(ref dialog) => dialog.hint(),
             Sheet::RenamePane => "Rename Pane",
@@ -1424,6 +1329,41 @@ impl WorkspaceUi {
         } else if let Sheet::Shortcuts(dialog) = &picker.kind {
             let rows = self.shortcut_rows(dialog, picker.field.text());
             menu = menu.child(dialog.content(picker, rows, c, cx));
+        } else if let Sheet::Placement(dialog) = &picker.kind {
+            if let Placement::Reattach {
+                panes: Some(Err(error)),
+                ..
+            } = dialog
+            {
+                menu = menu.child(div().px_2().py_1().child(error.clone()));
+            }
+            let mut list = choice_list(&picker.scroll);
+            let rows = dialog.rows(
+                self.connection.session.state.as_deref(),
+                self.tab(),
+                picker.field.text(),
+            );
+            if rows.is_empty() {
+                list = list.child(div().p_2().text_color(rgb(c.muted)).child(dialog.empty()));
+            }
+            let request = picker.id;
+            for (i, (title, target)) in rows.into_iter().enumerate() {
+                let target = target.into_owned();
+                list = list.child(
+                    choice_row(i, i == picker.chosen, c)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(title.into_owned()),
+                        )
+                        .on_click(cx.listener(move |ui, _, window, cx| {
+                            ui.choose_placement(request, &target, window, cx);
+                        })),
+                );
+            }
+            menu = menu.child(list);
         } else if let Sheet::Ports(dialog) = &picker.kind
             && dialog.is_list()
         {
@@ -1435,9 +1375,6 @@ impl WorkspaceUi {
                 | Sheet::Scratchpads
                 | Sheet::ActivityStatus(_)
                 | Sheet::Themes(_)
-                | Sheet::ReattachPane
-                | Sheet::MovePaneToTab
-                | Sheet::TransferTab
                 | Sheet::NavigationHistory(_)
         ) || matches!(picker.kind, Sheet::Option {spec, ..} if option_has_choices(spec))
         {
@@ -1451,26 +1388,13 @@ impl WorkspaceUi {
                         .child("Looking up targets…"),
                 );
             } else if rows.is_empty() && picker.kind != Sheet::Scratchpads {
-                let empty = if picker.kind == Sheet::ReattachPane {
-                    match picker.detached.as_deref() {
-                        None => "Loading detached panes…",
-                        Some([]) if picker.key_error.is_some() => "Could not load detached panes",
-                        Some([]) => "No detached panes in this session",
-                        Some(_) => "No matches",
-                    }
-                } else {
-                    "No matches"
-                };
-                list = list.child(div().p_2().text_color(rgb(c.muted)).child(empty.to_owned()));
+                list = list.child(div().p_2().text_color(rgb(c.muted)).child("No matches"));
             }
             for (i, row) in rows.into_iter().enumerate() {
                 list = list.child(
                     choice_row(i, i == picker.chosen, c)
                         .child(
-                            if matches!(
-                                picker.kind,
-                                Sheet::NavigationHistory(_) | Sheet::Targets | Sheet::ReattachPane
-                            ) {
+                            if matches!(picker.kind, Sheet::NavigationHistory(_) | Sheet::Targets) {
                                 div()
                                     .flex_1()
                                     .min_w_0()

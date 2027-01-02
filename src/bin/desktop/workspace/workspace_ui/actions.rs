@@ -592,8 +592,24 @@ impl WorkspaceUi {
         let wire = match action {
             "rexorz.block.detach" => WorkspaceAction::DetachBlock(pane_id),
             "rexorz.block.reattach" => {
-                if self.can_open_action_sheet(&mut caller) {
-                    self.open_sheet(Sheet::ReattachPane, String::new(), window, cx);
+                if self.can_open_action_sheet(&mut caller)
+                    && let Some(view) = self
+                        .connection
+                        .session
+                        .state
+                        .as_ref()
+                        .and_then(|s| s.view.as_ref())
+                {
+                    self.open_sheet(
+                        Sheet::Placement(picker::Placement::Reattach {
+                            session: view.session_id.clone(),
+                            anchor: pane_id,
+                            panes: None,
+                        }),
+                        String::new(),
+                        window,
+                        cx,
+                    );
                 }
                 return;
             }

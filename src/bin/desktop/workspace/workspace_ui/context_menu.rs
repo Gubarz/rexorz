@@ -1,3 +1,4 @@
+use super::picker::{Placement, pane_move_targets};
 use super::{Caller, HostId, Sheet, WorkspaceUi, activity_hosts::SidebarHostAction};
 use crate::workspace::selection;
 use futures_util::future::{Either, select};
@@ -451,7 +452,7 @@ impl WorkspaceUi {
                     items.push(item("Listening Ports…", Command::ListeningPorts));
                 }
                 if let Some(tab) = self.tab()
-                    && self.pane_move_targets(&tab.window_id).next().is_some()
+                    && pane_move_targets(state, &tab.window_id).next().is_some()
                 {
                     items.push(item("Move Pane to Tab…", Command::MovePaneToTab));
                 }
@@ -515,7 +516,15 @@ impl WorkspaceUi {
             }
             Command::TransferTab => {
                 if let MenuTarget::Tab { session, id } = target {
-                    self.open_tab_transfer(session, id, window, cx);
+                    self.open_sheet(
+                        Sheet::Placement(Placement::Transfer {
+                            session,
+                            window: id,
+                        }),
+                        String::new(),
+                        window,
+                        cx,
+                    );
                 }
             }
             Command::RestoreTab => {
@@ -538,8 +547,13 @@ impl WorkspaceUi {
                 }
             }
             Command::MovePaneToTab => {
-                if let MenuTarget::Pane { id, .. } = target {
-                    self.open_pane_transfer(id, window, cx);
+                if let MenuTarget::Pane { session, id } = target {
+                    self.open_sheet(
+                        Sheet::Placement(Placement::Move { session, block: id }),
+                        String::new(),
+                        window,
+                        cx,
+                    );
                 }
             }
             Command::MergeTabs | Command::MuteTabs | Command::MoveTabs(_) => {
