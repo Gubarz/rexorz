@@ -4,32 +4,33 @@ use gpui::{
     ScrollDelta, ScrollWheelEvent, TouchPhase, WindowBackgroundAppearance,
 };
 use rex_config::options::appearance as opt;
+use rex_config::theme::{
+    ColorEdit, Theme,
+    appearance::{Colors, Interface},
+};
 use std::time::{Duration, Instant};
 
 async fn apply_theme_color(
     args: &Value,
     cx: &mut gpui::AsyncWindowContext,
 ) -> anyhow::Result<Value> {
+    use crate::config::theme;
     use anyhow::Context as _;
     use serde::Deserialize;
 
     // Resolve the active theme after the preceding color edit has been published.
     static EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let edit = crate::config::theme::ColorEdit::deserialize(args)?;
+    let edit = ColorEdit::deserialize(args)?;
     let _guard = EDIT.lock().await;
     let theme = cx.update(|window, cx| {
-        let mut theme = crate::config::theme::current(window, cx).editable_copy();
+        let mut theme = theme::editable_copy(&theme::current(window, cx));
         let prefs = cx.global::<Preferences>();
-        let colors = crate::config::theme::appearance::Colors::resolve(
-            &theme,
-            prefs.flag(opt::TINT),
-            prefs.text(opt::STYLE),
-        );
+        let colors = Colors::resolve(&theme, prefs.flag(opt::TINT), prefs.text(opt::STYLE));
         theme.set_color(edit.slot, edit.color, colors);
         theme
     })?;
     let saved = cx
-        .background_spawn(async move { crate::config::theme::import::save_edited(theme) })
+        .background_spawn(async move { theme::import::save_edited(theme) })
         .await?;
     let receipt = cx.update(|_, cx| {
         let prefs = cx.global::<Preferences>();
@@ -58,7 +59,7 @@ async fn import_theme(args: Value, cx: &mut gpui::AsyncWindowContext) -> anyhow:
     use crate::config::theme::import;
     use anyhow::{Context as _, ensure};
 
-    let interface: Option<crate::config::theme::appearance::Interface> = args
+    let interface: Option<Interface> = args
         .get("interface")
         .cloned()
         .map(serde_json::from_value)
@@ -116,12 +117,7 @@ async fn import_theme(args: Value, cx: &mut gpui::AsyncWindowContext) -> anyhow:
     cx.update(|window, cx| theme_result(&saved, &previous, window, cx))
 }
 
-fn theme_result(
-    theme: &crate::config::theme::Theme,
-    previous: &crate::config::theme::Theme,
-    window: &Window,
-    cx: &App,
-) -> Value {
+fn theme_result(theme: &Theme, previous: &Theme, window: &Window, cx: &App) -> Value {
     let prefs = cx.global::<Preferences>();
     let ui = super::chrome::Chrome::appearance(window, cx);
     let active_theme = crate::config::theme::current(window, cx);

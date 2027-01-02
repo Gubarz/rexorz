@@ -313,7 +313,7 @@ impl WorkspaceUi {
             Sheet::Option { spec, title } => {
                 option_choices(spec, title, cx.global::<Preferences>())
             }
-            Sheet::Themes(dark) => crate::config::theme::available()
+            Sheet::Themes(dark) => crate::config::theme::import::available()
                 .into_iter()
                 .filter(|t| t.dark == dark)
                 .map(|theme| Choice {

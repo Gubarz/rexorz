@@ -3,12 +3,13 @@ use super::{
     protocol::{Tone, UiAction, UiNode, validate_control_id},
     render::{ActionDispatch, render_node, tone_color},
 };
-use crate::workspace::workspace_ui::{Chrome, blend};
+use crate::workspace::workspace_ui::Chrome;
 use anyhow::{Result, ensure};
 use gpui::{
     AnyElement, App, Div, FontWeight, IntoElement, KeyDownEvent, RenderOnce, SharedString, Window,
     div, prelude::*, px, relative, rgb,
 };
+use rex_config::theme::blend;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 

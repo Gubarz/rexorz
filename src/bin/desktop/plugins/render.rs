@@ -5,12 +5,13 @@ use super::{
     protocol::{Align, DrawOp, Justify, TextWeight, Tone, UiAction, UiNode},
 };
 use crate::auxiliary;
-use crate::workspace::workspace_ui::{Chrome, blend, hint, window_resize_handles};
+use crate::workspace::workspace_ui::{Chrome, hint, window_resize_handles};
 use gpui::{
     AnyElement, App, Bounds, Context, FontWeight, MouseButton, PathBuilder, Render, SharedString,
     Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, rgb,
     size,
 };
+use rex_config::theme::blend;
 use std::rc::Rc;
 
 pub(crate) type ActionDispatch = Rc<dyn Fn(UiAction, &mut Window, &mut App)>;

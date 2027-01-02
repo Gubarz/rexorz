@@ -120,7 +120,7 @@ impl WorkspaceUi {
                     .unwrap_or(false)
                 {
                     result["themes"] = json!(
-                        crate::config::theme::available()
+                        crate::config::theme::import::available()
                             .iter()
                             .map(|theme| {
                                 json!({"id":theme.id,"name":theme.name,"dark":theme.dark})

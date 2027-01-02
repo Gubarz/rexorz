@@ -11,6 +11,7 @@ use rex_config::{
     options::{self, Kind, Spec},
     preferences::MinimizedCorner,
     release::Channel,
+    theme::blend,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -136,7 +137,7 @@ impl Edit {
                 .font_family
                 .clone()
                 .unwrap_or_else(|| "Default".into()),
-            Self::Theme(dark) => theme::available()
+            Self::Theme(dark) => theme::import::available()
                 .into_iter()
                 .find(|theme| theme.id == prefs.themes.resolved_id(*dark))
                 .map_or_else(String::new, |theme| theme.name.clone()),
@@ -301,7 +302,7 @@ impl Draft {
             Edit::Theme(dark) => {
                 let default = rex_config::theme::default_id(*dark);
                 Self::choices(
-                    theme::available()
+                    theme::import::available()
                         .into_iter()
                         .filter(|theme| theme.dark == *dark)
                         .map(|theme| (theme.name.clone(), Selection::Theme(theme.id.clone()))),
@@ -547,7 +548,7 @@ impl Settings {
             })
             .when_some(
                 match &edit {
-                    Edit::Theme(dark) => theme::available()
+                    Edit::Theme(dark) => theme::import::available()
                         .into_iter()
                         .find(|theme| theme.id == prefs.themes.resolved_id(*dark)),
                     _ => None,
@@ -908,7 +909,7 @@ impl Settings {
         for (index, item) in items.iter().enumerate() {
             let active = *selected == Some(index);
             let content = match &item.value {
-                Selection::Theme(id) => theme::available()
+                Selection::Theme(id) => theme::import::available()
                     .into_iter()
                     .find(|theme| theme.id == *id)
                     .map(|theme| Self::theme_preview(&theme, Some(active), c))
@@ -1093,11 +1094,7 @@ impl Settings {
             .text_color(rgb(okay_fg))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .hover(move |s| {
-                s.bg(rgb(crate::workspace::workspace_ui::blend(
-                    c.accent, c.field, 0.10,
-                )))
-            })
+            .hover(move |s| s.bg(rgb(blend(c.accent, c.field, 0.10))))
             .focus(move |s| s.border_color(rgb(c.text)))
             .on_click(cx.listener(|view, _, window, cx| view.accept_preference(window, cx)))
             .child("OK");

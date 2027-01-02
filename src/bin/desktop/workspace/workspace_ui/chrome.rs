@@ -4,6 +4,7 @@ use ghostty_vt::terminal::ProgressState;
 use gpui::SharedString;
 use gpui::{App, fill, img, point, size};
 use rex_config::options::appearance as opt;
+use rex_config::theme::{appearance::Colors, blend};
 use rex_terminal_model::TerminalProgress;
 use std::sync::{Arc, OnceLock};
 
@@ -49,11 +50,7 @@ impl Chrome {
         );
         let terminal_bg = theme.background_color();
         let terminal_fg = theme.foreground_color();
-        let colors = crate::config::theme::appearance::Colors::resolve(
-            &theme,
-            prefs.flag(opt::TINT),
-            prefs.text(opt::STYLE),
-        );
+        let colors = Colors::resolve(&theme, prefs.flag(opt::TINT), prefs.text(opt::STYLE));
         Self {
             dark,
             active_window,
@@ -147,15 +144,6 @@ fn progress_bar(progress: TerminalProgress, c: Chrome, top: bool, inset: Pixels)
                     .bg(color),
             )
         })
-}
-
-pub(crate) fn blend(a: u32, b: u32, weight: f32) -> u32 {
-    let channel = |shift: usize| {
-        let from = ((a >> shift) & 255) as f32;
-        let to = ((b >> shift) & 255) as f32;
-        (from + (to - from) * weight.clamp(0., 1.)).round() as u32
-    };
-    (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
 pub(super) fn sidebar_text_size(prefs: &Preferences) -> f32 {

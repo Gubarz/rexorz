@@ -4,8 +4,6 @@ mod color_math;
 mod picker;
 
 use super::*;
-use crate::config::theme::appearance::{AppColor, Colors as AppColors, Interface};
-use crate::config::theme::{ColorSlot, Theme};
 use crate::workspace::workspace_ui::hint;
 use anyhow::ensure;
 use color_math::{
@@ -15,6 +13,8 @@ use color_math::{
 use gpui::{ClipboardItem, Entity, Subscription};
 use picker::PickerDrag;
 use rex_config::options::appearance;
+use rex_config::theme::appearance::{AppColor, Colors as AppColors, Interface};
+use rex_config::theme::{ColorSlot, Theme};
 use std::time::Instant;
 
 struct ColorTip {
@@ -153,7 +153,7 @@ impl ThemeEditor {
 impl Settings {
     pub(super) fn edit_theme(&mut self, source: &Theme, cx: &mut Context<Self>) {
         let prefs = cx.global::<Preferences>();
-        let mut draft = source.editable_copy();
+        let mut draft = theme::editable_copy(source);
         draft.interface = Some(Interface {
             tint: Some(prefs.flag(appearance::TINT)),
             active_pane_border: Some(if prefs.flag(appearance::BORDER) {

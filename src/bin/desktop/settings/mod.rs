@@ -37,7 +37,7 @@ use gpui::{
 use rex_config::{
     options::{self, Field, MAX_PADDING},
     preferences::{BlinkSpeed, CursorShape, KeybindPreset, ToolbarLayout},
-    theme::Appearance,
+    theme::{Appearance, Theme},
 };
 use std::sync::Arc;
 
@@ -1146,7 +1146,7 @@ impl Settings {
 
     fn themes(
         &self,
-        current: std::sync::Arc<theme::Theme>,
+        current: Arc<Theme>,
         prefs: &Preferences,
         c: Colors,
         cx: &mut Context<Self>,
@@ -1246,7 +1246,7 @@ impl Settings {
         .detach();
     }
 
-    fn export_terminal_theme(theme: std::sync::Arc<theme::Theme>, cx: &mut Context<Self>) {
+    fn export_terminal_theme(theme: Arc<Theme>, cx: &mut Context<Self>) {
         let home = std::env::var_os("HOME")
             .map_or_else(|| std::path::PathBuf::from("/"), std::path::PathBuf::from);
         let chooser = cx.prompt_for_new_path(&home, Some(&format!("{}.conf", theme.id)));
@@ -1271,7 +1271,7 @@ impl Settings {
         .detach();
     }
 
-    fn selection_preview(prefs: &Preferences, theme: &theme::Theme) -> Div {
+    fn selection_preview(prefs: &Preferences, theme: &Theme) -> Div {
         use options::terminal::{
             KEEP_CELL_BG, KEEP_CELL_FG, SELECTION_BG, SELECTION_FG, SelectionColor,
         };
@@ -1306,7 +1306,7 @@ impl Settings {
             )
     }
 
-    fn theme_preview(theme: &theme::Theme, selected: Option<bool>, c: Colors) -> Div {
+    fn theme_preview(theme: &Theme, selected: Option<bool>, c: Colors) -> Div {
         let mut swatches = div().flex().items_center().gap(px(3.));
         for color in theme.preview_colors() {
             swatches = swatches.child(div().size(px(10.)).rounded_full().bg(rgb(color)));

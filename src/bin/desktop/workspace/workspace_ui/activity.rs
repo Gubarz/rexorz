@@ -3,8 +3,8 @@ use super::chrome::{ACTION_INSET, ACTION_WIDTH};
 use super::host_connection::HostIdentity;
 use super::tab_order::{Hints, Scope, TabOrder};
 use super::{
-    Caller, Chrome, HostConnection, HostId, PerformReply, Sheet, WindowRole, WorkspaceUi, blend,
-    hint, label,
+    Caller, Chrome, HostConnection, HostId, PerformReply, Sheet, WindowRole, WorkspaceUi, hint,
+    label,
 };
 use crate::config::preferences::{Change, Preferences};
 use crate::platform::notifications;
@@ -17,6 +17,7 @@ use rex_api::workspace::{
     DesktopNotification, ProgramStatus, WorkspaceAction, WorkspaceState, WorkspaceWindow,
 };
 use rex_config::options::activity as opt;
+use rex_config::theme::blend;
 use serde_json::Value;
 use std::{
     cmp::Reverse,
@@ -1392,7 +1393,7 @@ impl WorkspaceUi {
                                 .items_center()
                                 .gap(px(6.))
                                 .when(current_session, |row| {
-                                    row.bg(rgb(super::chrome::blend(c.panel, c.accent, 0.18)))
+                                    row.bg(rgb(blend(c.panel, c.accent, 0.18)))
                                 })
                                 .when(!current_session, |row| {
                                     row.hover(move |r| r.bg(rgb(c.hover)))

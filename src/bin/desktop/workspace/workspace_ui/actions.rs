@@ -839,7 +839,7 @@ impl WorkspaceUi {
             }
             "client.theme.change" => {
                 if let Some(id) = args.get("theme").and_then(Value::as_str) {
-                    if let Some(theme) = crate::config::theme::available()
+                    if let Some(theme) = crate::config::theme::import::available()
                         .into_iter()
                         .find(|t| t.id == id || t.name == id)
                     {

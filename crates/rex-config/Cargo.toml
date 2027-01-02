@@ -14,3 +14,6 @@ percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url = "2"
+
+[build-dependencies]
+serde_json.workspace = true

@@ -1,9 +1,9 @@
 use super::{Camera, GraphLabels, Link, Mesh, color_value};
-use crate::workspace::workspace_ui::blend;
 use gpui::{
     App, Bounds, Corners, PathBuilder, Pixels, Point, ShapedLine, SharedString, TextRun, Window,
     fill, point, px, rgb, size,
 };
+use rex_config::theme::blend;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]

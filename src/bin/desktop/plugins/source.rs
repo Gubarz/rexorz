@@ -1,12 +1,13 @@
 mod syntax;
 
-use crate::workspace::workspace_ui::{Chrome, blend};
+use crate::workspace::workspace_ui::Chrome;
 use anyhow::{Context, Result, ensure};
 use gpui::{
     App, ClipboardItem, HighlightStyle, Hsla, IntoElement, ListHorizontalSizingBehavior,
     RenderOnce, ScrollStrategy, SharedString, StyledText, TextRun, UniformListScrollHandle, Window,
     div, font, prelude::*, px, rgb, uniform_list,
 };
+use rex_config::theme::blend;
 use serde::{Deserialize, Serialize};
 use std::{ops::Range, rc::Rc, sync::Arc};
 use syntax::{Token, tokens};

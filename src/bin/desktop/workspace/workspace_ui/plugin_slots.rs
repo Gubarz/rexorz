@@ -158,7 +158,7 @@ impl WorkspaceUi {
         });
         publish(SubscriptionKind::Theme, &mut || {
             let theme = crate::config::theme::current(window, cx);
-            json!({ "id": theme.id, "name": theme.name, "dark": theme.dark, "background": theme.background })
+            json!({ "id": theme.id, "name": theme.name, "dark": theme.dark, "background": theme.background_color() })
         });
         let session_id = view.map(|view| view.session_id.as_str());
         let session_label = view.map(|view| view.label.as_str());

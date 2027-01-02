@@ -43,7 +43,7 @@ mod appearance;
 mod appearance_motion;
 mod browser;
 mod chrome;
-pub(crate) use chrome::{blend as blend_surface, hint};
+pub(crate) use chrome::hint;
 pub(crate) mod connection_notice;
 mod connection_session;
 mod context_menu;
@@ -84,7 +84,7 @@ pub(crate) mod updates;
 mod window_role;
 pub(crate) use chrome::Chrome;
 pub(crate) use chrome::{
-    SEARCH, blend, line_icon, menu_icon, paint_window_surface, sidebar_icon, window_controls,
+    SEARCH, line_icon, menu_icon, paint_window_surface, sidebar_icon, window_controls,
     window_corner_radius, window_resize_handles,
 };
 use picker::{Picker, Sheet};

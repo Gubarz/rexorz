@@ -30,6 +30,7 @@ use rex_api::connection::Input;
 use rex_config::{
     options,
     preferences::{BlinkSpeed, CursorShape},
+    theme::Theme,
 };
 use rex_terminal_model::{TerminalProgress, selection::GridPoint};
 use std::{
@@ -194,7 +195,7 @@ pub(crate) struct TerminalPane {
     pub(crate) defer_resize: bool,
     last_focus: Option<bool>,
     focus_changed_at: std::time::Instant,
-    last_theme: Option<(Arc<theme::Theme>, bool)>,
+    last_theme: Option<(Arc<Theme>, bool)>,
     font: gpui::Font,
     cursor_defaults: (CursorShape, bool),
     cursor_period: Option<u64>,
@@ -768,7 +769,7 @@ impl TerminalPane {
             .as_ref()
             .is_none_or(|(previous, flag)| !Arc::ptr_eq(previous, &theme) || *flag != extended)
         {
-            self.send(Input::Theme(theme.wire(extended)), cx);
+            self.send(Input::Theme(theme::wire(&theme, extended)), cx);
             self.last_theme = Some((theme, extended));
         }
     }
