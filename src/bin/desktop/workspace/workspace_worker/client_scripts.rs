@@ -6,7 +6,7 @@ use tokio::sync::{oneshot, watch};
 
 impl WorkspaceCommands {
     pub(crate) fn script_status(&self) -> String {
-        self.6.borrow().clone()
+        self.script_status.borrow().clone()
     }
 
     pub(crate) async fn set_client_scripts(&self, files: Vec<(String, String)>) -> Result<()> {
