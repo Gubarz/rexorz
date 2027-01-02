@@ -26,7 +26,7 @@ enum Target {
     ClearSearch,
     SearchResult(search::SearchMatch),
     Number(Number),
-    PluginValue(PluginEdit, String),
+    PluginValue(PluginEdit, bool),
     PluginStep(PluginEdit, bool),
     InstallPlugin,
     ReloadPlugins,
@@ -144,7 +144,7 @@ impl Settings {
                         }
                         Target::Edit(edit) => self.open_preference(edit, window, cx),
                         Target::PluginValue(setting, value) => {
-                            self.set_plugin_value(setting, value, cx)
+                            self.set_plugin_value(setting, value.into(), cx)
                         }
                         Target::PluginStep(setting, increase) => {
                             self.step_plugin_value(setting, increase, cx)
@@ -932,7 +932,7 @@ impl Settings {
                 vec![(
                     node_id("settings-plugin-toggle", id.as_ref(), 0),
                     node,
-                    Some(Target::PluginValue(setting, (!enabled).to_string())),
+                    Some(Target::PluginValue(setting, !enabled)),
                 )]
             }
             SettingKind::Integer { default, min, max } => {

@@ -1,7 +1,7 @@
 use super::{
     config::{
-        discover_plugins, install, installed_manifest, read_plugin_config, remove,
-        reset_plugin_config, resolve_plugin_config, set_enabled, set_plugin_config,
+        ConfigEdit, discover_plugins, install, installed_manifest, read_plugin_config, remove,
+        reset_plugin_config, resolve_plugin_config, set_enabled, update_plugin_config,
         validate_config,
     },
     manifest::config_dir,
@@ -90,7 +90,15 @@ fn execute(args: PluginArgs, directory: &Path, out: &mut impl Write) -> Result<(
             operation,
         } => match operation {
             Some(ConfigOperation::Set { key, value }) => {
-                set_plugin_config(directory, &id, &key, &value)
+                update_plugin_config(
+                    directory,
+                    &id,
+                    ConfigEdit::Input {
+                        key: &key,
+                        raw: &value,
+                    },
+                )?;
+                Ok(())
             }
             Some(ConfigOperation::Reset { key }) => {
                 reset_plugin_config(directory, &id, key.as_deref())

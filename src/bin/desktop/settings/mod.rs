@@ -140,7 +140,6 @@ impl Page {
     }
 }
 
-pub(crate) use plugins::BarPreset;
 pub(super) use server::{ServerTarget, refresh_server_access};
 
 pub(super) fn update_workspace_target(target: ServerTarget, cx: &mut App) {
