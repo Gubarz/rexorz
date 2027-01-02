@@ -4938,6 +4938,8 @@ dependencies = [
 name = "rex-commands"
 version = "0.1.0"
 dependencies = [
+ "rex-config",
+ "serde",
  "serde_json",
 ]
 

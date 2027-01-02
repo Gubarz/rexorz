@@ -1424,6 +1424,32 @@ mod tests {
     }
 
     #[test]
+    fn malformed_host_binding_reports_the_error_only_in_a_writable_window() {
+        use rex_commands::host::HostCommand;
+        let mut map = WorkspaceKeymap::default();
+        map.update(&keymap(json!({"bindings":[
+            {"keys":["ctrl+f"],"action":"session.new.on_host","args":{"host":null}},
+            {"keys":["ctrl+f"],"action":"client.find.open"}
+        ]})));
+        let event = key("ctrl-f");
+        let read_only = map.resolve(&event, false, true, |candidate| match candidate {
+            ShortcutCandidate::Command(Command::Host(command)) => command.allowed_in_read_only(),
+            _ => true,
+        });
+        assert_eq!(
+            read_only,
+            Some(Shortcut::Command(Terminal(TerminalCommand::FindOpen)))
+        );
+        map.release(&event.keystroke);
+        assert!(matches!(
+            press(&mut map, &event),
+            Some(Shortcut::Command(Command::Host(HostCommand::NewSession {
+                target: Err(message), ..
+            }))) if message == "Choose a remote host"
+        ));
+    }
+
+    #[test]
     fn invalid_scroll_counts_do_not_shadow_valid_bindings() {
         let mut map = WorkspaceKeymap::default();
         map.update(&keymap(json!({"bindings":[

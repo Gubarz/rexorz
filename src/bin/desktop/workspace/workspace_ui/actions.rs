@@ -1,6 +1,5 @@
 //! Availability and dispatch for Rex client and server actions.
 use super::*;
-use crate::workspace::hosts::open_ssh_workspace;
 use anyhow::{Context as _, Result};
 use rex_api::workspace::{action::ActionOrigin, keymap::ActionDecl};
 use rex_commands::{Builtin, Command, terminal::TerminalCommand};
@@ -117,6 +116,7 @@ impl WorkspaceUi {
             Command::File(command) => self.can_file_action(command),
             Command::Float(command) => self.can_float_action(command),
             Command::Layout(command) => self.can_layout_action(command),
+            Command::Host(command) => self.can_host_action(command),
         }
     }
 
@@ -143,10 +143,7 @@ impl WorkspaceUi {
         if let Some(available) = Self::can_plugin_action(action) {
             return available;
         }
-        if let Some(available) = self
-            .can_activity_action(action, args)
-            .or_else(|| self.can_host_action(action, args))
-        {
+        if let Some(available) = self.can_activity_action(action, args) {
             return available;
         }
         if options::find(action).is_some() {
@@ -214,15 +211,6 @@ impl WorkspaceUi {
             "client.window.close"
             | "client.window.new"
             | "client.settings"
-            | "client.host.add"
-            | "client.host.discover"
-            | "client.host.switch"
-            | "client.host.connect"
-            | "client.host.open_in_new_window"
-            | "client.host.edit"
-            | "client.host.move_up"
-            | "client.host.move_down"
-            | "client.host.remove"
             | "client.theme.change"
             | "client.appearance.switch_mode"
             | "client.window.fullscreen.toggle"
@@ -396,6 +384,7 @@ impl WorkspaceUi {
             Command::File(command) => self.perform_file_action(command, window, cx),
             Command::Float(command) => self.perform_float_action(command, window, cx),
             Command::Layout(command) => self.perform_layout_action(command, window, cx),
+            Command::Host(command) => self.perform_host_action(command, window, cx),
         }
     }
 
@@ -532,7 +521,6 @@ impl WorkspaceUi {
         if self.layout_action(action, args, window, cx)
             || self.perform_plugin_action(action, args, window, cx)
             || self.perform_presence_action(action, window, cx)
-            || self.perform_host_action(action, args, window, cx)
             || self.perform_activity_action(action, args, window, cx)
             || self.perform_appearance(action, args, window, cx)
             || self.perform_update(action, args, window, cx)
@@ -808,84 +796,6 @@ impl WorkspaceUi {
                 ) {
                     self.connection.session.notice = Some(format!("{error:#}"));
                     cx.notify();
-                }
-                return;
-            }
-            "client.host.add" => {
-                self.open_sheet(Sheet::SshHost, String::new(), window, cx);
-                return;
-            }
-            "client.host.discover" => {
-                self.open_sheet(Sheet::DiscoverHost, String::new(), window, cx);
-                return;
-            }
-            "client.host.switch" | "client.host.connect" | "client.host.open_in_new_window" => {
-                let new_window = action == "client.host.open_in_new_window";
-                let read_only = args["read_only"]
-                    .as_bool()
-                    .unwrap_or(self.connection.identity.read_only);
-                if args["local"] == true {
-                    let pending = self
-                        .connection
-                        .session
-                        .commands
-                        .clone()
-                        .zip(self.external_call.take());
-                    let socket = self
-                        .host_connections()
-                        .find(|host| host.identity.is_local())
-                        .map(|host| host.identity.socket.clone())
-                        .map_or_else(|| Ok(rex_api::endpoint::local_socket(None)?), Ok);
-                    let opened = socket.and_then(|socket| {
-                        self.open_host_here(socket, None, read_only, new_window, window, cx)
-                    });
-                    super::host_actions::reply(pending, &opened, Value::Null);
-                    if let Err(error) = opened {
-                        self.connection_notice(Some(format!("{error:#}")), cx);
-                    }
-                } else if let Some(host) = args
-                    .get("saved_host")
-                    .and_then(|value| serde_json::from_value(value.clone()).ok())
-                {
-                    crate::workspace::hosts::open_saved_host(
-                        host, read_only, new_window, window, cx,
-                    );
-                } else if let Some(address) = args["host"].as_str() {
-                    if let Some(host) = cx
-                        .global::<crate::workspace::hosts::RemoteHosts>()
-                        .saved_host(address)
-                        .cloned()
-                    {
-                        crate::workspace::hosts::open_saved_host(
-                            host, read_only, new_window, window, cx,
-                        );
-                    } else {
-                        open_ssh_workspace(address, read_only, new_window, window, cx);
-                    }
-                } else {
-                    let sheet = match action {
-                        "client.host.connect" => Sheet::ConnectHost,
-                        "client.host.open_in_new_window" => Sheet::HostsNewWindow,
-                        _ => Sheet::Hosts,
-                    };
-                    self.open_sheet(sheet, String::new(), window, cx);
-                }
-                return;
-            }
-            "client.host.edit" | "client.host.move_up" | "client.host.move_down" => {
-                let kind = match action {
-                    "client.host.edit" => Sheet::EditHost,
-                    "client.host.move_down" => Sheet::MoveHost(true),
-                    _ => Sheet::MoveHost(false),
-                };
-                self.open_sheet(kind, String::new(), window, cx);
-                return;
-            }
-            "client.host.remove" => {
-                if let Some(address) = args["host"].as_str() {
-                    self.save_preference(Change::ForgetHost(address.into()), cx);
-                } else {
-                    self.open_sheet(Sheet::RemoveHost, String::new(), window, cx);
                 }
                 return;
             }
